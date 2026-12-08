@@ -748,6 +748,14 @@ pub fn unpack_within(
         };
         let path = Path::new(std::ffi::OsStr::from_bytes(&named));
         let raw = path.as_os_str().as_bytes();
+        // A folder's name may end with a slash. A file's does not: the slash would be dropped below
+        // and its data written as a file of the shorter name.
+        if kind.is_file() && raw.ends_with(b"/") {
+            return Err(refused_archive(
+                archive,
+                "has a file whose name ends with a slash, a form that a release's archive does not use",
+            ));
+        }
         let name = raw.strip_suffix(b"/").unwrap_or(raw);
         if name.len() > limits.name_bytes {
             return Err(refused_archive(
@@ -2427,6 +2435,66 @@ mod tests {
             let unpacked = unpacked_of(directory.path(), &format!("plain-{index}"), &[entry]);
             assert!(unpacked.is_ok(), "{what}: {:?}", unpacked.err());
         }
+    }
+
+    /// KR-REQ-26.09: a file whose name ends with a slash is refused, whichever of the three places
+    /// gives the name: a long name, an extended header's `path` or the header's own. A folder's
+    /// name may end with a slash, and a file whose name does not unpacks.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_ends_with_a_slash_is_refused() {
+        use tar::EntryType;
+
+        let directory = tempfile::tempdir().expect("a directory");
+        let words = "has a file whose name ends with a slash";
+        let file = tar_entry(EntryType::Regular, "r/x", 3, b"abc");
+        let long_name = |name: &[u8]| {
+            tar_entry(
+                EntryType::GNULongName,
+                "././@LongLink",
+                u64::try_from(name.len()).expect("a size"),
+                name,
+            )
+        };
+
+        let own = tar_entry(EntryType::Regular, "r/sub/", 3, b"abc");
+        assert!(
+            said_of(directory.path(), "own", &[own]).contains(words),
+            "a file whose own name ends with a slash"
+        );
+        assert!(
+            said_of(
+                directory.path(),
+                "long",
+                &[long_name(b"r/sub/\0"), file.clone()]
+            )
+            .contains(words),
+            "a file whose long name ends with a slash"
+        );
+        let extended = pax_entry(&pax_record("path", "r/sub/"));
+        assert!(
+            said_of(directory.path(), "extended", &[extended, file]).contains(words),
+            "a file whose extended header's path ends with a slash"
+        );
+
+        // The controls: folders named with a slash by each of the three places, and a file whose
+        // name has none.
+        let folder = |name: &str| tar_entry(EntryType::Directory, name, 0, &[]);
+        let (_, written) = unpacked_of(
+            directory.path(),
+            "folders",
+            &[
+                folder("r/"),
+                folder("r/own/"),
+                long_name(b"r/long/\0"),
+                folder("shadowed"),
+                pax_entry(&pax_record("path", "r/extended/")),
+                folder("shadowed"),
+                tar_entry(EntryType::Regular, "r/own/y", 3, b"abc"),
+            ],
+        )
+        .expect("folders whose names end with a slash");
+        assert!(written.contains_key("own/y"), "{:?}", written.keys());
     }
 
     /// KR-REQ-26.09: the records of an extended header, a local one or a global one, are read by
