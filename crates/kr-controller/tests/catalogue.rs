@@ -5662,6 +5662,75 @@ mod native_bridges {
         assert!(bridge_facts(&host, &digest).is_some());
     }
 
+    /// A host over a store that a build with the tester set seeded: the generation's root is the
+    /// tester root, its pin names the one package the generation publishes, and the host's
+    /// catalogue reads the trust the seed was given. A host started again over the same
+    /// environment is a build with no tester set.
+    #[cfg(unix)]
+    async fn tester_seeded(site: &Site, home: &Path) -> Host {
+        let host = host(site);
+        let generation = built_again(&host, home, None, 1, None).await;
+        let trust = generations::tester_trust_pinning_the_published(&generation);
+        host.module.catalogue().lock().await.trust_as(trust.clone());
+        let outcome = host
+            .module
+            .seed(&generations::seed_bundle_trusting(&generation, trust))
+            .await;
+        assert!(outcome.failure.is_none(), "{}", outcome.report());
+        assert!(
+            outcome.installed.contains(&claude_code()),
+            "{}",
+            outcome.report()
+        );
+        host
+    }
+
+    /// The doctor says, once, that a build does not trust the tester catalogue it reads: in the
+    /// repository's own record, and not again for each package that admission leaves out. The
+    /// control: the build that knows the tester set says nothing of the kind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_doctor_says_once_that_this_build_does_not_trust_the_tester_catalogue() {
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let mut host = tester_seeded(&site, home.path()).await;
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let said = kr_plugin_catalogue::tester::NOT_TRUSTED;
+
+        let honoured = host
+            .module
+            .evidence_within(later())
+            .await
+            .expect("readable");
+        assert_eq!(honoured.len(), 1, "{honoured:?}");
+        assert!(!honoured[0].tester_not_trusted, "{honoured:?}");
+        assert!(!honoured[0].detail.contains(said), "{honoured:?}");
+
+        restarted(&mut host, &site);
+        let evidence = host
+            .module
+            .evidence_within(later())
+            .await
+            .expect("readable");
+        assert_eq!(evidence.len(), 1, "{evidence:?}");
+        assert!(evidence[0].tester_not_trusted, "{evidence:?}");
+        assert!(evidence[0].degraded, "it is a warning: {evidence:?}");
+        assert_eq!(evidence[0].detail.matches(said).count(), 1, "{evidence:?}");
+        // The package's own line says it too, for `plugin.list`; the doctor leaves that one out.
+        let snapshot = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let left_out: Vec<_> = snapshot
+            .left_out
+            .iter()
+            .filter(|left| left.plugin_id == claude_code())
+            .collect();
+        assert_eq!(left_out.len(), 1, "{left_out:?}");
+        assert!(left_out[0].tester_not_trusted && left_out[0].detail.contains(said));
+    }
+
     /// KR-REQ-11.42: a bundled generation newer than the one in use is followed as a
     /// synchronisation is. A release it revokes, whose bridge the owner confirmed, keeps no
     /// registration once the seed activates it; the control is a newer bundle that revokes

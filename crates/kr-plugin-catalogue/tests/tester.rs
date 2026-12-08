@@ -135,8 +135,18 @@ async fn a_build_without_the_tester_set_leaves_every_release_of_a_tester_enrolme
         "the control: the installed release holds its grants"
     );
 
+    let official = RepositoryId::new("official").expect("an identifier");
+    assert!(
+        catalogue.honours_enrolment(&official).expect("records"),
+        "the control: a build that knows the set honours the enrolment"
+    );
+
     // The same store, read by a build with no tester set, before any seed has run.
     catalogue.trust_as(no_tester_set());
+    assert!(
+        !catalogue.honours_enrolment(&official).expect("records"),
+        "the doctor reads this to say once that the build does not trust the catalogue"
+    );
     let left_out = states(&catalogue, &live);
     assert_eq!(left_out.len(), 2);
     for state in &left_out {
