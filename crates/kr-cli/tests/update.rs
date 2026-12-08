@@ -12594,18 +12594,42 @@ async fn no_file_of_a_state_root_goes_unnamed() {
         .expect("a kept answer");
     std::fs::write(kept.join(format!("{question}.send")), b"a record of sends")
         .expect("the record of its sends");
-    // What the daily notice leaves once setup has told the person and a read has been reserved: the
-    // mark, which the notice's own function writes, the record of the last read and the lock that
-    // keeps two commands from asking for the same day.
+    // What the daily notice leaves once setup has told the person and a run of the notice has made
+    // its read: the mark, which setup's own function writes, and the record of the last read and
+    // the lock that keeps two commands from asking for the same day, which the notice's own steps
+    // write. The address is a loopback port that nothing listens on, so the request is refused at
+    // once and the record says that it was asked and not answered.
     kr_cli::update_notice::mark_told(host.tree.paths().state_root())
         .expect("the mark that setup writes");
+    let refused = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("its address").port();
+        format!("http://127.0.0.1:{port}/tester/latest.json")
+    };
+    let said = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                kr_cli::update_notice::run_described(
+                    host.tree.paths(),
+                    &refused,
+                    (true, true),
+                    1_000,
+                )
+            })
+            .join()
+            .expect("the notice ran")
+    });
+    assert_eq!(said, 0, "a read that nothing answers says nothing");
     let notice = root.join("update-notice");
+    for file in ["told", "last.json", "last.lock"] {
+        assert!(notice.join(file).is_file(), "the notice left {file}");
+    }
+    // A write of the record that was stopped leaves its temporary file, which the inventory names.
     std::fs::write(
-        notice.join("last.json"),
-        br#"{"asked":1000,"release":null,"sequence":null}"#,
+        notice.join(format!(".{}.tmp", kr_ipc::new_uuid())),
+        b"half a record",
     )
-    .expect("the record of the last read");
-    std::fs::write(notice.join("last.lock"), b"").expect("the lock of the day's read");
+    .expect("the temporary file of a stopped write");
     let unnamed = stored_formats::unnamed(&root, &table, &named);
     assert!(unnamed.is_empty(), "named by nothing: {unnamed:?}");
 
