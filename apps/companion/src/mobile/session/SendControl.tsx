@@ -448,6 +448,14 @@ export function SendControl({
         >
           <span aria-hidden="true">&#9662;</span>
         </button>
+      ) : stopInSlot ? (
+        // Stop stands where Send stood, and the small control is gone: its room stays, so that the controls beside
+        // Send do not move into the place that a second tap meant for Send lands on.
+        <span
+          className="ms-send-more-room"
+          aria-hidden="true"
+          style={{ minBlockSize: target, minInlineSize: target }}
+        />
       ) : null}
       <Sheet
         open={open}
