@@ -749,6 +749,10 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
       await person.click(interrupt)
       await screen.findByText('Applied')
 
+      // The interrupt ended the agent's turn, and the agent begins another. The page reads the agent now and
+      // then, so what it offers while that turn is read is waited for as a state, below.
+      host.controls.records.startTurn(SESSION_MAIN)
+
       // The host's answer to the queued prompt then names no outcome: nobody knows its end.
       held.release()
       await screen.findByTestId('composer-send-anyway')
@@ -758,7 +762,9 @@ describe("the phone's actions made in one tick of the clock (KR-REQ-13.12)", () 
       expect(screen.getAllByText('Applied')).toHaveLength(1)
       expect(screen.getByText(/One action has no confirmed outcome yet/)).toBeInTheDocument()
       expect((await reach('Queue'))).toBeDisabled()
-      expect((await reach('Stop'))).toBeEnabled()
+      await waitFor(async () => {
+        expect(await reach('Stop')).toBeEnabled()
+      })
     } finally {
       clock.mockRestore()
     }
@@ -816,17 +822,40 @@ function writeSomething(): void {
   fireEvent.change(screen.getByLabelText('Message this session'), { target: { value: 'x' } })
 }
 
-/** An action that stands behind Send's panel or in its place: the control, with the panel opened if need be. */
+/**
+ * Waits until a panel that was shut is off the page. A panel on its way out keeps its items on the page, as
+ * pressable as before, for the length of its motion, so what stands in it is no answer to what is offered.
+ */
+async function panelGone(): Promise<void> {
+  await waitFor(() => {
+    expect(screen.queryByTestId('sheet')?.getAttribute('data-presentation')).not.toBe('leaving')
+  })
+}
+
+/**
+ * An action that stands behind Send's panel or in its place: the control, with the panel opened if need be. A
+ * control in the panel is returned once the panel stands at rest, so that no press is made as the panel moves.
+ */
 async function reach(name: string): Promise<HTMLElement> {
-  const found = screen.queryByRole('button', { name })
-  if (found !== null) return found
-  const more = await screen.findByRole('button', { name: 'More ways to send' })
-  if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more)
-  return screen.findByRole('button', { name })
+  await panelGone()
+  let item = screen.queryByRole('button', { name })
+  if (item === null) {
+    const more = await screen.findByRole('button', { name: 'More ways to send' })
+    if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more)
+    item = await screen.findByRole('button', { name })
+  }
+  const panel = item.closest('[data-testid="sheet"]')
+  if (panel !== null) {
+    await waitFor(() => {
+      expect(panel).toHaveAttribute('data-presentation', 'here')
+    })
+  }
+  return item
 }
 
 /** As `reach`, and null where the action is not offered. */
 async function reachOrNull(name: string): Promise<HTMLElement | null> {
+  await panelGone()
   const found = screen.queryByRole('button', { name })
   if (found !== null) return found
   const more = screen.queryByRole('button', { name: 'More ways to send' })
