@@ -1304,6 +1304,128 @@ fn a_store_kr_that_cannot_start_its_library_ends_an_offer_without_a_refusal_of_i
     );
 }
 
+/// The most that a case reads from the terminal of a program it runs: a program that writes more is
+/// writing without end, and the case fails.
+const MOST_READ_FROM_A_TERMINAL: usize = 1 << 20;
+
+/// How long a program that a case runs at a terminal has to end.
+const A_PROGRAM_AT_A_TERMINAL_ENDS_WITHIN: Duration = Duration::from_secs(120);
+
+/// How long the reader of a terminal has to end once the program at its far end has.
+const THE_READER_OF_A_TERMINAL_ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// A program that a case runs at a terminal of its own, and the thread that reads what it writes.
+///
+/// The reader keeps nothing and stops at a bound of bytes. The program is a child of the case: where
+/// the case fails or its time is up, the program is ended through its own handle, unless it was
+/// reaped already, and reaped, and the reader is joined, so that nothing the case started outlives
+/// it.
+struct AtATerminal {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    reaped: bool,
+    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
+    reader: Option<std::thread::JoinHandle<usize>>,
+}
+
+impl AtATerminal {
+    fn start(command: &std::process::Command) -> Self {
+        let terminal = portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("opens a terminal");
+        let mut from_the_terminal = terminal.master.try_clone_reader().expect("a reader");
+        let reader = std::thread::spawn(move || {
+            let mut chunk = [0_u8; 4096];
+            let mut taken = 0_usize;
+            while taken < MOST_READ_FROM_A_TERMINAL {
+                match std::io::Read::read(&mut from_the_terminal, &mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => taken += count,
+                }
+            }
+            taken
+        });
+        let mut started = portable_pty::CommandBuilder::new(command.get_program());
+        started.args(command.get_args());
+        started.env_clear();
+        for (name, value) in command.get_envs() {
+            if let Some(value) = value {
+                started.env(name, value);
+            }
+        }
+        started.cwd(command.get_current_dir().expect("a working folder"));
+        let child = terminal
+            .slave
+            .spawn_command(started)
+            .expect("the package manager's kr starts");
+        drop(terminal.slave);
+        Self {
+            child,
+            reaped: false,
+            master: Some(terminal.master),
+            reader: Some(reader),
+        }
+    }
+
+    /// Waits for the program to end by itself within `within`, and for the reader to reach the end
+    /// of what it wrote. A program that does not end, or that writes more than the case reads, is a
+    /// failure of the case, and the program is ended with it.
+    fn ends_by_itself(&mut self, within: Duration) {
+        let began = Instant::now();
+        while !self.reaped {
+            self.reaped = self.child.try_wait().expect("asks").is_some();
+            assert!(
+                self.reaped || began.elapsed() < within,
+                "the program did not end within {within:?}"
+            );
+            if !self.reaped {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        // Nothing holds the terminal's far end any more, so the reader reaches its end.
+        drop(self.master.take());
+        let reader = self.reader.take().expect("the reader was held");
+        let began = Instant::now();
+        while !reader.is_finished() {
+            assert!(
+                began.elapsed() < THE_READER_OF_A_TERMINAL_ENDS_WITHIN,
+                "the reader of the terminal did not end after the program had"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let taken = reader.join().expect("the reader does not panic");
+        assert!(
+            taken < MOST_READ_FROM_A_TERMINAL,
+            "the program wrote {taken} bytes or more to its terminal"
+        );
+    }
+}
+
+impl Drop for AtATerminal {
+    fn drop(&mut self) {
+        if !self.reaped {
+            // Through its own handle, and only while it is not reaped: a number that was reaped may
+            // be another process's.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        drop(self.master.take());
+        if let Some(reader) = self.reader.take() {
+            let began = Instant::now();
+            while !reader.is_finished() && began.elapsed() < THE_READER_OF_A_TERMINAL_ENDS_WITHIN {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
+        }
+    }
+}
+
 /// A package manager's `kr` hands the store's `kr` the words the parser read, not the line as it
 /// was typed: `kr` alone at a terminal is `kr new`, so a release that is older than that rule and
 /// takes no bare line is handed the word it needs. Every other line goes on as it was typed, at a
@@ -1336,42 +1458,8 @@ fn a_package_managers_kr_hands_the_store_s_kr_the_words_the_parser_read() {
         let _ = std::fs::remove_file(&record);
         if at_a_terminal {
             let command = home.command(&kr(&first), line);
-            let terminal = portable_pty::native_pty_system()
-                .openpty(portable_pty::PtySize {
-                    rows: 24,
-                    cols: 80,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                })
-                .expect("opens a terminal");
-            let mut reader = terminal.master.try_clone_reader().expect("a reader");
-            std::thread::spawn(move || {
-                let mut sink = Vec::new();
-                let _ = std::io::Read::read_to_end(&mut reader, &mut sink);
-            });
-            let mut started = portable_pty::CommandBuilder::new(command.get_program());
-            started.args(command.get_args());
-            started.env_clear();
-            for (name, value) in command.get_envs() {
-                if let Some(value) = value {
-                    started.env(name, value);
-                }
-            }
-            started.cwd(command.get_current_dir().expect("a working folder"));
-            let mut child = terminal
-                .slave
-                .spawn_command(started)
-                .expect("the package manager's kr starts");
-            drop(terminal.slave);
-            let began = Instant::now();
-            while child.try_wait().expect("asks").is_none() {
-                assert!(
-                    began.elapsed() < Duration::from_secs(120),
-                    "the package manager's kr did not end"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            drop(terminal.master);
+            let mut program = AtATerminal::start(&command);
+            program.ends_by_itself(A_PROGRAM_AT_A_TERMINAL_ENDS_WITHIN);
         } else {
             let output = home.run(&kr(&first), line);
             assert!(output.status.success(), "{}", said(&output));
