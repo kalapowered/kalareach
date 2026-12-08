@@ -8,11 +8,17 @@
  * returns with a file (the caller closes it); a pick that is cancelled leaves it open, and so does a
  * camera that was refused, whose notice is drawn inside it. Only a press on this control opens it.
  *
+ * The control is not re-made when another session is shown, so the picker and its file fields stay in
+ * the page while the system's picker is open. What it holds is the session that its sheet was opened for:
+ * the sheet is shut in the drawing that shows another session, and the focus does not go back to the
+ * control that opened it, since that control now belongs to the next session. The session that asked is
+ * known to whoever takes a file that returns, so that a file never goes to another session's draft.
+ *
  * Opening takes the focus from the field, so no keyboard stands over the sheet. At the close the focus
  * goes to this control, never back to the field.
  */
 
-import { useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { Sheet } from '../../components/ui'
 
@@ -20,6 +26,7 @@ import { Sheet } from '../../components/ui'
 const TITLE = 'Attach a photo or file'
 
 export function AttachControl({
+  session,
   disabled,
   target,
   leaveField,
@@ -27,21 +34,34 @@ export function AttachControl({
   focusWhenGone,
   children
 }: {
+  /** The session that is shown: the sheet belongs to the one that it was opened for. */
+  readonly session: string
   readonly disabled: boolean
   readonly target: number
   /** Called at the start of every press on this control, before the focus leaves the field. */
   readonly onPress: () => void
   /** Takes the focus from the field as the sheet opens. */
   readonly leaveField: () => void
-  /** Where the focus goes at the close when this control has gone or cannot hold it. */
+  /** Where the focus goes at the close when this control has gone, cannot hold it or belongs to another session. */
   readonly focusWhenGone: () => HTMLElement | null
-  /** The choices, given a way to close the sheet once a pick has come back. */
-  readonly children: (close: () => void) => ReactNode
+  /** The choices, given a way to close the sheet and the session that the sheet was opened for. */
+  readonly children: (close: () => void, asked: string) => ReactNode
 }): ReactNode {
-  const [open, setOpen] = useState(false)
+  // The session that the sheet is open for, or none.
+  const [openFor, setOpenFor] = useState<string | null>(null)
+  // Another session is shown: the sheet is shut in this drawing, and stays shut if the first one comes back.
+  if (openFor !== null && openFor !== session) setOpenFor(null)
+  const open = openFor === session
   const toggle = useRef<HTMLButtonElement | null>(null)
+  // Where the focus goes at the close: this control, until another session is shown.
+  const returnTo = useRef<HTMLButtonElement | null>(null)
+  // The session that the latest opening of the sheet was made for, which stays after the sheet is shut.
+  const [asked, setAsked] = useState(session)
+  useLayoutEffect(() => {
+    returnTo.current = null
+  }, [session])
   const close = () => {
-    setOpen(false)
+    setOpenFor(null)
   }
 
   return (
@@ -60,7 +80,9 @@ export function AttachControl({
           // A click that no press came before (a reader's) takes its snapshot here, before the focus leaves.
           onPress()
           leaveField()
-          setOpen(true)
+          returnTo.current = toggle.current
+          setAsked(session)
+          setOpenFor(session)
         }}
       >
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
@@ -79,10 +101,10 @@ export function AttachControl({
         title={TITLE}
         closeLabel="Close"
         onClose={close}
-        returnTo={toggle}
+        returnTo={returnTo}
         focusWhenGone={focusWhenGone}
       >
-        {children(close)}
+        {children(close, asked)}
       </Sheet>
     </div>
   )
