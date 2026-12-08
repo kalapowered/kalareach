@@ -1935,7 +1935,8 @@ test.describe('how the host presents a raw view', () => {
   // the statement, the control that shows the
   // conversation, the control row, the switch, the keys and the opener of the tray are each brought
   // whole into view by a scroll of the page with the keyboard still up, and a hit test at each centre
-  // finds it.
+  // finds it. A part is brought into the room between the bar and the keyboard; one taller than that
+  // room is seen as far as the room holds, and each control inside it is whole.
   for (const screen of [
     { surface: 'ios', height: 568 },
     { surface: 'android', height: 720 }
@@ -1978,8 +1979,20 @@ test.describe('how the host presents a raw view', () => {
       ]
       for (const [name, part] of parts) {
         const seen = await bringAboveKeyboard(part, covered)
-        expect(seen.lacking, `what of ${name} a person does not see after the scroll: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
+        // A part is brought into the room that the page shows between the bar and the keyboard. A part taller
+        // than that room cannot be whole at once: the most that can be seen of it is what the room holds, and
+        // each control inside it is whole after a scroll of its own.
+        const most = Math.max(0, seen.height - seen.room)
+        expect(seen.lacking, `what of ${name} a person does not see after the scroll: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(most + 1)
         expect(seen.found, `a hit test at the centre of ${name} finds it: ${JSON.stringify(seen)}`).toBe(true)
+        if (most > 1) {
+          const inside = part.locator(':scope > *:visible')
+          for (let each = 0; each < (await inside.count()); each += 1) {
+            const one = await bringAboveKeyboard(inside.nth(each), covered)
+            expect(one.lacking, `what of part ${String(each + 1)} of ${name} a person does not see after the scroll: ${JSON.stringify(one)}`).toBeLessThanOrEqual(1)
+            expect(one.found, `a hit test at the centre of part ${String(each + 1)} of ${name} finds it: ${JSON.stringify(one)}`).toBe(true)
+          }
+        }
       }
     })
   }

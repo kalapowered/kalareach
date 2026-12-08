@@ -128,17 +128,22 @@ export interface Sighting {
   readonly found: boolean
   /** Where the control's centre lies, from the top of the screen. */
   readonly centre: number
+  /** The control's height. */
+  readonly height: number
+  /** The height of the room the page shows above the keyboard: from the foot of what stands over the page to the keyboard. */
+  readonly room: number
 }
 
 /**
- * Scrolls the page as a finger does, until `control` lies in the middle of what a keyboard that covers
- * `inset` pixels leaves of the screen, and reports what is then seen of it. The page's own scroll to a
- * control centres it in the whole window, which a keyboard covers the foot of.
+ * Scrolls the page as a finger does, until `control` lies in the middle of the room that the page shows
+ * above a keyboard that covers `inset` pixels of the screen (from the top of its scrolling area, under
+ * the bar, to the keyboard), and reports what is then seen of it. The page's own scroll to a control
+ * centres it in the whole window, which a keyboard covers the foot of and a bar the top of.
  */
 export async function bringAboveKeyboard(control: Locator, inset: number): Promise<Sighting> {
   await settled(control.page())
   return control.evaluate((node, covered) => {
-    const room = window.innerHeight - covered
+    const keyboardTop = window.innerHeight - covered
     node.scrollIntoView({ block: 'center' })
     let scroller: Element | null = node.parentElement
     while (scroller !== null) {
@@ -146,11 +151,14 @@ export async function bringAboveKeyboard(control: Locator, inset: number): Promi
       if (/^(auto|scroll)$/.test(style.overflowY) && scroller.scrollHeight > scroller.clientHeight) break
       scroller = scroller.parentElement
     }
+    const shown = (scroller ?? document.scrollingElement)?.getBoundingClientRect()
+    const roomTop = Math.max(0, shown?.top ?? 0)
+    const roomBottom = Math.min(keyboardTop, shown?.bottom ?? keyboardTop)
     const first = node.getBoundingClientRect()
-    ;(scroller ?? document.scrollingElement)?.scrollBy(0, first.top + first.height / 2 - room / 2)
+    ;(scroller ?? document.scrollingElement)?.scrollBy(0, first.top + first.height / 2 - (roomTop + roomBottom) / 2)
     const box = node.getBoundingClientRect()
     let top = 0
-    let bottom = room
+    let bottom = keyboardTop
     let left = 0
     let right = window.innerWidth
     for (let around = node.parentElement; around !== null; around = around.parentElement) {
@@ -172,7 +180,9 @@ export async function bringAboveKeyboard(control: Locator, inset: number): Promi
     return {
       lacking: Math.round(lacking * 10) / 10,
       found: hit !== null && (hit === node || node.contains(hit)),
-      centre
+      centre,
+      height: Math.round(box.height * 10) / 10,
+      room: Math.round((roomBottom - roomTop) * 10) / 10
     }
   }, inset)
 }
