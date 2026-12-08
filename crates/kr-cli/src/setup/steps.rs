@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use super::plan::{Outcome, Plan, Record, Step};
 use super::start::Machine;
 use super::{login, path, start};
+use crate::error::CliError;
 use crate::update_notice;
 
 /// An agent that setup offers to connect.
@@ -241,9 +242,10 @@ pub trait Surface {
     /// the input, a read error and an interrupt are not an answer.
     fn pause(&self, prompt: &Shown) -> bool;
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
-    /// and errors, and says whether it ended with success. Nothing is piped, and nothing it shows
-    /// or reads is captured: a command that the person answers at the keyboard runs this way.
-    fn attach(&self, call: &Call) -> bool;
+    /// and errors, and gives the code it exited with, or nothing where it did not end on its own
+    /// within its bound. Nothing is piped, and nothing it shows or reads is captured: a command
+    /// that the person answers at the keyboard runs this way.
+    fn attach(&self, call: &Call) -> Option<i32>;
 }
 
 /// Whether this installation has an environment identity yet. Reading it creates nothing, and a
@@ -957,9 +959,22 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         return later();
     }
     // The one step that runs its command attached to the terminal: the person types the word and
-    // the phone's value in the child, and setup reads only how it ended.
-    if surface.attach(&Call::Pair) {
+    // the phone's value in the child, and setup reads only the code it exited with, from the one
+    // place that names the codes (`CliError`).
+    let code = surface.attach(&Call::Pair);
+    let is = |known: u8| code == Some(i32::from(known));
+    if code == Some(0) {
         Outcome::Done
+    } else if is(CliError::PAIRING_CANCELLED) || is(CliError::PAIRING_NOT_RENEWED) {
+        // Nothing was paired, by the person's own choice or because the invitation ended.
+        later()
+    } else if is(CliError::PAIRING_NOT_KNOWN) {
+        Outcome::Failed(shown!(
+            "`{}` could not tell whether your phone was paired, so it may be: run `kr pair status` \
+             to look, and `{}` to pair again",
+            Call::Pair.retry(),
+            Call::Pair.retry()
+        ))
     } else {
         Outcome::Failed(shown!(
             "`{}` did not finish: run it yourself to pair",
