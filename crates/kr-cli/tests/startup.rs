@@ -172,6 +172,28 @@ fn beside_this_test(name: &str) -> Option<PathBuf> {
     candidate.is_file().then_some(candidate)
 }
 
+/// The folder at which `kr` stops its check of who can write the program of a unit or of a login
+/// entry, in every command these tests run: this run's directory of programs, where every program
+/// those commands write down stands.
+///
+/// The check reads the mode of every folder from the program up to its stop. Without a stop in the
+/// run's own tree it goes on to the root, and a hosted runner has no temporary folder of its own:
+/// the run's directory stands under `/tmp`, which every account can write, so the check refuses
+/// each unit and entry. The check looks at the top itself too, so the top gets mode 0755 whatever
+/// the account's umask: a umask of 002 would give it group write. Nothing above the top is looked
+/// at, and a program outside it is not checked.
+fn writers_top() -> &'static Path {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    static OPENED: std::sync::Once = std::sync::Once::new();
+    let top = support::command_binaries();
+    OPENED.call_once(|| {
+        std::fs::set_permissions(top, std::fs::Permissions::from_mode(0o755))
+            .expect("a mode for the top of the writers' check");
+    });
+    top
+}
+
 /// The installation these tests run, on the internal disk: `kr` and its guard, and beside them the
 /// daemon script, the daemon it runs and the worker.
 ///
@@ -761,7 +783,7 @@ impl Standalone {
     }
 
     /// `kr` from the installation, against this tree and nothing else, with nothing of this test's
-    /// own environment but the temporary directory.
+    /// own environment but the temporary directory and the top of the writers' check.
     fn kr(&self, arguments: &[&str]) -> Command {
         self.kr_at(&installation().join("kr"), arguments)
     }
@@ -795,7 +817,8 @@ impl Standalone {
                 self.tree.paths().state_root(),
             )
             .current_dir(installation())
-            .stdin(Stdio::null());
+            .stdin(Stdio::null())
+            .env("KR_TESTING_WRITERS_TOP", writers_top());
         if let Some(temporary) = std::env::var_os("TMPDIR") {
             command.env("TMPDIR", temporary);
         }
@@ -3897,6 +3920,8 @@ fn holds_the_marker_name(program: &Path) -> bool {
 
 /// Places the service installation's programs in the folder `name` of this run's binaries.
 fn place_service_installation(name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let (Some(controller), Some(worker)) = (
         beside_this_test("kr-controller-held"),
         beside_this_test("kr-worker"),
@@ -3908,8 +3933,13 @@ fn place_service_installation(name: &str) -> PathBuf {
              and `cargo build -p kr-worker --features manager-stand-in`"
         );
     };
-    let directory = support::command_binaries().join(name);
+    // The unit starts the programs of this installation, and the check of who can write them reads
+    // the mode of each folder on the way up to the top: neither folder may give a group write
+    // because of the account's umask.
+    let directory = writers_top().join(name);
     std::fs::create_dir(&directory).expect("a directory for the service installation");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))
+        .expect("a mode for the service installation");
     for source in [
         Path::new(env!("CARGO_BIN_EXE_kr")),
         Path::new(env!("CARGO_BIN_EXE_kr-attach-guard")),
@@ -3922,6 +3952,8 @@ fn place_service_installation(name: &str) -> PathBuf {
     // beside it.
     let real = directory.join("daemon");
     std::fs::create_dir(&real).expect("a directory for the daemon and its worker");
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755))
+        .expect("a mode for the daemon's directory");
     kr_ipc::testing::place_and_start_once(&worker, &real.join("kr-worker"), &["--version"]);
     let daemon = real.join("kr-controller");
     kr_ipc::testing::place_and_start_once(&controller, &daemon, &["--version"]);
@@ -4086,7 +4118,8 @@ fn service_command(
         )
         .env(kr_ipc::paths::STATE_DIR_VARIABLE, tree.paths().state_root())
         .current_dir(service_installation())
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .env("KR_TESTING_WRITERS_TOP", writers_top());
     if let Some(temporary) = std::env::var_os("TMPDIR") {
         command.env("TMPDIR", temporary);
     }
@@ -6343,6 +6376,10 @@ impl Second {
             (
                 kr_ipc::paths::STATE_DIR_VARIABLE.to_owned(),
                 self.tree.paths().state_root().display().to_string(),
+            ),
+            (
+                "KR_TESTING_WRITERS_TOP".to_owned(),
+                writers_top().display().to_string(),
             ),
         ];
         #[cfg(target_os = "linux")]
@@ -10135,23 +10172,12 @@ fn a_login_item_and_the_service_start_are_independent_offers_on_a_real_user_mana
 #[cfg(target_os = "linux")]
 #[test]
 fn installing_and_removing_the_login_item_neither_start_nor_end_a_daemon() {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    // The check of who can write the login item's program reads the mode of every folder from the
-    // program up to the top it is given. The program stands in the directory of this run, which is
-    // the top, and gets mode 0755 whatever the account's umask: a build host's umask of 002 would
-    // give it group write. The temporary folders of a build host stand under a folder that every
-    // account can write, so nothing above the top is looked at.
-    let top = support::command_binaries();
-    std::fs::set_permissions(top, std::fs::Permissions::from_mode(0o755)).expect("a mode");
     let Some((host, _session, _created, daemon)) = a_host_with_a_session() else {
         return;
     };
     for argument in ["install", "status", "remove"] {
         let what = format!("kr host login-item {argument}");
-        let mut command = host.kr(&["host", "login-item", argument]);
-        command.env("KR_TESTING_WRITERS_TOP", top);
-        let output = start(command).finish(&what);
+        let output = start(host.kr(&["host", "login-item", argument])).finish(&what);
         assert!(
             output.status.success(),
             "{what} succeeds: {}{}",
