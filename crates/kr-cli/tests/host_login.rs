@@ -215,6 +215,31 @@ impl World {
 
     /// [`World::kr`] for the `kr` at `program`.
     fn kr_at(&self, program: &std::path::Path, arguments: &[&str], extra: &[(&str, &str)]) -> Done {
+        self.kr_in_folder(program, None, arguments, extra)
+    }
+
+    /// [`World::kr`] run from `folder`, where there is one: the command's current folder.
+    fn kr_from(
+        &self,
+        folder: &std::path::Path,
+        arguments: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Done {
+        self.kr_in_folder(
+            std::path::Path::new(env!("CARGO_BIN_EXE_kr")),
+            Some(folder),
+            arguments,
+            extra,
+        )
+    }
+
+    fn kr_in_folder(
+        &self,
+        program: &std::path::Path,
+        folder: Option<&std::path::Path>,
+        arguments: &[&str],
+        extra: &[(&str, &str)],
+    ) -> Done {
         // The one entry of the search path is the folder of stand-ins and the links, and nothing
         // else: no program of the machine's own service manager is in reach.
         assert!(
@@ -243,6 +268,9 @@ impl World {
             );
         for (name, value) in extra {
             command.env(name, value);
+        }
+        if let Some(folder) = folder {
+            command.current_dir(folder);
         }
         self.bounded(command)
     }
@@ -899,6 +927,42 @@ fn a_link_that_cannot_be_recorded_is_removed_again_and_the_command_fails() {
         1,
         "the enable was made and taken back: {:?}",
         world.calls()
+    );
+}
+
+#[test]
+fn a_relative_link_that_leads_to_the_unit_is_taken_back_from_another_folder() {
+    let world = World::new();
+    let name = boot_unit_without_a_daemon(&world);
+    let link = world.units.join("default.target.wants").join(&name);
+    // The same link with a relative target: it leads from the link's own folder.
+    fs::remove_file(&link).expect("the link goes");
+    symlink(format!("../{name}"), &link).expect("a relative link");
+    let cleared = world.kr_from(world.host.root(), &["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(
+        link.symlink_metadata().is_err(),
+        "the recorded link fits and is removed: {}",
+        cleared.said
+    );
+    assert!(!cleared.said.contains("did not fit"), "{}", cleared.said);
+}
+
+#[test]
+fn a_relative_link_to_another_file_is_left_though_the_unit_stands_in_the_current_folder() {
+    let world = World::new();
+    let name = boot_unit_without_a_daemon(&world);
+    let link = world.units.join("default.target.wants").join(&name);
+    // From the link's folder these words lead to a file that is not there; from the unit's own
+    // folder, where the command runs, they name the unit.
+    fs::remove_file(&link).expect("the link goes");
+    symlink(&name, &link).expect("a relative link");
+    let cleared = world.kr_from(&world.units, &["host", "startup", "--clear"], &[]);
+    assert!(cleared.success, "{}", cleared.said);
+    assert!(
+        link.symlink_metadata().is_ok() && cleared.said.contains("did not fit"),
+        "a link that leads elsewhere does not fit and is left: {}",
+        cleared.said
     );
 }
 
