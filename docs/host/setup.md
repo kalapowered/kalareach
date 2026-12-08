@@ -63,7 +63,8 @@ own would not change.
 | 10 | `power` | On a computer with a battery, runs `kr host power --set <choice>`: `mains_only` or `battery_too`, whichever you choose, so that the computer stays awake while an agent works. | yes | **no** |
 | 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install is offered again. The step says nothing of what the person does next: `kr skill install` says it, once, under "One step is yours:" where it wrote Codex's hook elements (Codex runs them only after you trust them). A run of setup with `--json` reports no next step of the installer; `kr skill install --json` does. | one for each agent | yes |
 | 12 | `terminal` | For each supported terminal program that is installed and has no profile, runs `kr host terminal-profile install <terminal>`. | one | **no** |
-| 13 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
+| 13 | `account` | Reads `kr account show --json`. A computer that is signed in already is "already done" and is not asked. Otherwise it says what the sign-in is for and asks; on yes it runs `kr account sign-in` and waits for the end. See below. | yes | yes |
+| 14 | `pair` | Says how to get the phone app, waits for Enter, then runs `kr pair`. See below. | Enter | |
 
 Before the first step, in a build that holds the address of the update pointer, setup says the
 notice's own words: that `kr` reads one small file once a day from the site that served its install
@@ -79,6 +80,31 @@ names the command to run by hand. A step that cannot read what is already done (
 that failed) does nothing: it is "not done yet" and names the command to run when you can. The
 network step that did not finish is "not done yet" too, and does not fail the run. The summary
 lines of each command that changes something are shown as the command writes them.
+
+## Signing the computer in
+
+Away from your home network the phone reaches this computer through the KalaReach relay, and the
+relay serves a computer that is signed in to a KalaReach account. The `account` step offers that
+sign-in. You can skip it: answer no, or run `kr setup --skip account`. On your home network the
+phone works without it, and the phone needs no account of its own.
+
+The step first reads `kr account show --json`. A computer that is signed in already is "already
+done", and nothing is asked. A daemon that does not answer, a configuration that allows no sign-in,
+and an answer that setup cannot read leave the step "not done yet", and nothing is started. Setup
+then says in three short sentences what the sign-in is for and asks. On a computer with no display it
+adds the sentence that `kr account sign-in` itself prints for that case. On yes it runs `kr account
+sign-in` as one child that holds this terminal's own input, output and errors, so that you see the
+address it prints, and it opens a browser, where you type an email address and the code that the
+mail brings. Setup then reads `kr account show --json` every two seconds, for at most five minutes:
+the answer "signed in" ends the wait and the step is "done"; an answer that the sign-in ended
+without one, or the five minutes, leave the step "not done yet" and setup goes on to the pairing. A
+sign-in that is still open when setup moves on stays open for the daemon's own time, and
+`kr account show` says how it ended.
+
+With `--yes` or `--json`, and inside a KalaReach session, setup stops before the question and
+starts nothing: it never opens a browser for nobody. A skipped, declined or "not done yet" step
+adds one line to the closing words: to use your phone away from your home network, run `kr account
+sign-in`. Run it at any time.
 
 ## The pairing step
 
