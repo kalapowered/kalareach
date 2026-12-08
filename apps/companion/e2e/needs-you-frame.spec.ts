@@ -1219,6 +1219,7 @@ for (const where of [
     const opened = await lookOfBlock(page)
     await endTheHeldRequest(page, where.rule)
     await expect(page.getByTestId('needs-you-ended')).toBeVisible({ timeout: READ_BOUND })
+    const ended = await page.evaluate(() => document.querySelector('.sheet > .dialog-footer')?.getBoundingClientRect().height ?? null)
     await failReads(page, where.rule, true)
     await expect(theSheet(page).getByText(/could not be read|last read some time ago/).first()).toBeVisible({
       timeout: READ_BOUND
@@ -1235,6 +1236,10 @@ for (const where of [
     await failReads(page, where.rule, false)
     await expect(theSheet(page).getByText(STALE_READ)).toHaveCount(0, { timeout: READ_BOUND })
     const after = await lookOfBlock(page)
+    // The block between two requests holds no answers: its rectangle at each step, for the key's block height.
+    console.log(
+      `held request ${test.info().project.name}, ${where.words}: block opened ${opened.block}; ended, height ${String(ended)}; under the banner ${over.block}; after ${after.block}`
+    )
     expect(opened.form, "the sheet opened in 'fits' before the request ended").toBe('fits')
     expect(over.form, "the form after Next request counts the banner above the request: 'scrolls'").toBe('scrolls')
     expect(after.form, 'the form after the banner has gone is the form the sheet took under it').toBe('scrolls')
