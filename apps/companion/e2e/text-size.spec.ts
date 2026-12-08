@@ -1073,6 +1073,38 @@ test.describe('a passing message', () => {
     })
 
   /**
+   * One line of information: where the composer's height lies. Its box, then the tallest child at each level
+   * down from it, with each one's width and height, the pieces of the first file row, and the file name's
+   * column with its line and size.
+   */
+  const composerFigures = (page: Page) =>
+    page.evaluate(() => {
+      const composer = document.querySelector<HTMLElement>('.m-session > .m-composer')
+      if (composer === null) return 'no composer'
+      const round = (value: number) => String(Math.round(value * 10) / 10)
+      const size = (element: Element) => {
+        const box = element.getBoundingClientRect()
+        const names = (element.getAttribute('class') ?? '').trim().split(/\s+/u).filter((each) => each !== '')
+        return `${element.tagName.toLowerCase()}${names.map((each) => `.${each}`).join('')} ${round(box.width)}x${round(box.height)}`
+      }
+      const chain: string[] = []
+      let each: Element | undefined = composer
+      while (each !== undefined && chain.length < 12) {
+        chain.push(size(each))
+        each = [...each.children].sort((a, b) => b.getBoundingClientRect().height - a.getBoundingClientRect().height).at(0)
+      }
+      const head = composer.querySelector('.m-upload-head, .m-attachment')
+      const label = composer.querySelector<HTMLElement>('.m-attachment-name')
+      const form = label === null ? null : getComputedStyle(label)
+      return [
+        chain.join(' > '),
+        `file row pieces ${head === null ? 'none' : [...head.children].map(size).join(', ')}`,
+        `name column ${String(label?.clientWidth ?? 'none')} wide, line ${form?.lineHeight ?? 'none'}, font ${form?.fontSize ?? 'none'}`,
+        `target ${getComputedStyle(composer).getPropertyValue('--target').trim() || 'unset'}`
+      ].join('; ')
+    })
+
+  /**
    * Waits until nothing the toast holds is still moving: its own arrival, and anything a press set going
    * on one of its controls (a control eases into its pressed size and back, `transform` over the press
    * time). A box read while that runs is off the control's size, by up to 3 % (1.44 px at 48), and the
@@ -1135,8 +1167,20 @@ test.describe('a passing message', () => {
       const layout = await settledToast(page)
       // Information only: what places the card as it comes to rest, and again a moment on.
       console.log(`TOAST-FIGURES ${test.info().project.name}, ${surface}, at rest: ${await toastFigures(page)}`)
-      await page.waitForTimeout(1500)
+      console.log(`COMPOSER-FIGURES ${test.info().project.name}, ${surface}, at rest: ${await composerFigures(page)}`)
+      // The composer's height every 100 ms for 1500 ms: whether it grows by a step or over time, and when.
+      const heights: string[] = []
+      for (let step = 0; step < 15; step += 1) {
+        await page.waitForTimeout(100)
+        heights.push(
+          await page
+            .locator('.m-session > .m-composer')
+            .evaluate((element) => String(Math.round(element.getBoundingClientRect().height)))
+        )
+      }
+      console.log(`COMPOSER-HEIGHT ${test.info().project.name}, ${surface}, every 100 ms after rest: ${heights.join(', ')}`)
       console.log(`TOAST-FIGURES ${test.info().project.name}, ${surface}, 1500 ms on: ${await toastFigures(page)}`)
+      console.log(`COMPOSER-FIGURES ${test.info().project.name}, ${surface}, 1500 ms on: ${await composerFigures(page)}`)
       expect(layout?.height ?? 720, 'the toast takes under half of the screen').toBeLessThan(720 / 2)
       expect(layout?.scrolls, 'words too many for the box scroll inside it').toBe(true)
       await expect(toast.locator('.toast-text'), 'the words box takes the keyboard').toHaveAttribute('tabindex', '0')
