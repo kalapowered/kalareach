@@ -185,6 +185,7 @@ fn the_caller_token_is_in_no_event_record_or_log_and_ends_with_the_workers_key()
                 include_resolved: true,
             },
             now(2_100),
+            false,
         )
         .expect("the answering surface reads");
     assert!(
@@ -856,6 +857,7 @@ fn an_alert_carries_its_identifier_label_text_severity_and_link_and_asks_nothing
                 include_resolved: true,
             },
             now(1_300),
+            false,
         )
         .expect("reads");
     assert!(read.questions.is_empty(), "an alert is not a question");

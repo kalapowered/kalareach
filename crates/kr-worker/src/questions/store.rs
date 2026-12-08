@@ -34,7 +34,7 @@ use kr_protocol::ids::{
 use kr_protocol::question::{
     Alert, AlertCreateParams, AnswerRecord, CallerToken, Question, QuestionAnswer, QuestionChoice,
     QuestionCreateParams, QuestionEvent, QuestionEventKind, QuestionKind, QuestionSource,
-    QuestionState,
+    QuestionState, QuietItem,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -42,10 +42,32 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 use crate::production::OrderStamp;
 use crate::questions::binding::{AgentBinding, AgentBindings, VerifiedSource};
 use crate::questions::error::{QuestionError, Result, unknown};
+use crate::questions::items::{ITEM_HOUR_MS, ItemMemory, MAX_ITEMS_PER_HOUR, MAX_OPEN_ITEMS};
 use crate::questions::token;
 
 /// The ledger's own schema version, kept separately from the receipt journal's.
 const SCHEMA_VERSION: i64 = 1;
+
+/// What the keyed digest of one link item request covers beside the request and its address.
+const ITEM_DOMAIN: &[u8] = b"kr-item/create/1";
+
+/// What the keyed digest of one address covers beside the address.
+const ITEM_ADDRESS_DOMAIN: &[u8] = b"kr-item/address/1";
+
+/// What a request to raise a link item comes to.
+#[derive(Debug)]
+pub enum ItemPlan {
+    /// An exact retry, or an address raised in the last ten minutes that is still open: the item
+    /// it came to, charged to no limit.
+    Existing(Box<Question>),
+    /// A new item, with the keyed digests that stand for its request and its address.
+    Raise {
+        /// The keyed digest of the request's identifier and its address.
+        digest: Vec<u8>,
+        /// The keyed digest of the address alone.
+        address_digest: Vec<u8>,
+    },
+}
 
 /// How long a write waits for another connection to this journal before it gives up.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -90,6 +112,9 @@ pub struct Store {
     key: SymmetricKey,
     session_id: SessionId,
     session_epoch: SessionEpoch,
+    /// What this session's quiet items keep in memory alone: their addresses, and the record of
+    /// the addresses raised in the last ten minutes. Nothing here is ever written to the ledger.
+    items: ItemMemory,
     /// Where this host's own tests stop the commit of a question. Compiled away in every shipped
     /// build.
     #[cfg(feature = "testing")]
@@ -124,6 +149,7 @@ impl Store {
             key,
             session_id,
             session_epoch,
+            items: ItemMemory::default(),
             #[cfg(feature = "testing")]
             commit_stall: crate::testing::Stall::default(),
             #[cfg(feature = "testing")]
@@ -515,6 +541,270 @@ impl Store {
         })
     }
 
+    /// The keyed digest that stands for one request of a link item: the request's identifier and
+    /// its address together, under the ledger's key, which this process holds in memory alone.
+    ///
+    /// It is what the row keeps in place of the payload's digest, so that an exact retry returns the
+    /// first item, a changed address under one identifier is a conflict, and nobody who reads the
+    /// ledger's file can test a guess at an address against it.
+    fn item_digest(&self, request_id: &str, address: &str) -> Vec<u8> {
+        let mut covered =
+            Vec::with_capacity(ITEM_DOMAIN.len() + request_id.len() + address.len() + 2);
+        covered.extend_from_slice(ITEM_DOMAIN);
+        covered.push(0);
+        covered.extend_from_slice(request_id.as_bytes());
+        covered.push(0);
+        covered.extend_from_slice(address.as_bytes());
+        kr_crypto::kdf::hmac_sha256(&self.key, &covered)
+            .as_bytes()
+            .to_vec()
+    }
+
+    /// The keyed digest that stands for one address in the ten-minute record of addresses raised.
+    fn address_digest(&self, address: &str) -> Vec<u8> {
+        let mut covered = Vec::with_capacity(ITEM_ADDRESS_DOMAIN.len() + address.len() + 1);
+        covered.extend_from_slice(ITEM_ADDRESS_DOMAIN);
+        covered.push(0);
+        covered.extend_from_slice(address.as_bytes());
+        kr_crypto::kdf::hmac_sha256(&self.key, &covered)
+            .as_bytes()
+            .to_vec()
+    }
+
+    /// Decides what a request to raise a link item comes to, from the ledger as it stands.
+    ///
+    /// An exact retry and an address raised in the last ten minutes that is still open come to the
+    /// item they raised, and are charged to no limit. A changed address under one request
+    /// identifier is a conflict. An address whose item has ended inside its ten minutes, a fourth
+    /// open item and a sixth in an hour are refused with a fixed sentence.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::IdConflict`] and [`QuestionError::ItemLimit`] as above, and
+    /// [`QuestionError::Unavailable`] when the ledger cannot be read.
+    pub fn plan_item(
+        &self,
+        source_key: &str,
+        request_id: &str,
+        address: &str,
+        now: Now,
+    ) -> Result<ItemPlan> {
+        let digest = self.item_digest(request_id, address);
+        if let Some(existing) = self.by_request(source_key, request_id)? {
+            if existing.digest == digest && existing.question.kind == QuestionKind::Item {
+                return Ok(ItemPlan::Existing(Box::new(existing.question)));
+            }
+            return Err(QuestionError::IdConflict {
+                request_id: request_id.to_owned(),
+            });
+        }
+        let address_digest = self.address_digest(address);
+        if let Some(raised) = self.items.raised_lately(&address_digest, now.boot_ms) {
+            let item = self.read(raised)?;
+            if item.state == QuestionState::Pending {
+                return Ok(ItemPlan::Existing(Box::new(item)));
+            }
+            return Err(QuestionError::ItemLimit(
+                "that address was offered a short while ago and is not offered again yet",
+            ));
+        }
+        let open: i64 = self
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM questions WHERE kind = 'item' AND state = 'pending'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(QuestionError::unavailable)?;
+        if open >= MAX_OPEN_ITEMS {
+            return Err(QuestionError::ItemLimit(
+                "this session has as many open links as it may have",
+            ));
+        }
+        let lately: i64 = self
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM questions WHERE kind = 'item' AND created_at_ms > ?1",
+                params![millis(now.utc_ms.get().saturating_sub(ITEM_HOUR_MS))],
+                |row| row.get(0),
+            )
+            .map_err(QuestionError::unavailable)?;
+        if lately >= MAX_ITEMS_PER_HOUR {
+            return Err(QuestionError::ItemLimit(
+                "this session has offered as many links in the last hour as it may",
+            ));
+        }
+        Ok(ItemPlan::Raise {
+            digest,
+            address_digest,
+        })
+    }
+
+    /// Raises a link item, or returns the one an exact retry or a repeated address came to.
+    ///
+    /// The row holds no address: its question is a fixed phrase, its choices and context are
+    /// empty, its token columns are empty, its payload digest is the keyed one, and the event it
+    /// writes holds the same item. The address goes into memory after the commit and nowhere else.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::plan_item`], and [`QuestionError::Unavailable`] when the write fails.
+    pub fn create_item(
+        &mut self,
+        source: &VerifiedSource,
+        header: &QuestionSource,
+        request_id: &str,
+        address: &str,
+        now: Now,
+        stamp: OrderStamp,
+    ) -> Result<(Question, bool)> {
+        let key = source.key();
+        let (digest, address_digest) = match self.plan_item(&key, request_id, address, now)? {
+            ItemPlan::Existing(question) => return Ok((*question, true)),
+            ItemPlan::Raise {
+                digest,
+                address_digest,
+            } => (digest, address_digest),
+        };
+        let question_id = QuestionId::new(kr_ipc::new_uuid());
+        let life = kr_protocol::question::ITEM_LIFETIME.get();
+        let expires_at_ms = TimestampMs::new(now.utc_ms.get().saturating_add(life));
+        let expires_at_boot_ms = now.boot_ms.saturating_add(life);
+        let question = Question {
+            question_id,
+            revision: QuestionRevision::new(1),
+            state: QuestionState::Pending,
+            session_id: self.session_id,
+            session_epoch: self.session_epoch,
+            kind: QuestionKind::Item,
+            context: String::new(),
+            question: kr_protocol::question::ITEM_QUESTION_TEXT.to_owned(),
+            choices: Vec::new(),
+            source: header.clone(),
+            created_at_ms: now.utc_ms,
+            expires_at_ms,
+            answer: Nullable::null(),
+            resolved_at_ms: Nullable::null(),
+            item: Nullable::some(QuietItem::Link {
+                address: Nullable::null(),
+            }),
+        };
+        let transaction = self
+            .connection
+            .transaction()
+            .map_err(QuestionError::unavailable)?;
+        transaction
+            .execute(
+                "INSERT INTO questions (
+                     question_id, revision, state, kind, context, question, choices, source,
+                     source_key, source_process, request_id, payload_digest, token_tag,
+                     token_nonce, token_sealed, created_at_ms, pending_since_ms, expires_at_ms,
+                     expires_at_boot_ms, answer, resolved_at_ms
+                 ) VALUES (
+                     ?1, 1, 'pending', 'item', '', ?2, ?3, ?4, ?5, ?6, ?7, ?8, x'', x'', x'', ?9,
+                     ?9, ?10, ?11, NULL, NULL
+                 )",
+                params![
+                    question_id.get().as_bytes().as_slice(),
+                    question.question,
+                    encode(&question.choices)?,
+                    encode(header)?,
+                    key,
+                    encode(&source.process)?,
+                    request_id,
+                    digest.as_slice(),
+                    millis(now.utc_ms.get()),
+                    millis(expires_at_ms.get()),
+                    millis(expires_at_boot_ms),
+                ],
+            )
+            .map_err(QuestionError::unavailable)?;
+        write_event(
+            &transaction,
+            &QuestionEvent {
+                kind: QuestionEventKind::Created,
+                question: question.clone(),
+                pending_since_ms: question.created_at_ms,
+                recorded_at_ms: now.utc_ms,
+            },
+            Written::Creation(&stamp),
+        )?;
+        crate::input_domain::assert_not_held("a question ledger commit");
+        transaction.commit().map_err(QuestionError::unavailable)?;
+        self.items.hold(question_id, address.to_owned());
+        self.items.note(address_digest, question_id, now.boot_ms);
+        Ok((question, false))
+    }
+
+    /// Returns `question` with the address of its item filled in, for a reader that may see it.
+    ///
+    /// An item that has ended holds no address any more, and one that is not an item is returned
+    /// as it is.
+    #[must_use]
+    pub fn with_address(&self, mut question: Question) -> Question {
+        if let Some(QuietItem::Link { address }) = question.item.0.as_mut() {
+            *address = Nullable(self.items.address(&question.question_id).map(str::to_owned));
+        }
+        question
+    }
+
+    /// Lets go of every address this session holds, and ends no item: the next sweep ends each
+    /// item that no longer holds its address.
+    pub fn purge_addresses(&mut self) {
+        self.items.purge();
+    }
+
+    /// How many item addresses this ledger holds in memory.
+    #[must_use]
+    pub fn addresses_held(&self) -> usize {
+        self.items.held()
+    }
+
+    /// Ends every item that is still pending, as expired, and returns the transitions.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::Unavailable`] when the ledger cannot be read or written.
+    pub fn end_items(&mut self, now: Now) -> Result<Vec<Resolved>> {
+        self.items.purge();
+        let pending = {
+            let mut statement = self
+                .connection
+                .prepare(
+                    "SELECT question_id FROM questions WHERE kind = 'item' AND state = 'pending'",
+                )
+                .map_err(QuestionError::unavailable)?;
+            statement
+                .query_map([], |row| row.get::<_, Vec<u8>>(0))
+                .map_err(QuestionError::unavailable)?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(QuestionError::unavailable)?
+        };
+        let mut ended = Vec::new();
+        for identifier in pending {
+            let question_id = QuestionId::new(uuid_from(&identifier)?);
+            let current = self.read_revision(question_id)?;
+            match self.resolve(
+                question_id,
+                current,
+                QuestionState::Expired,
+                QuestionEventKind::Expired,
+                None,
+                now,
+            ) {
+                Ok(resolved) => ended.push(resolved),
+                Err(
+                    QuestionError::Resolved { .. }
+                    | QuestionError::Expired { .. }
+                    | QuestionError::StaleRevision { .. }
+                    | QuestionError::Unknown { .. },
+                ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(ended)
+    }
+
     /// Stops the commit of the next question, for this host's own tests.
     ///
     /// Returns the end that says the commit has arrived, and the end that lets it go. The stop
@@ -630,7 +920,9 @@ impl Store {
     pub fn any_pending(&self) -> Result<bool> {
         self.connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM questions WHERE state = 'pending')",
+                // A quiet item asks for nothing, so it never makes the session one that waits for
+                // a person: it does not hold the computer awake.
+                "SELECT EXISTS(SELECT 1 FROM questions WHERE state = 'pending' AND kind != 'item')",
                 [],
                 |row| row.get::<_, bool>(0),
             )
@@ -713,7 +1005,8 @@ impl Store {
             .prepare(
                 "SELECT questions.question_id, expires_at_ms, expires_at_boot_ms, source_process,
                         question_bindings.application_instance_id, question_bindings.revision,
-                        questions.request_id, question_origins.thread, question_origins.revision
+                        questions.request_id, question_origins.thread, question_origins.revision,
+                        questions.kind
                  FROM questions
                  LEFT JOIN question_bindings
                         ON question_bindings.question_id = questions.question_id
@@ -734,6 +1027,7 @@ impl Store {
                     row.get::<_, String>(6)?,
                     row.get::<_, Option<String>>(7)?,
                     row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, String>(9)?,
                 ))
             })
             .map_err(QuestionError::unavailable)?
@@ -751,20 +1045,29 @@ impl Store {
             request_id,
             origin_thread,
             origin_revision,
+            kind,
         ) in candidates
         {
             let question_id = QuestionId::new(uuid_from(&identifier)?);
-            let due = now.utc_ms.get() >= utc_deadline || now.boot_ms >= boot_deadline;
+            let is_item = kind == QuestionKind::Item.as_str();
+            // A quiet item ends at its own deadline on either clock, whatever its source does, and
+            // when the worker no longer holds its address: a restart, a purge or an end took it,
+            // and an item without its address has nothing left to offer.
+            let due = now.utc_ms.get() >= utc_deadline
+                || now.boot_ms >= boot_deadline
+                || (is_item && !self.items.holds(&question_id));
             // Section 11 ends a question at the shorter of its deadline and the life of the
             // application that asked, so a helper that exited takes its unanswered questions with
-            // it rather than leaving a decision nobody will collect.
-            let source_gone = match decode::<ProcessStartIdentity>(&encoded_process) {
-                Ok(process) => matches!(
-                    kr_ipc::identity::process_state(&process),
-                    kr_ipc::identity::ProcessState::Ended
-                ),
-                Err(_) => false,
-            };
+            // it rather than leaving a decision nobody will collect. An item is the exception: the
+            // program that raised it exits at once by design.
+            let source_gone = !is_item
+                && match decode::<ProcessStartIdentity>(&encoded_process) {
+                    Ok(process) => matches!(
+                        kr_ipc::identity::process_state(&process),
+                        kr_ipc::identity::ProcessState::Ended
+                    ),
+                    Err(_) => false,
+                };
             // A question asked under a bridged agent with no revision yet may have one now. It was
             // asked while the bridge vouched for one thread (its origin). While it keeps that
             // origin, its request identifier names it alone on the instance, and only a call that
@@ -1044,6 +1347,11 @@ impl Store {
         )?;
         crate::input_domain::assert_not_held("a question ledger commit");
         transaction.commit().map_err(QuestionError::unavailable)?;
+        // Every end of an item lets go of its address, here and nowhere later: the digest that
+        // stands for the address for ten minutes keeps no way back to it.
+        if resolved.question.kind == QuestionKind::Item {
+            self.items.forget(&resolved.question.question_id);
+        }
         Ok(resolved)
     }
 
@@ -1145,6 +1453,7 @@ fn hydrate_row(
         "input" => QuestionKind::Input,
         "select" => QuestionKind::Select,
         "confirm" => QuestionKind::Confirm,
+        "item" => QuestionKind::Item,
         other => {
             return Err(QuestionError::unavailable(format!(
                 "a question kind this build cannot read: {other}"
@@ -1188,7 +1497,15 @@ fn hydrate_row(
             expires_at_ms: TimestampMs::new(number(10)?),
             answer: Nullable(answer),
             resolved_at_ms: Nullable(resolved),
-            item: Nullable::null(),
+            // An item is marked by its own member, and the address in it is null in every stored
+            // form: the worker's memory holds the address, and fills it for a reader that may see it.
+            item: if kind == QuestionKind::Item {
+                Nullable::some(QuietItem::Link {
+                    address: Nullable::null(),
+                })
+            } else {
+                Nullable::null()
+            },
         },
         pending_since_ms: TimestampMs::new(number(9)?),
         token_nonce: read(13)?,

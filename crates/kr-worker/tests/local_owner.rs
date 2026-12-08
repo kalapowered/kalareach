@@ -1838,6 +1838,7 @@ async fn a_worker_states_that_it_holds_a_question_read_to_its_scope() {
         kr_protocol::local::FORWARDED_HISTORY_SCOPE,
         kr_protocol::local::FORWARDED_QUESTION_SCOPE,
         kr_protocol::local::FORWARDED_SCREEN_BASIS,
+        kr_protocol::local::FORWARDED_ITEM_REACH,
     ] {
         assert!(
             stated.iter().any(|stated| stated.as_str() == capability),

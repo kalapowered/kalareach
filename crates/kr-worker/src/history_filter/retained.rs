@@ -30,8 +30,12 @@ use crate::questions::Resolution;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Disclosure {
     /// The local owner: the operating-system user the listener authenticated, acting under no
-    /// grant. Everything is shown.
+    /// grant, and an owner device that may not be shown quiet items. Everything is shown except a
+    /// quiet item, which is answered as an identifier this session does not hold is.
     Whole,
+    /// An owner device acting under an unrestricted grant that may be shown quiet items:
+    /// everything is shown, items too.
+    WholeWithItems,
     /// A caller acting under a grant whose history scope came with its frame.
     Scoped {
         /// The scope's reach over content, decided as the question's own dates decide it. It is
@@ -42,6 +46,9 @@ pub enum Disclosure {
         /// Whether the caller holds `session.view` over the session: content is shown only to a
         /// caller that does, however far its history reaches.
         view: bool,
+        /// Whether the caller may be shown quiet items: an owner device whose frame said so. No
+        /// other reader is shown one, whatever its history reaches.
+        items: bool,
     },
     /// Any other caller: the state of its action, never content.
     StateOnly,
@@ -52,19 +59,24 @@ impl Disclosure {
     /// decides whether it may resolve the question.
     ///
     /// The question's own creation date decides it, and a question a grant names is reached only
-    /// while it is open ([`HistoryFilter::admit_question`]).
+    /// while it is open ([`HistoryFilter::admit_question`]). A quiet item is reached by a reader
+    /// that may be shown items alone.
     #[must_use]
     pub fn reaches_question(&self, question: &Question) -> bool {
         match self {
-            Self::Whole => true,
+            Self::Whole => !question.kind.is_gated(),
+            Self::WholeWithItems => true,
             Self::StateOnly => false,
-            Self::Scoped { reach, .. } => reach
-                .admit_question(
-                    question.question_id,
-                    question.created_at_ms.get(),
-                    question.state,
-                )
-                .is_ok(),
+            Self::Scoped { reach, items, .. } => {
+                (*items || !question.kind.is_gated())
+                    && reach
+                        .admit_question(
+                            question.question_id,
+                            question.created_at_ms.get(),
+                            question.state,
+                        )
+                        .is_ok()
+            }
         }
     }
 
@@ -77,7 +89,7 @@ impl Disclosure {
     #[must_use]
     pub fn reaches_resource(&self, resource: &PendingResource) -> bool {
         match self {
-            Self::Whole => true,
+            Self::Whole | Self::WholeWithItems => true,
             Self::StateOnly => false,
             Self::Scoped { reach, .. } => reach
                 .admit_resource(
@@ -187,6 +199,7 @@ pub const fn result_content(method: Method) -> ResultContent {
         Method::QuestionCreate
         | Method::QuestionCancelOwn
         | Method::AlertCreate
+        | Method::ItemCreate
         | Method::AgentSignalSet => Source,
         Method::GrantCreate
         | Method::VoiceDelegate
@@ -311,7 +324,7 @@ pub const fn result_content(method: Method) -> ResultContent {
 #[must_use]
 pub fn shown_receipt(disclosure: &Disclosure, receipt: Receipt) -> Receipt {
     match disclosure {
-        Disclosure::Whole => receipt,
+        Disclosure::Whole | Disclosure::WholeWithItems => receipt,
         Disclosure::Scoped { .. } | Disclosure::StateOnly => receipt.with_error_withheld(),
     }
 }
@@ -331,7 +344,7 @@ pub fn shown_result(
     occasion: Occasion,
 ) -> Result<ParamsValue> {
     let content = result_content(method);
-    if matches!(disclosure, Disclosure::Whole) {
+    if matches!(disclosure, Disclosure::Whole | Disclosure::WholeWithItems) {
         // The owner is shown everything, and a question's answer is built from what was kept in
         // the one form every reader's is built from.
         return match content {
@@ -454,10 +467,17 @@ fn question_result(
     let Resolution { question } =
         kr_cbor::from_canonical_value(result.as_value()).map_err(unreadable)?;
     let shown = QuestionResolveResult::whole(question);
+    // A quiet item is shown only to a reader that may be shown items, and a result that was kept
+    // while its reader could see one is not served after the reader lost that.
+    let an_item = shown
+        .question()
+        .is_some_and(|question| question.kind.is_gated());
     let shown = match disclosure {
-        Disclosure::Whole => shown,
+        Disclosure::Whole if an_item => shown.withheld(),
+        Disclosure::Whole | Disclosure::WholeWithItems => shown,
         Disclosure::StateOnly => shown.withheld(),
-        Disclosure::Scoped { reach, view } => {
+        Disclosure::Scoped { items: false, .. } if an_item => shown.withheld(),
+        Disclosure::Scoped { reach, view, .. } => {
             let reached = shown.question().is_some_and(|question| {
                 // The first answer is decided as the caller was admitted: the question was open.
                 // A later read sees it as it ended.
@@ -587,6 +607,7 @@ mod tests {
         Disclosure::Scoped {
             reach: HistoryFilter::new(ViewerScope::from_history(&scope(bound, named), true)),
             view,
+            items: false,
         }
     }
 
@@ -798,6 +819,62 @@ mod tests {
         assert!(map.get("state").is_some());
     }
 
+    fn scoped_with_items(items: bool) -> Disclosure {
+        match scoped(Some(0), &[], true) {
+            Disclosure::Scoped { reach, view, .. } => Disclosure::Scoped { reach, view, items },
+            other => other,
+        }
+    }
+
+    /// A quiet item is reached, and its dismissal shown, to a reader that may be shown items and to
+    /// nobody else, however far its history reaches; any other question is reached as before.
+    #[test]
+    fn a_quiet_item_is_reached_and_shown_only_to_a_reader_that_may_be_shown_items() {
+        let item = Question {
+            state: QuestionState::Cancelled,
+            kind: QuestionKind::Item,
+            choices: Vec::new(),
+            answer: Nullable::null(),
+            item: Nullable::some(kr_protocol::question::QuietItem::Link {
+                address: Nullable::null(),
+            }),
+            ..answered()
+        };
+        let kept = ParamsValue::from_typed(&Resolution {
+            question: item.clone(),
+        })
+        .expect("encodes");
+        let readers = [
+            (Disclosure::Whole, false),
+            (Disclosure::StateOnly, false),
+            (scoped_with_items(false), false),
+            (Disclosure::WholeWithItems, true),
+            (scoped_with_items(true), true),
+        ];
+        for (disclosure, sees_items) in readers {
+            assert_eq!(
+                disclosure.reaches_question(&item),
+                sees_items,
+                "{disclosure:?}"
+            );
+            let result: QuestionResolveResult = shown_result(
+                &disclosure,
+                Method::QuestionCancel,
+                kept.clone(),
+                Occasion::Replay,
+            )
+            .expect("shown")
+            .to_typed()
+            .expect("a resolution result");
+            assert_eq!(result.question().is_some(), sees_items, "{disclosure:?}");
+            assert_eq!(result.state, QuestionState::Cancelled);
+        }
+        // Every reader that reached an ordinary question before reaches it still.
+        let ordinary = answered();
+        assert!(Disclosure::Whole.reaches_question(&ordinary));
+        assert!(scoped_with_items(false).reaches_question(&ordinary));
+    }
+
     /// KR-REQ-10.49: a result that is shown to the owner alone is withheld whole from everybody
     /// else, and so is one this table does not name.
     #[test]
@@ -808,6 +885,7 @@ mod tests {
             Method::VoiceDelegate,
             Method::QuestionCreate,
             Method::AlertCreate,
+            Method::ItemCreate,
             Method::SessionList,
         ] {
             assert_eq!(

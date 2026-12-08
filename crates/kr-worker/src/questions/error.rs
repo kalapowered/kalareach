@@ -68,6 +68,16 @@ pub enum QuestionError {
         /// The revision the question is at.
         current: u64,
     },
+    /// The caller is not the program that raises link items, or this platform has none.
+    ///
+    /// The sentence is fixed and never repeats the address the request carried.
+    #[error("{0}")]
+    NotTheLinkProgram(&'static str),
+    /// A limit of the quiet items of this session holds the request back.
+    ///
+    /// The sentence is fixed and never repeats the address the request carried.
+    #[error("{0}")]
+    ItemLimit(&'static str),
     /// The payload does not satisfy the question contract.
     #[error("{0}")]
     Invalid(#[from] kr_protocol::question::QuestionFormError),
@@ -94,8 +104,11 @@ impl QuestionError {
             Self::Resolved { .. } => ErrorCode::QuestionResolved,
             Self::Expired { .. } => ErrorCode::QuestionExpired,
             Self::IdConflict { .. } => ErrorCode::IdConflict,
-            Self::TokenRejected { .. } | Self::Unknown { .. } => ErrorCode::PermissionDenied,
+            Self::TokenRejected { .. } | Self::Unknown { .. } | Self::NotTheLinkProgram(_) => {
+                ErrorCode::PermissionDenied
+            }
             Self::StaleRevision { .. } => ErrorCode::DraftConflict,
+            Self::ItemLimit(_) => ErrorCode::RateLimited,
             Self::Invalid(_) | Self::InvalidArgument(_) => ErrorCode::InvalidArgument,
             Self::Unavailable { .. } => ErrorCode::StorageUnavailable,
         }

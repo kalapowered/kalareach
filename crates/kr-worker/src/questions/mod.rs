@@ -22,6 +22,7 @@
 
 pub mod binding;
 pub mod error;
+pub mod items;
 pub mod store;
 pub mod token;
 
@@ -29,11 +30,12 @@ use std::sync::Mutex;
 
 use kr_protocol::ids::{ActorId, DeviceId, SessionEpoch, SessionId};
 use kr_protocol::question::{
-    AlertCreateParams, AlertCreateResult, MAX_AGENT_NAME_BYTES, MAX_ALERT_TEXT_BYTES, Question,
-    QuestionAnswer, QuestionAnswerParams, QuestionCancelOwnParams, QuestionCancelParams,
-    QuestionCreateParams, QuestionCreateResult, QuestionEvent, QuestionEventKind,
-    QuestionOwnResult, QuestionReadOwnParams, QuestionReadParams, QuestionReadResult,
-    QuestionState, bounded_expiry, build_choices, check_answer, check_text,
+    AlertCreateParams, AlertCreateResult, ItemCreateParams, ItemCreateResult, ItemInput,
+    MAX_AGENT_NAME_BYTES, MAX_ALERT_TEXT_BYTES, Question, QuestionAnswer, QuestionAnswerParams,
+    QuestionCancelOwnParams, QuestionCancelParams, QuestionCreateParams, QuestionCreateResult,
+    QuestionEvent, QuestionEventKind, QuestionOwnResult, QuestionReadOwnParams, QuestionReadParams,
+    QuestionReadResult, QuestionState, bounded_expiry, build_choices, check_answer,
+    check_link_address, check_text,
 };
 
 pub use crate::questions::binding::{
@@ -72,6 +74,10 @@ pub struct Questions {
     changed: tokio::sync::Notify,
     /// The qualified bridge that says which agent binding a source asks under, when there is one.
     agents: Option<std::sync::Arc<dyn AgentBindings>>,
+    /// The program that stands in for the shipped link program in this host's own tests. Compiled
+    /// away in every shipped build, where the program is the one beside this worker.
+    #[cfg(feature = "testing")]
+    item_program: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Questions {
@@ -89,7 +95,72 @@ impl Questions {
             store: Mutex::new(Store::open(journal_path, session_id, session_epoch)?),
             changed: tokio::sync::Notify::new(),
             agents: None,
+            #[cfg(feature = "testing")]
+            item_program: Mutex::new(None),
         })
+    }
+
+    /// Names the program that this ledger takes for the link program, for this host's own tests.
+    ///
+    /// No `kr-open-link` stands beside a test worker, so a case names the program it runs. The
+    /// name is held for this ledger alone, and nothing outside a build with the `testing` feature
+    /// can reach it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the lock is poisoned.
+    #[cfg(feature = "testing")]
+    pub fn take_this_for_the_link_program(&self, program: &std::path::Path) {
+        *self.item_program.lock().expect("the lock is not poisoned") =
+            std::fs::canonicalize(program).ok();
+    }
+
+    /// Returns the program a link item must come from.
+    #[cfg(unix)]
+    fn link_program(&self) -> Option<std::path::PathBuf> {
+        #[cfg(feature = "testing")]
+        if let Some(program) = self
+            .item_program
+            .lock()
+            .expect("the lock is not poisoned")
+            .clone()
+        {
+            return Some(program);
+        }
+        crate::questions::items::item_program_beside_worker()
+    }
+
+    /// Checks that the caller is running the link program, which is what carries a link item.
+    ///
+    /// This proves only that the program carried the call: any program of the session can run it
+    /// with any address of the scheme it accepts, and the words a phone shows are the guard.
+    /// Windows refuses every call: this host reads the executable of a caller as a path on Unix
+    /// only. Called before the dispatch marker.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::NotTheLinkProgram`] for any other caller.
+    pub fn check_item_program(&self, source: &VerifiedSource) -> Result<()> {
+        #[cfg(unix)]
+        {
+            let running = u32::try_from(source.process.pid.get())
+                .ok()
+                .and_then(crate::questions::binding::executable_path_of)
+                .and_then(|path| std::fs::canonicalize(path).ok());
+            if running.is_some() && running == self.link_program() {
+                return Ok(());
+            }
+            Err(QuestionError::NotTheLinkProgram(
+                "a link is offered through the link program this host ships, and no other",
+            ))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = source;
+            Err(QuestionError::NotTheLinkProgram(
+                "this platform does not offer links to a phone",
+            ))
+        }
     }
 
     /// Stops the commit of the next question, for this host's own tests.
@@ -250,6 +321,117 @@ impl Questions {
         let choices = build_choices(params.kind, &params.choices)?;
         self.locked()?
             .check_request(&source.key(), params, &choices)
+    }
+
+    /// Checks everything a request to raise a link item can be refused for, before anything
+    /// durable happens: the request's form, a changed address under a request identifier already
+    /// used, and the session's limits.
+    ///
+    /// The worker calls this before it commits a dispatch marker, for the reason
+    /// [`Self::check_create`] is called there. Every refusal is a fixed sentence that never
+    /// repeats the address.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::Invalid`] for a form that breaks the contract,
+    /// [`QuestionError::IdConflict`] for a request identifier that carries another address, and
+    /// [`QuestionError::ItemLimit`] for a limit that holds the request back.
+    pub fn check_item_create(
+        &self,
+        source: &VerifiedSource,
+        params: &ItemCreateParams,
+        now: Now,
+    ) -> Result<()> {
+        let address = Self::checked_address(params)?;
+        self.locked()?
+            .plan_item(&source.key(), &params.request_id, address, now)
+            .map(|_| ())
+    }
+
+    /// Checks the form of a link item request and returns its address.
+    fn checked_address(params: &ItemCreateParams) -> Result<&str> {
+        if params.request_id.trim().is_empty() || params.request_id.len() > 256 {
+            return Err(QuestionError::InvalidArgument(
+                "a request identifier is 1 to 256 bytes of text".to_owned(),
+            ));
+        }
+        if let Some(name) = params.agent_name.as_ref()
+            && (name.trim().is_empty() || name.len() > MAX_AGENT_NAME_BYTES)
+        {
+            return Err(QuestionError::InvalidArgument(format!(
+                "an agent label is 1 to {MAX_AGENT_NAME_BYTES} bytes of text"
+            )));
+        }
+        let ItemInput::Link { address } = &params.item;
+        check_link_address(address)?;
+        Ok(address)
+    }
+
+    /// Raises a link item for a bound source, or returns the one an exact retry or a repeated
+    /// address came to.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::check_item_create`], and [`QuestionError::Unavailable`] when the ledger cannot
+    /// be written.
+    pub fn create_item(
+        &self,
+        source: &VerifiedSource,
+        params: &ItemCreateParams,
+        now: Now,
+        stamp: OrderStamp,
+    ) -> Result<(ItemCreateResult, Vec<QuestionEvent>)> {
+        let address = Self::checked_address(params)?;
+        let mut store = self.locked()?;
+        let mut events = expiry_events(store.expire_due(now, self.agents.as_deref())?, now);
+        let header = store.source_header(source, params.agent_name.as_ref().cloned(), None, now)?;
+        let (item, deduplicated) =
+            store.create_item(source, &header, &params.request_id, address, now, stamp)?;
+        if !deduplicated {
+            events.push(QuestionEvent {
+                kind: QuestionEventKind::Created,
+                question: item.clone(),
+                pending_since_ms: item.created_at_ms,
+                recorded_at_ms: now.utc_ms,
+            });
+        }
+        drop(store);
+        self.changed.notify_waiters();
+        Ok((ItemCreateResult { item, deduplicated }, events))
+    }
+
+    /// Lets go of every address of a quiet item, as privacy mode turning on does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::Unavailable`] when the ledger's lock is poisoned.
+    pub fn purge_item_addresses(&self) -> Result<()> {
+        self.locked()?.purge_addresses();
+        Ok(())
+    }
+
+    /// Ends every open quiet item, as the session's close and privacy mode turning on do, and
+    /// lets go of every address.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::Unavailable`] when the ledger cannot be written.
+    pub fn end_items(&self, now: Now) -> Result<Vec<QuestionEvent>> {
+        let mut store = self.locked()?;
+        let ended = store.end_items(now)?;
+        drop(store);
+        let events = expiry_events(ended, now);
+        self.woken_by(&events);
+        Ok(events)
+    }
+
+    /// How many item addresses this ledger holds in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QuestionError::Unavailable`] when the ledger's lock is poisoned.
+    pub fn item_addresses_held(&self) -> Result<usize> {
+        Ok(self.locked()?.addresses_held())
     }
 
     /// Checks that a question can still be resolved, and that the answer fits its form.
@@ -462,12 +644,26 @@ impl Questions {
         &self,
         params: &QuestionReadParams,
         now: Now,
+        items_readable: bool,
     ) -> Result<(QuestionReadResult, Vec<QuestionEvent>)> {
         let mut store = self.locked()?;
         let events = expiry_events(store.expire_due(now, self.agents.as_deref())?, now);
         let questions = match params.question_id.as_ref() {
-            Some(question_id) => store.read(*question_id).map(|question| vec![question]),
-            None => store.list(params.include_resolved),
+            // An item named by a reader that may not see items is answered as an identifier this
+            // session does not hold is, word for word.
+            Some(question_id) => store.read(*question_id).and_then(|question| {
+                if question.kind.is_gated() && !items_readable {
+                    return Err(crate::questions::error::unknown(*question_id));
+                }
+                Ok(vec![store.with_address(question)])
+            }),
+            None => store.list(params.include_resolved).map(|listed| {
+                listed
+                    .into_iter()
+                    .filter(|question| items_readable || !question.kind.is_gated())
+                    .map(|question| store.with_address(question))
+                    .collect()
+            }),
         };
         drop(store);
         self.woken_by(&events);

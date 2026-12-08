@@ -1112,6 +1112,7 @@ fn kr_req_24_06_a_workers_death_ends_what_it_held_live_and_leaves_its_dispatch_u
                 include_resolved: true,
             },
             now(),
+            false,
         )
         .expect("reads the questions");
     let [question] = read.questions.as_slice() else {

@@ -29,8 +29,9 @@ use kr_protocol::ids::{
 use kr_protocol::local::{ForwardedMutation, ForwardedRequest, LocalClientKind};
 use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::question::{
-    Question, QuestionAnswer, QuestionAnswerParams, QuestionCancelParams, QuestionCreateParams,
-    QuestionKind, QuestionResolveResult, QuestionState,
+    ItemCreateParams, ItemInput, Question, QuestionAnswer, QuestionAnswerParams,
+    QuestionCancelParams, QuestionCreateParams, QuestionKind, QuestionReadParams,
+    QuestionReadResult, QuestionResolveResult, QuestionState, QuietItem,
 };
 use kr_protocol::receipt::{ActionReadParams, ActionReadResult, ReceiptResponse, ReceiptState};
 use kr_protocol::rights::ActionRight;
@@ -321,6 +322,21 @@ async fn forward<T: serde::Serialize>(
     method: Method,
     params: &T,
 ) -> Result<ParamsValue, ProtocolError> {
+    forward_as(daemon, host, actor, grant, action_id, method, params, false).await
+}
+
+/// The same, for a frame that says whether its caller may be shown quiet items.
+#[allow(clippy::too_many_arguments)]
+async fn forward_as<T: serde::Serialize>(
+    daemon: &mut Client<impl Codec>,
+    host: &Host,
+    actor: &ActorEnvelope,
+    grant: &Grant,
+    action_id: ActionId,
+    method: Method,
+    params: &T,
+    items_readable: bool,
+) -> Result<ParamsValue, ProtocolError> {
     let mutation = mutation_of(host, action_id, method, params);
     let request_id = mutation.request_id;
     // A device's dispatch travels with the lease the daemon took for it, after the worker has
@@ -340,7 +356,7 @@ async fn forward<T: serde::Serialize>(
         screen_basis: None,
         workflow_run_id: None,
         lease,
-        items_readable: false,
+        items_readable,
     }));
     exchange(daemon, frame, request_id).await
 }
@@ -353,6 +369,18 @@ async fn forward_read<T: serde::Serialize>(
     method: Method,
     params: &T,
 ) -> Result<ParamsValue, ProtocolError> {
+    forward_read_as(daemon, actor, grant, method, params, false).await
+}
+
+/// The same, for a frame that says whether its caller may be shown quiet items.
+async fn forward_read_as<T: serde::Serialize>(
+    daemon: &mut Client<impl Codec>,
+    actor: &ActorEnvelope,
+    grant: &Grant,
+    method: Method,
+    params: &T,
+    items_readable: bool,
+) -> Result<ParamsValue, ProtocolError> {
     let request_id = next_request();
     let frame = ControlFrame::ForwardedRead(Box::new(ForwardedRequest {
         request: Request {
@@ -364,7 +392,7 @@ async fn forward_read<T: serde::Serialize>(
         actor: actor.clone(),
         authority_deadline_boot_ms: Nullable::null(),
         history: grant.history.clone(),
-        items_readable: false,
+        items_readable,
     }));
     exchange(daemon, frame, request_id).await
 }
@@ -1407,4 +1435,319 @@ async fn a_result_is_not_shown_while_its_removal_is_owed() {
         (None, None)
     );
     assert_eq!(kept(&host, &device("phone").actor_id, answered), None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Quiet items: who reads one
+// ---------------------------------------------------------------------------------------------
+
+const ITEM_ADDRESS: &str = "https://example.com/reader-matrix-9c1e";
+
+/// A program of the session raises a link item, and it is pending in the worker's ledger.
+fn raise_item(host: &Host, request: &str) -> Question {
+    let (raised, _) = host
+        .service
+        .questions()
+        .create_item(
+            &asker(),
+            &ItemCreateParams {
+                session_id: host.session_id,
+                request_id: request.to_owned(),
+                agent_name: Nullable::null(),
+                item: ItemInput::Link {
+                    address: ITEM_ADDRESS.to_owned(),
+                },
+            },
+            now(),
+            kr_worker::testing::order_stamp(0),
+        )
+        .expect("the program raises the item");
+    raised.item
+}
+
+fn every_question_of(host: &Host) -> QuestionReadParams {
+    QuestionReadParams {
+        session_id: host.session_id,
+        question_id: Nullable::null(),
+        include_resolved: true,
+    }
+}
+
+fn named_question_of(host: &Host, question_id: QuestionId) -> QuestionReadParams {
+    QuestionReadParams {
+        question_id: Nullable::some(question_id),
+        ..every_question_of(host)
+    }
+}
+
+/// Checks that `refused` is what a question the session does not hold answers with, once the
+/// identifier each names is read as one.
+fn answers_as_an_unknown_question_does(
+    refused: &ProtocolError,
+    named: QuestionId,
+    nothing: &ProtocolError,
+    unnamed: QuestionId,
+) {
+    assert_eq!(refused.code, nothing.code, "{refused} against {nothing}");
+    assert_eq!(
+        refused.message.replace(&named.to_string(), "<id>"),
+        nothing.message.replace(&unnamed.to_string(), "<id>"),
+    );
+}
+
+/// A reader whose frame says it may be shown items sees the item with its address, and answers
+/// and cancels it. A reader whose frame does not say so, and the local owner, are told of no item
+/// by the list, and answer to a named read, an answer and a cancellation exactly as for an
+/// identifier the session does not hold; the item stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_item_is_seen_by_a_reader_that_may_see_items_and_answers_as_an_unknown_question_to_every_other()
+ {
+    let host = host().await;
+    let mut daemon = daemon(&host).await;
+    let phone = device("phone");
+    let wide = reaching(0);
+    let item = raise_item(&host, "matrix");
+    let unnamed = QuestionId::new(Uuid::from_bytes([77; 16]));
+
+    // The reader that may see items: the list and a named read show the address.
+    for params in [
+        every_question_of(&host),
+        named_question_of(&host, item.question_id),
+    ] {
+        let read: QuestionReadResult = forward_read_as(
+            &mut daemon,
+            &phone,
+            &wide,
+            Method::QuestionRead,
+            &params,
+            true,
+        )
+        .await
+        .expect("an owner device that may see items reads")
+        .to_typed()
+        .expect("decodes");
+        assert_eq!(read.questions.len(), 1);
+        let Some(QuietItem::Link { address }) = read.questions[0].item.0.clone() else {
+            panic!("the read shows a link item");
+        };
+        assert_eq!(address.0.as_deref(), Some(ITEM_ADDRESS));
+    }
+
+    // Every other reader: the list holds no item, and the three paths that name one are refused
+    // as a question the session does not hold is.
+    let list: QuestionReadResult = forward_read_as(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &every_question_of(&host),
+        false,
+    )
+    .await
+    .expect("the list reads")
+    .to_typed()
+    .expect("decodes");
+    assert!(list.questions.is_empty(), "{list:?}");
+    let refused = forward_read_as(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &named_question_of(&host, item.question_id),
+        false,
+    )
+    .await
+    .expect_err("a named item is not read");
+    let nothing = forward_read_as(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &named_question_of(&host, unnamed),
+        false,
+    )
+    .await
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+
+    let answer = yes(&host, &item);
+    let cancel = QuestionCancelParams {
+        session_id: host.session_id,
+        question_id: item.question_id,
+        expected_revision: item.revision,
+    };
+    let refused = forward_as(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionAnswer,
+        &answer,
+        false,
+    )
+    .await
+    .expect_err("an item is not answered");
+    let nothing = forward_as(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionAnswer,
+        &QuestionAnswerParams {
+            question_id: unnamed,
+            ..answer.clone()
+        },
+        false,
+    )
+    .await
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+    let refused = forward_as(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionCancel,
+        &cancel,
+        false,
+    )
+    .await
+    .expect_err("an item is not cancelled");
+    let nothing = forward_as(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionCancel,
+        &QuestionCancelParams {
+            question_id: unnamed,
+            ..cancel.clone()
+        },
+        false,
+    )
+    .await
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+
+    // The local owner is one of them: it reads no item, though it reads every other question.
+    let mut local = owner(&host).await;
+    let listed: QuestionReadResult = within(
+        "the owner's list",
+        local.request(Method::QuestionRead, &every_question_of(&host)),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("the owner reads")
+    .to_typed()
+    .expect("decodes");
+    assert!(listed.questions.is_empty(), "{listed:?}");
+    let refused = within(
+        "the owner's named read",
+        local.request(
+            Method::QuestionRead,
+            &named_question_of(&host, item.question_id),
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect_err("a named item is not read");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+    assert_eq!(held(&host, item.question_id).state, QuestionState::Pending);
+
+    // The reader that may see items is told what an item takes: no answer, and a cancellation.
+    let unanswerable = forward_as(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionAnswer,
+        &answer,
+        true,
+    )
+    .await
+    .expect_err("an item takes no answer");
+    assert_eq!(unanswerable.code, ErrorCode::InvalidArgument);
+    assert_eq!(held(&host, item.question_id).state, QuestionState::Pending);
+    let dismissed = resolved(
+        forward_as(
+            &mut daemon,
+            &host,
+            &phone,
+            &wide,
+            action(),
+            Method::QuestionCancel,
+            &cancel,
+            true,
+        )
+        .await
+        .expect("the item is dismissed"),
+    );
+    assert_eq!(dismissed.state, QuestionState::Cancelled);
+    assert_eq!(
+        host.service
+            .questions()
+            .item_addresses_held()
+            .expect("reads"),
+        0,
+        "the address went with the item"
+    );
+}
+
+/// A result kept while its reader could see an item is not served after the reader lost that: the
+/// first answer to a dismissal shows the item, and the same request again, from a frame that does
+/// not say the reader may see items, shows the state of it and the item no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dismissal_kept_while_its_reader_could_see_the_item_is_not_served_after_it_could_not() {
+    let host = host().await;
+    let mut daemon = daemon(&host).await;
+    let phone = device("phone");
+    let wide = reaching(0);
+    let item = raise_item(&host, "kept");
+    let first = action();
+    let cancel = QuestionCancelParams {
+        session_id: host.session_id,
+        question_id: item.question_id,
+        expected_revision: item.revision,
+    };
+    let dismissed = resolved(
+        forward_as(
+            &mut daemon,
+            &host,
+            &phone,
+            &wide,
+            first,
+            Method::QuestionCancel,
+            &cancel,
+            true,
+        )
+        .await
+        .expect("the item is dismissed"),
+    );
+    assert_eq!(
+        dismissed.question().map(|shown| shown.kind),
+        Some(QuestionKind::Item)
+    );
+
+    let again = resolved(
+        forward_as(
+            &mut daemon,
+            &host,
+            &phone,
+            &wide,
+            first,
+            Method::QuestionCancel,
+            &cancel,
+            false,
+        )
+        .await
+        .expect("a duplicate is still answered"),
+    );
+    assert_eq!(again.question(), None);
+    assert_eq!(again.state, QuestionState::Cancelled);
+    assert_eq!(again.question_id, item.question_id);
 }

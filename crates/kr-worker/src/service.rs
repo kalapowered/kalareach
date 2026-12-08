@@ -5756,9 +5756,10 @@ impl WorkerService {
     /// scope of a forwarded read, holds a question read and what it retains to that scope, reads
     /// which grant a `session.attach` was decided under, reads which grants and devices an
     /// authority revision withdrew, holds a local caller to the local owner's statement and serves
-    /// `agent.instances` and `shell.launch.surface`. A control daemon of level 0.74 or earlier read
-    /// these before it sent the frames, and the daemon of the release before this one reads the
-    /// last, so a worker states them all.
+    /// `agent.instances` and `shell.launch.surface`, and whether a forwarded frame says that its
+    /// caller may be shown quiet items. A control daemon of level 0.74 or earlier read these
+    /// before it sent the frames, and the daemon of the release before this one reads the last,
+    /// so a worker states them all.
     fn stated_capabilities(&self) -> CanonicalSet<kr_protocol::ids::CapabilityId> {
         let stated: CanonicalSet<kr_protocol::ids::CapabilityId> = self
             .time
@@ -5771,6 +5772,7 @@ impl WorkerService {
                     kr_protocol::local::FORWARDED_QUESTION_SCOPE,
                     kr_protocol::local::FORWARDED_RESULT_SCOPE,
                     kr_protocol::local::FORWARDED_SCREEN_BASIS,
+                    kr_protocol::local::FORWARDED_ITEM_REACH,
                     kr_protocol::local::AUTHORITY_REVISION_REACH,
                     kr_protocol::local::LOCAL_ACCESS,
                     kr_protocol::local::AGENT_INSTANCES_READ,
@@ -9188,6 +9190,7 @@ impl WorkerService {
             &Caller::forwarded(&forwarded.actor, &forwarded.grant_rights)
                 .within(forwarded.history.clone())
                 .with_screen_basis(forwarded.screen_basis)
+                .reading_items(forwarded.items_readable)
                 .holding_a_dispatch_lease(remote_lease),
             Freshness::Vouched(deadline),
             proxied,
@@ -9268,7 +9271,8 @@ impl WorkerService {
         // granted rather than against the grant again.
         Ok(Caller::forwarded(&forwarded.actor, &CanonicalSet::new())
             .until(forwarded.authority_deadline_boot_ms.0.map(U64::get))
-            .within(forwarded.history.clone()))
+            .within(forwarded.history.clone())
+            .reading_items(forwarded.items_readable))
     }
 
     /// Serves the keystroke batch the control daemon forwarded for a paired device.
@@ -9920,6 +9924,12 @@ impl WorkerService {
                 redacted = Self::without_the_signals_key(mutation, params)?;
                 &redacted
             }
+            // A link item's address is never written down: the intent that is kept is the request
+            // with its address emptied, and it keeps its identity.
+            Method::ItemCreate => {
+                redacted = Self::without_the_address(mutation)?;
+                &redacted
+            }
             _ => mutation,
         };
         kr_cbor::to_canonical_vec(recorded)
@@ -9944,17 +9954,33 @@ impl WorkerService {
         })
     }
 
+    /// The link item's request with its address emptied, which is the form of it that anything
+    /// durable may cover: a digest of the request with its address would let whoever reads the
+    /// receipt journal test a guessed address against it. The request keeps its identity.
+    fn without_the_address(mutation: &MutationRequest) -> Result<MutationRequest> {
+        let params: kr_protocol::question::ItemCreateParams = parse(&mutation.params)?;
+        Ok(MutationRequest {
+            params: ParamsValue::from_typed(&params.redacted())
+                .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?,
+            ..mutation.clone()
+        })
+    }
+
     /// The mutation as the digests of its receipt cover it: as it arrived, except for a signal,
-    /// whose wait's key is emptied first ([`Self::without_the_signals_key`]).
+    /// whose wait's key is emptied first ([`Self::without_the_signals_key`]), and a link item,
+    /// whose address is ([`Self::without_the_address`]).
     fn as_digested(
         mutation: &MutationRequest,
         method: Method,
     ) -> Result<std::borrow::Cow<'_, MutationRequest>> {
-        if method != Method::AgentSignalSet {
-            return Ok(std::borrow::Cow::Borrowed(mutation));
+        match method {
+            Method::AgentSignalSet => {
+                let params = parse(&mutation.params)?;
+                Self::without_the_signals_key(mutation, params).map(std::borrow::Cow::Owned)
+            }
+            Method::ItemCreate => Self::without_the_address(mutation).map(std::borrow::Cow::Owned),
+            _ => Ok(std::borrow::Cow::Borrowed(mutation)),
         }
-        let params = parse(&mutation.params)?;
-        Self::without_the_signals_key(mutation, params).map(std::borrow::Cow::Owned)
     }
 
     /// Returns the answer a retained action is owed, when this caller has one.
@@ -10496,8 +10522,8 @@ impl WorkerService {
         method: Method,
     ) -> Result<Option<(kr_protocol::ids::ActionId, u64)>> {
         use kr_protocol::question::{
-            AlertCreateParams, QuestionAnswerParams, QuestionCancelOwnParams, QuestionCancelParams,
-            QuestionCreateParams,
+            AlertCreateParams, ItemCreateParams, QuestionAnswerParams, QuestionCancelOwnParams,
+            QuestionCancelParams, QuestionCreateParams,
         };
         match method {
             Method::QuestionAnswer => Self::uncertain_with_identity(
@@ -10539,6 +10565,16 @@ impl WorkerService {
                 method,
                 mutation,
                 |params: &AlertCreateParams| params.dedup_id.clone(),
+            ),
+            // Every local caller is one actor, so without an identity of its own one uncertain
+            // item would hold back every later item of the session.
+            Method::ItemCreate => Self::uncertain_with_identity(
+                journal,
+                actor_id,
+                subject,
+                method,
+                mutation,
+                |params: &ItemCreateParams| params.request_id.clone(),
             ),
             _ => journal.uncertain_for_subject(actor_id, method, subject),
         }
@@ -10789,6 +10825,27 @@ impl WorkerService {
                 Self::check_session(session, params.session_id)?;
                 Self::bound_source(state)?;
                 Ok(())
+            }
+            // A link item is refused here, before the marker, for everything a refusal can rest
+            // on: the session, the binding, the program that carries it, privacy mode, the form of
+            // the address, a changed address under a used request identifier and the session's
+            // limits. Every sentence is fixed and none repeats the address.
+            Method::ItemCreate => {
+                let params: kr_protocol::question::ItemCreateParams = parse(&mutation.params)?;
+                Self::check_session(session, params.session_id)?;
+                let source = Self::bound_source(state)?;
+                self.questions.check_item_program(&source)?;
+                if session.privacy().is_enabled() {
+                    return Err(WorkerError::PermissionDenied {
+                        detail: "privacy mode is on for this session, so it offers no link to a \
+                                 phone"
+                            .to_owned(),
+                    });
+                }
+                self.sweep_questions(sweep)?;
+                Ok(self
+                    .questions
+                    .check_item_create(&source, &params, self.question_clock())?)
             }
             // A caller found outside the session, or whose place cannot be read, is refused here,
             // before anything is recorded. Whether the caller is near enough to the foreground
@@ -12328,7 +12385,13 @@ impl WorkerService {
                         value,
                         Occasion::Replay,
                     ),
-                    None if disclosure == Disclosure::Whole => Ok(value),
+                    None if matches!(
+                        disclosure,
+                        Disclosure::Whole | Disclosure::WholeWithItems
+                    ) =>
+                    {
+                        Ok(value)
+                    }
                     None => Err(crate::history_filter::retained::withheld_entirely()),
                 }
             })
@@ -12492,11 +12555,18 @@ impl WorkerService {
     ) -> Result<ParamsValue> {
         let params: kr_protocol::question::QuestionReadParams = parse(params)?;
         let filter = Self::history_of(caller, Method::QuestionRead, "a question")?;
-        {
+        let privacy_on = {
             let session = self.runtime.session();
             Self::check_session(&session, params.session_id)?;
-        }
-        let (result, _) = self.questions.read(&params, self.question_clock())?;
+            session.privacy().is_enabled()
+        };
+        // An item is read by a caller whose frame said it may, and never while privacy mode is on:
+        // the guard that keeps an address out of a reply stands here, apart from the feed's own
+        // text filter.
+        let items_readable = caller.items_readable && !privacy_on;
+        let (result, _) = self
+            .questions
+            .read(&params, self.question_clock(), items_readable)?;
         let admitted = |question: &kr_protocol::question::Question| {
             filter
                 .admit_question(
@@ -12893,6 +12963,7 @@ impl WorkerService {
             Method::QuestionCreate
                 | Method::QuestionCancelOwn
                 | Method::AlertCreate
+                | Method::ItemCreate
                 | Method::AgentSignalSet
                 | Method::SessionExternalStart
         )
@@ -13429,6 +13500,23 @@ impl WorkerService {
                     .alert(&source, &params, self.question_clock())?;
                 Ok((encode(&result)?, AfterEffect::None))
             }
+            Method::ItemCreate => {
+                let params: kr_protocol::question::ItemCreateParams = parse(params)?;
+                let source = Self::bound_source(state)?;
+                // Privacy mode turns on under the session's lock, which this holds: a request that
+                // was checked before the change and dispatched after it is refused here, so no
+                // item is raised once privacy mode is on.
+                if session.privacy().is_enabled() {
+                    return Err(WorkerError::PermissionDenied {
+                        detail: "privacy mode is on for this session, so it offers no link to a \
+                                 phone"
+                            .to_owned(),
+                    });
+                }
+                let (now, stamp) = self.question_reading();
+                let (result, _) = self.questions.create_item(&source, &params, now, stamp)?;
+                Ok((encode(&result)?, AfterEffect::None))
+            }
             Method::AgentSignalSet => {
                 let params: kr_protocol::signal::AgentSignalSetParams = parse(params)?;
                 let source = Self::bound_source(state)?;
@@ -13677,6 +13765,12 @@ pub struct Caller {
     /// Only a paired device's mutation carries one, and the service holds the dispatch to it in its
     /// serial path, immediately before the dispatch marker.
     pub dispatch_lease: Option<kr_transport::lease::DispatchLease>,
+    /// Whether this caller may be shown a quiet item and may dismiss one.
+    ///
+    /// True only where the daemon said so on the frame, for a paired device: an owner device whose
+    /// hello offered the capability of the item kind. It is never true for a local caller, and a
+    /// frame that says nothing reads as false.
+    pub items_readable: bool,
 }
 
 impl Caller {
@@ -13697,6 +13791,7 @@ impl Caller {
             screen_basis: None,
             controller_generation: None,
             dispatch_lease: None,
+            items_readable: false,
         }
     }
 
@@ -13720,7 +13815,20 @@ impl Caller {
             screen_basis: None,
             controller_generation: Some(actor.controller_generation),
             dispatch_lease: None,
+            items_readable: false,
         }
+    }
+
+    /// Returns the same caller, shown quiet items where its frame said it may be.
+    ///
+    /// The daemon says it only for an owner device, and this holds the caller to that: nothing but
+    /// a paired device that names itself reads an item, whatever a frame says.
+    #[must_use]
+    pub const fn reading_items(mut self, said: bool) -> Self {
+        self.items_readable = said
+            && matches!(self.ingress, ActorIngress::PairedDevice)
+            && self.device_id.is_present();
+        self
     }
 
     /// Returns the same caller, holding the remote dispatch lease its frame carried.
@@ -13809,10 +13917,14 @@ impl Caller {
     pub fn disclosure(&self, view: bool) -> Disclosure {
         use crate::history_filter::HistoryFilter;
         match self.viewer_scope(true) {
+            Some(scope) if scope.is_unrestricted() && self.items_readable => {
+                Disclosure::WholeWithItems
+            }
             Some(scope) if scope.is_unrestricted() => Disclosure::Whole,
             Some(scope) => Disclosure::Scoped {
                 reach: HistoryFilter::new(scope),
                 view,
+                items: self.items_readable,
             },
             None => Disclosure::StateOnly,
         }

@@ -2612,12 +2612,14 @@ async fn a_malformed_cancellation_is_refused_and_leaves_a_rejected_receipt() {
 
 /// The requests a question's source sends whose subject is the target alone, and what tells two
 /// requests of one kind apart: the question a cancellation names, the request identifier a question
-/// is asked under, and the de-duplication identifier an alert is raised under.
+/// is asked under, the de-duplication identifier an alert is raised under, and the request
+/// identifier a link item is raised under.
 #[derive(Clone, Copy, Debug)]
 enum Sourced {
     OwnCancellation,
     Question,
     Alert,
+    Item,
 }
 
 /// One identity of a source's requests. `label` is the request identifier of a question and the
@@ -2640,7 +2642,12 @@ fn identity(host: &Host, label: &'static str) -> Identity {
 
 /// Registers this test process with the worker's broker as an agent the worker launched. The worker
 /// then binds what the process sends to the session, as it binds a helper that runs under an agent.
+/// It also names this test process as the link program, since no `kr-open-link` stands beside a
+/// test worker.
 fn bound_to_the_session(host: &Host) {
+    host.service
+        .questions()
+        .take_this_for_the_link_program(&std::env::current_exe().expect("this test's program"));
     let process = kr_ipc::identity::current_process_start_identity().expect("a process identity");
     let instance = ApplicationInstanceId::new(Uuid::from_bytes([9; 16]));
     host.service
@@ -2666,13 +2673,19 @@ fn bound_to_the_session(host: &Host) {
 }
 
 impl Sourced {
-    const ALL: [Self; 3] = [Self::OwnCancellation, Self::Question, Self::Alert];
+    const ALL: [Self; 4] = [
+        Self::OwnCancellation,
+        Self::Question,
+        Self::Alert,
+        Self::Item,
+    ];
 
     fn method(self) -> Method {
         match self {
             Self::OwnCancellation => Method::QuestionCancelOwn,
             Self::Question => Method::QuestionCreate,
             Self::Alert => Method::AlertCreate,
+            Self::Item => Method::ItemCreate,
         }
     }
 
@@ -2714,6 +2727,14 @@ impl Sourced {
                 severity: kr_protocol::question::AlertSeverity::Info,
                 safe_session_link: Nullable::null(),
             }),
+            Self::Item => ParamsValue::from_typed(&kr_protocol::question::ItemCreateParams {
+                session_id: host.session_id,
+                request_id: identity.label.to_owned(),
+                agent_name: Nullable::some("kr-test-agent".to_owned()),
+                item: kr_protocol::question::ItemInput::Link {
+                    address: format!("https://example.com/{}", identity.label),
+                },
+            }),
         };
         MutationRequest {
             method: self.method().into(),
@@ -2723,9 +2744,17 @@ impl Sourced {
     }
 
     /// The envelope the worker keeps of `request`: the whole request, except that a cancellation
-    /// from the question's source keeps no caller token.
+    /// from the question's source keeps no caller token and a link item keeps no address.
     fn kept(self, request: &MutationRequest) -> Vec<u8> {
         let kept = match self {
+            Self::Item => {
+                let params: kr_protocol::question::ItemCreateParams =
+                    request.params.to_typed().expect("decodes");
+                MutationRequest {
+                    params: ParamsValue::from_typed(&params.redacted()).expect("encodes"),
+                    ..request.clone()
+                }
+            }
             Self::OwnCancellation => {
                 let params: kr_protocol::question::QuestionCancelOwnParams =
                     request.params.to_typed().expect("decodes");
@@ -2793,6 +2822,16 @@ impl Sourced {
                 let raised: kr_protocol::question::AlertCreateResult =
                     value.to_typed().expect("decodes");
                 assert_eq!(raised.alert.dedup_id, identity.label);
+                assert!(!raised.deduplicated);
+            }
+            Self::Item => {
+                let raised: kr_protocol::question::ItemCreateResult =
+                    value.to_typed().expect("decodes");
+                assert_eq!(raised.item.kind, kr_protocol::question::QuestionKind::Item);
+                assert_eq!(
+                    raised.item.state,
+                    kr_protocol::question::QuestionState::Pending
+                );
                 assert!(!raised.deduplicated);
             }
         }

@@ -6453,6 +6453,7 @@ async fn a_yes_to_a_question_leaves_the_connectors_approval_to_its_own_path() {
                 include_resolved: true,
             },
             now,
+            false,
         )
         .expect("the question reads");
     assert_eq!(read.questions.len(), 1);

@@ -224,6 +224,7 @@ fn a_pending_question_takes_an_answer_or_a_cancellation_only_for_its_own_revisio
                     include_resolved: true,
                 },
                 now(at),
+                false,
             )
             .expect("the question reads")
             .0

@@ -160,6 +160,7 @@ fn every_question(questions: &Questions, at: u64) -> Vec<Question> {
                 include_resolved: true,
             },
             now(at),
+            false,
         )
         .expect("the answering surface reads")
         .0
