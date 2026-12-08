@@ -366,7 +366,7 @@ describe('the lists of a phone, when the host changes', () => {
     })
     expect(screen.queryByText('Session 1')).toBeNull()
     held.release()
-    expect(await screen.findByText('No sessions on this computer.')).toBeInTheDocument()
+    expect(await screen.findByText('No sessions yet.')).toBeInTheDocument()
     expect(screen.queryByText('Session 1')).toBeNull()
   })
 

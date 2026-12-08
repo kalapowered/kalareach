@@ -27,28 +27,31 @@ export type StatusKind =
   | 'refused'
   | 'offline'
 
-/** One status: its words and its kind. */
+/**
+ * One status: its kind, which the look gives its colour, and its words. A state that is the usual
+ * one has no words and draws no pill.
+ */
 export interface Status {
   readonly kind: StatusKind
-  readonly words: string
+  readonly words: string | null
 }
 
 /**
  * The status of a session of the computer in use.
  *
- * The lifecycle state gives the words a list has always had. A live session says more only where
- * the host says what its foreground is doing: an agent that is busy is Working, and one that waits
- * for an approval or for input is Needs you. A host that says nothing, or that says a shell is at
- * its prompt, leaves the session at Live, and a session that is not live never claims either.
+ * A pill says one plain state or nothing. A live session says more only where the host says what its
+ * foreground is doing: an agent that is busy is Working, and one that waits for an approval or for
+ * input is Needs you. A session that is merely open, one that is starting and one that is closing
+ * have no pill, and a session that is not live never claims either state.
  */
 export function sessionStatus(session: Pick<Summary, 'state' | 'application_state'>): Status {
   switch (session.state) {
     case 'creating':
-      return { kind: 'starting', words: 'Starting' }
+      return { kind: 'starting', words: null }
     case 'closing':
-      return { kind: 'closing', words: 'Closing' }
+      return { kind: 'closing', words: null }
     case 'closed':
-      return { kind: 'closed', words: 'Closed' }
+      return { kind: 'closed', words: 'Ended' }
     case 'live':
       switch (session.application_state) {
         case 'agent_busy':
@@ -57,14 +60,14 @@ export function sessionStatus(session: Pick<Summary, 'state' | 'application_stat
         case 'awaiting_approval':
           return { kind: 'needs', words: 'Needs you' }
         default:
-          return { kind: 'live', words: 'Live' }
+          return { kind: 'live', words: null }
       }
   }
 }
 
-/** How many views are attached, as a row says it. */
+/** How many screens a session is open on, as a row says it. */
 export function viewsAttached(attachments: string): string {
-  return `${attachments} ${attachments === '1' ? 'view' : 'views'} attached`
+  return `Open on ${attachments} ${attachments === '1' ? 'screen' : 'screens'}`
 }
 
 /** The words of a computer that is not reached: for how long when this phone knows, and no more. */
@@ -97,13 +100,13 @@ export function computerState(input: {
   if (contact?.state === 'refused') return { kind: 'refused', words: 'Refused' }
   if (input.live) {
     return contact?.state === 'in_contact' || input.connected === true
-      ? { kind: 'connected', words: 'Connected' }
+      ? { kind: 'connected', words: null }
       : null
   }
   // A computer the connection is not to: the pairing list says what native code last saw of it.
   if (row?.refusal !== undefined) return { kind: 'refused', words: 'Refused' }
   if (row?.in_contact === false) return { kind: 'offline', words: 'Offline' }
-  if (row?.in_contact === true) return { kind: 'connected', words: 'Connected' }
+  if (row?.in_contact === true) return { kind: 'connected', words: null }
   return null
 }
 
