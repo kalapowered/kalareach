@@ -23,11 +23,14 @@ export function AttachControl({
   disabled,
   target,
   leaveField,
+  onPress,
   focusWhenGone,
   children
 }: {
   readonly disabled: boolean
   readonly target: number
+  /** Called at the start of every press on this control, before the focus leaves the field. */
+  readonly onPress: () => void
   /** Takes the focus from the field as the sheet opens. */
   readonly leaveField: () => void
   /** Where the focus goes at the close when this control has gone or cannot hold it. */
@@ -52,6 +55,7 @@ export function AttachControl({
         aria-expanded={open}
         disabled={disabled}
         style={{ minBlockSize: target, minInlineSize: target }}
+        onPointerDown={onPress}
         onClick={() => {
           leaveField()
           setOpen(true)
