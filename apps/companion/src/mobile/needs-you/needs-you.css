@@ -484,6 +484,13 @@ li:has(> .nu-line) {
   display: none;
 }
 
+/* With the keyboard up the line that the body must hold is the caret's, and the field's own line is
+   shorter than the text's: a line and the padding above it, so that the head, the body and the pinned
+   answer fit the room above the keyboard at every text size. */
+.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-body {
+  min-block-size: calc(var(--nu-line) + 24px);
+}
+
 /*
  * The foot: always in view at the sheet's bottom, above the safe area that the sheet keeps. The
  * answers stand first and the way to the session last. The foot takes up to half of the sheet; where
