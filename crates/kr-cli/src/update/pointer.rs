@@ -867,26 +867,19 @@ mod tests {
 
     /// The check that a tester cut runs against the value it builds in: `KR_TESTER_POINTER_ADDRESS`
     /// set to a value that is not an `https` address makes a build that reads nothing and says
-    /// nothing, and so does a cut that leaves the variable out or spells it wrong. The cut sets
-    /// `KR_TESTER_POINTER_CUT` as well, in the build environment that makes it, and runs this case
-    /// (`cargo test -p kr-cli --lib the_address_this_build_holds`): with the switch set, the case
-    /// fails for an address that is absent or makes no place to read from. Without the switch the
-    /// case returns early and says so on a line that the report reads as a skip.
+    /// nothing. The release workflow (`release-tree.yml`) runs this case alone, for the Linux x86-64
+    /// target, with the variable set from `release/tester-channel/pointer-address`, and a value that
+    /// makes no place to read from fails it and stops the release. A build with no value has
+    /// nothing to check.
     #[test]
     fn the_address_this_build_holds_makes_a_place_to_read_from() {
-        if option_env!("KR_TESTER_POINTER_CUT").is_none() && BUILT_IN_ADDRESS.is_none() {
-            println!(
-                "the_address_this_build_holds_makes_a_place_to_read_from: skipped, because this \
-                 is not a tester cut (KR_TESTER_POINTER_CUT is not set)"
+        if let Some(address) = BUILT_IN_ADDRESS {
+            assert!(
+                Locations::new(address, ARCHIVE_BASE, false).is_some(),
+                "the address this build holds is not an https address that has a host and no user \
+                 information, query or fragment"
             );
-            return;
         }
-        let address = BUILT_IN_ADDRESS.unwrap_or_default();
-        assert!(
-            Locations::new(address, ARCHIVE_BASE, false).is_some(),
-            "the address this build holds is absent, or is not an https address that has a host and \
-             no user information, query or fragment: {address:?}"
-        );
     }
 
     /// KR-REQ-26.09: a build that holds no address of the pointer has no place to read it from.

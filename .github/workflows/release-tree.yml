@@ -17,7 +17,9 @@ name: release-tree
 #
 # The programs are built with the update pointer's address, which the file
 # `release/tester-channel/pointer-address` alone gives, and `scripts/check-update-pointer-build.py`
-# reads the address back out of each built `kr` and holds it to the file.
+# reads the address back out of each built `kr` and holds it to the file. On the Linux x86-64 target
+# the library case of `kr-cli` that makes a place to read from out of the address then runs with the
+# file's value, and a failure stops the release.
 #
 # On macOS the tree is signed ad hoc before its manifest is written, since a signature changes the
 # bytes a manifest covers, and each file is held to it. The plugin host, which runs Wasmtime, is
@@ -210,6 +212,7 @@ jobs:
           address_file=release/tester-channel/pointer-address
           python3 scripts/check-update-pointer-build.py check-file --address-file "$address_file"
           python3 scripts/check-update-pointer-build.py check-install-script --script scripts/install.sh --address-file "$address_file"
+          python3 scripts/check-update-pointer-build.py check-workflow --workflow .github/workflows/release-tree.yml
 
       # Each executable is built by a command of its own, as the release-baselines run builds them,
       # so each one's dependencies are resolved exactly as they are for the release. This step alone
@@ -235,6 +238,22 @@ jobs:
             --address-file release/tester-channel/pointer-address \
             --record-dir "target/$TARGET/release/deps" \
             --built-after "$RUNNER_TEMP/host-build-started"
+
+      # The product's own case for the address a build holds: `kr` makes a place to read from out of
+      # the value (`Locations::new`), and a value that makes none builds a program that reads nothing
+      # and says nothing. The case runs here with the variable set from the file in this step alone,
+      # and a failure stops the release. One target runs it, since the case reads the value and no
+      # program. Each variable the case reads is set by one line of its own, so a second one is one
+      # more line. A filter that matches no case runs none and passes, so the case is listed first.
+      - name: Make a place to read from out of the update pointer's address
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          KR_TESTER_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"
+          export KR_TESTER_POINTER_ADDRESS
+          case_name=update::pointer::tests::the_address_this_build_holds_makes_a_place_to_read_from
+          cases="$(cargo test --locked -p kr-cli --lib -- --list)"
+          grep -qx "$case_name: test" <<<"$cases"
+          cargo test --locked -p kr-cli --lib -- --exact "$case_name"
 
       - name: Build the release tool
         run: cargo build --locked --release -p kr-release

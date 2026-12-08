@@ -5,6 +5,7 @@ gives it, and reads it back out of the built program.
     check-update-pointer-build.py check-file --address-file FILE
     check-update-pointer-build.py check-install-script --script FILE --address-file FILE
     check-update-pointer-build.py check --program FILE --address-file FILE --record-dir DIR [--built-after FILE] [--none]
+    check-update-pointer-build.py check-workflow --workflow FILE
     check-update-pointer-build.py self-test [CASE]
 
 `kr` reads the address from `KR_TESTER_POINTER_ADDRESS`, which the compiler takes in at build time
@@ -38,6 +39,11 @@ else, and these checks hold every step of that:
     of `kr-cli` is the test of what the program does with the value.
   * `check --none`: a build that must hold no pointer. No record line has a value, and the program
     holds no text that begins with the address's scheme, host and folder.
+  * `check-workflow`: the release workflow has exactly one step that runs the library case above,
+    for the Linux target alone, with the variable set from the file in that step and exported, the
+    case listed before it is run (a filter that matches no case passes) and then run alone with
+    `--exact`, and no `continue-on-error`. The check reads the step's lines and runs nothing. A step
+    taken out of the workflow, or a line of it changed, is refused.
 
 The program is read and never run: a release program is not started by a check, and three of the four
 targets cannot run on a runner's neighbour. Only Python's standard library is used and nothing is
@@ -60,6 +66,20 @@ LARGEST_RECORD = 16 * 1024 * 1024
 LARGEST_SCRIPT = 4 * 1024 * 1024
 # An assignment of the install script's site constant, in any form: the two texts that make one.
 SITE_ASSIGNMENT = re.compile(r"KR_SITE_URL\+?=")
+LARGEST_WORKFLOW = 1024 * 1024
+# The product's own case for the address a build holds, and the lines of the one workflow step that
+# runs it: for the Linux target alone, with the variable set from the file in that step, the case
+# listed (a filter that matches no case passes) and then run alone, in this order.
+CASE = "update::pointer::tests::the_address_this_build_holds_makes_a_place_to_read_from"
+CASE_STEP = (
+    "if: matrix.target == 'x86_64-unknown-linux-gnu'",
+    'KR_TESTER_POINTER_ADDRESS="$(cat release/tester-channel/pointer-address)"',
+    "export KR_TESTER_POINTER_ADDRESS",
+    f"case_name={CASE}",
+    'cases="$(cargo test --locked -p kr-cli --lib -- --list)"',
+    'grep -qx "$case_name: test" <<<"$cases"',
+    'cargo test --locked -p kr-cli --lib -- --exact "$case_name"',
+)
 
 
 class Refused(Exception):
@@ -143,6 +163,34 @@ def check_install_script(script, address):
         raise Refused(f"{script} holds {len(fetches)} fetches of the pointer, and one must")
     if fetches[0].split()[1] != '"$KR_SITE_URL"' or "://" in fetches[0]:
         raise Refused(f"the fetch of the pointer in {script} does not read only \"$KR_SITE_URL\": {fetches[0].strip()[:120]!r}")
+
+
+def check_workflow(path):
+    """The release workflow has exactly one step that runs the product's own case for the address, and
+    the step holds every line of `CASE_STEP`, in that order, and does not go on after a failure."""
+    raw = read_bytes(path, LARGEST_WORKFLOW)
+    if len(raw) > LARGEST_WORKFLOW:
+        raise Refused(f"{path} is larger than {LARGEST_WORKFLOW} bytes, and a workflow is read whole or not at all")
+    steps = []
+    for line in raw.decode("utf-8", "replace").split("\n"):
+        if re.match(r" {6}- ", line):
+            steps.append([line])
+        elif steps:
+            steps[-1].append(line)
+    steps = [step for step in steps if any(CASE in line for line in step)]
+    if not steps:
+        raise Refused(f"no step of {path} runs the product's own case {CASE}")
+    if len(steps) > 1:
+        raise Refused(f"{len(steps)} steps of {path} name the product's own case, and one must run it")
+    lines = [line.strip() for line in steps[0]]
+    place = -1
+    for wanted in CASE_STEP:
+        try:
+            place = lines.index(wanted, place + 1)
+        except ValueError:
+            raise Refused(f"the step of {path} that runs the product's own case lacks the line {wanted!r}, in its place") from None
+    if any(line.startswith("continue-on-error") for line in lines):
+        raise Refused(f"the step of {path} that runs the product's own case goes on after a failure")
 
 
 def check_bytes(data, address, none):
@@ -478,6 +526,48 @@ def case_an_install_script_that_does_not_fetch_the_pointer_from_its_constant_is_
     refuses(lambda: check_install_script(script, ADDRESS), "larger than")
 
 
+def step_of(name, lines=CASE_STEP, more=""):
+    """A step whose first line is the `if:` line and whose script is the other `lines`; `more` ends it."""
+    script = "".join(f"          {line}\n" for line in lines[1:])
+    return f"      - name: {name}\n        {lines[0]}\n        run: |\n{script}{more}"
+
+
+def workflow_text(*steps):
+    """A workflow of the steps, between a build step before them and a build step after them."""
+    return (
+        "jobs:\n  tree:\n    steps:\n      - name: Build the host executables\n        run: cargo build --locked\n\n"
+        + "\n".join(steps)
+        + "\n      - name: Build the release tool\n        run: cargo build --locked --release -p kr-release\n"
+    )
+
+
+def case_a_workflow_that_runs_the_products_case_passes(scratch):
+    passes(lambda: check_workflow(plant(os.path.join(scratch, "workflow.yml"), workflow_text(step_of("Make a place")).encode())))
+
+
+def case_a_workflow_that_does_not_run_the_products_case_is_refused(scratch):
+    # Each line of the step, taken out in turn: the step that holds the case's name is the one the
+    # check finds, and it must hold every other line. (The line with the name is what finds it.)
+    lacking = [
+        (f"without line {index}", workflow_text(step_of("Make a place", CASE_STEP[:index] + CASE_STEP[index + 1 :])), "lacks the line")
+        for index in range(len(CASE_STEP))
+        if CASE_STEP[index] != f"case_name={CASE}"
+    ]
+    for name, text, says in (
+        ("no step", workflow_text(), "runs the product's own case"),
+        *lacking,
+        ("not exact", workflow_text(step_of("Make a place", CASE_STEP[:-1] + ('cargo test --locked -p kr-cli --lib -- "$case_name"',))), "lacks the line"),
+        ("another target", workflow_text(step_of("Make a place", ("if: matrix.target == 'aarch64-apple-darwin'",) + CASE_STEP[1:])), "lacks the line"),
+        ("no condition", workflow_text(step_of("Make a place", ("name: x",) + CASE_STEP[1:])), "lacks the line"),
+        ("out of order", workflow_text(step_of("Make a place", CASE_STEP[:1] + CASE_STEP[2:3] + CASE_STEP[1:2] + CASE_STEP[3:])), "lacks the line"),
+        ("goes on", workflow_text(step_of("Make a place", more="        continue-on-error: true\n")), "goes on after a failure"),
+        ("twice", workflow_text(step_of("Make a place"), step_of("Make a place again")), "2 steps"),
+    ):
+        path = plant(os.path.join(scratch, name.replace(" ", "-") + ".yml"), text.encode())
+        refuses(lambda path=path: check_workflow(path), says)
+    refuses(lambda: check_workflow(os.path.join(scratch, "missing.yml")), "does not exist")
+
+
 CASES = [(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
 
 
@@ -507,6 +597,8 @@ def main(arguments):
     installing = commands.add_parser("check-install-script", help="hold the install script's site constant to the address")
     installing.add_argument("--script", required=True)
     installing.add_argument("--address-file", required=True)
+    flowing = commands.add_parser("check-workflow", help="hold the release workflow to the step that runs the product's own case")
+    flowing.add_argument("--workflow", required=True)
     reading = commands.add_parser("check", help="read a built program for the address")
     reading.add_argument("--program", required=True)
     reading.add_argument("--address-file", required=True)
@@ -517,6 +609,14 @@ def main(arguments):
     parsed = parser.parse_args(arguments)
     if parsed.command == "self-test":
         return self_test(parsed.case)
+    if parsed.command == "check-workflow":
+        try:
+            check_workflow(parsed.workflow)
+        except Refused as refusal:
+            print(f"check-update-pointer-build: {refusal}", file=sys.stderr)
+            return 1
+        print(f"check-update-pointer-build: {parsed.workflow} runs the product's own case for the address")
+        return 0
     try:
         address = address_from(parsed.address_file)
         if parsed.command == "check-file":
