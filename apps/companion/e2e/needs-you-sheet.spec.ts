@@ -195,10 +195,9 @@ test('the sheet of a question rests above a software keyboard, with its send con
 
 // On a screen 320 by 568 a keyboard of 270 leaves 298 above it. What gives way there is the body, then
 // the foot down to its first answer, then the header down to the close control: the sheet's edge never
-// cuts 'Send answer', and the close control stays in view. At the default size the field that is typed
-// in lies whole in the body's visible box too. At the largest size the head and one answer take all that
-// is left (the answer alone is two lines of the largest text), so the body has no room and the field
-// is not measured.
+// cuts 'Send answer', and the close control stays in view. The field that is typed in lies whole in the
+// body's visible box too, at the default size and at the largest: the answer takes the one size that
+// every answer of the foot takes, which stops growing at one and a half times the base size.
 for (const scale of [1, LARGEST]) {
   test(`the sheet of a question keeps Send answer whole above a keyboard on a screen 320 by 568, at text ${String(Math.round(scale * 100))}%`, async ({
     page
@@ -264,8 +263,6 @@ for (const scale of [1, LARGEST]) {
       { x: boxes.send.x + boxes.send.width / 2, y: boxes.send.y + boxes.send.height / 2 }
     )
     expect(hit, `at the centre of Send answer lies Send answer ${numbers}`).toBe('Send answer')
-    if (scale === 1) {
-      expect(inside(boxes.field, boxes.body), `the field lies inside the body's visible box ${numbers}`).toBe(true)
-    }
+    expect(inside(boxes.field, boxes.body), `the field lies inside the body's visible box ${numbers}`).toBe(true)
   })
 }

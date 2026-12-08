@@ -154,7 +154,9 @@ function host(scene: Scene = {}) {
 /** The answers in the sheet's foot, in the order they stand, and what each says of itself. */
 function drawn() {
   const buttons = Array.from(
-    screen.getByTestId('needs-you-foot').querySelectorAll<HTMLButtonElement>('.approval-decisions [data-option]')
+    screen
+      .getByTestId('needs-you-foot')
+      .querySelectorAll<HTMLButtonElement>('.approval-decisions [data-option], .approval-pair [data-option]')
   )
   return {
     ids: buttons.map((each) => each.getAttribute('data-option')),
@@ -212,6 +214,31 @@ describe('the answers of an approval on the phone', () => {
       screen.getByTestId('needs-you-foot').querySelector('.approval-decisions')?.getAttribute('data-look'),
       'the row is drawn as a pair'
     ).toBe('pair')
+  })
+
+  it('stands the pair under the rows that scroll, outside them', async () => {
+    await openApproval(host().port)
+    const foot = screen.getByTestId('needs-you-foot')
+    const rows = within(foot).getByTestId('needs-you-foot-rows')
+    const place = foot.querySelector('.nu-foot-pair')
+    expect(place, 'the foot has a place for the pair').not.toBeNull()
+    expect(rows.querySelector('.approval-pair'), 'the pair is not among the rows that scroll').toBeNull()
+    expect(
+      Array.from(place?.querySelectorAll('[data-option]') ?? []).map((each) => each.getAttribute('data-option')),
+      'the refusal, then the allowing answer'
+    ).toEqual(['decline', 'accept'])
+    expect(
+      Array.from(rows.querySelectorAll('[data-option]')).map((each) => each.getAttribute('data-option')),
+      'the other answers stand in the rows'
+    ).toEqual(['accept-for-session', 'decline-and-stop'])
+    expect(rows.querySelector('.nu-open'), 'the way to the session is the last row of the rows').not.toBeNull()
+    expect(
+      rows.compareDocumentPosition(place as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+      'the pair follows the rows'
+    ).not.toBe(0)
+    expect(within(place as HTMLElement).getByRole('group'), 'the pair is named by the request').toHaveAccessibleName(
+      /\S/
+    )
   })
 
   it('gives the strong look by the table and not by the place of the answer when the decisions are reordered', async () => {
@@ -278,6 +305,7 @@ describe('the answers of an approval on the phone', () => {
     expect(
       screen.getByTestId('needs-you-foot').querySelector('.approval-decisions')?.getAttribute('data-look')
     ).toBe('neutral')
+    expect(screen.getByTestId('needs-you-foot').querySelector('.approval-pair'), 'no pair is drawn').toBeNull()
   })
 
   it('turns off the answers of a request that cannot be answered here, each one', async () => {

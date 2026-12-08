@@ -126,6 +126,11 @@ export interface PinnedRequest {
    */
   readonly foot: HTMLElement | null
   /**
+   * Where the pair of answers that takes the strong look stands, under the foot's answers and out of
+   * any scroll they have. Absent or null, the pair follows the other answers wherever they are drawn.
+   */
+  readonly pair?: HTMLElement | null
+  /**
    * Which answer, if any, takes the strong look, given what the sheet knows of the request. Absent,
    * every answer is drawn alike, in the data's order, with no mark of its own.
    */
@@ -635,6 +640,19 @@ export function ApprovalRequests({
             {decision.label}
           </CommitButton>
         )
+        // The pair stands where the sheet has made a place for it, under the answers that may scroll;
+        // where it has made none, the pair follows the other answers.
+        const pairTarget = pin === undefined || pin.foot === null ? null : (pin.pair ?? null)
+        const pairPart =
+          drawn.pair.length === 0 ? null : (
+            <div
+              className="approval-pair"
+              role={pairTarget === null ? undefined : 'group'}
+              aria-labelledby={pairTarget === null ? undefined : headingId}
+            >
+              {drawn.pair.map(button)}
+            </div>
+          )
         const answerParts = (
           <>
             <p className="small faint" data-testid="approval-authority">
@@ -645,8 +663,8 @@ export function ApprovalRequests({
               data-look={shape === undefined ? undefined : shape.kind}
             >
               {drawn.rows.map(button)}
-              {drawn.pair.length === 0 ? null : <div className="approval-pair">{drawn.pair.map(button)}</div>}
             </div>
+            {pairTarget === null ? pairPart : null}
           </>
         )
         // Away from the request's article the answers are a group of their own, named by the
@@ -683,6 +701,7 @@ export function ApprovalRequests({
               pinnedSource
             )}
             {pin === undefined || pin.foot === null ? answers : createPortal(answers, pin.foot)}
+            {pairPart === null || pairTarget === null ? null : createPortal(pairPart, pairTarget)}
             {notice !== null && openTerminal !== undefined ? (
               <ApprovalOffer notice={notice} onOpenTerminal={openTerminal} />
             ) : offer.reason !== null ? (
