@@ -3433,6 +3433,7 @@ async fn try_close_for_a_device_of(
                 history: Some(&connection.device.grant.history),
                 screen_basis: None,
                 lease: None,
+                items_readable: false,
             },
             &standing,
             accepted,
@@ -4085,6 +4086,7 @@ async fn a_frame_the_worker_has_part_of_when_a_feed_refusal_rises_is_cut_and_the
                 &actor,
                 kr_protocol::scalars::Nullable::null(),
                 None,
+                false,
                 &check,
             )
             .await;

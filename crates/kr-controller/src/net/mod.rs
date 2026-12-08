@@ -2128,6 +2128,13 @@ pub async fn register(controller: &Arc<Controller>, setup: NetworkSetup) -> Resu
     // refused at the hello, before it is admitted.
     identity.control_floor =
         usize::try_from(crate::config::ceilings::CONTROL_FRAME_FLOOR_BYTES).unwrap_or(usize::MAX);
+    // The host selects the capability of the quiet item kind from what a device offers. No build
+    // of a device offers it yet, so no connection holds it until one does.
+    if let Ok(capability) =
+        kr_protocol::ids::CapabilityId::new(kr_protocol::question::QUESTION_ITEMS_CAPABILITY)
+    {
+        identity.capabilities.insert(capability);
+    }
     let identity = Arc::new(identity);
     // Every host on the network serves pairing. Whether it has an owner yet is the owner
     // record's to say, and a host without one serves exactly the first-owner ceremony.

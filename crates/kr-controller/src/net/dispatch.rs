@@ -123,6 +123,9 @@ pub struct RemoteConnection {
     windows: Arc<kr_transport::window::ActionWindowIssuer>,
     /// The terminal-input streams of this host, which an attachment's detach is told to.
     inputs: Arc<super::input::InputStreams>,
+    /// Whether this connection's hello selected the capability of the quiet item kind, which is
+    /// one half of what lets its device be shown an item ([`Self::may_see_items`]).
+    items_selected: bool,
 }
 
 impl std::fmt::Debug for RemoteConnection {
@@ -188,7 +191,26 @@ impl RemoteConnection {
             had_a_link: AtomicBool::new(false),
             windows: Arc::clone(&session.windows),
             inputs: Arc::default(),
+            items_selected: kr_protocol::ids::CapabilityId::new(
+                kr_protocol::question::QUESTION_ITEMS_CAPABILITY,
+            )
+            .is_ok_and(|capability| session.selection.capabilities.contains(&capability)),
         }
+    }
+
+    /// Whether a request decided under `acting` is one whose caller may be shown a quiet item.
+    ///
+    /// Three things must hold together: the connection's hello selected the capability of the
+    /// item kind, the grant the request was decided under is this device's own pairing grant
+    /// rather than a share, and that grant holds `host.manage`, which is what makes a paired
+    /// device an owner device. The device record and the grant's lifetime were read when the
+    /// request was admitted. A local caller never reaches this door, and its frames say nothing.
+    fn may_see_items(&self, acting: &acting::Acting) -> bool {
+        self.items_selected
+            && matches!(acting.held, acting::Held::Pairing)
+            && acting
+                .grant
+                .permits(kr_protocol::rights::ActionRight::HostManage)
     }
 
     /// Has the detach of an attachment, which this connection forwards, told `inputs`.
@@ -285,6 +307,7 @@ impl RemoteConnection {
                 )),
             ),
             inputs: Arc::default(),
+            items_selected: false,
         }
     }
 

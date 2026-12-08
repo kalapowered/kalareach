@@ -61,6 +61,12 @@ pub struct Vouched<'a> {
     /// It is sent only with a method that needs one
     /// ([`kr_protocol::local::needs_a_dispatch_lease`]).
     pub lease: Option<ForwardedLease>,
+    /// Whether the caller may be shown a quiet item: an owner device whose connection selected the
+    /// capability of the item kind ([`kr_protocol::question::QUESTION_ITEMS_CAPABILITY`]).
+    ///
+    /// It travels only to a worker that states [`kr_protocol::local::FORWARDED_ITEM_REACH`], and
+    /// only when it is true: a frame to any other worker is the frame it always was.
+    pub items_readable: bool,
 }
 use crate::service::Controller;
 
@@ -479,7 +485,8 @@ impl WorkerProxy {
             lease: vouched
                 .lease
                 .filter(|_| mutation.method.method().is_none_or(needs_a_dispatch_lease)),
-            items_readable: false,
+            items_readable: vouched.items_readable
+                && self.states(kr_protocol::local::FORWARDED_ITEM_REACH),
         }));
         self.call(request_id, &frame, still_admitted).await
     }
@@ -511,6 +518,7 @@ impl WorkerProxy {
         actor: &ActorEnvelope,
         authority_deadline_boot_ms: Nullable<U64>,
         history: Option<&HistoryScope>,
+        items_readable: bool,
         still_admitted: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<Response> {
         // A read is a read whichever way the worker answered it, so the marker means nothing here.
@@ -520,6 +528,7 @@ impl WorkerProxy {
                 actor,
                 authority_deadline_boot_ms,
                 history,
+                items_readable,
                 still_admitted,
             )
             .await?
@@ -538,6 +547,7 @@ impl WorkerProxy {
         actor: &ActorEnvelope,
         authority_deadline_boot_ms: Nullable<U64>,
         history: Option<&HistoryScope>,
+        items_readable: bool,
         still_admitted: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<Forwarded> {
         let request_id = self.next_request_id();
@@ -548,7 +558,9 @@ impl WorkerProxy {
             actor: actor.clone(),
             authority_deadline_boot_ms,
             history: history.cloned(),
-            items_readable: false,
+            // Only a worker that states the capability is sent the member, and only when it is
+            // true: the frame to any other worker is the frame it always was.
+            items_readable: items_readable && self.states(kr_protocol::local::FORWARDED_ITEM_REACH),
         }));
         self.call(request_id, &frame, still_admitted).await
     }
