@@ -140,7 +140,6 @@ async function expectTouchTarget(control: Locator, target: number): Promise<void
   expect(box?.width ?? 0).toBeGreaterThanOrEqual(target - 0.5)
 }
 
-/** Whether every one of `controls` stands whole in what a person sees, none scrolled to, all at once. */
 /** A control whose press area is larger than its box: a press at the edge of a target centred on it lands on it. */
 async function expectPressable(page: Page, control: Locator, target: number): Promise<void> {
   const box = await control.boundingBox()
@@ -162,6 +161,7 @@ async function expectPressable(page: Page, control: Locator, target: number): Pr
   }
 }
 
+/** Whether every one of `controls` stands whole in what a person sees, none scrolled to, all at once. */
 async function expectInView(page: Page, controls: readonly Locator[], covered = 0): Promise<void> {
   for (const control of controls) await expect(control).toBeVisible()
   const lacking = await hiddenOf(page, controls, covered)

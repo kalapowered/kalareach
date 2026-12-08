@@ -417,6 +417,45 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
           }
         }
         expect(unreachable, 'controls a touch cannot reach').toEqual([])
+
+        // A control that is on the screen to say why it is off (`aria-disabled`) takes no trial press,
+        // which waits for a control that is enabled. Each is reached the same way a touch reaches it,
+        // at the centre of its box once it is scrolled to, and says why it is off to a screen reader.
+        // Two switches of the settings sheet are left out: their screen holds no host to enable them.
+        const named = await Promise.all(
+          ['Notify me', 'Show previews'].map((switchName) =>
+            scope.getByRole('switch', { name: switchName }).elementHandle({ timeout: 500 }).catch(() => null)
+          )
+        )
+        const left = named.filter((handle) => handle !== null)
+        const off = scope.locator('[aria-disabled="true"]:visible')
+        const offCount = await off.count()
+        const unexplained: string[] = []
+        for (let index = 0; index < offCount; index += 1) {
+          const control = off.nth(index)
+          if (await control.evaluate((node, others) => others.includes(node), left)) continue
+          const label =
+            ((await control.getAttribute('aria-label')) ?? (await control.innerText().catch(() => '')))
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 40) || 'a control with no name'
+          await control.scrollIntoViewIfNeeded({ timeout: PRESENTATION_DEADLINE })
+          const box = await control.boundingBox()
+          const reached =
+            box !== null &&
+            (await control.evaluate(
+              (node, [x, y]) => document.elementFromPoint(x, y)?.closest('[aria-disabled="true"]') === node,
+              [box.x + box.width / 2, box.y + box.height / 2] as const
+            ))
+          if (!reached) unexplained.push(`${label}: a hit test at its centre does not find it`)
+          const description = await control.evaluate((node) => {
+            const ids = (node.getAttribute('aria-describedby') ?? '').split(/\s+/).filter((id) => id !== '')
+            const words = ids.map((id) => document.getElementById(id)?.textContent ?? '').join(' ')
+            return `${words} ${node.getAttribute('aria-description') ?? ''}`.trim()
+          })
+          if (description === '') unexplained.push(`${label}: it says nothing of why it is off`)
+        }
+        expect(unexplained, 'controls that are off and are not reached or not explained').toEqual([])
       })
     }
   }
