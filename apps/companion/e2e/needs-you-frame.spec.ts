@@ -172,7 +172,9 @@ for (const rule of ['attention.pending_approval', 'attention.pending_input'] as 
 /**
  * The sentence's own reading, and what of the answers is in view: an answer is in view where it lies whole
  * in the room that a person sees and a finger at its centre finds it. `bad` names each answer in view that
- * the sentence does not begin above, whole and found; `inView` counts them.
+ * the sentence does not begin above, whole and found; `inView` counts them. `under` is the distance from the
+ * sentence's lower edge to the top of the next part of the block that is drawn: a space between them is a
+ * strip where what scrolls under the stuck sentence shows.
  */
 const sentenceFrame = (page: Page) =>
   page.evaluate(() => {
@@ -185,7 +187,15 @@ const sentenceFrame = (page: Page) =>
     const bad = inView
       .filter((each) => !(seen.whole(sentence) && seen.found(sentence) && at.top <= each.getBoundingClientRect().top + 0.5))
       .map((each) => each.getAttribute('data-option') ?? '')
-    return { inView: inView.length, bad, scrolled: seen.scrolled() }
+    const next = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="needs-you-foot"] > :not(.nu-foot-lead)')).find(
+      (each) => each.getBoundingClientRect().height > 0
+    )
+    return {
+      inView: inView.length,
+      bad,
+      under: next === undefined ? null : next.getBoundingClientRect().top - at.bottom,
+      scrolled: seen.scrolled()
+    }
   })
 
 for (const where of [
@@ -203,6 +213,10 @@ for (const where of [
       const sentence = await sentenceFrame(page)
       expect(sentence.bad, `answers in view that the sentence does not stand above, whole, with the sheet at its ${at}`).toEqual([])
       expect(sentence.scrolled, `only the sheet's own scroll moved, with the sheet at its ${at}`).toEqual(NOT_SCROLLED)
+      // Nothing lies between the sentence's box and the next part of the block, so nothing of the request that
+      // scrolls under the stuck sentence shows in a strip under it.
+      expect(sentence.under, `the sentence's box ends where the next part of the block begins, with the sheet at its ${at}`).not.toBeNull()
+      expect(Math.abs(sentence.under ?? Number.NaN), `no strip under the sentence, with the sheet at its ${at}`).toBeLessThanOrEqual(0.5)
       // The scroll's end holds the whole block: its answers are in view there, with the sentence above them.
       if (at === 'end') expect(sentence.inView, 'the sheet at its end shows an answer').toBeGreaterThan(0)
     }
