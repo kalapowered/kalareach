@@ -139,7 +139,10 @@ describe('the desktop raw view says how the host presents it, and why (KR-REQ-08
 })
 
 describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
-  /** Opens the phone on the main session's terminal, with the tray that says how it is shown. */
+  /**
+   * Opens the phone on the main session's terminal, with the tray shut: a viewport's statement
+   * stands on the thin line, in the page before anything is typed, and a direct view's in the tray.
+   */
   async function openTerminal(port: HostPort): Promise<ReturnType<typeof userEvent.setup>> {
     const person = userEvent.setup()
     window.history.replaceState(null, '', `/?session=${SESSION_MAIN}`)
@@ -153,7 +156,6 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
       window.history.replaceState(null, '', '/')
     }
     await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
-    await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
     return person
   }
 
@@ -169,9 +171,22 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
   it('shows a direct presentation with no reason', async () => {
     const { port, controls } = fakeHost()
     controls.presentTerminal('direct')
-    await openTerminal(port)
+    const person = await openTerminal(port)
+    await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
     expect(await presented()).toBe(DIRECT)
     expect(anyReasonShown()).toBe(false)
+  })
+
+  it('says a viewport on the thin line, in the page with the tray shut and before anything is typed', async () => {
+    const { port, controls } = fakeHost()
+    controls.presentTerminal('viewport', 'size_mismatch')
+    await openTerminal(port)
+    const statement = () => document.querySelector('.ms-thin [data-testid="terminal-presentation"]')
+    await waitFor(() => {
+      expect(statement()?.textContent ?? null).toBe(viewport("its size is not the session's"))
+    })
+    expect(document.querySelector('.ms-tray')).toBeNull()
+    expect(document.querySelector('.ms-thin')?.firstElementChild).toBe(statement())
   })
 
   it('never shows a viewport whose worker gave no reason as direct', async () => {

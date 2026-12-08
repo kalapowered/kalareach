@@ -330,16 +330,33 @@
   padding-block-start: var(--gap-2);
 }
 
-/* While a software keyboard covers part of the session, the keys and the switch keep their place. */
-.m-session[data-keyboard] .ms-thin {
+/*
+ * While a software keyboard covers part of the session, the keys and the switch keep their place and
+ * the thin line gives way, all but the host's statement of what the view is: while the view is not
+ * shown directly, that one line stays in view, since a person can take control and type from here.
+ */
+.m-session[data-keyboard] .ms-thin:not(:has(.ms-thin-statement)) {
+  display: none;
+}
+
+.m-session[data-keyboard] .ms-thin .ms-thin-line:not(.ms-thin-statement) {
   display: none;
 }
 
 .ms-thin {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-1);
   margin: 0;
-  overflow: hidden;
   font-size: var(--text-caption, 0.8125rem);
   color: var(--muted);
+}
+
+/* Each line is one line; a line that is longer than the screen ends in an ellipsis. */
+.ms-thin-line {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
