@@ -202,7 +202,7 @@ describe('the inbox of a phone paired with two hosts', () => {
     expect(decision).toHaveTextContent('Claude asks to push the release branch')
     // The row says which host and which of its sessions, and the tab counts what waits on the person
     // on every host.
-    expect(within(decision).getByText('Session 7')).toBeInTheDocument()
+    expect(within(decision).getByText('Session 7 · laptop')).toBeInTheDocument()
     expect(decision).toHaveTextContent('laptop')
     expect(decision.getAttribute('aria-label') ?? '').toContain('laptop · Session 7')
     expect(rowsOf('studio')[0]).toHaveTextContent(/studio/)
