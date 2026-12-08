@@ -204,7 +204,7 @@ describe('the inbox of a phone paired with two hosts', () => {
     // on every host.
     expect(within(decision).getByText('Session 7 · laptop')).toBeInTheDocument()
     expect(decision).toHaveTextContent('laptop')
-    expect(decision.getAttribute('aria-label') ?? '').toContain('laptop · Session 7')
+    expect(decision.querySelector('[data-review]')?.getAttribute('aria-label') ?? '').toContain('laptop · Session 7')
     expect(rowsOf('studio')[0]).toHaveTextContent(/studio/)
   })
 
