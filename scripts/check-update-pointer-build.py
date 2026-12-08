@@ -46,8 +46,12 @@ show it; each says below what it proves and what it does not:
     host's job builds in a new, empty one). This proves that neither is a leftover or came from a
     cache; it does not prove that the build step used the file's address. (c) The address occurs in
     the program's bytes. This proves that the bytes are in the program; it does not prove that `kr`
-    reads that copy. None of the three proves which constant the program reads: the library case of
-    `kr-cli` named below does, where it runs. The bytes beside the address are not tested: a Rust
+    reads that copy. None of the three proves which address the program reads. The three and the
+    library case of `kr-cli` named below do together: where it runs, the case holds the place that
+    the debug form of `locations()` keeps to the file's line. The release form's arm for the
+    built-in value is the same expression as the debug form's; a reading of the two forms side by
+    side shows that, and no check runs the release form against the file's line. The bytes beside
+    the address are not tested: a Rust
     string constant has no terminator, and the linker lays constants one after another in an order
     that differs by target, so what stands beside a copy is the neighbour's.
   * `check --none`: a build that must hold no pointer. It decides as the cut's path does: no record
@@ -76,7 +80,8 @@ show it; each says below what it proves and what it does not:
     the doctor gives for a build that holds no pointer. Any other sentence is of an arm that the
     doctor reads only for a build that does hold one, so the sentence decides, and not the status
     (`not_applicable` is also the status of the arm for a state directory that is not known). This
-    is the one check that runs the shipped program's own reading, on every target of the tree.
+    is the one check that runs the shipped program's own reading, on every target of the tree. It
+    shows that the build holds a pointer, and not which address.
 
 `check` reads the built program and never runs it: the doctor of a program needs a host that runs,
 which the install step starts later (`check-doctor`). Only Python's standard library is used and
