@@ -404,6 +404,9 @@ impl World {
         for folder in ["home", "state", "bin", "outside"] {
             fs::create_dir_all(world.dir.path().join(folder)).expect("a folder");
         }
+        // The state folder of a host is owner only, whatever the umask of the program that runs
+        // the case: every command of the host refuses one that others can use.
+        fs::set_permissions(world.state(), fs::Permissions::from_mode(0o700)).expect("a mode");
         world
     }
 
@@ -2168,7 +2171,11 @@ fn the_mark_of_the_daily_read_goes_down_only_where_the_words_were_said_and_a_ste
     execute(&host, &yes(), &ran, &mut Record::default());
     assert!(
         marked(&host),
-        "the person was told and a step ran, so the mark stands"
+        "the person was told and a step ran, so the mark stands: {:?}",
+        ran.said()
+            .iter()
+            .filter(|line| line.contains("could not record"))
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         ran.said()
