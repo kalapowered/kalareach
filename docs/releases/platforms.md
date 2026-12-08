@@ -48,8 +48,8 @@ natively and then started on the machine that built it. None is only cross-built
 | `x86_64-pc-windows-msvc` | `windows-2025` |
 | `aarch64-pc-windows-msvc` | `windows-11-arm` |
 
-The executables are `kr`, `kr-attach-guard`, `kr-worker`, `kr-controller`, `kr-describe-inference`,
-`kr-hook` and `kr-plugin-host`. The names of the programs to include in a release for each target
+The executables are `kr`, `kr-attach-guard`, `kr-open-link`, `kr-worker`, `kr-controller`,
+`kr-describe-inference`, `kr-hook` and `kr-plugin-host`. The names of the programs to include in a release for each target
 are defined in `scripts/release-programs.json`. This is the one list that the release workflows,
 `kr host install` and `kr host update` read. `release-baselines.yml`
 builds each program it names by a Cargo command of its own, as `release-windows.yml` does, so that
