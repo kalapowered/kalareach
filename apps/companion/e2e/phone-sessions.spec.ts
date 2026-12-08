@@ -86,7 +86,7 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: 'Computers' }).click()
     const cards = page.getByTestId('computer-cards')
     await expect(cards).toContainText('Studio Mac')
-    await expect(cards).toContainText('Connected')
+    await expect(cards).not.toContainText('Connected')
     await expect(cards).toContainText('Offline')
     await expect(page.getByTestId('pair-another')).toBeVisible()
     expect(await overrunning(page, '.pl-place')).toEqual([])
