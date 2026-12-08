@@ -12112,13 +12112,13 @@ fn stores_with_the_privacy_record_listed_at(version: u32) -> Vec<ReleaseStore> {
 }
 
 /// KR-REQ-26.10, KR-REQ-26.13, KR-REQ-12.06, KR-REQ-24.29, KR-REQ-26.04: the release lists the
-/// attention store at schema version 14, the backup store at schema version 9, the registry at
-/// schema version 29, the configuration document at version 7, the login item's record at version 2
-/// and the transfers journal at version 6 as read through, and no other store. The release after
-/// this one writes the backup store's widened rule, the registry, the document and the login item's
-/// record, so a rollback to this one is not refused for a store at those versions; the journal at
-/// version 6 is what a build before this one wrote, and a daemon of this release brings it to
-/// version 5.
+/// backup store at schema version 9, the registry at schema version 29, the configuration document
+/// at version 7, the login item's record at version 2 and the transfers journal at version 6 as
+/// read through, and no other store: the attention store is written at its own version, so it is
+/// read through at none. The release after this one writes the backup store's widened rule, the
+/// registry, the document and the login item's record, so a rollback to this one is not refused for
+/// a store at those versions; the journal at version 6 is what a build before this one wrote, and a
+/// daemon of this release brings it to version 5.
 #[test]
 fn the_release_reads_through_the_backup_store_the_registry_the_configuration_document_the_login_items_record_and_the_transfers_journal_and_no_other_store()
  {
@@ -12129,7 +12129,6 @@ fn the_release_reads_through_the_backup_store_the_registry_the_configuration_doc
     assert_eq!(
         through,
         vec![
-            ("attention".to_owned(), 14),
             ("backup".to_owned(), 9),
             ("configuration".to_owned(), 7),
             ("desktop-host-login".to_owned(), 2),
