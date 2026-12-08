@@ -882,27 +882,32 @@ async fn install_from(
     }
 }
 
-/// The name of the package the second catalogue publishes, under the example package's publisher.
+/// The publisher of the package the second catalogue publishes. It is not the example package's
+/// publisher: a repository whose root differs cannot list a publisher that another holds.
+const SECOND_PUBLISHER: &str = "example-vendor";
+
+/// The name of the package the second catalogue publishes.
 const SECOND_NAME: &str = "example-second";
 
 /// The package the second catalogue publishes.
 fn second_plugin() -> PluginId {
-    PluginId::new(format!("kalareach/{SECOND_NAME}")).expect("an identifier")
+    PluginId::new(format!("{SECOND_PUBLISHER}/{SECOND_NAME}")).expect("an identifier")
 }
 
 /// The program the second package recognises, as the example package recognises `example-agent`.
 const SECOND_PROGRAM: &str = "second-agent";
 
 /// Publishes a second catalogue, signed with keys of its own, under `home`: one package, the
-/// example package with a name of its own that recognises [`SECOND_PROGRAM`]. Enrols it as
-/// `second` and installs and enables the package, as [`install_from`] does, and returns its
-/// release.
+/// example package with a publisher and a name of its own that recognises [`SECOND_PROGRAM`].
+/// Enrols it as `second` and installs and enables the package, as [`install_from`] does, and
+/// returns its release.
 async fn install_the_second(tree: &teardown::Tree, home: &Path) -> LiveRelease {
-    use kr_plugin_sdk::ids::PluginName;
+    use kr_plugin_sdk::ids::{PluginName, PublisherId as PackagePublisher};
     use kr_plugin_sdk::matching::DistributionMatch;
 
     let presentation = kr_plugin_sdk::example::example_presentation_json();
     let mut manifest = kr_plugin_sdk::example::example_manifest_for(presentation.as_bytes());
+    manifest.publisher_id = PackagePublisher::new(SECOND_PUBLISHER).expect("a publisher");
     manifest.plugin_name = PluginName::new(SECOND_NAME).expect("a plugin name");
     let rule = manifest
         .match_rules
