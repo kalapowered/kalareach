@@ -874,13 +874,11 @@ async fn run(cli: Cli) -> Result<Completion> {
             }
             None => kr_cli::pair::guided::run(&paths, arguments.direct, cli.json).await,
         },
-        Command::Restore(arguments) => kr_cli::restore::run(&paths, &arguments, cli.json).await,
         Command::Agent(arguments) => match arguments.command {
             kr_cli::cli::AgentCommand::Hook(hook) => {
                 kr_cli::agent_hook::run(&paths, &hook, cli.json).await
             }
         },
-        Command::Wait(arguments) => kr_cli::wait::run(&paths, &arguments, cli.json).await,
         Command::Project(command) => {
             kr_cli::project::run(&paths, command, cli.json).await?;
             Ok(Completion::Done)
