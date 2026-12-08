@@ -1730,6 +1730,40 @@ async fn the_local_owner_reads_the_last_command_on_either_socket() {
     wired.close();
 }
 
+/// Privacy mode removes a session's kept command records when it turns on: a command typed before
+/// it is not served by a read of the session while it is on.
+///
+/// The command line is what a person typed and can hold a secret, so it is content, and privacy
+/// mode disables the retention of a session's content history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_typed_before_privacy_mode_is_not_served_while_it_is_on() {
+    let mut wired = managed().await;
+    wired
+        .report_command("cargo test", kr_ipc::now_ms().get())
+        .await;
+    let mut window = wired.window().await;
+    let read = wired.read_in(&mut window).await;
+    assert_eq!(
+        read.last_command_block.0.map(|block| block.command),
+        Some("cargo test".to_owned()),
+        "the control: the command is served before privacy mode is on"
+    );
+
+    wired
+        .runtime
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode turns on");
+
+    let read = wired.read_in(&mut window).await;
+    drop(window);
+    wired.close();
+    assert!(
+        read.last_command_block.0.is_none(),
+        "no command record is served while privacy mode is on: {read:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // KR-REQ-10.51: the questions a caller reads
 // ---------------------------------------------------------------------------------------------
