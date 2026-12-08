@@ -970,6 +970,22 @@ const lookOfBlock = (page: Page) =>
     }
   })
 
+/**
+ * Waits until the answers' rectangles and marks have stood still across 200 ms: the answer that was just pressed
+ * gives its press feedback back over a short time, and its rectangle is the answer's again only when that has ended.
+ */
+const answersStandStill = (page: Page) =>
+  expect
+    .poll(
+      async () => {
+        const before = (await lookOfBlock(page)).answers
+        await page.waitForTimeout(200)
+        return (await lookOfBlock(page)).answers.join('|') === before.join('|')
+      },
+      { timeout: READ_BOUND }
+    )
+    .toBe(true)
+
 /** How many answers the host was given: an approval's through the recorded respond, a question's as sent. */
 const answersSent = (page: Page, rule: Rule) =>
   rule === 'attention.pending_input'
@@ -1172,6 +1188,7 @@ test('an approval holds the form it opened in while the message of a refused ans
     await pressAnswer(page, committing(page, 'attention.pending_approval'))
     const message = page.locator('.sheet .toast')
     await expect(message).toBeVisible({ timeout: READ_BOUND })
+    await answersStandStill(page)
     const during = await lookOfBlock(page)
     await message.getByRole('button', { name: 'Dismiss' }).click()
     await expect(message).toHaveCount(0, { timeout: READ_BOUND })
@@ -1224,17 +1241,12 @@ for (const where of [
   })
 }
 
-// A question's asker joins the head after the request is drawn, and the head can grow by a line. The room is set so
-// that the first line has half of that line too little above the block with the asker, and enough without it: the
-// form must be decided again when the head grows, or the first line would lie under the block as the sheet opens.
-test('a question whose asker adds a line to the head opens with its first line whole above the block', async ({
-  page
-}) => {
-  test.setTimeout(120_000)
-  await withSystemTextScale(page, LARGEST)
-  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_input')
-  // What the asker adds to the head: the head as it stands, against a copy of it that names only the computer.
-  const growth = await page.evaluate(() => {
+/**
+ * What the asker adds to the head: the head as it stands, once it names the asker, against a copy of it at the
+ * same width that names only the computer.
+ */
+const headGrowth = (page: Page) =>
+  page.evaluate(() => {
     const sheet = document.querySelector<HTMLElement>('.sheet')
     const header = sheet?.querySelector<HTMLElement>(':scope > .dialog-header')
     const words = header?.querySelector<HTMLElement>('p.muted')
@@ -1244,17 +1256,40 @@ test('a question whose asker adds a line to the head opens with its first line w
     if (own === null) throw new Error('the copy of the head has no words')
     own.textContent = (words.textContent ?? '').split(' · ').slice(-1)[0] ?? ''
     copy.setAttribute('inert', '')
-    copy.style.cssText = 'position:absolute;visibility:hidden;inset-inline:0;top:0'
+    copy.style.cssText = `position:absolute;visibility:hidden;top:0;left:0;box-sizing:border-box;width:${String(header.getBoundingClientRect().width)}px`
     sheet.append(copy)
     const without = copy.offsetHeight
     copy.remove()
     return header.offsetHeight - without
   })
+
+// The widest of these at which the asker's words make the head one line longer than the computer's name alone does.
+const WIDTHS_FOR_THE_HEAD = [390, 360, 340, 320, 300]
+
+// A question's asker joins the head after the request is drawn, and the head can grow by a line. The room is set so
+// that the first line has half of that line too little above the block with the asker, and enough without it: the
+// form must be decided again when the head grows, or the first line would lie under the block as the sheet opens.
+test('a question whose asker adds a line to the head opens with its first line whole above the block', async ({
+  page
+}) => {
+  test.setTimeout(180_000)
+  await withSystemTextScale(page, LARGEST)
+  let width = 0
+  let growth = 0
+  for (const each of WIDTHS_FOR_THE_HEAD) {
+    await openSheet(page, { width: each, height: 844 }, 'attention.pending_input')
+    await expect(page.locator('.sheet > .dialog-header p.muted'), 'the head names the asker').toContainText('claude', {
+      timeout: READ_BOUND
+    })
+    width = each
+    growth = await headGrowth(page)
+    if (growth > 0) break
+  }
   const height = Math.round(844 - ((await spareOf(page)) + growth / 2) / 0.88)
-  await openSheet(page, { width: 390, height }, 'attention.pending_input')
+  await openSheet(page, { width, height }, 'attention.pending_input')
   const spare = await spareOf(page)
   const at = await firstLineAtStart(page)
-  expect(growth, 'the asker adds a line to the head').toBeGreaterThan(0)
+  expect(growth, `the asker adds a line to the head, at ${String(width)} wide`).toBeGreaterThan(0)
   expect(spare, `the first line has less than a line's growth too little above the block, at ${String(height)} high`).toBeLessThan(0)
   expect(spare, 'and more than the head grew by, without the asker').toBeGreaterThan(-growth)
   expect(at.found, `a finger at the first line finds the request's words ${at.numbers}`).toBe(true)
