@@ -1,10 +1,12 @@
 //! The search path block that `kr setup` wrote into a profile file, and its removal.
 //!
-//! The block is found by its two marked lines in each file that setup's record names. Only
-//! those lines go; every other line of the file stays as it is, and so does the file. A profile
-//! that is not inside the home folder, or a link that leads out of it, is not touched.
+//! The block is the one that setup writes for the folder this `kr` runs from, in each file that
+//! setup's record names. Setup's own functions give the block's text and say whether a file holds
+//! exactly that block. Only that block goes; every other line of the file stays as it is, and so
+//! does the file. A file whose block is not the one setup would write now, a profile that is not
+//! inside the home folder, and a link that leads out of it are not touched.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -26,11 +28,12 @@ pub(super) enum Look {
 
 /// What the recorded profile file holds.
 pub(super) enum Held {
-    /// The file is not there, or holds no whole block.
+    /// The file is not there, or holds no block.
     Nothing,
-    /// The file holds the block, and may be changed: its resolved path and its bytes.
-    Block(PathBuf, Vec<u8>),
-    /// The file holds the block, or may, and is not changed, for this reason.
+    /// The file holds exactly the block that setup writes, and may be changed: its resolved path,
+    /// its bytes and the block's text.
+    Block(PathBuf, Vec<u8>, String),
+    /// The file holds a block, or may, and is not changed, for this reason.
     Refused(Shown),
 }
 
@@ -44,18 +47,19 @@ pub(super) enum Taken {
     Stays(PathBuf, Shown),
 }
 
-/// Looks at the profile files that setup's record names, without changing anything.
-pub(super) fn look(state_root: &Path, home: &Path) -> Look {
+/// Looks at the profile files that setup's record names, without changing anything. `directory`
+/// is the folder this `kr` runs from, which the block names.
+pub(super) fn look(state_root: &Path, home: &Path, directory: Option<&Path>) -> Look {
     match Record::read(state_root) {
         Loaded::Absent => Look::NoRecord,
-        Loaded::Newer(_) | Loaded::Damaged(_) => Look::UnreadableRecord,
+        Loaded::Newer(_) | Loaded::Large(_) | Loaded::Damaged(_) => Look::UnreadableRecord,
         Loaded::Found(record) if record.path_files.is_empty() => Look::NoRecord,
         Loaded::Found(record) => Look::Files(
             record
                 .path_files
                 .into_iter()
                 .map(|file| {
-                    let held = held_by(&file, home);
+                    let held = held_by(&file, home, directory);
                     (file, held)
                 })
                 .collect(),
@@ -65,7 +69,7 @@ pub(super) fn look(state_root: &Path, home: &Path) -> Look {
 
 /// What `file` holds, and whether it may be changed. Every refusal is made here, before a byte is
 /// written.
-fn held_by(file: &Path, home: &Path) -> Held {
+fn held_by(file: &Path, home: &Path, directory: Option<&Path>) -> Held {
     let outside = || {
         Held::Refused(shown!(
             "{} is not inside your home folder, or leads out of it, so it is left as it is",
@@ -100,48 +104,57 @@ fn held_by(file: &Path, home: &Path) -> Held {
             Shown::root(file)
         ));
     }
-    let Ok(bytes) = std::fs::read(&resolved) else {
+    let Some(directory) = directory else {
+        return Held::Refused(Shown::said(
+            "the folder this kr runs from could not be found, so the block that setup writes for \
+             it is not known and the profile file is left as it is",
+        ));
+    };
+    let profile = path::Profile::recorded(file.to_path_buf());
+    let Some(block) = path::block(profile.syntax, directory) else {
+        return Held::Refused(shown!(
+            "the folder {} has a character that a profile line cannot hold safely, so the block \
+             that setup writes for it is not known and {} is left as it is",
+            Shown::root(directory),
+            Shown::root(file)
+        ));
+    };
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(&resolved)
+        .and_then(|opened| opened.take(path::READ_LIMIT + 1).read_to_end(&mut bytes));
+    if read.is_err() {
         return Held::Refused(shown!(
             "{} could not be read, so it is left as it is",
             Shown::root(file)
         ));
-    };
+    }
+    if u64::try_from(bytes.len()).is_ok_and(|length| length > path::READ_LIMIT) {
+        return Held::Refused(shown!(
+            "{} is larger than setup reads, so it is left as it is",
+            Shown::root(file)
+        ));
+    }
     if std::str::from_utf8(&bytes).is_err() {
         return Held::Refused(shown!(
             "{} is not text, so it is left as it is",
             Shown::root(file)
         ));
     }
-    match path::holds(&bytes, file) {
-        Ok(true) => Held::Block(resolved, bytes),
-        Ok(false) => Held::Nothing,
+    match path::holds(&bytes, &profile, directory) {
+        Ok(path::Held::Yes) => Held::Block(resolved, bytes, block),
+        Ok(path::Held::No) => Held::Nothing,
+        Ok(path::Held::Another(words)) => Held::Refused(words),
         Err(why) => Held::Refused(why),
     }
 }
 
-/// The block as the file holds it: from the opening mark's line to the end of the closing mark's
-/// line, with the line feed that ends it. Empty where the marks are not both there.
-fn marked_block(bytes: &[u8]) -> String {
-    let text = String::from_utf8_lossy(bytes);
-    let Some(start) = text.find(path::BEGIN) else {
-        return String::new();
-    };
-    let Some(close) = text[start..].find(path::END) else {
-        return String::new();
-    };
-    let mut end = start + close + path::END.len();
-    if text[end..].starts_with('\n') {
-        end += 1;
-    }
-    text[start..end].to_owned()
-}
-
-/// Takes the block out of the profile file, and nothing else, where the file may be changed.
+/// Takes the block out of each profile file that holds it, and nothing else, where the file may be
+/// changed.
 ///
-/// The file is written whole beside itself and moved over the old one, with its mode, so a failure
-/// leaves the profile as it was.
-pub(super) fn take_out(state_root: &Path, home: &Path) -> Vec<Taken> {
-    let files = match look(state_root, home) {
+/// Each file is written whole beside itself and moved over the old one, with its mode, so a
+/// failure leaves the profile as it was.
+pub(super) fn take_out(state_root: &Path, home: &Path, directory: Option<&Path>) -> Vec<Taken> {
+    let files = match look(state_root, home, directory) {
         Look::NoRecord => return Vec::new(),
         Look::UnreadableRecord => {
             return vec![Taken::Stays(
@@ -159,8 +172,8 @@ pub(super) fn take_out(state_root: &Path, home: &Path) -> Vec<Taken> {
         .map(|(file, held)| match held {
             Held::Nothing => Taken::Nothing,
             Held::Refused(why) => Taken::Stays(file, why),
-            Held::Block(resolved, bytes) => {
-                let changed = match path::without_block(&bytes, &marked_block(&bytes)) {
+            Held::Block(resolved, bytes, block) => {
+                let changed = match path::without_block(&bytes, &block) {
                     Ok(changed) => changed,
                     Err(why) => return Taken::Stays(file, why),
                 };

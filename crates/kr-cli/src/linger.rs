@@ -211,13 +211,13 @@ pub fn command(paths: &HostPaths, arguments: &LingerArguments, json: bool) -> Re
     let folder = login_folder();
     if arguments.enable {
         let change = enable_in(paths, uid, &folder)?;
-        say(json, change, uid, fits(paths, uid, &folder));
+        say(json, change, uid, fits(paths.state_root(), uid, &folder));
     } else if arguments.disable {
         let change = disable_in(paths, uid, &folder)?;
         say(json, change, uid, false);
     } else {
         let setting = present(uid);
-        let recorded = fits(paths, uid, &folder);
+        let recorded = fits(paths.state_root(), uid, &folder);
         if json {
             output::document(
                 &Document::new()
@@ -397,7 +397,7 @@ pub fn disable(paths: &HostPaths, uid: u32) -> Result<Change> {
 /// nothing is changed, and the record stays.
 fn disable_in(paths: &HostPaths, uid: u32, folder: &Path) -> Result<Change> {
     let setting = present(uid);
-    let Some(recorded) = marker(paths) else {
+    let Some(recorded) = marker(paths.state_root()) else {
         return Ok(Change {
             setting,
             changed: false,
@@ -458,8 +458,8 @@ fn marker_path(paths: &HostPaths) -> PathBuf {
 }
 
 /// What the record holds, where it is there, is this user's and reads as one this command wrote.
-fn marker(paths: &HostPaths) -> Option<Identity> {
-    kr_ipc::paths::read_owner_only_file(&marker_path(paths), MARKER_LIMIT)
+fn marker(state_root: &Path) -> Option<Identity> {
+    kr_ipc::paths::read_owner_only_file(&state_root.join(MARKER_FILE), MARKER_LIMIT)
         .ok()
         .flatten()
         .and_then(|bytes| Identity::parse(&bytes))
@@ -467,28 +467,18 @@ fn marker(paths: &HostPaths) -> Option<Identity> {
 
 /// Whether the record still fits: lingering is on, and the login manager's file is the one the
 /// record names.
-fn fits(paths: &HostPaths, uid: u32, folder: &Path) -> bool {
-    marker(paths).is_some_and(|recorded| {
+fn fits(state_root: &Path, uid: u32, folder: &Path) -> bool {
+    marker(state_root).is_some_and(|recorded| {
         present(uid) == Setting::On && login_file(folder, uid).is_ok_and(|now| now == recorded)
     })
 }
 
-/// Whether this command turned lingering on and nothing has changed it since: the offer of the
-/// later uninstall.
+/// Whether this command turned lingering on and nothing has changed it since. This is the one
+/// test of the record: the offer of the later uninstall, the take-back of the boot start and what
+/// `kr host startup --clear` says of lingering all ask it.
 #[must_use]
-pub fn recorded(paths: &HostPaths, uid: u32) -> bool {
-    fits(paths, uid, &login_folder())
-}
-
-/// Whether the record that this command turned lingering on is in `state_root`. `kr host startup
-/// --clear` says so, since taking the boot start back leaves lingering as it is.
-#[must_use]
-pub fn has_record(state_root: &Path) -> bool {
-    kr_ipc::paths::read_owner_only_file(&state_root.join(MARKER_FILE), MARKER_LIMIT)
-        .ok()
-        .flatten()
-        .and_then(|bytes| Identity::parse(&bytes))
-        .is_some()
+pub fn recorded(state_root: &Path, uid: u32) -> bool {
+    fits(state_root, uid, &login_folder())
 }
 
 fn write_marker(paths: &HostPaths, identity: Identity) -> std::result::Result<(), Shown> {

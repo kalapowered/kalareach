@@ -32,6 +32,8 @@ struct Host<'a> {
     json: bool,
     /// The person's home folder.
     home: PathBuf,
+    /// The folder this `kr` runs from, which the search path block names, where it can be found.
+    kr_directory: Option<PathBuf>,
     /// The release store of this host, where there is one.
     store: Option<Store>,
     /// The other environments that the store records, which uninstall leaves alone.
@@ -146,6 +148,9 @@ pub(super) async fn remove_host(
             ))
         })?;
     let store = this_store();
+    let kr_directory = kr_ipc::install::this_process()
+        .ok()
+        .map(crate::setup::stable_directory);
     // What cannot be read stops the command here, before anything is removed.
     let others = sessions::others(paths, store.as_ref())?;
     let live = sessions::live(paths)?;
@@ -154,6 +159,7 @@ pub(super) async fn remove_host(
         arguments,
         json,
         home,
+        kr_directory,
         store,
         others,
     };
@@ -293,15 +299,24 @@ async fn take_out(
                 }
             }
         },
-        Remover::PathBlock => match path_block::take_out(host.paths.state_root(), &host.home) {
-            path_block::Taken::Nothing => {}
-            path_block::Taken::Out(file) => {
-                account.removed(shown!("the search path block in {}", Shown::root(&file)));
+        Remover::PathBlock => {
+            let taken = path_block::take_out(
+                host.paths.state_root(),
+                &host.home,
+                host.kr_directory.as_deref(),
+            );
+            for each in taken {
+                match each {
+                    path_block::Taken::Nothing => {}
+                    path_block::Taken::Out(file) => {
+                        account.removed(shown!("the search path block in {}", Shown::root(&file)));
+                    }
+                    path_block::Taken::Stays(file, why) => {
+                        account.refused(shown!("{}: {}", Shown::root(&file), why));
+                    }
+                }
             }
-            path_block::Taken::Stays(file, why) => {
-                account.refused(shown!("{}: {}", Shown::root(&file), why));
-            }
-        },
+        }
         Remover::TerminalProfile => {
             if let Err(why) = records::terminal_profiles(host.paths, &host.home) {
                 account.refused(why);
@@ -377,7 +392,16 @@ fn service_definition(host: &Host<'_>, account: &mut Account) -> Result<()> {
         return Ok(());
     }
     let held = service_manager::lock(&environment)?;
-    let removal = service_manager::remove(&environment, &held)?;
+    // Lingering is the person's own setting: it is offered by its own step, and never turned off
+    // without a yes from a terminal.
+    let removal = service_manager::take_back(
+        &environment,
+        &held,
+        host.paths,
+        linger::account_number(),
+        service_manager::Lingering::LeaveToCaller,
+    )?
+    .removal;
     for file in &removal.removed {
         account.removed(shown!("{}", Shown::root(file)));
     }
@@ -390,7 +414,7 @@ fn service_definition(host: &Host<'_>, account: &mut Account) -> Result<()> {
 
 /// Offers to turn lingering off, only where setup's record says that setup turned it on.
 fn lingering(host: &Host<'_>, account: &mut Account) -> Result<()> {
-    if !linger::recorded(host.paths, linger::account_number()) {
+    if !linger::recorded(host.paths.state_root(), linger::account_number()) {
         return Ok(());
     }
     let question = Shown::said(
@@ -512,7 +536,7 @@ fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
             shown!("the service definition that {} records", Shown::root(&file)),
         ));
     }
-    if linger::recorded(host.paths, linger::account_number()) {
+    if linger::recorded(host.paths.state_root(), linger::account_number()) {
         found.push((
             Remover::Lingering,
             Shown::said("lingering, which setup turned on (offered, never taken without a yes)"),
@@ -528,7 +552,7 @@ fn found(host: &Host<'_>) -> Vec<(Remover, Shown)> {
             ),
         ));
     }
-    match path_block::look(state, &host.home) {
+    match path_block::look(state, &host.home, host.kr_directory.as_deref()) {
         path_block::Look::NoRecord => {}
         path_block::Look::UnreadableRecord => found.push((
             Remover::PathBlock,

@@ -352,7 +352,7 @@ impl World {
     fn setup_record_names(&self, profile: &Path) {
         std::fs::create_dir_all(self.state_root()).expect("the state root");
         let record = format!(
-            "{{\"version\":1,\"steps\":{{}},\"path_file\":{}}}",
+            "{{\"version\":1,\"steps\":{{}},\"path_files\":[{}]}}",
             serde_json::to_string(&profile.display().to_string()).expect("a path as text")
         );
         std::fs::write(self.state_root().join("setup.json"), record).expect("the record");
@@ -402,8 +402,16 @@ impl World {
     }
 }
 
-/// The block that setup appends, written the way `kr setup` writes it.
-const BLOCK: &str = "# >>> kalareach: kr on the search path >>>\nexport PATH=\"/somewhere/bin:$PATH\"\n# <<< kalareach: kr on the search path <<<\n";
+/// The block that setup appends for the folder of the program these cases run, written by setup's
+/// own function.
+fn block() -> String {
+    let program = World::loose_kr();
+    kr_cli::setup::path::block(
+        kr_cli::setup::path::Syntax::Posix,
+        program.parent().expect("the program's folder"),
+    )
+    .expect("a block for the program's folder")
+}
 
 /// the removers run in the order the design gives: the sessions, the login item and
 /// the service definition while the daemon runs, lingering, the daemon, the shell entry, the search
@@ -958,7 +966,7 @@ fn the_search_path_block_goes_and_every_other_line_stays() {
     let world = World::new();
     let profile = world.home.join(".profile");
     let others = "alias ll='ls -l'\nexport EDITOR=vi\n";
-    std::fs::write(&profile, format!("{others}\n{BLOCK}")).expect("the profile");
+    std::fs::write(&profile, format!("{others}\n{}", block())).expect("the profile");
     world.setup_record_names(&profile);
     let removed = world.run(&World::loose_kr(), &["host", "uninstall", "--yes"]);
     assert!(removed.status.success(), "{}", text(&removed));
@@ -971,7 +979,7 @@ fn the_search_path_block_goes_and_every_other_line_stays() {
 fn a_profile_that_leads_out_of_the_home_folder_is_left_as_it_is() {
     let world = World::new();
     let outside = world.host.scratch("outside").join("real-profile");
-    std::fs::write(&outside, format!("export A=1\n\n{BLOCK}")).expect("a file outside");
+    std::fs::write(&outside, format!("export A=1\n\n{}", block())).expect("a file outside");
     let link = world.home.join(".profile");
     std::os::unix::fs::symlink(&outside, &link).expect("a link");
     world.setup_record_names(&link);
@@ -979,7 +987,7 @@ fn a_profile_that_leads_out_of_the_home_folder_is_left_as_it_is() {
     assert!(!refused.status.success(), "{}", text(&refused));
     assert_eq!(
         std::fs::read_to_string(&outside).expect("reads"),
-        format!("export A=1\n\n{BLOCK}"),
+        format!("export A=1\n\n{}", block()),
         "the file the link leads to is as it was"
     );
     assert!(text(&refused).contains("real-profile") || text(&refused).contains(".profile"));
@@ -989,7 +997,7 @@ fn a_profile_that_leads_out_of_the_home_folder_is_left_as_it_is() {
     assert!(!named.status.success(), "{}", text(&named));
     assert_eq!(
         std::fs::read_to_string(&outside).expect("reads"),
-        format!("export A=1\n\n{BLOCK}")
+        format!("export A=1\n\n{}", block())
     );
 }
 
@@ -999,7 +1007,7 @@ fn an_unreadable_session_inventory_stops_the_removal() {
     use std::os::unix::fs::PermissionsExt as _;
     let world = World::new();
     let profile = world.home.join(".profile");
-    std::fs::write(&profile, BLOCK).expect("the profile");
+    std::fs::write(&profile, block()).expect("the profile");
     world.setup_record_names(&profile);
     let paths = world.host.tree.paths();
     let id = paths
@@ -1019,7 +1027,7 @@ fn an_unreadable_session_inventory_stops_the_removal() {
     );
     assert_eq!(
         std::fs::read_to_string(&profile).expect("reads"),
-        BLOCK,
+        block(),
         "nothing was removed"
     );
     assert!(world.host.store.is_store(), "the store is whole");

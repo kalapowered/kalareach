@@ -51,6 +51,25 @@ pub struct Profile {
 
 kr_client::debug_as_name!(Profile);
 
+/// The name of the profile file that fish reads, which is the one file that holds a block in the
+/// syntax of fish.
+const FISH_FILE: &str = "config.fish";
+
+impl Profile {
+    /// The profile that setup's record names by `file`: the file of fish holds the block in the
+    /// syntax of fish, and every other file holds it in the syntax of the POSIX shells. This is the
+    /// reverse of [`choose`], which gives each file its syntax.
+    #[must_use]
+    pub fn recorded(file: PathBuf) -> Self {
+        let syntax = if file.file_name().is_some_and(|name| name == FISH_FILE) {
+            Syntax::Fish
+        } else {
+            Syntax::Posix
+        };
+        Self { file, syntax }
+    }
+}
+
 /// Where the block goes.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Choice {
@@ -105,7 +124,7 @@ pub fn choose(layout: &HomeLayout, shell: Option<&str>, macos: bool) -> Choice {
                 .clone()
                 .unwrap_or_else(|| layout.home.join(".config"))
                 .join("fish")
-                .join("config.fish"),
+                .join(FISH_FILE),
             syntax: Syntax::Fish,
         }],
         _ => Vec::new(),

@@ -1445,11 +1445,20 @@ pub struct TakenBack {
     pub lingering: Option<crate::linger::Change>,
 }
 
+/// What [`take_back`] does about lingering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lingering {
+    /// Turn it off where the record says that kr turned it on and nothing has changed it since.
+    TurnOff,
+    /// Leave it as it is: the caller asks the person, and turns it off only on a yes.
+    LeaveToCaller,
+}
+
 /// Takes back, by their records alone, everything the boot choice wrote: the service definition
-/// and the one link of its enable (see [`remove`]), and then lingering where the record says that
-/// kr turned it on and the login manager still holds the file the record names. What a person
-/// set up by hand, or turned on again since, is left as it is. The caller holds the environment's
-/// service lock, which is why it is asked for.
+/// and the one link of its enable (see [`remove`]), and then, where `lingering` says so, lingering
+/// where the record says that kr turned it on and the login manager still holds the file the record
+/// names. What a person set up by hand, or turned on again since, is left as it is. The caller
+/// holds the environment's service lock, which is why it is asked for.
 ///
 /// # Errors
 ///
@@ -1460,13 +1469,15 @@ pub fn take_back(
     held: &Lock,
     paths: &HostPaths,
     uid: u32,
+    lingering: Lingering,
 ) -> Result<TakenBack> {
     let removal = remove(environment, held)?;
-    let lingering = if crate::linger::has_record(paths.state_root()) {
-        Some(crate::linger::disable(paths, uid)?)
-    } else {
-        None
-    };
+    let lingering =
+        if lingering == Lingering::TurnOff && crate::linger::recorded(paths.state_root(), uid) {
+            Some(crate::linger::disable(paths, uid)?)
+        } else {
+            None
+        };
     Ok(TakenBack { removal, lingering })
 }
 

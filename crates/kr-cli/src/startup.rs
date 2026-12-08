@@ -473,7 +473,7 @@ fn changed_under(
         changed.removal = service_manager::remove(environment, held)?;
         changed.notes.append(&mut changed.removal.notes);
         // Lingering is the person's own setting: taking the boot start back leaves it on.
-        if crate::linger::has_record(environment.state_root()) {
+        if crate::linger::recorded(environment.state_root(), crate::linger::account_number()) {
             changed.notes.push(crate::stdout_line!(
                 "{}",
                 Shown::said(
