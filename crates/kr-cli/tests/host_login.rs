@@ -1315,6 +1315,51 @@ fn a_program_in_a_folder_that_others_can_write_gets_no_unit_and_no_enable() {
 }
 
 #[test]
+fn a_parent_step_after_a_folder_that_does_not_exist_yet_is_refused_for_the_unit_folder() {
+    let world = World::new();
+    let shared = world.home.join("shared");
+    fs::create_dir(&shared).expect("a folder");
+    // A group can write it, and the folders that the unit needs would be made inside it.
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o775)).expect("a mode");
+    let through = format!("{}/missing/../shared", world.home.display());
+    let refused = world.kr(
+        &["host", "startup", "--set", "service"],
+        &[("XDG_CONFIG_HOME", &through)],
+    );
+    assert!(
+        !refused.success
+            && refused
+                .said
+                .contains("holds `..` after a folder that does not exist yet"),
+        "a `..` after a folder that is not there yet is refused: {}",
+        refused.said
+    );
+    assert!(
+        refused.said.contains("missing"),
+        "it names the path: {}",
+        refused.said
+    );
+    assert!(
+        !shared.join("systemd").exists() && !world.home.join("missing").exists(),
+        "nothing was made, in the shared folder or beside it"
+    );
+    assert!(world.unit().is_none(), "no unit was written");
+    assert_eq!(world.called("systemctl enable"), 0, "nothing was enabled");
+    // The control: a `..` after a folder that is there is followed, and the same start goes
+    // through.
+    let config = world.home.join(".config");
+    fs::create_dir(&config).expect("a folder");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).expect("a mode");
+    let through = format!("{}/.config/../.config", world.home.display());
+    let plain = world.kr(
+        &["host", "startup", "--set", "service"],
+        &[("XDG_CONFIG_HOME", &through)],
+    );
+    assert!(plain.success, "the control: {}", plain.said);
+    assert!(world.unit().is_some(), "the control wrote its unit");
+}
+
+#[test]
 fn the_check_up_to_the_real_root_names_a_folder_of_the_case_that_others_can_write() {
     let host = TempHost::create();
     let open = host.root().join("open");

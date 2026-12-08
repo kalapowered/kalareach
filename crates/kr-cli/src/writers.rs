@@ -131,6 +131,14 @@ fn walk(path: &Path) -> std::result::Result<Walk, Shown> {
         });
         resolved = next;
     }
+    // The walk stopped at a name that is not there yet; the names after it are not looked at. A
+    // `..` among them would lead the folders that are made later out of the place that was checked.
+    if pending.iter().any(|name| name == "..") {
+        return Err(shown!(
+            "{} holds `..` after a folder that does not exist yet",
+            Shown::root(path)
+        ));
+    }
     Ok(Walk {
         seen,
         last: resolved,
