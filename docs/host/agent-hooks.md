@@ -146,8 +146,8 @@ running and that none is changed or added. A status never reads complete without
 
 - the settings file is a link, is not a regular file, is larger than 4 MiB or cannot be read;
 - the settings file is under that bound but would pass it with the elements added: this host does
-  not write a file that it would then refuse to read, and the status gives the same refusal as an
-  installation;
+  not write a file that it would then refuse to read. Where no element of this host stands in the
+  file, the status gives the same refusal as an installation;
 - the file starts with a byte order mark, or carries an access control list or another owner that a
   replacement would not carry;
 - the file is not a JSON document this host can edit exactly (invalid JSON, a comment, a name
