@@ -664,6 +664,8 @@ const firstLineAtStart = (page: Page) =>
       whole: seen.inside(line, heading),
       found: hit !== null && heading.contains(hit),
       sticks: getComputedStyle(block).position === 'sticky',
+      lineBottom: line.bottom,
+      blockTop: block.getBoundingClientRect().top,
       numbers: JSON.stringify({
         line: [line.top, line.bottom],
         room: [view.top, view.bottom],
@@ -675,13 +677,21 @@ const firstLineAtStart = (page: Page) =>
 // The first line of the request, whole, as the sheet opens: where the block sticks at the sheet's lower edge
 // ('fits') the line lies whole above it with no scroll of ours; where the room cannot hold the line above the
 // block the sheet takes the form 'scrolls' and opens with the line in view. Each request is one of several, so
-// that the count line stands above the line; both kinds, at sizes that give each form.
+// that the count line stands above the line; both kinds, at sizes that give each form. Three of these expect
+// 'fits' where the earlier floor gave 'fits' too (the approval and the question at 390 by 844, the question at
+// 320 by 568): they hold the floor's upper side. Each stands at least 16 px from the threshold in both engines
+// (the slack of the first line against the block, in the engines' own readings: approval at 390 by 844 about
+// 204, question at 390 by 844 about 366, question at 320 by 568 about 123, approval at 320 by 568 about -39 in
+// WebKit and -60 in Chromium, question at 844 by 390 about -16.4 and at 667 by 375 about -29.6).
+const FIT_TOLERANCE = 1 // the sheet's own declared tolerance for a block that fits
 for (const where of [
   { rule: 'attention.pending_approval', words: 'an approval', width: 390, height: 844, scale: 1, form: 'fits' },
   { rule: 'attention.pending_approval', words: 'an approval', width: 390, height: 740, scale: 1.5, form: 'scrolls' },
+  { rule: 'attention.pending_approval', words: 'an approval', width: 320, height: 568, scale: 1, form: 'scrolls' },
   { rule: 'attention.pending_input', words: 'a question', width: 390, height: 844, scale: 1, form: 'fits' },
   { rule: 'attention.pending_input', words: 'a question', width: 320, height: 568, scale: 1, form: 'fits' },
-  { rule: 'attention.pending_input', words: 'a question', width: 844, height: 390, scale: 1, form: 'scrolls' }
+  { rule: 'attention.pending_input', words: 'a question', width: 844, height: 390, scale: 1, form: 'scrolls' },
+  { rule: 'attention.pending_input', words: 'a question', width: 667, height: 375, scale: 1, form: 'scrolls' }
 ] as const) {
   test(`${where.words} among several at ${String(where.width)} by ${String(where.height)} and text ${String(where.scale * 100)}% has the form '${where.form}' and its first line whole in view as the sheet opens`, async ({
     page
@@ -692,6 +702,12 @@ for (const where of [
     expect(at.fit, `the form the sheet takes ${at.numbers}`).toBe(where.form)
     expect(at.scrollTop, 'the sheet opens at its start, and the case scrolled nothing').toBe(0)
     expect(at.sticks, `the block sticks at the sheet's lower edge exactly where the form is 'fits' ${at.numbers}`).toBe(where.form === 'fits')
+    if (where.form === 'fits') {
+      expect(
+        at.lineBottom,
+        `where the block sticks, the lower edge of the first line is not under the block's top edge ${at.numbers}`
+      ).toBeLessThanOrEqual(at.blockTop + FIT_TOLERANCE)
+    }
     expect(at.whole, `the first line of the request lies whole in the room that a person sees ${at.numbers}`).toBe(true)
     expect(at.found, `a finger at the first line of the request finds the request's words ${at.numbers}`).toBe(true)
   })
