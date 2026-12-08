@@ -1222,6 +1222,12 @@
   );
 }
 
+/* A tighter measure than the toast's own keeps a notice of a few short words whole in its box at the
+   largest text, where each line is tall. */
+.m-shell > .toast .toast-main {
+  line-height: 1.25;
+}
+
 @media (prefers-reduced-motion: reduce) {
   /* It fades and does not move. */
   .m-shell > .toast,
