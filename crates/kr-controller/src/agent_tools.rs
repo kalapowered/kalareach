@@ -3992,8 +3992,10 @@ mod tests {
 
     /// A settings file that the system will not let this account replace ('not permitted',
     /// 'permission denied', 'read-only file system') stops the hooks alone, with words that name the
-    /// file: the rest of the installation is done, no note is left, and a removal goes on and takes
-    /// the rest out. Any other failure of the replacement stays a failure of the whole command.
+    /// file: the rest of the installation is done and no note is left. Where the hooks were written
+    /// first, a removal under the same refusal names each element that stays, with the words to
+    /// remove it by hand, and takes the rest out. Any other failure of the replacement stays a
+    /// failure of the whole command.
     #[cfg(unix)]
     #[test]
     fn a_settings_file_the_system_will_not_let_this_account_replace_stops_the_hooks_alone() {
@@ -4039,14 +4041,55 @@ mod tests {
                 .expect("a record");
             assert!(record.pending.is_empty(), "no note: {:?}", record.pending);
             assert!(record.is_complete(), "the record is closed");
+            // The hooks are written with the seam off, and the removal then meets the refusal:
+            // each element stays in the file with its line, and the rest of the removal goes on.
             hooks::SEAMS.with(|seams| *seams.borrow_mut() = hooks::Seams::default());
-            installer.remove(&claude_params()).expect("removes");
+            installer
+                .install(&claude_params())
+                .expect("installs the hooks");
+            let written = std::fs::read_to_string(settings(&tree)).expect("reads");
+            assert_eq!(
+                owned(&written).len(),
+                hooked_events().len(),
+                "error {code}: the elements are written: {written}"
+            );
+            hooks::SEAMS.with(|seams| {
+                seams.borrow_mut().replacement =
+                    Some(Box::new(move || std::io::Error::from_raw_os_error(code)));
+            });
+            let removed = installer.remove(&claude_params()).expect("removes");
+            let stays: Vec<&String> = removed
+                .retained
+                .iter()
+                .filter(|line| line.contains("hooks."))
+                .collect();
+            assert_eq!(
+                stays.len(),
+                hooked_events().len(),
+                "error {code}: {:?}",
+                removed.retained
+            );
+            for (event, _) in hooked_events() {
+                assert!(
+                    stays
+                        .iter()
+                        .any(|line| line.contains(&format!("hooks.{event} in "))
+                            && line.contains("does not let this account replace it")
+                            && line.contains("remove it by hand")),
+                    "error {code}: {event}: {stays:?}"
+                );
+            }
+            assert_eq!(
+                std::fs::read_to_string(settings(&tree)).expect("reads"),
+                written,
+                "error {code}: the file is as it was"
+            );
             assert!(
                 !tree
                     .home()
                     .join(".claude/skills/kalareach-contact")
                     .exists(),
-                "error {code}: the removal took the rest out"
+                "error {code}: the rest of the removal went on"
             );
         }
         // A full disk is no refusal of access: it ends the command.
