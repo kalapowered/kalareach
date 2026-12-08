@@ -1,7 +1,259 @@
-# kalareach
+# KalaReach
 
-This repository holds the KalaReach host, controller, workers, CLI, shared protocol and transport,
-Tauri desktop and mobile apps, plugin runtime and SDK, contact skill and conformance fixtures.
+KalaReach makes persistent terminal sessions on your computer and shows them on your phone. The
+iOS and Android applications pair with your computer and reach it through a relay. When Claude Code
+or Codex waits for you in one of the sessions, your phone gets a notification. The source is open,
+under the BSD 3-Clause License.
+
+## What works today
+
+This is a tester build. The table says what each part does now, and where it stops.
+
+| Part | What works | Where it stops |
+| --- | --- | --- |
+| Install | One command installs the host, and `kr setup` does the rest | macOS 14 or later, or Linux with glibc 2.35 or later |
+| Start | The host starts when you sign in, or on Linux at boot, if you choose that in setup | A Mac host serves only while someone is signed in. A restart of the computer ends every session |
+| Phone | The iOS and Android applications pair with `kr pair` and list the host's sessions | |
+| Sessions | `kr new` makes a session and attaches your terminal to it | |
+| Agents | The phone gets a notification when Claude Code finishes a turn, and when Codex asks for approval after you trust its hooks | Claude Code asks for no permission in its default mode, so there is no notification for one |
+| Answers | Where the agent's package is qualified for the running version, the phone shows Allow and Deny | Otherwise the phone opens the session's terminal, and you answer the agent's own prompt there |
+| Update | `kr host update` updates the host, `kr host rollback` goes back, and live sessions go on | Update the host and the phone application together |
+
+## Install
+
+KalaReach runs on macOS 14 or later and on Linux with glibc 2.35 or later, on arm64 and on x86-64.
+
+Run the install command, as your own user and without `sudo`:
+
+```sh
+curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --max-time 120 -fsSL https://reach.kala.to/tester/install | sh
+```
+
+The script refuses a system it does not support, and it says why before it downloads anything. It
+checks the archive against two digests, installs the host for your user, and starts `kr setup` when
+a terminal is there. With no terminal it tells you to run `kr setup` in a terminal.
+
+`kr setup` is the guided first run. Before each step it says in one line what it does, and it
+changes nothing until you answer yes. It refuses to run as root. Setup asks about these steps, in
+this order:
+
+1. The system check: it reads the system, the program store and whether Git is installed. On a Mac
+   without Git it names `xcode-select --install`.
+2. `kr` on your search path: one marked block in the startup file of your shell.
+3. The shell entry, so that the shells you start under KalaReach open their bridge to it.
+4. How the host starts: standalone.
+5. The network: it joins the KalaReach service, which gives the host its relay and discovery
+   settings.
+6. The start of the host's daemon, with no session.
+7. Start at login, on macOS and on a Linux desktop. The default is no.
+8. On Linux, start at boot, and the lingering setting that boot needs. The default is no for each.
+9. On a computer with a battery, keeping the computer awake while an agent works. The default is
+   no.
+10. Claude Code and Codex, when it finds them on the search path: it connects each one. The default
+    is yes.
+11. A terminal profile for each supported terminal program that is installed. The default is no.
+12. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
+    `kr pair`.
+
+A bare return gives the default of the question. `kr setup --yes` asks nothing, takes the default
+of every question, and stops before the step that needs you at the keyboard. `kr setup --skip
+<step>` leaves a step out and can be given more than once. A step that fails does not stop the
+run: setup ends with a failure status and names the command to run by hand for each failed step.
+Run `kr setup` again at any time. It says what is already done.
+
+### Install from a release archive
+
+Every release of the host for macOS and Linux is tagged on GitHub with a tag beginning with `host/v` and published as a pre-release. It contains an archive for each target, named `kalareach-<target>-<release>.tar.gz`, as well as a file named `SHA256SUMS`, which covers all four archives. Select the target for your computer: `aarch64-apple-darwin` or `x86_64-apple-darwin` on macOS 14 or later, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu` on Linux with glibc 2.35 or later. Download the archive and `SHA256SUMS` with `curl`, using the links on the release page and naming each file as `SHA256SUMS` lists it:
+
+```sh
+curl -fL -o kalareach-<target>-<release>.tar.gz <the archive's link>
+curl -fL -o SHA256SUMS <the link of SHA256SUMS>
+```
+
+The links use `%2B` to encode the `+` in the release name, so do not use `curl -O`: it keeps that spelling in the file name, and the check below will not find the archive. If you use your browser to download the archive instead of `curl`, on macOS 26.6.2 Safari with its default settings decompresses it, leaving the `.tar` file but not the `.tar.gz` file, which leaves nothing to check. Once you have both files, the following commands check the archive's integrity and, only if the check passes, unpack it and run the install command:
+
+```sh
+shasum -a 256 --ignore-missing -c SHA256SUMS &&
+tar -xzf kalareach-<target>-<release>.tar.gz &&
+kalareach-<target>-<release>/bin/kr host install
+```
+
+On Linux, run `sha256sum --ignore-missing -c SHA256SUMS` instead of the first command. The check has to print `kalareach-<target>-<release>.tar.gz: OK`, and the two commands after it run only if it does. If it prints a line ending in `FAILED`, the archive you downloaded is not the one that was released. If it says `no file was verified` and there is no line ending in `FAILED`, it could not read an archive with the name `SHA256SUMS` lists: either there is none, or it cannot be read. In both cases the block stops there, and nothing is unpacked or installed.
+
+The command `kr host install` verifies the signed manifest of the release and checks every file against it before making the release current. It then prints the directory to add to your `PATH`. A first install can check the manifest only against the update channel root that the archive carries, so `SHA256SUMS` and the address you downloaded from are what vouch for the archive; the release notes list the identifiers of that root's targets keys, the keys that sign a release. On macOS, every program in the archive is signed by Kala Holdings Inc. and notarised by Apple. If you downloaded the archive with `curl`, the programs carry no quarantine flag, and on macOS 26.6.2 `kr` ran with no network. Tested on macOS 26.6.2: a `.tar` that Safari saved carried the flag, and `tar -xf` gave the flag to every file it unpacked from it. Other browsers and Archive Utility were not measured. The first flagged `kr` you run asks Apple's service about it, so it needs a network. Without one, the system refused it: a window titled "“kr” Not Opened" said "Apple could not verify “kr” is free of malware that may harm your Mac or compromise your privacy", and the command waited behind that window. A copy refused this way kept refusing when the network came back, while the same `.tar` unpacked again into a new directory ran. Run the first `kr` command with the network on, and if it is refused, unpack the archive again into a new directory. The copies that `kr host install` puts in the store carry no flag.
+
+Add that directory to your `PATH`, open a new terminal and run `kr setup`.
+
+## Pair your phone
+
+Install the KalaReach application for iOS or Android on your phone. TO-FILL (tester page) Setup
+prints `https://reach.kala.to/tester` for this step.
+
+Run `kr pair` in a terminal, outside every KalaReach session. Setup runs it for you as its last
+step. One run does the whole pairing:
+
+1. It issues an invitation for an owner device and shows a code and a QR code. With `kr pair
+   --direct` it shows only a QR code, which a device on the same network scans. An invitation lasts
+   five minutes.
+2. It waits for your phone. The first launch of the application is pairing: enter the code or read
+   the QR code.
+3. It names the device that answered and asks you for the verification value, which is eight
+   hexadecimal characters. On a computer with no owner yet it first asks you to type `pair`. Type
+   the value that your phone shows, at the terminal. A value stays good for two minutes. A wrong
+   value is asked for again, three more times, and then the run ends the invitation and denies the
+   device. On a computer that already has an owner, an owner's device confirms each step, and the
+   run waits for it.
+
+After pairing, the application asks to turn on notifications.
+
+If you stop a run from the keyboard, its invitation stays open until its five minutes pass, and the
+next `kr pair` finds it. `kr pair cancel <invitation>` withdraws an invitation at once.
+
+## Your first session
+
+Type `kr` in a terminal. TO-FILL (bare kr) The explicit form is `kr new`: it makes a session and
+attaches that terminal to it. Your phone shows the session in Sessions, under the computer that
+runs it. `kr list` lists your sessions, `kr detach` leaves the session, `kr attach` attaches to it
+again, and `kr close` ends it and the processes it owns.
+
+If you chose a terminal profile in setup, a window that you open through the profile makes a
+session in the same way.
+
+## Agents
+
+Setup connects Claude Code and Codex when it finds them on your search path. For each one it runs
+`kr skill install --agent <agent> --scope user`. That installs the contact skill and the tool
+server, and it adds a hook to the user settings of the agent: `~/.claude/settings.json` for Claude
+Code and `~/.codex/hooks.json` for Codex. The hook runs `kr agent hook` when the agent reaches an
+event, and tells the host whether the agent works, waits or has finished a turn. It sends no tool
+name, command, message or folder. It does nothing outside a KalaReach session.
+
+- **Claude Code.** In its default mode Claude Code runs what it judges low-risk with no permission
+  dialog, so the notification you meet is at the end of a turn: the agent finished and waits for
+  you. In its ask mode it also sends one when it asks for a permission.
+- **Codex.** Codex runs a new hook only after you trust it. At its next start it shows "Hooks need
+  review". Choose "Trust all and continue", or review the hooks first. Until then no Codex hook runs
+  and your phone hears nothing of Codex. After that, Codex sends a notification when it asks for an
+  approval.
+
+When a terminal is attached to the session, the first notification for a wait comes after 20
+seconds, so that you can answer at the keyboard first. A finished turn sends no notification if
+you typed at an attached terminal in the last 120 seconds. With no terminal attached, the
+notification comes at once.
+
+The phone lists an agent that waits in Needs you, in the host's own words ("Claude Code needs you,
+session 12"), with "Open terminal". The notification on a locked screen is one of six fixed
+sentences, and its preview is sealed to your phone. Where the agent's package is qualified for the
+running version, the phone shows Allow and Deny. Otherwise it opens the session's terminal, and you
+answer the agent's own prompt there.
+
+A laptop sleeps while an agent works unless you choose otherwise. Setup asks. `kr host power`
+shows the choice and `kr host power --set mains_only` or `--set battery_too` changes it.
+
+## Update
+
+Run `kr host update`. A tester build reads one small file from the site that served the install
+script, downloads the archive for your system, checks it against the pointer and against the signed
+manifest, and updates the host. When the host is current it says so and changes nothing. `kr host
+update --check` takes the same steps as far as the check and installs nothing. Live sessions go on
+with the release they started from.
+
+After a command that you ran at a terminal, a tester build reads that file at most once a day and
+prints one line when a newer release is out:
+
+```text
+A newer KalaReach host is out (0.2.0+0123456789ab). Run: kr host update
+```
+
+The site sees the network address of the request and the time, and nothing else. Setup tells you
+this before its first step, and the read happens only after setup has told you. To stop it, set `updates.check` to `off` in the
+configuration document, or set `KR_NO_UPDATE_CHECK=1` in the environment.
+
+`kr host versions` lists the releases the host keeps, and `kr host rollback` goes back to the one
+before. Update the host and the phone application together. [Updating a
+host](docs/host/updates.md) says what an update does to a running session, [The tester
+update](docs/host/tester-update.md) says what the host reads and checks, and
+[docs/releases/macos-signing.md](docs/releases/macos-signing.md) says how the releases are signed.
+
+## Remove
+
+To remove KalaReach, follow the page on removal. TO-FILL (remove.md)
+
+## When something is wrong
+
+Run `kr doctor`. It is read-only: it asks the host what it is, how it is configured and what is
+wrong with it, and it repairs nothing. `kr doctor --verbose` prints the evidence of every check, and
+`kr doctor --bundle <path>` writes a support bundle with software versions, capabilities, the
+diagnostics and redacted errors. `kr host paths` shows where the host keeps its runtime files and
+its state. To report a fault, write to TO-FILL (report address).
+
+- **Git.** You need Git for project work. On a Mac without it, `/usr/bin/git` exits with status 1:
+  run `xcode-select --install` and wait for it to finish. On Linux, install it with your package
+  manager. Without Git the host still starts, but creating, cloning or adopting a project, creating
+  or removing a workspace, and capturing or applying a change set refuse.
+- **The network step did not finish.** Setup prints the command to run later, `kr host network
+  --join`, and goes on. If your network needs a proxy, set the `network.proxy_url` field of the
+  configuration document first, because that command makes its request through it. See [the network
+  and the voice broker](docs/host/README.md#the-network-and-the-voice-broker).
+- **The control daemon did not respond.** If `kr new` says so, read the last lines of
+  `controller.log` in the state directory below. A line with `the secret store failed` ends with the
+  error. `Couldn't access platform storage` on a Linux login that uses a desktop keyring usually
+  means that the keyring answers but cannot be opened: unlock it, for example by signing in to the
+  desktop session on that machine, and run `kr new` again. A host that has started on the keyring
+  keeps using it. Any other secret-store error has a different cause, and its text says what failed.
+- **A Mac over SSH.** `kr new` over SSH can stop with `User interaction is not allowed` in
+  `controller.log`, because that login could not reach the login Keychain. Run it in a terminal on
+  the Mac's own desktop.
+- **Pairing refuses.** The first pairing is refused inside a KalaReach session. On macOS it can
+  also be refused in a window opened after a session started, because the worker cannot always
+  establish that the window is outside the session. Open a new terminal window and run `kr pair`
+  again.
+
+A host keeps what it knows in two owner-only directories for each operating-system user, with one
+directory per environment beneath each. `KR_RUNTIME_DIR` and `KR_STATE_DIR` override them.
+
+| Directory | macOS | Linux |
+| --- | --- | --- |
+| Runtime: the local endpoints and each worker's published descriptor | `$TMPDIR/kalareach`, else `/tmp/kalareach-<uid>` | `$XDG_RUNTIME_DIR/kalareach`, else `~/.cache/kalareach/run` |
+| State: the registry, the worker journals, the output spools, the secret-store fallback, the transfer and backup stores, and the daemon's log | `~/Library/Application Support/KalaReach` | `$XDG_STATE_HOME/kalareach`, else `~/.local/state/kalareach` |
+
+[Directories](docs/host/README.md#directories) says what each directory holds and how it is
+protected.
+
+- **The control daemon restarts, is upgraded or crashes.** No session ends. The replacement takes
+  the environment's lock, advances its generation, rebuilds its view of the sessions from the
+  registry and the published descriptors, and verifies each worker with a fresh challenge. A
+  descriptor that fails is quarantined, and no worker is stopped because the daemon changed. `kr
+  attach` reaches a worker without the daemon, so attaching works while it restarts. See
+  [Recovery](docs/host/README.md#recovery).
+- **A worker crashes.** Its session has ended. The daemon records the closure as abnormal once the
+  operating system agrees the worker has gone; a daemon that only cannot reach a worker records
+  nothing. See [Closure](docs/host/README.md#closure).
+- **The machine reboots.** Every session ends: a desktop-bound session with its login, a headless
+  one with the machine. As the daemon starts, it closes every session recorded in an earlier boot,
+  and the record says the host restarted. A logout ends the desktop-bound sessions of that login,
+  and whether a headless session outlives it depends on the platform. See [What a reboot
+  does](docs/host/platforms.md#what-a-reboot-does) and [What logout
+  does](docs/host/platforms.md#what-logout-does).
+
+## How it works
+
+- A host runs one control daemon for each operating-system user and environment, and one worker for
+  each terminal session. A worker owns a shell, and nothing the daemon does (restarting, being
+  upgraded, crashing) may end it. See [The KalaReach host](docs/host/README.md).
+- Your phone reaches the daemon through iroh, and the daemon authenticates the device. A connection
+  is built in layers: iroh authenticates both transport keys, then a handshake proves both
+  authorisation keys. See [Transport reference](docs/transport/README.md).
+- A pairing code has ten characters. Six of them are the password of a password-authenticated key
+  exchange, and they never enter a service request, a URL, a log or an analytics event. See
+  [Pairing reference](docs/pairing/README.md).
+- A notification carries an opaque identifier, a sealed preview, an expiry and a collapse
+  identifier. The alert that a locked screen shows is one of six fixed sentences. See [Notification
+  delivery](docs/delivery/README.md).
+- An agent's hook carries no tool name, command, message or folder. See [`kr agent
+  hook`](docs/host/agent-hook.md).
+
+## Licence
 
 KalaReach is licensed under the BSD 3-Clause License, in [LICENSE](LICENSE). Every crate of the
 Cargo workspace and every package of the pnpm workspace declares it with the SPDX identifier
@@ -22,6 +274,9 @@ The Kala typeface, in `apps/companion/src/assets/Kala.woff` and `Kala.woff2`, is
 of KalaReach contributors and is licensed under this repository's BSD 3-Clause License.
 
 ## Repository layout
+
+This repository holds the KalaReach host, controller, workers, CLI, shared protocol and transport,
+Tauri desktop and mobile apps, plugin runtime and SDK, contact skill and conformance fixtures.
 
 This is both a Cargo and a pnpm workspace.
 
@@ -252,73 +507,6 @@ To see what a package release will include, without creating a tag:
 ```bash
 bash scripts/release-packages.sh --output /tmp/kalareach-packages
 ```
-
-## Install a host
-
-Every release of the host for macOS and Linux is tagged on GitHub with a tag beginning with `host/v` and published as a pre-release. It contains an archive for each target, named `kalareach-<target>-<release>.tar.gz`, as well as a file named `SHA256SUMS`, which covers all four archives. The target should be selected according to your host's architecture: `aarch64-apple-darwin` or `x86_64-apple-darwin` if you run macOS 14 or above, `aarch64-unknown-linux-gnu` or `x86_64-unknown-linux-gnu` if you run Linux with glibc 2.35 or above. You can download the archive and `SHA256SUMS` with `curl`, using the links on the release page and naming each file as `SHA256SUMS` lists it:
-
-```sh
-curl -fL -o kalareach-<target>-<release>.tar.gz <the archive's link>
-curl -fL -o SHA256SUMS <the link of SHA256SUMS>
-```
-
-The links use `%2B` to encode the `+` in the release name, so you should not use `curl -O`: it keeps that spelling in the file name, and the check below will not find the archive. Also, if you use your browser to download the archive instead of `curl`, on macOS 26.6.2 Safari with its default settings decompresses it, leaving the `.tar` file but not the `.tar.gz` file, which leaves nothing to check. Once you have both files, the following commands check the archive's integrity and, only if the check passes, unpack it and run the install command:
-
-```sh
-shasum -a 256 --ignore-missing -c SHA256SUMS &&
-tar -xzf kalareach-<target>-<release>.tar.gz &&
-kalareach-<target>-<release>/bin/kr host install
-```
-
-On Linux, run `sha256sum --ignore-missing -c SHA256SUMS` instead of the first command. The check has to print `kalareach-<target>-<release>.tar.gz: OK`, and the two commands after it run only if it does. If it prints a line ending in `FAILED`, the archive you downloaded is not the one that was released. If it says `no file was verified` and there is no line ending in `FAILED`, it could not read an archive with the name `SHA256SUMS` lists: either there is none, or it cannot be read. In both cases the block stops there, and nothing is unpacked or installed.
-
-The command `kr host install` verifies the signed manifest of the release and checks every file against it before making the release current. It then prints the directory to add to your `PATH`. A first install can check the manifest only against the update channel root that the archive carries, so `SHA256SUMS` and the address you downloaded from are what vouch for the archive; the release notes list the identifiers of that root's targets keys, the keys that sign a release. On macOS, every program in the archive is signed by Kala Holdings Inc. and notarised by Apple. If you downloaded the archive with `curl`, the programs carry no quarantine flag, and on macOS 26.6.2 `kr` ran with no network. Tested on macOS 26.6.2: a `.tar` that Safari saved carried the flag, and `tar -xf` gave the flag to every file it unpacked from it. Other browsers and Archive Utility were not measured. The first flagged `kr` you run asks Apple's service about it, so it needs a network. Without one, the system refused it: a window titled "“kr” Not Opened" said "Apple could not verify “kr” is free of malware that may harm your Mac or compromise your privacy", and the command waited behind that window. A copy refused this way kept refusing when the network came back, while the same `.tar` unpacked again into a new directory ran. Run the first `kr` command with the network on, and if it is refused, unpack the archive again into a new directory. The copies that `kr host install` puts in the store carry no flag.
-
-If `kr` refuses `~/Library/Application Support/KalaReach` as open to others, as a macOS install of release 0.1.0+8cd1adf5c8bf leaves it, run `chmod 700 "$HOME/Library/Application Support/KalaReach"`.
-
-You will need Git to do project work. On macOS, `/usr/bin/git` exits with status 1 on a Mac that does not have the developer tools yet: run `xcode-select --install` and wait for it to finish. On Linux, you need to install it through your package manager. A host of release 0.1.0+8cd1adf5c8bf or of release 0.1.0+955f0efd7def, which is the last release whose host stops without a working Git, needs Git installed before `kr new`: without it `kr new` stops, and `controller.log` holds the line `the environment registry is unavailable: /usr/bin/git --exec-path exited 1`.
-
-A host of a release after 0.1.0+955f0efd7def still starts without Git. Creating, cloning or adopting a project, creating or removing a workspace, and capturing or applying a change set refuse; on macOS the refusal names the install step, `xcode-select --install`.
-
-The host will not join any network unless instructed to via the configuration document. Run `kr host startup --set standalone`, which writes the configuration document and prints the path to it. If your network requires the use of a proxy, now is the time to set the `network.proxy_url` field of the configuration document, as the following command makes its request through it. See [docs/host/README.md](docs/host/README.md#the-network-and-the-voice-broker) for more details.
-
-Then run `kr host network --join`, which needs release 0.1.0+955f0efd7def or later: release 0.1.0+8cd1adf5c8bf has no `kr host network` command. This will retrieve the KalaReach service's self-description, verify that it has been signed using the key embedded in this version of the software, and write the relay, discovery and service settings into the configuration document according to the description (`level` is set to match). If any of these settings are already set to different values, the command will name those settings and will not write any of them; use the `--replace` option to force the settings to be taken from the service regardless. To join a self-run service instead, see [docs/cli/README.md](docs/cli/README.md#kr-host-network) for more information.
-
-These settings will come into effect when the control daemon starts. Also run `kr shell install`, so that the shells you start under KalaReach open their bridge to it.
-
-Open a second terminal window before you create the first session. Create the session in the first window with `kr new`, which starts the control daemon, and pair your first phone from the second. `kr pair invite --owner` asks you to type `pair`, then shows a pairing code, a QR code and an invitation identifier; `kr pair confirm <invitation>` takes the value the phone shows. `kr new` attaches the terminal it runs in, and the first pairing is refused inside a KalaReach session; on macOS it can also be refused in a window opened after a session started, because the worker cannot always establish that the window is outside the session. If, when running `kr new`, it replies that the control daemon did not respond, and the last lines in `controller.log` contain a line mentioning `the secret store failed`, the secret-store error is given at the end of that line. If it is `Couldn't access platform storage` on a Linux login that uses a desktop keyring, it usually means that the keyring answers but cannot be opened, and the control daemon stops when it starts. Unlock the keyring, for example by signing in to the desktop session on that machine, and run `kr new` again. A host that has started on the keyring keeps using it, and does not move to the file store by itself. Any other secret-store error has a different cause, and its text says what failed. On macOS, `kr new` over SSH can stop with `User interaction is not allowed` in `controller.log`, because that login could not reach the login Keychain; run it in a terminal on the Mac's own desktop.
-
-To update to a new release, download the archive for the new release and run `kr host update --archive <archive>`. `kr host rollback` goes back to the release before it. [docs/host/updates.md](docs/host/updates.md) says what an update does to a running session, and [docs/releases/macos-signing.md](docs/releases/macos-signing.md) says how the releases are signed.
-
-## Recovering a host
-
-A host keeps what it knows in two owner-only directories for each operating-system user, with one
-directory per environment beneath each. `KR_RUNTIME_DIR` and `KR_STATE_DIR` override them.
-
-| Directory | macOS | Linux | Windows |
-| --- | --- | --- | --- |
-| Runtime: the local endpoints and each worker's published descriptor | `$TMPDIR/kalareach`, else `/tmp/kalareach-<uid>` | `$XDG_RUNTIME_DIR/kalareach`, else `~/.cache/kalareach/run` | `%LOCALAPPDATA%\KalaReach\run` |
-| State: the registry, the worker journals, the output spools, the secret-store fallback, the transfer and backup stores, and the daemon's log | `~/Library/Application Support/KalaReach` | `$XDG_STATE_HOME/kalareach`, else `~/.local/state/kalareach` | `%LOCALAPPDATA%\KalaReach` |
-
-On Windows the endpoints are named pipes rather than files.
-[Directories](docs/host/README.md#directories) says what each directory holds and how it is
-protected.
-
-- **The control daemon restarts, is upgraded or crashes.** No session ends. The replacement takes
-  the environment's lock, advances its generation, rebuilds its view of the sessions from the
-  registry and the published descriptors, and verifies each worker with a fresh challenge. A
-  descriptor that fails is quarantined, and no worker is stopped because the daemon changed. `kr
-  attach` reaches a worker without the daemon, so attaching works while it restarts. See
-  [Recovery](docs/host/README.md#recovery).
-- **A worker crashes.** Its session has ended. The daemon records the closure as abnormal once the
-  operating system agrees the worker has gone; a daemon that only cannot reach a worker records
-  nothing. See [Closure](docs/host/README.md#closure).
-- **The machine reboots.** Every session ends: a desktop-bound session with its login, a headless
-  one with the machine. As the daemon starts, it closes every session recorded in an earlier boot,
-  and the record says the host restarted. A logout ends the desktop-bound sessions of that login,
-  and whether a headless session outlives it depends on the platform. See [What a reboot
-  does](docs/host/platforms.md#what-a-reboot-does) and [What logout
-  does](docs/host/platforms.md#what-logout-does).
 
 [docs/README.md](docs/README.md) indexes the documentation: the protocol reference and its method
 index, and one reference for each part of the host, the clients and the plugins.
