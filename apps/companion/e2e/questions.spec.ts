@@ -173,6 +173,10 @@ for (const surface of ['ios', 'android'] as const) {
 
       // The controls: with the text kept from wrapping, the same measure sees it run out of its box.
       await stopWrapping(page, ['[data-testid="question"]', '.dialog-header', '.nu-foot-pair'])
+      // The part of the foot where Send answer stands holds its label on one line at its capped size,
+      // so keeping the text from wrapping alone cannot overrun it: the fault forced there is a part
+      // narrower than the label as well.
+      await page.addStyleTag({ content: '.nu-foot-pair { inline-size: 40px !important }' })
       for (const root of ['[data-testid="question"]', '.dialog-header', '.nu-foot-pair']) {
         expect(await overrunning(page, root), `the measure sees text of ${root} that cannot wrap`).not.toEqual([])
       }
