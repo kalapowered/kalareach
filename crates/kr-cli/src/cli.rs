@@ -18,6 +18,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
     bin_name = "kr",
     version,
     about = "KalaReach: persistent terminal sessions",
+    after_help = "`kr` at a terminal starts a session.\n`kr new` is the same and takes the options.",
     disable_help_subcommand = true
 )]
 pub struct Cli {
@@ -28,6 +29,25 @@ pub struct Cli {
     /// The command.
     #[command(subcommand)]
     pub command: Command,
+}
+
+/// The words the parser reads for a command line.
+///
+/// A line that holds the program's name alone is `kr new` when it is typed where standard input and
+/// standard output are both terminals, so a person starts a session by typing `kr`. Anywhere else
+/// it is read as it stands and the parser refuses it for want of a command, which a script reads as
+/// the usage mistake it is. Every other line is read as it stands: `kr --json` alone stays a
+/// refusal, and so does a line of any other single word.
+#[must_use]
+pub fn parser_words(
+    line: impl IntoIterator<Item = std::ffi::OsString>,
+    at_a_terminal: bool,
+) -> Vec<std::ffi::OsString> {
+    let mut words: Vec<std::ffi::OsString> = line.into_iter().collect();
+    if at_a_terminal && words.len() == 1 {
+        words.push("new".into());
+    }
+    words
 }
 
 /// One KalaReach command.
