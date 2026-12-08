@@ -43,6 +43,14 @@ the folder's number on that volume. The volume's identity is its UUID on macOS a
 file system on Linux. The device number is not saved: the kernel can number a volume differently
 after a restart.
 
+On macOS the host asks for the volume's identity at the volume's mount point, because the system
+answers a volume's attributes only there, and it finds that mount point from the folder first. On
+Linux the host finds the folder's mount by the identifier that the kernel gives the mount (the first
+field of a line of the table of mounts) where the kernel gives one, because a file system with
+subvolumes gives each subvolume a device number that the table never shows; it falls back to the
+device number where the kernel gives no identifier. Only a mount whose source is a device (a name
+that begins `/dev/`) has an identity: a memory file system, a network share and an overlay have none.
+
 A part of the identity that the host cannot read in a short time is left out, and the entry says so.
 A check of that entry then answers "cannot check". The read never holds up the creation of the
 session.

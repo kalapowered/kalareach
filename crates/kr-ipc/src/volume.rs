@@ -140,25 +140,16 @@ fn read_growing<T>(
     Ok((last, false))
 }
 
-#[cfg(target_os = "linux")]
-mod platform {
-    use std::collections::BTreeMap;
-    use std::io::{self, Read as _};
-    use std::os::unix::fs::MetadataExt as _;
-    use std::path::{Path, PathBuf};
+/// The kernel's table of mounts as text, and which of its lines is the mount a folder is on.
+#[cfg(any(test, target_os = "linux"))]
+mod mountinfo {
+    use std::path::Path;
 
-    use super::{Mounted, VolumeId};
-
-    /// The kernel's table of mounts, for this process.
-    const MOUNTS: &str = "/proc/self/mountinfo";
-    /// The names the system gives each file system's UUID, each a link to its device.
-    const BY_UUID: &str = "/dev/disk/by-uuid";
-    /// More than any table of mounts holds.
-    const MOUNTS_LIMIT: u64 = 4 * 1024 * 1024;
-
-    /// One mount: the device number the kernel gives it and what it was mounted from.
+    /// One mount: the identifier the kernel gives it, the device number the kernel gives its file
+    /// system, and what it was mounted from.
     #[derive(Debug, PartialEq, Eq)]
     pub(super) struct Mount {
+        pub(super) id: u64,
         pub(super) device: (u32, u32),
         pub(super) source: String,
     }
@@ -168,15 +159,143 @@ mod platform {
         text.lines()
             .filter_map(|line| {
                 let (before, after) = line.split_once(" - ")?;
-                let (major, minor) = before.split(' ').nth(2)?.split_once(':')?;
+                let mut fields = before.split(' ');
+                let id = fields.next()?.parse().ok()?;
+                let (major, minor) = fields.nth(1)?.split_once(':')?;
                 let source = after.split(' ').nth(1)?;
                 Some(Mount {
+                    id,
                     device: (major.parse().ok()?, minor.parse().ok()?),
                     source: source.to_owned(),
                 })
             })
             .collect()
     }
+
+    /// The mount that a folder is on: the one whose identifier is `id`, the mount identifier that
+    /// the kernel gives the folder (the first field of a line), or, where the kernel gives none,
+    /// the first one whose file system has the device number `device`. A device number does not
+    /// name a mount where a file system hands each of its subvolumes a number of its own that the
+    /// table never shows.
+    pub(super) fn find(mounts: &[Mount], id: Option<u64>, device: (u32, u32)) -> Option<&Mount> {
+        match id {
+            Some(id) => mounts.iter().find(|mount| mount.id == id),
+            None => mounts.iter().find(|mount| mount.device == device),
+        }
+    }
+
+    /// The device that a mount's file system lives on, where the mount names one. A memory file
+    /// system (`tmpfs`), a network source (`server:/export`) and an overlay name no device and are
+    /// never looked up as a path: such a name would resolve against the folder the daemon runs in.
+    pub(super) fn backing(mount: &Mount) -> Option<&Path> {
+        mount
+            .source
+            .starts_with("/dev/")
+            .then(|| Path::new(&mount.source))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const TABLE: &str = "36 35 98:7 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw\n\
+                             37 36 0:30 / /tmp rw - tmpfs tmpfs rw\n\
+                             not a line\n";
+
+        #[test]
+        fn a_line_of_the_kernels_table_gives_its_identifier_device_and_source() {
+            assert_eq!(
+                parse_mounts(TABLE),
+                vec![
+                    Mount {
+                        id: 36,
+                        device: (98, 7),
+                        source: "/dev/root".to_owned()
+                    },
+                    Mount {
+                        id: 37,
+                        device: (0, 30),
+                        source: "tmpfs".to_owned()
+                    },
+                ]
+            );
+        }
+
+        #[test]
+        fn a_mount_is_found_by_its_identifier_and_by_the_device_number_only_where_there_is_none() {
+            // A file system with subvolumes: the table shows the number of the file system, and a
+            // folder in a subvolume has a number of its own, which no line shows.
+            let table = "40 35 0:25 / /mnt/whole rw - btrfs /dev/sdb1 rw\n\
+                         41 35 0:25 /sub /mnt/sub rw - btrfs /dev/sdb1 rw\n\
+                         42 35 8:1 / /boot rw - ext4 /dev/sda1 rw\n";
+            let mounts = parse_mounts(table);
+            let anonymous = (0, 99);
+            assert_eq!(
+                find(&mounts, Some(41), anonymous).map(|mount| mount.source.as_str()),
+                Some("/dev/sdb1"),
+                "found by its identifier though the device number matches no line"
+            );
+            assert_eq!(
+                find(&mounts, Some(42), (0, 25)).map(|mount| mount.id),
+                Some(42),
+                "the identifier decides, not a device number that another line has"
+            );
+            assert!(
+                find(&mounts, Some(77), (8, 1)).is_none(),
+                "an identifier that no line has is no mount, whatever the device number"
+            );
+            assert!(
+                find(&mounts, None, anonymous).is_none(),
+                "control: with no identifier the device number is looked for, and none matches"
+            );
+            assert_eq!(
+                find(&mounts, None, (8, 1)).map(|mount| mount.id),
+                Some(42),
+                "with no identifier a device number that a line shows finds it"
+            );
+        }
+
+        #[test]
+        fn only_a_source_that_is_a_device_is_looked_up_as_a_path() {
+            let source = |text: &str| Mount {
+                id: 1,
+                device: (0, 1),
+                source: text.to_owned(),
+            };
+            assert_eq!(
+                backing(&source("/dev/sda1")),
+                Some(Path::new("/dev/sda1")),
+                "control: a device is resolved"
+            );
+            for named in [
+                "tmpfs",
+                "overlay",
+                "server:/export",
+                "//host/share",
+                "dev/sda1",
+            ] {
+                assert_eq!(backing(&source(named)), None, "{named} names no device");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::collections::BTreeMap;
+    use std::io::{self, Read as _};
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::{Path, PathBuf};
+
+    use super::mountinfo::{self, Mount};
+    use super::{Mounted, VolumeId};
+
+    /// The kernel's table of mounts, for this process.
+    const MOUNTS: &str = "/proc/self/mountinfo";
+    /// The names the system gives each file system's UUID, each a link to its device.
+    const BY_UUID: &str = "/dev/disk/by-uuid";
+    /// More than any table of mounts holds.
+    const MOUNTS_LIMIT: u64 = 4 * 1024 * 1024;
 
     /// The mounts of the kernel's table, and whether the table was read whole: one that reached
     /// the limit was cut, and one with a line that this module cannot read was read in part.
@@ -185,7 +304,7 @@ mod platform {
         std::fs::File::open(MOUNTS)?
             .take(MOUNTS_LIMIT)
             .read_to_string(&mut text)?;
-        let mounts = parse_mounts(&text);
+        let mounts = mountinfo::parse_mounts(&text);
         let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
         let whole = text.len() as u64 != MOUNTS_LIMIT && mounts.len() == lines;
         Ok((mounts, whole))
@@ -213,14 +332,28 @@ mod platform {
         )
     }
 
+    /// The identifier of the mount `path` is on, where the kernel gives one (Linux 5.8 and later):
+    /// the number that begins a line of the table of mounts. A file system with subvolumes gives
+    /// each its own device number, which no line of the table shows, and this names the mount all
+    /// the same.
+    fn mount_id_of(path: &Path) -> Option<u64> {
+        let found = rustix::fs::statx(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::AtFlags::empty(),
+            rustix::fs::StatxFlags::MNT_ID,
+        )
+        .ok()?;
+        (found.stx_mask & rustix::fs::StatxFlags::MNT_ID.bits() != 0).then_some(found.stx_mnt_id)
+    }
+
     pub(super) fn volume_of(path: &Path) -> io::Result<VolumeId> {
         let number = std::fs::metadata(path)?.dev();
         let device = (rustix::fs::major(number), rustix::fs::minor(number));
         let (mounts, _) = read_mounts()?;
-        let Some(mount) = mounts.iter().find(|mount| mount.device == device) else {
-            return Err(unknown());
-        };
-        let backing = std::fs::canonicalize(&mount.source).map_err(|_| unknown())?;
+        let mount = mountinfo::find(&mounts, mount_id_of(path), device).ok_or_else(unknown)?;
+        let backing = mountinfo::backing(mount).ok_or_else(unknown)?;
+        let backing = std::fs::canonicalize(backing).map_err(|_| unknown())?;
         by_device()?.remove(&backing).ok_or_else(unknown)
     }
 
@@ -230,39 +363,15 @@ mod platform {
         // One volume for each different device behind a mount: a device that is mounted twice (a
         // bind mount, or a file system with subvolumes) is one volume.
         let mut volumes = BTreeMap::new();
-        for mount in mounts {
-            if let Ok(backing) = std::fs::canonicalize(&mount.source)
+        for mount in &mounts {
+            if let Some(source) = mountinfo::backing(mount)
+                && let Ok(backing) = std::fs::canonicalize(source)
                 && let Some(identity) = named.get(&backing)
             {
                 volumes.insert(backing, identity.clone());
             }
         }
         Ok(Mounted::new(volumes.into_values(), whole))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn a_line_of_the_kernels_table_gives_its_device_and_source() {
-            let table = "36 35 98:7 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw\n\
-                         37 36 0:30 / /tmp rw - tmpfs tmpfs rw\n\
-                         not a line\n";
-            assert_eq!(
-                parse_mounts(table),
-                vec![
-                    Mount {
-                        device: (98, 7),
-                        source: "/dev/root".to_owned()
-                    },
-                    Mount {
-                        device: (0, 30),
-                        source: "tmpfs".to_owned()
-                    },
-                ]
-            );
-        }
     }
 }
 
@@ -288,9 +397,30 @@ mod platform {
         uuid: [u8; 16],
     }
 
+    /// The folder that the volume `path` is on is mounted at. The attributes of a volume are
+    /// answered only for the volume's root: asked at any other path, the call fails with `EINVAL`.
+    fn mount_point_of(path: &CStr) -> io::Result<CString> {
+        // SAFETY: a `statfs` is plain integers and character arrays, for which all zeros is a
+        // valid value.
+        let mut found = unsafe { std::mem::zeroed::<libc::statfs>() };
+        // SAFETY: the path is a valid C string for the whole call, and `found` is a live local of
+        // the type the call fills and never writes past.
+        let status = unsafe { libc::statfs(path.as_ptr(), &raw mut found) };
+        if status != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the name is a terminated string inside the entry, which the call filled.
+        Ok(unsafe { CStr::from_ptr(found.f_mntonname.as_ptr()) }.to_owned())
+    }
+
     pub(super) fn volume_of(path: &Path) -> io::Result<VolumeId> {
         let path = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        uuid_at_root(&mount_point_of(&path)?)
+    }
+
+    /// The UUID of the volume whose root is the folder `root`.
+    fn uuid_at_root(root: &CStr) -> io::Result<VolumeId> {
         let mut wanted = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
             reserved: 0,
@@ -304,12 +434,12 @@ mod platform {
             length: 0,
             uuid: [0; 16],
         };
-        // SAFETY: the path is a valid C string for the whole call. The attribute list is a live
+        // SAFETY: the root is a valid C string for the whole call. The attribute list is a live
         // local of the type the call reads, and the reply is a live local of the size passed with
         // it, which the call fills and never writes past.
         let status = unsafe {
             libc::getattrlist(
-                path.as_ptr(),
+                root.as_ptr(),
                 (&raw mut wanted).cast(),
                 (&raw mut reply).cast(),
                 size_of::<Reply>(),
@@ -356,8 +486,7 @@ mod platform {
         for mount in mounts.iter().filter(|mount| mount.f_flags & local != 0) {
             // SAFETY: the name is a terminated string inside the entry, which the call filled.
             let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
-            if let Ok(identity) = volume_of(Path::new(std::ffi::OsStr::from_bytes(name.to_bytes())))
-            {
+            if let Ok(identity) = uuid_at_root(name) {
                 volumes.push(identity);
             }
         }
@@ -402,6 +531,29 @@ mod tests {
         assert!(VolumeId::new("").is_none());
         assert!(VolumeId::new("not a uuid").is_none());
         assert!(VolumeId::new(&"a".repeat(65)).is_none());
+    }
+
+    /// A folder that is not the root of its volume has the volume's identity, and the list of
+    /// mounted volumes holds it. On macOS only: the platform answers a volume's attributes at the
+    /// volume's root alone, and the folder of the temporary files is deep inside the data volume.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_below_the_root_of_its_volume_has_the_identity_the_list_of_mounts_holds() {
+        let folder = std::env::temp_dir();
+        let identity = super::volume_of(&folder).expect("the volume's identity");
+        let text = identity.as_str();
+        assert_eq!(text.len(), 36, "the form of a UUID: {text}");
+        assert_eq!(
+            text.bytes().filter(|byte| *byte == b'-').count(),
+            4,
+            "the form of a UUID: {text}"
+        );
+        let mounted = super::mounted_volumes().expect("the list of mounts");
+        assert!(mounted.is_whole(), "the list was read whole");
+        assert!(
+            mounted.shown(text) >= 1,
+            "the list of mounted volumes holds the volume of the folder"
+        );
     }
 
     #[test]
