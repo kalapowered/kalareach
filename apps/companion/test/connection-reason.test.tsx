@@ -48,7 +48,7 @@ describe('the desktop bar, when the connection is lost for no stated reason (KR-
       act(() => {
         controls.setConnected(false, blank)
       })
-      expect(bar()?.textContent).toBe('Not in contact')
+      expect(bar()?.textContent).toBe('Offline')
       expect(offline()).toBe(true)
     })
   }
@@ -58,7 +58,7 @@ describe('the desktop bar, when the connection is lost for no stated reason (KR-
     controls.setConnected(false, '')
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('Not in contact')
+      expect(bar()?.textContent).toBe('Offline')
     })
     expect(offline()).toBe(true)
   })
@@ -94,13 +94,13 @@ describe("the phone's bar, when the connection is lost for no stated reason (KR-
       const { port, controls } = fakeHost()
       open(port)
       await waitFor(() => {
-        expect(bar()?.textContent).toBe('In contact with this host')
+        expect(bar()?.textContent).toBe('')
       })
 
       act(() => {
         controls.setConnected(false, blank)
       })
-      expect(bar()?.textContent).toBe('Not in contact')
+      expect(bar()?.textContent).toBe('Offline')
       expect(bar()?.querySelector('.status-dot')?.classList.contains('offline')).toBe(true)
       // The title keeps a long reason whole where the line is cut to two lines. Here there is no
       // reason to keep, and the words shown are short and whole.
@@ -113,7 +113,7 @@ describe("the phone's bar, when the connection is lost for no stated reason (KR-
     controls.setConnected(false, '   ')
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('Not in contact')
+      expect(bar()?.textContent).toBe('Offline')
     })
     expect(bar()?.hasAttribute('title')).toBe(false)
   })
@@ -122,7 +122,7 @@ describe("the phone's bar, when the connection is lost for no stated reason (KR-
     const { port, controls } = fakeHost()
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('In contact with this host')
+      expect(bar()?.textContent).toBe('')
     })
 
     act(() => {
@@ -134,10 +134,10 @@ describe("the phone's bar, when the connection is lost for no stated reason (KR-
 })
 
 /** What the line says while a try to reach the host the person chose has run for a while. */
-const STILL_PAIRED = 'this application is still trying to reach the host you chose'
+const STILL_PAIRED = 'Still trying to reach your computer'
 
 /** The same, for the host on this machine. */
-const STILL_LOCAL = 'this application is still trying to reach the host on this machine'
+const STILL_LOCAL = 'Still trying to reach this computer'
 
 /** A host's refusal, in its own words: no try is slow, so the line says them as they are. */
 const REFUSED = 'the host refused the connection: PERMISSION_DENIED: this device is not paired'
@@ -186,7 +186,7 @@ describe('the desktop bar, while a slow try to reach the host is still running',
     controls.setConnected(false, '  ')
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('Not in contact')
+      expect(bar()?.textContent).toBe('Offline')
     })
     act(() => {
       controls.setStillReaching('paired')
@@ -195,7 +195,7 @@ describe('the desktop bar, while a slow try to reach the host is still running',
     act(() => {
       controls.setStillReaching(null)
     })
-    expect(bar()?.textContent).toBe('Not in contact')
+    expect(bar()?.textContent).toBe('Offline')
   })
 
   // A guard: a live connection is a connection, whatever mark a late state still carries.
@@ -246,7 +246,7 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     const { port, controls } = fakeHost()
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('In contact with this host')
+      expect(bar()?.textContent).toBe('')
     })
     act(() => {
       controls.setConnected(false, SAID)
@@ -277,7 +277,7 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     const { port, controls } = fakeHost()
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('In contact with this host')
+      expect(bar()?.textContent).toBe('')
     })
     act(() => {
       controls.setConnected(false, SAID)
@@ -293,12 +293,12 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     const { port, controls } = fakeHost()
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('In contact with this host')
+      expect(bar()?.textContent).toBe('')
     })
     act(() => {
       controls.setStillReaching('local')
     })
-    expect(bar()?.textContent).toBe('In contact with this host')
+    expect(bar()?.textContent).toBe('')
     expect(bar()?.hasAttribute('title')).toBe(false)
     expect(words()?.classList.contains('m-connection-whole')).toBe(false)
   })
@@ -307,7 +307,7 @@ describe("the phone's bar, while a slow try to reach the host is still running",
     const { port, controls } = fakeHost()
     open(port)
     await waitFor(() => {
-      expect(bar()?.textContent).toBe('In contact with this host')
+      expect(bar()?.textContent).toBe('')
     })
     act(() => {
       controls.setConnected(false, REFUSED)
@@ -341,7 +341,7 @@ describe("the phone's top bar, given a connection that carries the mark", () => 
     plain.unmount()
 
     const live = show({ connected: true, reason: null, reaching: 'paired' })
-    expect(bar()?.textContent).toBe('In contact with this host')
+    expect(bar()?.textContent).toBe('')
     expect(bar()?.hasAttribute('title')).toBe(false)
     live.unmount()
 

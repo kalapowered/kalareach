@@ -2399,7 +2399,7 @@ def restore_network(phone: Phone) -> None:
     phone.run("shell", "svc", "data", "enable")
 
 
-HEADER_IN_CONTACT = "In contact with this host"
+HEADER_OFFLINE = "Offline"
 
 
 PAGE_WORDS = re.compile(r"contact|network changed|draft kept|reaching|offline", re.IGNORECASE)
@@ -2445,11 +2445,11 @@ def watch_screen(phone: Phone, since: float, timeout: float, holds, what: str, s
         nodes = phone.screen()
         words = page_words(nodes)
         card = card_words(nodes)
-        seen = (shows(nodes, HEADER_IN_CONTACT), shows(nodes, LOST_CONTACT), send_is_enabled(nodes), words, card)
+        seen = (shows(nodes, HEADER_OFFLINE), shows(nodes, LOST_CONTACT), send_is_enabled(nodes), words, card)
         if seen != last:
             print(
                 f"PAIRING-NOTE {time.strftime('%H:%M:%S')} epoch {time.time():.3f} ({time.monotonic() - since:.0f} s after {what}): "
-                f"the top line '{HEADER_IN_CONTACT}' is {'shown' if seen[0] else 'not shown'}, "
+                f"the top line '{HEADER_OFFLINE}' is {'shown' if seen[0] else 'not shown'}, "
                 f"the composer's line '{LOST_CONTACT}' is {'shown' if seen[1] else 'not shown'}, "
                 f"Send is {'enabled' if seen[2] else 'disabled'}; the page's words about the host: {words}; the card's words: {card}",
                 flush=True,

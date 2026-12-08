@@ -268,8 +268,8 @@ const SCENARIOS: readonly Scenario[] = [
     height: 844,
     ratios: [1, LARGEST],
     prepare: async (page) => {
-      await setConnected(page, true)
-      await expect(phoneLine(page)).toContainText('In contact with this host')
+      await setConnected(page, false, '')
+      await expect(phoneLine(page)).toContainText('Offline')
     },
     line: phoneLine
   },
@@ -307,7 +307,7 @@ const SCENARIOS: readonly Scenario[] = [
       await page.evaluate(() => {
         window.krTestHost?.setStillReaching('paired')
       })
-      await expect(phoneLine(page)).toContainText('still trying to reach the host you chose')
+      await expect(phoneLine(page)).toContainText('Still trying to reach your computer')
     },
     line: phoneLine
   },
