@@ -199,6 +199,11 @@ export interface CaretLine {
  * Measures the line of `field` that holds its caret, from the screen's top edge: the text before the
  * caret is laid out again in a copy of the field's width and type, and the copy's last line is the
  * caret's. The field's own scroll is taken off, so a line the field has scrolled away reads outside it.
+ *
+ * The copy is not the field. Where the two break a line differently (WebKit with a web face at a large
+ * text size does), the copy puts the caret's line a line too low, and the reading says a line is out of
+ * view that a person sees. A caret at the end of the text is therefore read from the field itself
+ * (`fieldReading`); this measure serves a caret that stands elsewhere, and its limit stands with it.
  */
 export async function caretLine(field: Locator): Promise<CaretLine> {
   return field.evaluate((node) => {
@@ -249,10 +254,54 @@ export async function caretLine(field: Locator): Promise<CaretLine> {
   })
 }
 
+/** What a person sees of a text field whose caret stands at the end of its text: how far it has scrolled and where its box lies. */
+export interface FieldReading {
+  /** Whether the caret stands at the end of the text with nothing selected. */
+  readonly atEnd: boolean
+  /** Pixels of text the field has still to scroll to show its last line: none where it is at its end or has nothing to scroll. */
+  readonly toEnd: number
+  /** How far the field has scrolled, and the most it can scroll. */
+  readonly scrolled: number
+  readonly scrollRange: number
+  /** The field's box, from the screen's top edge. */
+  readonly top: number
+  readonly bottom: number
+  /** Where the top bar ends, or 0 where no bar is drawn. */
+  readonly barFoot: number
+}
+
+/** Reads `field` as it stands: where the caret is, how far the field has scrolled and where its box lies. */
+export async function fieldReading(field: Locator): Promise<FieldReading> {
+  return field.evaluate((node) => {
+    const area = node as HTMLTextAreaElement
+    const box = area.getBoundingClientRect()
+    const scrollRange = Math.max(0, area.scrollHeight - area.clientHeight)
+    return {
+      atEnd: area.selectionStart === area.selectionEnd && area.selectionEnd === area.value.length,
+      toEnd: Math.max(0, scrollRange - area.scrollTop),
+      scrolled: area.scrollTop,
+      scrollRange,
+      top: box.top,
+      bottom: box.bottom,
+      barFoot: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0
+    }
+  })
+}
+
+/** A pixel count for a failure message, to a tenth. */
+function tenths(value: number): string {
+  return String(Math.round(value * 10) / 10)
+}
+
 /**
- * Waits until the line of `field` that holds the caret stands inside the field and above a keyboard that
- * covers `covered` pixels (the layout may take a moment to settle after the keyboard comes up), and
- * where it never does, fails with the line's place and the field's.
+ * Waits until the line of `field` that holds the caret is in view above a keyboard that covers `covered`
+ * pixels (the layout may take a moment to settle after the keyboard comes up), and where it never is,
+ * fails with the numbers of what was read.
+ *
+ * With the caret at the end of the text the field itself is read, as a person sees it: the field has
+ * scrolled to its end, to within a pixel, so that the last line is the one that shows, and its box lies
+ * whole above the keyboard and below the top bar. With the caret elsewhere the line is read from a copy
+ * of the field (`caretLine`) and must stand inside the field and above the keyboard.
  */
 export async function expectCaretInView(field: Locator, covered: number): Promise<void> {
   await settled(field.page())
@@ -261,8 +310,17 @@ export async function expectCaretInView(field: Locator, covered: number): Promis
     await expect
       .poll(
         async () => {
-          const line = await caretLine(field)
           const screen = await field.page().evaluate(() => window.innerHeight)
+          const seen = await fieldReading(field)
+          if (seen.atEnd) {
+            last = `caret at the end of the text, field scrolled ${tenths(seen.scrolled)} of ${tenths(seen.scrollRange)}, field ${tenths(seen.top)} to ${tenths(seen.bottom)}, top bar ends ${tenths(seen.barFoot)}, keyboard from ${String(screen - covered)}`
+            return (
+              (seen.toEnd > 1 ? seen.toEnd : 0) +
+              Math.max(0, seen.barFoot - seen.top) +
+              Math.max(0, seen.bottom - (screen - covered))
+            )
+          }
+          const line = await caretLine(field)
           last = `line ${String(Math.round(line.top))} to ${String(Math.round(line.bottom))}, field ${String(Math.round(line.fieldTop))} to ${String(Math.round(line.fieldBottom))}, keyboard from ${String(screen - covered)}`
           return (
             Math.max(0, line.fieldTop - line.top) +
