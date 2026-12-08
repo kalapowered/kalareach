@@ -6344,6 +6344,14 @@ export interface AgentToolsInstallResult {
   already_installed: boolean
   manifest: ChangeManifest
   /**
+   * What the person does next, outside this host, once the installation is done.
+   *
+   * Empty in the ordinary case. A line here does not make the installation unfinished: the
+   * files and entries are written and recorded, and this is the step that only the person can
+   * take, as trusting a hook in the agent's own settings is.
+   */
+  next_steps: string[]
+  /**
    * What an earlier attempt may have written and this one could not account for.
    *
    * Empty in the ordinary case. A line here means the installation is not finished: the change
