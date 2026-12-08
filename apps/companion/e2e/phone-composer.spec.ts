@@ -1599,7 +1599,9 @@ interface Controls {
 /**
  * The composer's controls, read once their boxes have been the same over two frames in a row (at most 120 frames).
  * A box is where the control stands in the page, whatever the scroll offsets are: the focus that the case's own
- * fills give the field scrolls the page's box, and a scroll of the case's own is no move of a control.
+ * fills give the field scrolls the page's box, and a scroll of the case's own is no move of a control. It is also
+ * the box that the layout gives the control, not the one it is drawn in: a control that is pressed is drawn smaller
+ * (the press's own feedback, a scale about its centre), and that is no move either.
  */
 async function controlsOf(page: Page): Promise<Controls> {
   return page.evaluate(
@@ -1608,7 +1610,15 @@ async function controlsOf(page: Page): Promise<Controls> {
         const box = (selector: string): Box => {
           const found = document.querySelector(selector)
           if (found === null) throw new Error(`no ${selector} in the page`)
-          const { x, y, width, height } = found.getBoundingClientRect()
+          const drawn = found.getBoundingClientRect()
+          // The transform that the control is drawn under (a scale about its centre while it is pressed, and no
+          // other), taken off: the layout's box has the same centre and the size before the scale.
+          const transform = getComputedStyle(found).transform
+          const matrix = transform === 'none' ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(transform)
+          const width = drawn.width / (matrix.a === 0 ? 1 : matrix.a)
+          const height = drawn.height / (matrix.d === 0 ? 1 : matrix.d)
+          const x = drawn.x + drawn.width / 2 - matrix.e - width / 2
+          const y = drawn.y + drawn.height / 2 - matrix.f - height / 2
           let across = 0
           let down = 0
           for (let up = found.parentElement; up !== null; up = up.parentElement) {
