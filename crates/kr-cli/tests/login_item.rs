@@ -67,6 +67,10 @@ mod written {
             let bin = base.join("bin");
             for directory in [&home, &bin, &base.join("tmp")] {
                 std::fs::create_dir_all(directory).expect("a directory");
+                // Whatever the umask: the check of who can write a login item's program and
+                // folders reads these modes.
+                std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755))
+                    .expect("a mode");
             }
             let layout = Self {
                 _root: root,
@@ -84,6 +88,8 @@ mod written {
         /// A `kr` copy and a stand-in `kr-controller` beside it in `directory`.
         fn layout(&self, directory: &Path) {
             std::fs::create_dir_all(directory).expect("a directory");
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o755))
+                .expect("a mode");
             let target = directory.join("kr");
             {
                 let _held = spawn_lock();
@@ -111,6 +117,11 @@ mod written {
                 .env("KR_STATE_DIR", &self.state)
                 .env("KR_RUNTIME_DIR", &self.runtime)
                 .env("TMPDIR", self.root.join("tmp"))
+                // The check of who can write the program and the folders of the login item stops
+                // at the top of the case's own tree: the build host's temporary folders stand under
+                // a folder that every account can write, and a program outside the tree is not
+                // looked at.
+                .env("KR_TESTING_WRITERS_TOP", &self.root)
                 .current_dir(&self.root)
                 .stdin(std::process::Stdio::null());
             #[cfg(target_os = "linux")]
@@ -2456,6 +2467,133 @@ mod written {
         assert!(setup.ok("status").contains(MARKER));
         setup.ok("remove");
         assert!(setup.record_bytes().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_in_a_folder_that_a_group_can_write_gets_no_autostart_entry() {
+        let setup = Setup::new();
+        let directory = setup.root.join("layout").join("open");
+        setup.layout(&directory);
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o775))
+            .expect("a mode");
+        let install = || {
+            setup.run_with(
+                &directory.join("kr"),
+                &setup.home,
+                &["host", "login-item", "install"],
+            )
+        };
+        let refused = install();
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            !refused.status.success() && said.contains("can be written by a group"),
+            "a program that a group can replace is refused: {said}"
+        );
+        assert!(
+            said.contains("open") && said.contains("this entry starts as you"),
+            "it names the folder and says what the entry would start: {said}"
+        );
+        assert!(
+            setup.item_in(&setup.home).is_none()
+                && !setup.state.exists()
+                && !setup.home.join(".config").exists(),
+            "nothing was written"
+        );
+        // The same program in a folder that only this user can write is not refused for that.
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))
+            .expect("a mode");
+        let plain = install();
+        assert!(
+            plain.status.success(),
+            "the control: {}",
+            String::from_utf8_lossy(&plain.stderr)
+        );
+        assert!(
+            setup.item_in(&setup.home).is_some(),
+            "the control wrote its entry"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_that_only_the_administrators_group_can_write_passes_and_one_any_account_can_write_does_not()
+     {
+        let setup = Setup::new();
+        let directory = setup.root.join("layout").join("administrators");
+        setup.layout(&directory);
+        if std::os::unix::fs::chown(&directory, None, Some(kr_cli::writers::ADMIN_GROUP)).is_err() {
+            kr_ipc::testing::stand_down(
+                "this account is not a member of the administrators' group",
+            );
+            return;
+        }
+        let install = || {
+            setup.run_with(
+                &directory.join("kr"),
+                &setup.home,
+                &["host", "login-item", "install"],
+            )
+        };
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
+            .expect("a mode");
+        let refused = install();
+        let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(
+            !refused.status.success() && said.contains("can be written by any account"),
+            "a folder that every account can write is refused: {said}"
+        );
+        assert!(setup.item_in(&setup.home).is_none(), "nothing was written");
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o775))
+            .expect("a mode");
+        let passed = install();
+        assert!(
+            passed.status.success(),
+            "a folder that only the administrators' group can write passes: {}",
+            String::from_utf8_lossy(&passed.stderr)
+        );
+        assert!(
+            setup.item_in(&setup.home).is_some(),
+            "the login item is there"
+        );
+    }
+
+    #[test]
+    fn the_rule_of_the_check_takes_the_trusted_group_as_an_argument_of_the_platform() {
+        use kr_cli::writers::{ADMIN_GROUP, Seen, trouble};
+
+        assert_eq!(ADMIN_GROUP, 80, "the administrators' group of a Mac");
+        let me = kr_ipc::paths::current_uid();
+        let seen = |owner: u32, group: u32, mode: u32| Seen {
+            path: PathBuf::from("/made/up"),
+            owner,
+            group,
+            mode,
+        };
+        let admin = Some(ADMIN_GROUP);
+        // A folder that only the administrators' group can write passes where that group is
+        // trusted, and not where no group is.
+        assert_eq!(trouble(&seen(me, 80, 0o40775), me, admin), None);
+        assert_eq!(
+            trouble(&seen(me, 80, 0o40775), me, None),
+            Some("can be written by a group")
+        );
+        // Another group, or any account, or another account's folder, is refused either way.
+        assert_eq!(
+            trouble(&seen(me, 20, 0o40775), me, admin),
+            Some("can be written by a group")
+        );
+        assert_eq!(
+            trouble(&seen(me, 80, 0o40777), me, admin),
+            Some("can be written by any account")
+        );
+        assert_eq!(
+            trouble(&seen(me + 1, 80, 0o40775), me, admin),
+            Some("belongs to another account")
+        );
+        // The superuser's own folder, and a folder nobody else can write, pass.
+        assert_eq!(trouble(&seen(0, 80, 0o40775), me, admin), None);
+        assert_eq!(trouble(&seen(me, 20, 0o40755), me, admin), None);
     }
 }
 
