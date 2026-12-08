@@ -624,9 +624,10 @@ describe('the inbox of a phone paired with two hosts', () => {
     await waitFor(() => {
       expect(rowsOf('laptop')).toHaveLength(2)
     })
+    // The finished work of a session is a card, and the way into its session is the card's control.
     const review = rowsOf('laptop')[1]
     expect(review).toHaveTextContent('Three files changed on the laptop')
-    await person.click(review)
+    await person.click(within(review).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
       expect(controls.usedHosts).toEqual([LAPTOP.reference])
     })

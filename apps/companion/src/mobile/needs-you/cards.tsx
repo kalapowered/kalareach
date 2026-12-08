@@ -126,19 +126,8 @@ export function NeedsYouLine({
   )
 }
 
-/**
- * One agent that waits for the person: the host's own words, the session, and the way to its
- * terminal, where the person answers the agent's own prompt. Nothing on the card answers or decides,
- * and nothing on the phone ends it: it goes when the host's item goes. Without a way to the terminal
- * the card has no control.
- */
-export function AgentWaitingCard({
-  facts,
-  minTarget,
-  primary,
-  pill,
-  onOpenTerminal
-}: {
+/** What the card of an agent's item says and does, whichever of its two kinds it is. */
+interface AgentCardProps {
   readonly facts: CardFacts
   readonly minTarget: number
   /** Whether this is the first card of the place, whose control is filled. */
@@ -146,12 +135,32 @@ export function AgentWaitingCard({
   /** Whether the card says 'Needs you': not where every card on the screen needs the person. */
   readonly pill: boolean
   readonly onOpenTerminal: (() => void) | undefined
+}
+
+/**
+ * The body of the cards of an agent's items: the host's own words and how long, the session, and the
+ * way to its terminal, where the person answers the agent's own prompt or reads what it did. Nothing
+ * on the card answers or decides, and nothing on the phone ends it: it goes when the host's item
+ * goes. Without a way to the terminal the card has no control.
+ */
+function AgentCard({
+  facts,
+  minTarget,
+  primary,
+  pill,
+  onOpenTerminal,
+  testId,
+  time
+}: AgentCardProps & {
+  readonly testId: string
+  /** How long the item has been there, in the words of its kind. */
+  readonly time: string
 }): ReactNode {
   return (
-    <article className="nu-card nu-agent" data-testid="needs-you-agent-card" {...marks(facts)}>
+    <article className="nu-card nu-agent" data-testid={testId} {...marks(facts)}>
       <div className="nu-head">
         <h3 className="nu-title">{facts.entry.row.title}</h3>
-        <span className="nu-wait">{describeElapsed(facts.waitingMs)}</span>
+        <span className="nu-wait">{time}</span>
       </div>
       <div className="nu-sub">
         <p className="nu-who">
@@ -176,6 +185,32 @@ export function AgentWaitingCard({
         </button>
       )}
     </article>
+  )
+}
+
+/** One agent that waits for the person, and for how long it has waited. */
+export function AgentWaitingCard(props: AgentCardProps): ReactNode {
+  return (
+    <AgentCard
+      {...props}
+      testId="needs-you-agent-card"
+      time={describeElapsed(props.facts.waitingMs)}
+    />
+  )
+}
+
+/**
+ * One agent that finished a turn in a session, and how long ago. It waits for nobody, so the card
+ * never says 'Needs you'; it is there so that the way to the terminal stands beside what waits.
+ */
+export function FinishedTurnCard(props: Omit<AgentCardProps, 'pill'>): ReactNode {
+  return (
+    <AgentCard
+      {...props}
+      pill={false}
+      testId="needs-you-finished-card"
+      time={`${describeElapsed(props.facts.waitingMs)} ago`}
+    />
   )
 }
 

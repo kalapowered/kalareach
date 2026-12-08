@@ -248,6 +248,15 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
   return sentences.join(' ')
 }
 
+/**
+ * Whether an item says that an agent finished a turn in a session: the rule for finished work, with
+ * a session to open. The phone lists it with what waits and gives it the way to that session's
+ * terminal; finished work that names no session has nowhere to lead.
+ */
+export function isFinishedTurn(item: AttentionItem): boolean {
+  return item.rule === 'attention.review_ready' && item.session_id !== null
+}
+
 /** The rules whose items are decided on the screen that lists them. */
 const DECIDED_HERE: ReadonlySet<AttentionItem['rule']> = new Set([
   'attention.pending_approval',
@@ -377,7 +386,11 @@ export interface AttentionCounts {
   readonly disconnected: number
   readonly automation_notice: number
   readonly notice: number
-  /** What the badge shows: the things a person can act on. A lost host is not one of them. */
+  /**
+   * What the badge shows: the things a person can act on, which are the decisions, the waiting
+   * agents, the failed actions and the finished turns that name a session. A lost host is not one of
+   * them.
+   */
   readonly actionable: number
 }
 
@@ -395,9 +408,10 @@ export function count(inbox: AttentionReadResult): AttentionCounts {
     notice: 0
   }
   for (const item of inbox.items) counts[kindOf(item)] += 1
+  const finished = inbox.items.filter(isFinishedTurn).length
   return {
     ...counts,
-    actionable: counts.pending_decision + counts.agent_waiting + counts.failed_action
+    actionable: counts.pending_decision + counts.agent_waiting + counts.failed_action + finished
   }
 }
 

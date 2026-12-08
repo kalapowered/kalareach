@@ -89,7 +89,11 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     expect(approval?.querySelector('pre, code')).toBeNull()
     // Nothing in the list decides, answers or sends.
     expect(within(list).queryByRole('button', { name: /^(Allow|Deny|Send)/ })).toBeNull()
-    expect(list.querySelectorAll('button:not([data-review])')).toHaveLength(0)
+    // The only other control is the way to a terminal, on the card of a turn that an agent finished.
+    expect(list.querySelectorAll('button:not([data-review]):not([data-open-terminal])')).toHaveLength(0)
+    for (const way of list.querySelectorAll('[data-open-terminal]')) {
+      expect(way.closest('[data-testid="needs-you-finished-card"]')).not.toBeNull()
+    }
     expect(list.querySelector('textarea, input')).toBeNull()
   })
 

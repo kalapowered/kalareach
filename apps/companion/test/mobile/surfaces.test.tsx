@@ -113,11 +113,11 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
   it('counts only what a person can act on in the tab badge', async () => {
     start('ios')
     const tab = await within(await theBar()).findByRole('button', { name: /^Needs you/ })
-    // Two decisions and one failure; the lost host, the review and the notice are not counted.
+    // Two decisions, one failure and one finished turn; the lost host and the notice are not counted.
     await waitFor(() => {
-      expect(within(tab).getByText('3')).toBeInTheDocument()
+      expect(within(tab).getByText('4')).toBeInTheDocument()
     })
-    expect(tab.textContent).toContain('3 waiting for you')
+    expect(tab.textContent).toContain('4 waiting for you')
   })
 
   // KR-REQ-13.07: on a phone too, an approval is decided on the release, never on the press.
@@ -478,7 +478,7 @@ describe("the owner's confirmations on a phone", () => {
     const { controls } = start('ios')
     const tab = await within(await theBar()).findByRole('button', { name: /^Needs you/ })
     await waitFor(() => {
-      expect(within(tab).getByText('3')).toBeInTheDocument()
+      expect(within(tab).getByText('4')).toBeInTheDocument()
     })
     const ceremonies: [CeremonyKind, string][] = [
       ['face_id', 'Confirm with Face ID'],
@@ -494,7 +494,7 @@ describe("the owner's confirmations on a phone", () => {
       expect((await screen.findByTestId('confirm-request')).textContent).toBe(label)
     }
     // The request is one more thing to act on, and the button is a touch target.
-    expect(tab.textContent).toContain('4 waiting for you')
+    expect(tab.textContent).toContain('5 waiting for you')
     expect(declaredTarget(screen.getByTestId('confirm-request')).block).toBeGreaterThanOrEqual(
       TOUCH_TARGET.ios
     )

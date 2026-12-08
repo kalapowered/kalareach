@@ -1,0 +1,339 @@
+/**
+ * An agent that finished a turn is drawn in the place "Needs you" as one card with one control, the
+ * way to its terminal: the host's own words, the session, how long ago it ended, and no way to
+ * answer. The tab's number counts it, a tap on a push opens the place that shows it, and it goes when
+ * the host's item goes. An item with no session is no card, and a line that is empty is no heading.
+ */
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { AttentionItem, AttentionReadResult } from '@kalareach/protocol'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { HostPort } from '../../src/host/port'
+import { count } from '../../src/model/attention'
+import { MobileApp } from '../../src/mobile/MobileApp'
+import { Inbox } from './with-reader'
+
+afterEach(() => {
+  cleanup()
+})
+
+/** The words the host gives a finished turn: a product's sentence, and the sentence without one. */
+const CODEX_DONE = 'Codex finished a turn'
+const AGENT_DONE = 'An agent finished a turn'
+const AGENT_WAITS = 'Claude Code needs you'
+
+/** The rule's own words for finished work, which stand where the host's line is none. */
+const RULE_DONE = 'Finished work is ready to review'
+
+/** The port with its inbox read replaced by what `build` makes of the items the scripted host held. */
+function holding(port: HostPort, build: (items: readonly AttentionItem[]) => AttentionItem[]): HostPort {
+  const read = port.attentionRead.bind(port)
+  return {
+    ...port,
+    attentionRead: async (params) => {
+      const answered = await read(params)
+      return { key: answered.key, value: { ...answered.value, items: build(answered.value.items) } }
+    }
+  }
+}
+
+/** An item of `rule`, in the form the host raises it, built on an item the scripted host raised. */
+function raised(
+  items: readonly AttentionItem[],
+  rule: AttentionItem['rule'],
+  key: string,
+  sessionId: string | null,
+  summary: string | null
+): AttentionItem {
+  const first = items.find((each) => each.rule === 'attention.pending_approval')
+  if (first === undefined) throw new Error('the scripted host holds no approval item')
+  return {
+    ...first,
+    key: `${rule}|~${key}`,
+    rule,
+    source: 'host_events',
+    level: 'notable',
+    routing: rule === 'attention.review_ready' ? 'owner_policy' : 'lease_holder',
+    session_id: sessionId,
+    summary
+  }
+}
+
+/** The two sessions that the scripted host holds items for. */
+function twoSessions(controls: ReturnType<typeof fakeHost>['controls']): readonly [string, string] {
+  const first = controls.records.attentionItem('attention.pending_approval').session_id
+  const second = controls.records.attentionItem('attention.pending_input').session_id
+  if (first === null || second === null || first === second) {
+    throw new Error('the scripted host holds no two sessions with items')
+  }
+  return [first, second]
+}
+
+/** The place, drawn by itself, with a way to a terminal. */
+function placeOf(port: HostPort, onOpenTerminal: (sessionId: string) => void = () => undefined): void {
+  render(
+    <AppProvider port={port}>
+      <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={onOpenTerminal} />
+    </AppProvider>
+  )
+}
+
+describe('an agent that finished a turn is one card with the way to its terminal', () => {
+  it('lists_the_card_with_open_terminal_after_the_card_of_an_agent_that_waits', async () => {
+    const { port, controls } = fakeHost()
+    const [first, second] = twoSessions(controls)
+    const number = (await port.sessionNumbers()).value.sessions.find(
+      (each) => each.session_id === second
+    )?.display_number
+    // The finished turn is read first, and the host's order still puts the waiting agent above it.
+    const shown = holding(port, (items) => [
+      raised(items, 'attention.review_ready', 'one', second, CODEX_DONE),
+      raised(items, 'attention.agent_waiting', 'one', first, AGENT_WAITS)
+    ])
+    placeOf(shown)
+
+    const card = await screen.findByTestId('needs-you-finished-card')
+    expect(card.getAttribute('data-rule')).toBe('attention.review_ready')
+    expect(card.getAttribute('data-kind')).toBe('awaiting_review')
+    expect(card.querySelector('.nu-title')?.textContent, 'the host’s own words are the title').toBe(CODEX_DONE)
+    const computer = card.getAttribute('data-host') ?? ''
+    expect(computer.length).toBeGreaterThan(0)
+    expect(card.querySelector('.nu-who')?.textContent, 'the session and its computer').toBe(
+      `Session ${number} · ${computer}`
+    )
+    expect(card.querySelector('.nu-wait')?.textContent, 'how long ago it ended, in the wait’s place').toMatch(
+      /^\d+ (second|minute|hour|day)s? ago$/
+    )
+    expect(card.querySelector('.nu-pill'), 'a finished turn says nothing of needing the person').toBeNull()
+    const buttons = within(card).getAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]?.textContent).toBe('Open terminal')
+    expect(card.querySelectorAll('input, textarea, select, [role="radio"], [role="checkbox"]')).toHaveLength(0)
+
+    // After the waiting agent's card, in the same list, and the filled look is the first card's alone.
+    const list = screen.getByTestId('needs-you-list')
+    const waits = screen.getByTestId('needs-you-agent-card')
+    expect(Array.from(list.children).map((each) => each.firstElementChild?.getAttribute('data-testid'))).toEqual([
+      'needs-you-agent-card',
+      'needs-you-finished-card'
+    ])
+    expect(within(waits).getByRole('button').classList.contains('btn-primary')).toBe(true)
+    expect(buttons[0]?.classList.contains('btn-primary')).toBe(false)
+    expect(buttons[0]?.classList.contains('nu-tonal')).toBe(true)
+    expect(screen.queryByText('Nothing needs you.'), 'a card stands where the quiet words would').toBeNull()
+  })
+
+  it('has_the_one_strong_control_when_it_is_the_only_card', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    placeOf(holding(port, (items) => [raised(items, 'attention.review_ready', 'one', session, AGENT_DONE)]))
+
+    const card = await screen.findByTestId('needs-you-finished-card')
+    const button = within(card).getByRole('button', { name: /^Open terminal/ })
+    expect(button.classList.contains('btn-primary')).toBe(true)
+    expect(screen.queryByText('Nothing needs you.')).toBeNull()
+    // The place holds no second control for it, and a tap on the card itself does nothing.
+    expect(card.querySelectorAll('button')).toHaveLength(1)
+    await userEvent.click(card.querySelector('.nu-title') as HTMLElement)
+    expect(screen.queryByTestId('sheet')).toBeNull()
+  })
+
+  it('opens_the_terminal_of_the_items_own_session_from_each_of_two_cards', async () => {
+    const { port, controls } = fakeHost()
+    const [first, second] = twoSessions(controls)
+    const shown = holding(port, (items) => [
+      raised(items, 'attention.review_ready', 'first', first, 'First agent finished a turn'),
+      raised(items, 'attention.review_ready', 'second', second, 'Second agent finished a turn')
+    ])
+    const opened: string[] = []
+    placeOf(shown, (sessionId) => {
+      opened.push(sessionId)
+    })
+    await waitFor(() => {
+      expect(screen.getAllByTestId('needs-you-finished-card')).toHaveLength(2)
+    })
+    const cards = screen.getAllByTestId('needs-you-finished-card')
+    const of = (words: string): HTMLElement => {
+      const found = cards.find((each) => each.querySelector('.nu-title')?.textContent === words)
+      if (found === undefined) throw new Error(`no card says ${words}`)
+      return found
+    }
+    await userEvent.click(within(of('Second agent finished a turn')).getByRole('button', { name: /^Open terminal/ }))
+    await waitFor(() => {
+      expect(opened).toEqual([second])
+    })
+    await userEvent.click(within(of('First agent finished a turn')).getByRole('button', { name: /^Open terminal/ }))
+    await waitFor(() => {
+      expect(opened).toEqual([second, first])
+    })
+  })
+
+  it('counts_in_the_chip_the_badge_and_the_badges_spoken_name_and_not_an_item_without_a_session', async () => {
+    const { port, controls } = fakeHost()
+    const [first, second] = twoSessions(controls)
+    const shown = holding(port, (items) => [
+      raised(items, 'attention.agent_waiting', 'one', first, AGENT_WAITS),
+      raised(items, 'attention.review_ready', 'one', second, CODEX_DONE),
+      raised(items, 'attention.review_ready', 'none', null, AGENT_DONE)
+    ])
+    render(
+      <AppProvider port={shown}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    await screen.findByTestId('needs-you-finished-card')
+    const bar = await screen.findByRole('navigation', { name: 'Sections' })
+    // One waiting agent and one finished turn: two. The finished work with no session is not counted.
+    const tab = await within(bar).findByRole('button', { name: /^Needs you/ })
+    await waitFor(() => {
+      expect(within(tab).getByText('2')).toBeInTheDocument()
+    })
+    expect(
+      within(bar).getByRole('button', { name: /^Needs you\s*, 2 waiting for you$/ }),
+      'the badge’s spoken name says the same number'
+    ).toBe(tab)
+    const chip = within(screen.getByRole('group', { name: 'Filter the inbox' })).getByRole('button', {
+      name: /^Needs you/
+    })
+    expect(chip.textContent, 'the chip says the same number').toBe('Needs you (2)')
+  })
+
+  it('counts_by_the_model_each_finished_turn_that_names_a_session', () => {
+    const base = {
+      source: 'host_events',
+      level: 'notable',
+      trusted: true,
+      routing: 'owner_policy',
+      occurrences: '1',
+      first_seen_ms: '1',
+      last_seen_ms: '1',
+      notification: 'delivered',
+      awaiting_delivery: false,
+      acknowledged: false,
+      uncertain: false,
+      revision: '1',
+      automation: null
+    } as const
+    const finished = (key: string, sessionId: string | null): AttentionItem => ({
+      ...base,
+      key,
+      rule: 'attention.review_ready',
+      session_id: sessionId,
+      summary: CODEX_DONE
+    })
+    const inbox = (items: AttentionItem[]): AttentionReadResult => ({
+      items,
+      more: false,
+      dropped: '0',
+      gaps: [],
+      quiet_hours: null,
+      quiet_now: false,
+      quiet_hours_provable: true
+    })
+    const counts = count(inbox([finished('a', 's-1'), finished('b', 's-2'), finished('c', null)]))
+    expect(counts.actionable, 'two finished turns with a session').toBe(2)
+    expect(counts.awaiting_review, 'the kind’s own count stays what it was').toBe(3)
+    expect(count(inbox([finished('c', null)])).actionable, 'finished work with no session').toBe(0)
+  })
+
+  it('opens_the_place_that_shows_the_card_where_a_tap_on_a_push_lands', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    const shown = holding(port, (items) => [raised(items, 'attention.review_ready', 'one', session, CODEX_DONE)])
+    render(
+      <AppProvider port={shown}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
+    const current = (): string =>
+      screen.getAllByRole('button').find((each) => each.getAttribute('aria-current') === 'page')?.textContent ?? ''
+    await waitFor(() => {
+      expect(current()).toContain('Computers')
+    })
+    controls.routeNextTapTo('attention')
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(current()).toContain('Needs you')
+    })
+    // The place opens under the chip 'Needs you', and the card is there, with its control.
+    const card = await screen.findByTestId('needs-you-finished-card')
+    expect(within(card).getByRole('button', { name: /^Open terminal/ })).toBeVisible()
+    expect(screen.queryByText('Nothing needs you.')).toBeNull()
+  })
+
+  it('is_no_card_where_the_item_names_no_session', async () => {
+    const { port } = fakeHost()
+    const shown = holding(port, (items) => [raised(items, 'attention.review_ready', 'none', null, CODEX_DONE)])
+    placeOf(shown)
+    // Under the chip 'Needs you' nothing waits, and the item stays where it was: under 'All'.
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
+    expect(screen.queryByTestId('needs-you-finished-card')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'All' }))
+    const row = await waitFor(() => {
+      const found = document.querySelector('.m-row[data-kind="awaiting_review"]')
+      if (found === null) throw new Error('the row is not drawn yet')
+      return found
+    })
+    expect(row.textContent).toContain(CODEX_DONE)
+    expect(screen.queryByTestId('needs-you-finished-card')).toBeNull()
+  })
+
+  it('is_drawn_once_under_all_as_the_card_and_not_again_as_a_row', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    placeOf(holding(port, (items) => [raised(items, 'attention.review_ready', 'one', session, CODEX_DONE)]))
+    await screen.findByTestId('needs-you-finished-card')
+    await userEvent.click(screen.getByRole('button', { name: 'All' }))
+    await screen.findByTestId('needs-you-finished-card')
+    expect(document.querySelectorAll('[data-attention="attention.review_ready|~one"]')).toHaveLength(1)
+    expect(document.querySelectorAll('.m-row[data-kind="awaiting_review"]')).toHaveLength(0)
+    expect(screen.getAllByTestId('needs-you-finished-card')).toHaveLength(1)
+    // Under 'All' it is still the card, and it does not claim that it needs the person.
+    expect(document.querySelector('[data-testid="needs-you-finished-card"] .nu-pill')).toBeNull()
+  })
+
+  it('goes_when_the_hosts_item_goes', async () => {
+    const { port, controls } = fakeHost()
+    const [session] = twoSessions(controls)
+    let held = true
+    const shown = holding(port, (items) =>
+      held ? [raised(items, 'attention.review_ready', 'one', session, CODEX_DONE)] : []
+    )
+    placeOf(shown)
+    await screen.findByTestId('needs-you-finished-card')
+    held = false
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('needs-you-finished-card')).toBeNull()
+    })
+    expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
+  })
+
+  it('draws_the_rules_words_and_never_an_empty_heading_where_the_hosts_line_is_empty', async () => {
+    const { port, controls } = fakeHost()
+    const [first, second] = twoSessions(controls)
+    placeOf(
+      holding(port, (items) => [
+        raised(items, 'attention.review_ready', 'empty', first, ''),
+        raised(items, 'attention.agent_waiting', 'blank', second, '   ')
+      ])
+    )
+    const done = await screen.findByTestId('needs-you-finished-card')
+    const waits = await screen.findByTestId('needs-you-agent-card')
+    expect(done.querySelector('.nu-title')?.textContent).toBe(RULE_DONE)
+    expect(waits.querySelector('.nu-title')?.textContent).toBe('An agent is waiting for you')
+    for (const heading of Array.from(document.querySelectorAll('.nu-title'))) {
+      expect((heading.textContent ?? '').trim().length, 'no card has an empty heading').toBeGreaterThan(0)
+    }
+  })
+})
