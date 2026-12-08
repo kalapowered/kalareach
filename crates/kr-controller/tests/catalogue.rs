@@ -5939,6 +5939,146 @@ mod native_bridges {
         spoiled
     }
 
+    /// A person's disable that is made while the index of the release's catalogue cannot be read
+    /// still reaches a worker that holds a binding of it: the snapshot made from the records
+    /// alone gives the release the empty cap and the end, the worker, here the worker's own broker
+    /// and admissions in this process, applies it, and the binding ends at the boundary. The
+    /// control: before the disable the binding is live, not ending, and its cap is not empty.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_disable_made_while_an_index_cannot_be_read_ends_the_binding_a_worker_holds() {
+        use kr_protocol::admission::{FrameId, LiveRelease};
+        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(!held.ending, "the control: it is not ending: {held:?}");
+        let state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest)
+            .expect("the worker holds a state for the release");
+        assert!(!state.grant_cap.is_empty(), "the control: {state:?}");
+
+        // The index is damaged, a computation for another set of live releases takes the whole
+        // snapshot out of the cache, and the person disables the package.
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let another = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: Digest256::from_bytes([9; 32]),
+            origin: package.origin.clone(),
+        };
+        let held_back = host
+            .module
+            .snapshot_within(std::slice::from_ref(&another), later())
+            .await
+            .expect("computed");
+        assert!(held_back.is_partial(), "{held_back:?}");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(after.is_partial(), "{after:?}");
+        assert!(after.packages.is_empty(), "{:?}", after.packages);
+        hand_over(&after, 2);
+        let state = admissions
+            .releases()
+            .into_iter()
+            .find(|state| state.package_digest == package.package_digest)
+            .expect("the worker holds a state for the release");
+        assert!(state.grant_cap.is_empty(), "{state:?}");
+        assert!(!state.revocation.is_present(), "{state:?}");
+        assert!(
+            broker.binding_record(binding).is_none(),
+            "the binding ended at the boundary"
+        );
+        assert!(
+            broker.live_bindings().is_empty(),
+            "no binding of the release is live"
+        );
+    }
+
     /// A snapshot that holds a release back, computed for another set of live releases, removes
     /// the whole one the cache holds: the same releases asked again meet the index as it is, and
     /// are not given the set from before the index could not be read, whose packages and states
