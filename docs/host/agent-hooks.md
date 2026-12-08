@@ -41,12 +41,14 @@ Codex gets a table of its own, and a live run made each of its events fire:
 
 The Codex elements have the same form as the one above, and their line names the agent as `codex`.
 Codex runs a new or changed hook only after the person trusts it. At its next start it shows "Hooks
-need review", and the person chooses "Trust all and continue" or reviews the hooks first; until then
+need review", and the person reviews the hooks and then chooses "Trust all and continue"; until then
 no Codex hook runs, and the phone hears nothing of Codex's waits. So after an installation that
-wrote or changed a Codex element, `unresolved` carries one line that says exactly this to do, and
-that a later change of the line asks for the trust again. The line is not a gap: the status reads the
-Codex elements as written when they stand in the file, because the trust is Codex's own record and
-this host does not read it. A second run that changes nothing says nothing more.
+wrote or changed a Codex element, the install result's `next_steps` list carries one line that says
+exactly this to do, and that a later change of the line asks for the trust again, and
+`kr skill install` prints it under "One step is yours:". The line is not a gap and does not leave
+the installation unfinished: `unresolved` stays empty and `finished` is true, and the status reads
+the Codex elements as written when they stand in the file, because the trust is Codex's own record
+and this host does not read it. A second run that changes nothing says nothing more.
 
 ### The line
 
