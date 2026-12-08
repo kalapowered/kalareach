@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+"""Holds the address of the update pointer, which a tester cut builds into `kr`, to the one file that
+gives it, and reads it back out of the built program.
+
+    check-update-pointer-build.py check-file --address-file FILE
+    check-update-pointer-build.py check-install-script --script FILE --address-file FILE
+    check-update-pointer-build.py check --program FILE --address-file FILE --record-dir DIR [--built-after FILE] [--none]
+    check-update-pointer-build.py self-test [CASE]
+
+`kr` reads the address from `KR_TESTER_POINTER_ADDRESS`, which the compiler takes in at build time
+(`option_env!`). A release build takes it from `release/tester-channel/pointer-address` and from nowhere
+else, and these checks hold every step of that:
+
+  * `check-file`: the file is exactly one line, which begins with `https://`, has a host, no user
+    information, query or fragment, no white space and no control character, is at most 200
+    characters long and ends in `/latest.json`, and the line has its line end.
+  * `check-install-script`: the install script's one site constant is exactly that address.
+  * `check`: the built program holds the address. Two readings must agree. The first is the
+    compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes into the
+    dependency record (`*.d`) of the crate that read the variable, in the build that made the program
+    (`--record-dir`, the `deps` folder of the build's target folder). It is the exact value the
+    compiler took in, and the check refuses where no record says it, where two lines say it, and where
+    the value is not the file's address. `--built-after FILE` holds the program and the record to be
+    newer than FILE, which the build step writes before it builds, so that a record that a cache
+    restored is refused. The second is the program's bytes: the address occurs in them, every
+    occurrence of the address's scheme and host followed by its folder (`https://host/tester/`) is
+    the address itself, and no white space, control or quote byte follows an occurrence directly (a
+    NUL may: it is the padding between constants). A byte bound alone cannot be the test: a Rust string
+    constant has no terminator and a linker lays constants one after another, so the bytes beside the
+    address are its neighbours' and may be any bytes, and a longer address inside one constant is the
+    same bytes as the address followed by a neighbour. Only the compiler's record tells them apart.
+  * `check --none`: a build that must hold no pointer. No record line has a value, and the program
+    holds no text that begins with the address's scheme, host and folder.
+
+The program is read and never run: a release program is not started by a check, and three of the four
+targets cannot run on a runner's neighbour. Only Python's standard library is used and nothing is
+started. `self-test` plants every file it reads in a temporary folder of its own, starts nothing but
+this program, and writes nowhere else; it puts each check through what it must refuse, and given the
+name of one case it runs that case alone.
+"""
+
+import argparse
+import os
+import re
+import sys
+import tempfile
+
+VARIABLE = "KR_TESTER_POINTER_ADDRESS"
+RECORD_LINE = "# env-dep:" + VARIABLE
+LONGEST_ADDRESS = 200
+ADDRESS_END = "/latest.json"
+LARGEST_RECORD = 16 * 1024 * 1024
+LARGEST_SCRIPT = 4 * 1024 * 1024
+# What may never follow the address directly: white space, a control byte or a quote. A NUL may.
+REFUSED_AFTER = bytes([*range(0x01, 0x21), 0x7F, 0x22, 0x27, 0x60])
+
+
+class Refused(Exception):
+    """A build, a file or a program that does not hold the address as it must, with the reason."""
+
+
+def read_bytes(path, limit=None):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read() if limit is None else handle.read(limit + 1)
+    except FileNotFoundError:
+        raise Refused(f"{path} does not exist") from None
+    except OSError as error:
+        raise Refused(f"{path} cannot be read: {error.strerror}") from None
+
+
+def address_from(path):
+    """The address in the file, which must be exactly one plain line."""
+    if not os.path.isfile(path):
+        raise Refused(f"{path} does not exist: a release build takes the update pointer's address from it")
+    raw = read_bytes(path, 4 * LONGEST_ADDRESS)
+    if not raw.endswith(b"\n"):
+        raise Refused(f"{path} has no line end after its address")
+    body = raw[:-1]
+    if b"\n" in body:
+        raise Refused(f"{path} holds more than one line")
+    if not body:
+        raise Refused(f"{path} holds an empty line, not an address")
+    if any(byte <= 0x20 or byte >= 0x7F for byte in body):
+        raise Refused(f"{path} holds white space, a control character or a byte that is not printable ASCII")
+    address = body.decode("ascii")
+    if not address.startswith("https://"):
+        raise Refused(f"{path} does not hold an address that begins with https://")
+    if len(address) > LONGEST_ADDRESS:
+        raise Refused(f"{path} holds an address longer than {LONGEST_ADDRESS} characters")
+    if not address.endswith(ADDRESS_END):
+        raise Refused(f"{path} holds an address that does not end in {ADDRESS_END}")
+    host = address[len("https://") :].split("/")[0]
+    if not host:
+        raise Refused(f"{path} holds an address with no host")
+    if any(mark in address for mark in "@?#"):
+        raise Refused(f"{path} holds an address with user information, a query or a fragment")
+    return address
+
+
+def folder_of(address):
+    """The scheme, the host and the folder of the address: `https://host/tester/`."""
+    return address[: address.rindex("/") + 1]
+
+
+def offsets(data, needle):
+    at = data.find(needle)
+    while at >= 0:
+        yield at
+        at = data.find(needle, at + 1)
+
+
+def shown(data):
+    return repr(data[:96])
+
+
+def check_install_script(script, address):
+    """The install script's one site constant is exactly the address."""
+    text = read_bytes(script, LARGEST_SCRIPT).decode("utf-8", "replace")
+    pattern = re.compile(r"\s*(?:(?:readonly|export|local|declare)\s+)?KR_SITE_URL=")
+    lines = [line for line in text.split("\n") if pattern.match(line)]
+    if not lines:
+        raise Refused(f"{script} holds no KR_SITE_URL constant")
+    if len(lines) > 1:
+        raise Refused(f"{script} sets KR_SITE_URL more than once")
+    if lines[0] != f"KR_SITE_URL='{address}'":
+        raise Refused(f"the site constant of {script} is {lines[0].strip()[:120]!r}, not the address {address}")
+
+
+def check_bytes(data, address, none):
+    needle = address.encode("ascii")
+    folder = folder_of(address).encode("ascii")
+    homes = list(offsets(data, folder))
+    if none:
+        if homes:
+            raise Refused(f"the program holds text that begins {folder.decode()}: {shown(data[homes[0] : homes[0] + 96])}")
+        return
+    places = set(offsets(data, needle))
+    if not places:
+        raise Refused(f"the program holds no copy of the address {address}")
+    for place in homes:
+        if place not in places:
+            raise Refused(f"the program holds {shown(data[place : place + 96])} where only {address} may stand")
+    for place in sorted(places):
+        after = data[place + len(needle) : place + len(needle) + 1]
+        if after and after[0] in REFUSED_AFTER:
+            raise Refused(f"the address in the program is followed by the byte 0x{after[0]:02x}")
+
+
+def modified(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except FileNotFoundError:
+        raise Refused(f"{path} does not exist") from None
+    except OSError as error:
+        raise Refused(f"{path} cannot be read: {error.strerror}") from None
+
+
+def record_values(folder, built_after):
+    """What each dependency record in the folder says the compiler read for the variable: a list of
+    (file, value), the value None where the variable was not set."""
+    if not os.path.isdir(folder):
+        raise Refused(f"{folder} is not a folder: the build left no dependency record there")
+    names = sorted(name for name in os.listdir(folder) if name.endswith(".d") and os.path.isfile(os.path.join(folder, name)))
+    if not names:
+        raise Refused(f"{folder} holds no dependency record")
+    since = modified(built_after) if built_after is not None else None
+    found = []
+    for name in names:
+        path = os.path.join(folder, name)
+        text = read_bytes(path, LARGEST_RECORD)
+        if len(text) > LARGEST_RECORD:
+            raise Refused(f"{path} is larger than {LARGEST_RECORD} bytes")
+        for line in text.decode("utf-8", "replace").split("\n"):
+            if not line.startswith(RECORD_LINE):
+                continue
+            rest = line[len(RECORD_LINE) :]
+            if rest and not rest.startswith("="):
+                continue
+            if since is not None and modified(path) < since:
+                raise Refused(f"{path} is older than the build step that should have written it")
+            found.append((name, rest[1:] if rest else None))
+    return found
+
+
+def check_program(program, address, record_dir, built_after, none):
+    seen = record_values(record_dir, built_after)
+    valued = [(name, value) for name, value in seen if value is not None]
+    if none:
+        if valued:
+            raise Refused(f"the build's own record says {VARIABLE} was set to {valued[0][1][:120]!r}")
+    else:
+        if not seen:
+            raise Refused(f"no dependency record in {record_dir} says what {VARIABLE} was")
+        if len(seen) > 1:
+            raise Refused(f"{len(seen)} lines of the dependency records in {record_dir} say what {VARIABLE} was, and one must")
+        if not valued:
+            raise Refused(f"the build's own record says {VARIABLE} was not set")
+        if valued[0][1] != address:
+            raise Refused(f"the build's own record says {VARIABLE} was {valued[0][1][:120]!r}, not the address {address}")
+    if built_after is not None and modified(program) < modified(built_after):
+        raise Refused(f"{program} is older than the build step that should have made it")
+    check_bytes(read_bytes(program), address, none)
+
+
+# ------------------------------------------------------------------------------------------------
+# The checks, put through what they must refuse before they are trusted with a real build.
+
+ADDRESS = "https://reach.kala.to/tester/latest.json"
+STAMP_TIME = 1_000_000_000
+FRESH = STAMP_TIME + 100
+STALE = STAMP_TIME - 1000
+
+
+def plant(path, data, when=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
+    if when is not None:
+        os.utime(path, (when, when))
+    return path
+
+
+def build_of(scratch, program, record, program_time=FRESH, record_time=FRESH):
+    """A built program, the record of its build, and the file that the build step wrote before it built.
+    `record` is the text of the one dependency record, or None for no record."""
+    stamp = plant(os.path.join(scratch, "stamp"), b"", STAMP_TIME)
+    deps = os.path.join(scratch, "deps")
+    os.makedirs(deps, exist_ok=True)
+    plant(os.path.join(deps, "other-1.d"), b"/a/b.rs: /a/b.rs\n", record_time)
+    if record is not None:
+        plant(os.path.join(deps, "kr_cli-1.d"), record.encode(), record_time)
+    return plant(os.path.join(scratch, "kr"), program, program_time), deps, stamp
+
+
+def said(value):
+    """A dependency record that says the variable was read as `value`, or not set for None. The
+    compiler writes a backslash, a line feed and a carriage return in a value as `\\\\`, `\\n` and `\\r`."""
+    escaped = None if value is None else value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+    line = RECORD_LINE if escaped is None else f"{RECORD_LINE}={escaped}"
+    return f"/a/kr_cli.rlib: /a/lib.rs\n\n/a/lib.rs:\n{line}\n"
+
+
+def passes(call):
+    try:
+        call()
+    except Refused as refusal:
+        raise AssertionError(f"was refused: {refusal}") from None
+
+
+def refuses(call, says):
+    try:
+        call()
+    except Refused as refusal:
+        if says not in str(refusal):
+            raise AssertionError(f"was refused for another reason than {says!r}: {refusal}") from None
+        return
+    raise AssertionError(f"was not refused ({says!r} expected)")
+
+
+def case_an_address_file_of_one_line_passes(scratch):
+    path = plant(os.path.join(scratch, "pointer-address"), ADDRESS.encode() + b"\n")
+    assert address_from(path) == ADDRESS, "the address is not read back as it stands"
+
+
+def case_an_address_file_that_is_not_one_plain_https_line_is_refused(scratch):
+    good = ADDRESS.encode()
+    faulty = (
+        (b"", "line end"),
+        (good, "line end"),
+        (b"\n", "empty line"),
+        (good + b"\nhttps://reach.kala.to/other.json\n", "more than one line"),
+        (good + b"\n\n", "more than one line"),
+        (b"https://reach.kala.to/tester/late st.json\n", "white space"),
+        (good + b"\r\n", "white space"),
+        (b"https://reach.kala.to/tester/latest\x01.json\n", "white space"),
+        (b"http://reach.kala.to/tester/latest.json\n", "begins with https://"),
+        (b"ftp://reach.kala.to/tester/latest.json\n", "begins with https://"),
+        (b"https://" + b"a" * LONGEST_ADDRESS + b"/latest.json\n", "longer than"),
+        (b"https://reach.kala.to/tester/latest.json.bak\n", "does not end in /latest.json"),
+        (b"https://reach.kala.to/tester/\n", "does not end in /latest.json"),
+        (b"https:///latest.json\n", "no host"),
+        (b"https://user@reach.kala.to/tester/latest.json\n", "user information"),
+        (b"https://reach.kala.to/tester/latest.json?x=1/latest.json\n", "user information"),
+    )
+    for index, (content, says) in enumerate(faulty):
+        path = plant(os.path.join(scratch, f"file-{index}"), content)
+        refuses(lambda path=path: address_from(path), says)
+    refuses(lambda: address_from(os.path.join(scratch, "missing")), "does not exist")
+
+
+def case_a_program_that_holds_the_address_passes(scratch):
+    address = ADDRESS.encode()
+    # The neighbours of a constant are the bytes of other constants: any may stand beside it.
+    for index, program in enumerate(
+        (
+            b"\x7fELF" + address + b"\x00" * 8,
+            b"head" + address,
+            b"reach.kala.to" + address + b"kalareach-update",
+            b"https://github.com/example/download" + address + b"https://github.com/example/download",
+            b"a" + address + b"/" + b"b" + address + b"\x00",
+        )
+    ):
+        scratch_of = os.path.join(scratch, str(index))
+        program_path, deps, stamp = build_of(scratch_of, program, said(ADDRESS))
+        passes(lambda: check_program(program_path, ADDRESS, deps, stamp, False))
+    # The same without the file that dates the build.
+    program_path, deps, stamp = build_of(os.path.join(scratch, "plain"), b"x" + address, said(ADDRESS))
+    passes(lambda: check_program(program_path, ADDRESS, deps, None, False))
+
+
+def case_a_program_without_the_address_is_refused(scratch):
+    program, deps, stamp = build_of(os.path.join(scratch, "none"), b"\x7fELF no pointer here", said(ADDRESS))
+    refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "holds no copy of the address")
+    # A build that took in no value, which holds none either.
+    program, deps, stamp = build_of(os.path.join(scratch, "unset"), b"\x7fELF no pointer here", said(None))
+    refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "was not set")
+    # Another address in place of it.
+    other = b"https://reach.kala.to/tester/other.json"
+    program, deps, stamp = build_of(os.path.join(scratch, "other"), b"x" + other + b"\x00", said(ADDRESS))
+    refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "holds no copy of the address")
+    # Only the start of it.
+    program, deps, stamp = build_of(os.path.join(scratch, "start"), b"x" + ADDRESS.encode()[:-3], said(ADDRESS))
+    refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "holds no copy of the address")
+
+
+def case_a_longer_address_or_one_inside_another_is_refused(scratch):
+    address = ADDRESS.encode()
+    longer = ADDRESS + ".bak"
+    inside = "https://mirror.example/" + ADDRESS
+    # What the compiler took in is not the address: the program holds what it took in.
+    for name, value in (("longer", longer), ("inside", inside), ("quoted", f'"{ADDRESS}"'), ("trailing", ADDRESS + "\n")):
+        program, deps, stamp = build_of(os.path.join(scratch, name), b"x" + value.encode() + b"\x00", said(value))
+        refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "not the address")
+    # What follows the address directly in the program is white space, a control byte or a quote.
+    for index, after in enumerate((b"\n", b" ", b"\t", b"\r", b'"', b"'", b"`", b"\x01", b"\x7f")):
+        program, deps, stamp = build_of(os.path.join(scratch, f"after-{index}"), b"x" + address + after + b"y", said(ADDRESS))
+        refuses(lambda: check_program(program, ADDRESS, deps, stamp, False), "is followed by the byte")
+    # Another address of the same folder beside the address, or inside it.
+    for name, program in (
+        ("second", b"x" + address + b"\x00https://reach.kala.to/tester/other.json\x00"),
+        ("nested", b"x" + b"https://reach.kala.to/tester/" + address + b"\x00" + address),
+        ("shorter", b"x" + address + b"\x00https://reach.kala.to/tester/latest.jso\x00"),
+    ):
+        path, deps, stamp = build_of(os.path.join(scratch, name), program, said(ADDRESS))
+        refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "where only")
+
+
+def case_a_record_that_is_absent_or_not_one_line_is_refused(scratch):
+    program = b"x" + ADDRESS.encode() + b"\x00"
+    path, deps, stamp = build_of(os.path.join(scratch, "no-record"), program, None)
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "says what")
+    refuses(lambda: check_program(path, ADDRESS, os.path.join(scratch, "no-folder"), stamp, False), "is not a folder")
+    empty = os.path.join(scratch, "empty")
+    os.makedirs(empty)
+    refuses(lambda: check_program(path, ADDRESS, empty, stamp, False), "holds no dependency record")
+    path, deps, stamp = build_of(os.path.join(scratch, "twice"), program, said(ADDRESS) + said(ADDRESS))
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "lines of the dependency records")
+    # Two records, one of which says the value and one that it was not set.
+    path, deps, stamp = build_of(os.path.join(scratch, "split"), program, said(ADDRESS))
+    plant(os.path.join(deps, "kr_cli-2.d"), said(None).encode(), FRESH)
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "lines of the dependency records")
+    # A record that a cache restored, and a program that one did.
+    path, deps, stamp = build_of(os.path.join(scratch, "cached-record"), program, said(ADDRESS), record_time=STALE)
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "older than the build step")
+    path, deps, stamp = build_of(os.path.join(scratch, "cached-program"), program, said(ADDRESS), program_time=STALE)
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "older than the build step")
+    refuses(lambda: check_program(path, ADDRESS, deps, os.path.join(scratch, "no-stamp"), False), "does not exist")
+
+
+def case_a_program_that_must_hold_no_pointer_passes_only_without_one(scratch):
+    plain = b"\x7fELF https://reach.kala.to/install https://reach.kala.to/tester\x00"
+    path, deps, stamp = build_of(os.path.join(scratch, "plain"), plain, said(None))
+    passes(lambda: check_program(path, ADDRESS, deps, stamp, True))
+    path, deps, stamp = build_of(os.path.join(scratch, "no-line"), plain, "/a/b.rs: /a/b.rs\n")
+    passes(lambda: check_program(path, ADDRESS, deps, stamp, True))
+    path, deps, stamp = build_of(os.path.join(scratch, "holds"), plain + ADDRESS.encode(), said(None))
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "begins https://reach.kala.to/tester/")
+    path, deps, stamp = build_of(os.path.join(scratch, "another"), plain + b"https://reach.kala.to/tester/other.json", said(None))
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "begins https://reach.kala.to/tester/")
+    path, deps, stamp = build_of(os.path.join(scratch, "valued"), plain, said(ADDRESS))
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "was set to")
+    path, deps, stamp = build_of(os.path.join(scratch, "empty-value"), plain, said(""))
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, True), "was set to")
+    refuses(lambda: check_program(path, ADDRESS, os.path.join(scratch, "no-folder"), stamp, True), "is not a folder")
+
+
+def case_an_install_script_with_the_files_site_constant_passes(scratch):
+    script = plant(
+        os.path.join(scratch, "install.sh"),
+        f"#!/bin/sh\n{{\nKR_SITE_URL='{ADDRESS}'\nKR_RELEASE_BASE='https://example.test'\n}}\nfetch \"$KR_SITE_URL\"\n".encode(),
+    )
+    passes(lambda: check_install_script(script, ADDRESS))
+
+
+def case_an_install_script_with_another_site_constant_is_refused(scratch):
+    other = "https://reach.kala.to/tester/other.json"
+    for name, text, says in (
+        ("other", f"KR_SITE_URL='{other}'\n", "not the address"),
+        ("host", "KR_SITE_URL='https://mirror.example/tester/latest.json'\n", "not the address"),
+        ("longer", f"KR_SITE_URL='{ADDRESS}x'\n", "not the address"),
+        ("unquoted", f"KR_SITE_URL={ADDRESS}\n", "not the address"),
+        ("none", "KR_RELEASE_BASE='https://example.test'\n", "no KR_SITE_URL"),
+        ("twice", f"KR_SITE_URL='{ADDRESS}'\nKR_SITE_URL='{other}'\n", "more than once"),
+        ("exported", f"KR_SITE_URL='{ADDRESS}'\nexport KR_SITE_URL='{other}'\n", "more than once"),
+    ):
+        script = plant(os.path.join(scratch, name), text.encode())
+        refuses(lambda script=script: check_install_script(script, ADDRESS), says)
+    refuses(lambda: check_install_script(os.path.join(scratch, "missing"), ADDRESS), "does not exist")
+
+
+CASES = [(name[len("case_") :], function) for name, function in sorted(globals().items()) if name.startswith("case_")]
+
+
+def self_test(only=None):
+    names = [name for name, _ in CASES]
+    if only is not None and only not in names:
+        print(f"check-update-pointer-build: no case named {only!r}; the cases are: {', '.join(names)}", file=sys.stderr)
+        return 2
+    failures = 0
+    for name, function in CASES:
+        if only is not None and name != only:
+            continue
+        with tempfile.TemporaryDirectory(prefix="kr-pointer-build-") as scratch:
+            try:
+                function(scratch)
+                print(f"ok   {name}")
+            except AssertionError as failure:
+                failures += 1
+                print(f"FAIL {name}: {failure}")
+    return 1 if failures else 0
+
+
+def main(arguments):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check-file", help="hold the address file to one plain line").add_argument("--address-file", required=True)
+    installing = commands.add_parser("check-install-script", help="hold the install script's site constant to the address")
+    installing.add_argument("--script", required=True)
+    installing.add_argument("--address-file", required=True)
+    reading = commands.add_parser("check", help="read a built program for the address")
+    reading.add_argument("--program", required=True)
+    reading.add_argument("--address-file", required=True)
+    reading.add_argument("--record-dir", required=True)
+    reading.add_argument("--built-after")
+    reading.add_argument("--none", action="store_true", help="the program must hold no pointer")
+    commands.add_parser("self-test", help="put the checks through what they must refuse").add_argument("case", nargs="?")
+    parsed = parser.parse_args(arguments)
+    if parsed.command == "self-test":
+        return self_test(parsed.case)
+    try:
+        address = address_from(parsed.address_file)
+        if parsed.command == "check-file":
+            what = f"{parsed.address_file} holds one plain https address"
+        elif parsed.command == "check-install-script":
+            check_install_script(parsed.script, address)
+            what = f"{parsed.script} holds the address of {parsed.address_file}"
+        else:
+            check_program(parsed.program, address, parsed.record_dir, parsed.built_after, parsed.none)
+            what = f"{parsed.program} holds " + ("no pointer address" if parsed.none else "the address, as the build's record says")
+    except Refused as refusal:
+        print(f"check-update-pointer-build: {refusal}", file=sys.stderr)
+        return 1
+    print(f"check-update-pointer-build: {what}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
