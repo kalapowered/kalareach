@@ -51,8 +51,8 @@ use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Digest256, DurationMs, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
 use kr_worker::broker::{
-    BrokerError, BrokerTransport, Credential, ManagedProcess, PendingTransmission, TransportHandle,
-    UpstreamDispatch, UpstreamOutcome, UpstreamRequest, subject,
+    BrokerError, BrokerTransport, Credential, HistoryKind, ManagedProcess, PendingTransmission,
+    TransportHandle, UpstreamDispatch, UpstreamOutcome, UpstreamRequest, subject,
 };
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
@@ -1106,10 +1106,20 @@ async fn a_read_under_a_grant_is_refused_with_its_reason_and_the_local_owner_is_
 fn converse(host: &Host) {
     let broker = host.service.broker();
     broker
-        .observe(instance(), "message", "said early", SAID_EARLY)
+        .observe(
+            instance(),
+            HistoryKind::Notification,
+            "said early",
+            SAID_EARLY,
+        )
         .expect("observed");
     broker
-        .observe(instance(), "message", "said later", SAID_LATER)
+        .observe(
+            instance(),
+            HistoryKind::Notification,
+            "said later",
+            SAID_LATER,
+        )
         .expect("observed");
 }
 
@@ -1243,7 +1253,12 @@ fn converse_around(host: &Host, grant_reaches_back_to: u64) {
         ("before the grant, last", grant_reaches_back_to - 800),
     ] {
         broker
-            .observe(instance(), "message", text, TimestampMs::new(at))
+            .observe(
+                instance(),
+                HistoryKind::Notification,
+                text,
+                TimestampMs::new(at),
+            )
             .expect("observed");
     }
 }

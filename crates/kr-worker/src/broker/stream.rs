@@ -87,6 +87,7 @@ use crate::broker::error::{BrokerError, Result};
 use crate::broker::gateway::{identifier_of, member_at};
 use crate::broker::ledger::TransitionCause;
 use crate::broker::reading::RequestReading;
+use crate::broker::semantic::HistoryKind;
 use crate::broker::{Broker, BrokerState, CONVERSATION_NOT_BOUND, OnStoreFault, THREAD_NOT_READ};
 use kr_protocol::gateway::DownstreamRequestId;
 
@@ -426,7 +427,7 @@ impl BrokerState {
                     if let Some(instance) = self.instances.get_mut(&application_instance_id)
                         && let Some(left) = current.as_ref()
                     {
-                        instance.note("thread.ended", left.as_str(), now);
+                        instance.note(HistoryKind::ThreadEnded, left.as_str(), now);
                     }
                 }
             }
@@ -436,7 +437,7 @@ impl BrokerState {
             return;
         };
         if moved {
-            instance.note("thread.started", thread.as_str(), now);
+            instance.note(HistoryKind::ThreadStarted, thread.as_str(), now);
         }
         instance.stream.adopted = instance.stream.adopted.max(seq);
         // An unlisted frame's suspension lifts when a conversation was named after it by a reply
@@ -475,7 +476,7 @@ impl BrokerState {
                 let Some(instance) = self.instances.get_mut(&application_instance_id) else {
                     return;
                 };
-                instance.note("thread.ended", &left, now);
+                instance.note(HistoryKind::ThreadEnded, &left, now);
                 // The conversation is left, and an unknown request before it is not made known by
                 // that: only a selection that is answered ends a hold.
                 instance.stream.adopted = instance.stream.adopted.max(seq);
@@ -873,14 +874,14 @@ impl Broker {
             if started {
                 let text = turn.to_string();
                 instance.turn_id = Some(turn);
-                instance.note("turn.started", &text, now);
+                instance.note(HistoryKind::TurnStarted, &text, now);
                 state.component_changes.notify_one();
                 state.application_changed();
             } else if instance.turn_id.as_ref() == Some(&turn) {
                 // Read first, before the entry and the notice name the turn.
                 let stamp = clock.as_ref().map(crate::production::OrderClock::stamp);
                 // Recorded while the turn is still the one running, so the entry names it.
-                instance.note("turn.ended", turn.as_str(), now);
+                instance.note(HistoryKind::TurnEnded, turn.as_str(), now);
                 // The turn's result is waiting to be reviewed. A turn dropped with its binding
                 // is not a completion and is not queued.
                 if let Some(notices) = self.session_notices.get() {
@@ -1001,7 +1002,7 @@ impl BrokerState {
             && let Some(instance) = self.instances.get_mut(&application_instance_id)
         {
             instance.thread_unread = Some(THREAD_NOT_READ);
-            instance.note("thread.ended", left, now);
+            instance.note(HistoryKind::ThreadEnded, left, now);
         }
         self.renew_gateway_evidence(application_instance_id, now);
     }

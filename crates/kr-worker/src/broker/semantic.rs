@@ -49,6 +49,10 @@ use kr_protocol::semantic::{
     SemanticLimit,
 };
 
+mod agent_words;
+
+pub use agent_words::{AgentWords, NotWords, WordsPlaces, WordsRefused};
+
 /// How many semantic entries one instance's log retains.
 ///
 /// Past this the oldest go, and a reader that asked for one of them is told there is a gap rather
@@ -305,6 +309,53 @@ fn cut(entry: &AgentSnapshotEntry, allowance: u64) -> Result<AgentSnapshotEntry,
     })
 }
 
+/// What kind of entry the broker writes into an instance's history, the closed list of everything
+/// that writes one: the hooks' reports and the broker's own notes of a thread's and a turn's
+/// life.
+///
+/// The kind `message`, an agent's own words, is not on it. An entry of that kind is written only
+/// by [`SemanticLog::append_agent_words`], from the item of a qualified connector, so the kind of
+/// an entry says that the words came from there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HistoryKind {
+    /// A thread was selected: a hook reported it, or the broker read it from the stream.
+    ThreadStarted,
+    /// A hook reported that the selected thread goes on in a new context of its own.
+    ThreadContinued,
+    /// A thread ended: a hook reported it, or the broker read it from the stream.
+    ThreadEnded,
+    /// A hook reported that a tool finished.
+    ToolFinished,
+    /// A hook reported that a tool failed.
+    ToolFailed,
+    /// A hook reported a notification the application raised.
+    Notification,
+    /// A turn ended: a hook reported it, or the broker read it from the stream.
+    TurnEnded,
+    /// The broker noted that a turn started in the selected thread.
+    TurnStarted,
+    /// The broker noted that a turn it was following was dropped.
+    TurnDropped,
+}
+
+impl HistoryKind {
+    /// The name an entry of this kind carries on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ThreadStarted => "thread.started",
+            Self::ThreadContinued => "thread.continued",
+            Self::ThreadEnded => "thread.ended",
+            Self::ToolFinished => "tool.finished",
+            Self::ToolFailed => "tool.failed",
+            Self::Notification => "notification",
+            Self::TurnEnded => "turn.ended",
+            Self::TurnStarted => "turn.started",
+            Self::TurnDropped => "turn.dropped",
+        }
+    }
+}
+
 /// What an entry is observed under: the binding revision in force and the turn that is running.
 ///
 /// The log records it with the entry, so a reader of the entry later knows which owner and which
@@ -393,7 +444,7 @@ impl SemanticLog {
     /// Returns [`Exhausted`] when this log has given its last entry number, and records nothing.
     pub fn append_reported(
         &mut self,
-        kind: impl Into<String>,
+        kind: HistoryKind,
         text: impl Into<String>,
         at: TimestampMs,
         under: ObservedUnder,
@@ -413,7 +464,21 @@ impl SemanticLog {
     /// Returns [`Exhausted`] when this log has given its last entry number, and records nothing.
     pub fn append(
         &mut self,
-        kind: impl Into<String>,
+        kind: HistoryKind,
+        text: impl Into<String>,
+        at: TimestampMs,
+        under: ObservedUnder,
+    ) -> Result<StreamCursor, Exhausted> {
+        self.push(kind.as_str(), text, at, under)
+    }
+
+    /// Records one entry of a kind that the caller has decided, and returns its cursor.
+    ///
+    /// Private to this module and the module of the one writer of an agent's words, so that no
+    /// other code can name a kind the closed list does not hold.
+    fn push(
+        &mut self,
+        kind: &'static str,
         text: impl Into<String>,
         at: TimestampMs,
         under: ObservedUnder,
@@ -435,7 +500,7 @@ impl SemanticLog {
             cursor,
             AgentSnapshotEntry {
                 node: U64::new(cursor.get()),
-                kind: kind.into(),
+                kind: kind.to_owned(),
                 text,
                 omitted_text_bytes: U64::new(u64::try_from(omitted).unwrap_or(u64::MAX)),
                 observed_at: at,
@@ -657,10 +722,15 @@ mod tests {
         }
     }
 
-    /// Appends one message at `at`, which every log these tests write has numbers left for.
+    /// Appends one entry at `at`, which every log these tests write has numbers left for.
     fn said(log: &mut SemanticLog, text: impl Into<String>, at: u64) -> StreamCursor {
-        log.append("message", text, TimestampMs::new(at), first())
-            .expect("the log has numbers left")
+        log.append(
+            HistoryKind::Notification,
+            text,
+            TimestampMs::new(at),
+            first(),
+        )
+        .expect("the log has numbers left")
     }
 
     struct EverythingAdmitted;
@@ -911,7 +981,7 @@ mod tests {
         let given: Vec<Result<StreamCursor, Exhausted>> = (0..3_u64)
             .map(|index| {
                 log.append(
-                    "message",
+                    HistoryKind::Notification,
                     format!("entry {index}"),
                     TimestampMs::new(index),
                     first(),
@@ -945,7 +1015,12 @@ mod tests {
 
         let mut spent = log_whose_next_number_is(u64::MAX);
         assert_eq!(
-            spent.append("message", "more", TimestampMs::new(1), first()),
+            spent.append(
+                HistoryKind::Notification,
+                "more",
+                TimestampMs::new(1),
+                first()
+            ),
             Err(Exhausted),
             "a log at the last number leaves none to give"
         );
@@ -1073,8 +1148,13 @@ mod tests {
             binding_revision: AgentBindingRevision::new(3),
             turn_id: Some(turn.clone()),
         };
-        log.append("message", "x".repeat(5_000), TimestampMs::new(1), under)
-            .expect("the log has numbers left");
+        log.append(
+            HistoryKind::Notification,
+            "x".repeat(5_000),
+            TimestampMs::new(1),
+            under,
+        )
+        .expect("the log has numbers left");
         said(&mut log, "seen after the turn", 2);
         let part = log
             .replay(None, &EverythingAdmitted, 1_000, SnapshotCarried::NOTHING)

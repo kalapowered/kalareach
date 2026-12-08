@@ -33,9 +33,9 @@ use kr_worker::persistence::JournalHealth;
 
 mod common;
 use kr_worker::broker::{
-    Broker, BrokerError, BrokerTransport, Caller, Credential, GrantLowerBound, ManagedProcess,
-    PendingTransmission, TransportHandle, UpstreamBody, UpstreamDispatch, UpstreamOutcome,
-    UpstreamRequest, command, subject,
+    Broker, BrokerError, BrokerTransport, Caller, Credential, GrantLowerBound, HistoryKind,
+    ManagedProcess, PendingTransmission, TransportHandle, UpstreamBody, UpstreamDispatch,
+    UpstreamOutcome, UpstreamRequest, command, subject,
 };
 
 const CREDENTIAL: [u8; 32] = [9; 32];
@@ -399,7 +399,7 @@ fn kr_req_23_39_an_agent_read_names_the_instance_carries_its_evidence_and_report
         broker
             .observe(
                 instance(),
-                "message",
+                HistoryKind::Notification,
                 &format!("entry {index}"),
                 TimestampMs::new(index),
             )
@@ -517,7 +517,7 @@ fn told_as_withheld(
         broker
             .observe(
                 instance(),
-                "message",
+                HistoryKind::Notification,
                 &format!("entry {index}"),
                 TimestampMs::new(*at_ms),
             )
@@ -831,13 +831,18 @@ async fn kr_req_12_04_an_observation_is_bound_to_its_instance_owner_session_and_
     broker
         .observe(
             instance(),
-            "message",
+            HistoryKind::Notification,
             "said by the first",
             TimestampMs::new(2),
         )
         .expect("observed");
     broker
-        .observe(other, "message", "said by the second", TimestampMs::new(3))
+        .observe(
+            other,
+            HistoryKind::Notification,
+            "said by the second",
+            TimestampMs::new(3),
+        )
         .expect("observed");
     assert_eq!(texts(instance()), ["said by the first"]);
     assert_eq!(texts(other), ["said by the second"]);
@@ -848,7 +853,7 @@ async fn kr_req_12_04_an_observation_is_bound_to_its_instance_owner_session_and_
     assert!(matches!(
         broker.observe(
             absent,
-            "message",
+            HistoryKind::Notification,
             "said by nobody here",
             TimestampMs::new(4)
         ),
@@ -1014,7 +1019,7 @@ async fn an_observation_names_the_owner_and_the_turn_it_was_made_under() {
     broker
         .observe(
             instance(),
-            "message",
+            HistoryKind::Notification,
             "said in the first owner's turn",
             TimestampMs::new(2),
         )
@@ -1025,7 +1030,7 @@ async fn an_observation_names_the_owner_and_the_turn_it_was_made_under() {
     broker
         .observe(
             instance(),
-            "message",
+            HistoryKind::Notification,
             "said under the second owner",
             TimestampMs::new(4),
         )
@@ -1432,7 +1437,7 @@ fn kr_req_24_24_a_replay_starts_after_the_consumed_cursor_and_an_eviction_shows_
         broker
             .observe(
                 instance(),
-                "message",
+                HistoryKind::Notification,
                 &format!("entry {index}"),
                 TimestampMs::new(index),
             )
@@ -1449,7 +1454,7 @@ fn kr_req_24_24_a_replay_starts_after_the_consumed_cursor_and_an_eviction_shows_
         broker
             .observe(
                 instance(),
-                "message",
+                HistoryKind::Notification,
                 &format!("entry {index}"),
                 TimestampMs::new(index),
             )
@@ -1469,7 +1474,7 @@ fn kr_req_24_24_a_replay_starts_after_the_consumed_cursor_and_an_eviction_shows_
         broker
             .observe(
                 instance(),
-                "message",
+                HistoryKind::Notification,
                 &format!("entry {index}"),
                 TimestampMs::new(index),
             )
@@ -1496,10 +1501,20 @@ fn kr_req_24_24_the_text_of_a_retained_entry_is_bounded_and_says_what_it_left_ou
     // Multi-byte text, so the cut has a character boundary to respect.
     let said = format!("a{}", "\u{e9}".repeat(400_000));
     broker
-        .observe(instance(), "message", &said, TimestampMs::new(1))
+        .observe(
+            instance(),
+            HistoryKind::Notification,
+            &said,
+            TimestampMs::new(1),
+        )
         .expect("observed");
     broker
-        .observe(instance(), "message", "short", TimestampMs::new(2))
+        .observe(
+            instance(),
+            HistoryKind::Notification,
+            "short",
+            TimestampMs::new(2),
+        )
         .expect("observed");
     let replay = broker
         .replay(

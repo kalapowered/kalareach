@@ -900,7 +900,7 @@ async fn the_call_is_given_the_hosts_default_context_as_its_opening_context_and_
             .broker()
             .observe(
                 agent,
-                "message",
+                kr_worker::broker::HistoryKind::Notification,
                 text,
                 kr_protocol::scalars::TimestampMs::new(at + i as u64),
             )
@@ -1094,7 +1094,7 @@ async fn scene_with_a_history(messages: &[String]) -> Scene {
             .broker()
             .observe(
                 agent,
-                "message",
+                kr_worker::broker::HistoryKind::Notification,
                 text,
                 kr_protocol::scalars::TimestampMs::new(at + i as u64),
             )

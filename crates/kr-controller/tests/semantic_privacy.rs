@@ -19,6 +19,7 @@ use kr_protocol::ids::ApplicationInstanceId;
 use kr_protocol::method::Method;
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Nullable, TimestampMs};
+use kr_worker::broker::HistoryKind;
 use net_support::worker::{Adopted, Upstream};
 use net_support::{Device, RawDevice, pair_with, proposal};
 
@@ -63,7 +64,12 @@ async fn privacy_mode_removes_an_agents_semantic_history_and_records_none_while_
     let instance = worker.register_agent(Arc::new(Upstream::default()));
     let broker = worker.service.broker();
     broker
-        .observe(instance, "message", "before", TimestampMs::new(10))
+        .observe(
+            instance,
+            HistoryKind::Notification,
+            "before",
+            TimestampMs::new(10),
+        )
         .expect("the agent has said something");
 
     let device = Device::create().await;
@@ -81,14 +87,24 @@ async fn privacy_mode_removes_an_agents_semantic_history_and_records_none_while_
 
     // And nothing is recorded while it is on.
     broker
-        .observe(instance, "message", "during", TimestampMs::new(11))
+        .observe(
+            instance,
+            HistoryKind::Notification,
+            "during",
+            TimestampMs::new(11),
+        )
         .expect("the agent said something while privacy mode was on");
     let (private, _) = read_history(&adopted, &device, &record, instance).await;
     assert!(private.is_empty(), "{private:?}");
 
     adopted.set_privacy(false).await;
     broker
-        .observe(instance, "message", "after", TimestampMs::new(12))
+        .observe(
+            instance,
+            HistoryKind::Notification,
+            "after",
+            TimestampMs::new(12),
+        )
         .expect("the agent said something after");
     let (after, gap) = read_history(&adopted, &device, &record, instance).await;
     assert_eq!(after, vec!["after".to_owned()]);
