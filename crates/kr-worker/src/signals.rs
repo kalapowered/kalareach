@@ -71,6 +71,16 @@ pub enum Evidence {
     Blocked,
 }
 
+/// One reading of what the held records say, and its place among the readings: a larger `order` was
+/// taken later, under the lock of the records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// The place of this reading among the readings of one session's records.
+    pub order: u64,
+    /// What the records said at this reading.
+    pub evidence: Option<Evidence>,
+}
+
 /// What a signal is, to one record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
@@ -277,6 +287,8 @@ struct Table {
     records: BTreeMap<RecordKey, Record>,
     /// Whether the session has closed: every record ended with it, and no later signal counts.
     closed: bool,
+    /// How many readings of the records' evidence have been taken.
+    readings: u64,
 }
 
 impl Table {
@@ -654,11 +666,26 @@ impl Agents {
         });
     }
 
+    /// What the held records say the application is doing now, while their leases hold, with the
+    /// place of this reading among the readings of the records.
+    ///
+    /// The place is taken under the records' lock, so a reading that comes later saw the records
+    /// at a later change; whoever publishes the readings keeps only the newest one it has seen, and
+    /// a reading that was taken earlier never takes the place of a later one.
+    #[must_use]
+    pub fn reading(&self) -> Reading {
+        let mut table = self.lock();
+        table.readings = table.readings.saturating_add(1);
+        Reading {
+            order: table.readings,
+            evidence: table.evidence(self.clock.boot_elapsed_ms()),
+        }
+    }
+
     /// What the held records say the application is doing now, while their leases hold.
     #[must_use]
     pub fn evidence(&self) -> Option<Evidence> {
-        let table = self.lock();
-        table.evidence(self.clock.boot_elapsed_ms())
+        self.reading().evidence
     }
 
     /// Whether any record is held.
