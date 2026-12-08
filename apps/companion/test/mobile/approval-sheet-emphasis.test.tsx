@@ -65,6 +65,11 @@ const PAIR_IDS = ['accept-for-session', 'decline-and-stop', 'decline', 'accept']
 const PAIR_MARKS = ['quiet', 'quiet', 'refuse', 'strong']
 const ALIKE = ['neutral', 'neutral', 'neutral', 'neutral']
 
+/** The bytes of what the agent sent, as the wire writes them. */
+function sourceOf(text: string): string {
+  return bytesToBase64Url(new TextEncoder().encode(text))
+}
+
 /** What the scripted host's request is made to be. */
 interface Scene {
   readonly digest?: string
@@ -138,6 +143,7 @@ function host(scene: Scene = {}) {
   }
   return {
     port: wrapped,
+    controls,
     state,
     sent,
     hold: () => {
@@ -292,24 +298,20 @@ describe('the answers of an approval on the phone', () => {
     },
     {
       name: 'the source holds a right-to-left override inside a command',
-      scene: { source: bytesToBase64Url(new TextEncoder().encode('{"command":"ls ‮gpj.txt"}')) }
+      scene: { source: sourceOf(`{"command":"ls ${String.fromCodePoint(0x202e)}gpj.txt"}`) }
     },
     {
       name: 'the source holds a zero-width space',
-      scene: { source: bytesToBase64Url(new TextEncoder().encode('{"command":"rm​ -rf build"}')) }
+      scene: { source: sourceOf(`{"command":"rm${String.fromCodePoint(0x200b)} -rf build"}`) }
     },
     {
       name: 'the source holds a C1 control character',
-      scene: { source: bytesToBase64Url(new TextEncoder().encode('{"command":"ls\u0085build"}')) }
+      scene: { source: sourceOf(`{"command":"ls${String.fromCodePoint(0x85)}build"}`) }
     },
-    {
-      name: 'the request cannot be answered here',
-      scene: { unanswerable: true }
-    }
   ]
 
   it.each(NEUTRAL)('keeps every answer neutral, in the data order, when $name', async ({ scene }) => {
-    await openApproval(host(scene).port, scene.unanswerable === true)
+    await openApproval(host(scene).port)
     const shown = drawn()
     expect(shown.marks).toEqual(ALIKE)
     expect(shown.ids).toEqual(IDS)
@@ -320,9 +322,44 @@ describe('the answers of an approval on the phone', () => {
     expect(screen.getByTestId('needs-you-foot').querySelector('.approval-pair'), 'no pair is drawn').toBeNull()
   })
 
-  it('turns off the answers of a request that cannot be answered here, each one', async () => {
+  it('turns off every answer of a request that cannot be answered here, each in its place and neutral', async () => {
     await openApproval(host({ unanswerable: true }).port, true)
-    expect(drawn().disabled).toEqual([true, true, true, true])
+    const shown = drawn()
+    expect(shown.disabled).toEqual([true, true, true, true])
+    expect(shown.ids, 'every answer keeps the place it has where the request can be answered').toEqual(PAIR_IDS)
+    expect(shown.indices).toEqual([0, 1, 0, 1])
+    expect(shown.marks, 'none takes the strong look').toEqual(ALIKE)
+    expect(shown.primary).toEqual([])
+  })
+
+  it('moves no answer when the request becomes answerable or stops being so while the sheet is open, and the looks follow', async () => {
+    const world = host({ unanswerable: true })
+    await openApproval(world.port, true)
+    const before = drawn()
+    expect(before.ids).toEqual(PAIR_IDS)
+    expect(before.marks).toEqual(ALIKE)
+
+    // The capability comes back: the answers turn on and take the looks, and none moves.
+    world.controls.records.setCapability(SESSION_MAIN, 'agent.approval', 'qualified_available')
+    await readNow()
+    await waitFor(() => {
+      expect(drawn().disabled).toEqual([false, false, false, false])
+    })
+    const answerable = drawn()
+    expect(answerable.ids, 'the order does not change when the request becomes answerable').toEqual(before.ids)
+    expect(answerable.indices, 'each answer keeps its place among its siblings').toEqual(before.indices)
+    expect(answerable.marks, 'the looks follow the capability').toEqual(PAIR_MARKS)
+
+    // It goes away again: the answers turn off and read neutral, and none moves.
+    world.controls.records.setCapability(SESSION_MAIN, 'agent.approval', 'temporarily_unavailable', 'It is restarting.')
+    await readNow()
+    await waitFor(() => {
+      expect(drawn().disabled).toEqual([true, true, true, true])
+    })
+    const gone = drawn()
+    expect(gone.ids).toEqual(before.ids)
+    expect(gone.indices).toEqual(before.indices)
+    expect(gone.marks).toEqual(ALIKE)
   })
 
   it('moves no answer at a press: the order and each place stay, every answer reads neutral while the lock holds, and the looks come back with it', async () => {
@@ -357,8 +394,11 @@ describe('the answers of an approval on the phone', () => {
     expect(after.disabled).toEqual([false, false, false, false])
   })
 
-  it('opens the sheet with the focus on no answer', async () => {
+  it('opens the sheet with the focus on its first stop, the close control of the head, and on no answer', async () => {
     await openApproval(host().port)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Close item' })).toHaveFocus()
+    })
     expect(focusIsOnAnAnswer()).toBe(false)
   })
 
@@ -395,8 +435,10 @@ describe('the desktop page of approvals', () => {
     const decisions = Array.from(approval.querySelectorAll<HTMLElement>('.approval-decisions [data-option]'))
     expect(decisions.map((each) => each.getAttribute('data-option'))).toEqual(IDS)
     expect(
-      decisions.map((each) => each.getAttribute('data-emphasis')).filter((each) => each !== null && each !== 'neutral')
-    ).toEqual([])
+      decisions.map((each) => each.getAttribute('data-emphasis')),
+      'no answer of the desktop page carries an emphasis attribute at all'
+    ).toEqual(IDS.map(() => null))
     expect(approval.querySelector('.approval-decisions')?.getAttribute('data-look')).toBeNull()
+    expect(approval.querySelector('.approval-pair'), 'the desktop draws no pair').toBeNull()
   })
 })
