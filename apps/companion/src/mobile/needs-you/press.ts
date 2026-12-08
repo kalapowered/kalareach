@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 
 import type { PressGuard } from '../../components/ui'
-import { frameOfElement, hasLayout, isWhole, seenRoom, type Frame } from './room'
+import { frameOfElement, hasLayout, isWhole, samePlace, seenRoom, type Frame } from './room'
 
 /** What a refused press says, for the settle time and for a rectangle that moved under the press. */
 export const MOVED_LINE = 'Nothing was sent: the sheet had just moved. Press again.'
@@ -32,7 +32,7 @@ interface Kept {
   readonly began: number
   readonly request: string | null
   readonly answer: string
-  readonly signature: string
+  readonly place: readonly Frame[]
 }
 
 export function answerOf(control: HTMLElement): string {
@@ -65,14 +65,9 @@ function pressRoom(control: HTMLElement): Frame {
   return { ...room, top: Math.max(room.top, grip.getBoundingClientRect().bottom) }
 }
 
-/** The rectangles of what a press needs, to a tenth of a pixel, as text that two reads can be compared by. */
-export function signatureOf(needs: readonly HTMLElement[]): string {
-  return needs
-    .map((each) => {
-      const at = frameOfElement(each)
-      return [at.left, at.top, at.right, at.bottom].map((side) => side.toFixed(1)).join(',')
-    })
-    .join('|')
+/** The rectangles of what a press needs, each at its resting size: two reads are compared by `samePlace`. */
+export function placeOf(needs: readonly HTMLElement[]): Frame[] {
+  return needs.map(frameOfElement)
 }
 
 /**
@@ -182,7 +177,7 @@ export function usePressGuard({
           began,
           request,
           answer,
-          signature: hasLayout() ? signatureOf(neededBy(control)) : ''
+          place: hasLayout() ? placeOf(neededBy(control)) : []
         }
         return kept
       },
@@ -191,7 +186,7 @@ export function usePressGuard({
         const same =
           request === was.request &&
           answerOf(control) === was.answer &&
-          (!hasLayout() || signatureOf(neededBy(control)) === was.signature) &&
+          (!hasLayout() || samePlace(placeOf(neededBy(control)), was.place)) &&
           takes(was.began, was.answer)
         if (!same) {
           refuse(control, true)
