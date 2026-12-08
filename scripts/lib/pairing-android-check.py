@@ -13,6 +13,10 @@ what is said for each (`apps/companion/test/service-address.test.ts`): a name, a
 IPv4 address, and an IPv6 literal, each with or without a port. This holds the driver's rule to the
 same table, read from that file, so that neither can change without the other.
 
+It holds the steps that every leg leans on to the application's screens (the first launch that ends in the
+application, the tab bar's three places, the way to the pairing flow of the Computers place), on a fake phone whose
+pages are the ones the application draws.
+
 It also runs the reconnection leg's loss and return (`reconnect_network`) against a fake phone on a clock the cases
 move, so that the leg's own guards are held to account: the airplane-mode command's result and the phone's networks
 being gone, the 180 s limit on the draft being bound again, and "Applied" staying away while the host's answer is held.
@@ -985,6 +989,104 @@ class PageAndPhoneEvidence(unittest.TestCase):
         self.assertIn(f"the composer's line '{pairing.LOST_CONTACT}' is shown", lines[0])
         self.assertIn(f"the composer's line '{pairing.LOST_CONTACT}' is not shown", lines[-1])
         self.assertIn("bound after the session was reopened", said)
+
+
+class PagedFakePhone(pairing.Phone):
+    """A phone whose screen is one page of a list at a time. A tap on a node whose label a lead names moves to the page
+    that lead goes to, and counts only once the page has been shown for `settle` seconds, as the notifications question
+    counts a press. A read of the screen takes half a second on the clock the cases move."""
+
+    BAR = [0, 2000, 300, 2100]
+    TOP = [0, 40, 300, 100]
+
+    def __init__(self, clock: Clock, shots: Path, pages: dict, leads: dict, first: str, settle: float = 0.0):
+        super().__init__("adb", "fake", shots)
+        self.clock, self.pages, self.leads = clock, pages, leads
+        self.page, self.shown_at, self.settle = first, clock.now, settle
+        self.taps: list[str] = []
+
+    def screen(self) -> list[dict]:
+        self.clock.now += 0.5
+        return [node(label, box=box) for label, box in self.pages[self.page]]
+
+    def tap(self, target: dict) -> None:
+        self.taps.append(target["label"])
+        leads = self.leads.get((self.page, target["label"]))
+        if leads is not None and self.clock.now - self.shown_at >= self.settle:
+            self.page, self.shown_at = leads, self.clock.now
+
+    def run(self, *arguments, timeout=60):
+        if arguments[:2] == ("exec-out", "screencap"):
+            return subprocess.CompletedProcess(arguments, 0, b"png", b"")
+        raise AssertionError(f"the fake phone was given {' '.join(arguments)}")
+
+
+class ShellSteps(unittest.TestCase):
+    """The driver's steps that every leg leans on, against the screens that the application draws: the first launch
+    that ends in the application, the tab bar, and the way to the pairing flow of the Computers place."""
+
+    BAR = PagedFakePhone.BAR
+    TOP = PagedFakePhone.TOP
+    TABS = [("Needs you", BAR), ("Sessions", BAR), ("Computers", BAR)]
+
+    def run_steps(self, pages, leads, first, step, settle=0.0):
+        clock = Clock()
+        with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(pairing.time, "monotonic", clock.monotonic))
+            stack.enter_context(mock.patch.object(pairing.time, "sleep", clock.sleep))
+            phone = PagedFakePhone(clock, Path(folder), pages, leads, first, settle)
+            step(phone)
+            return phone
+
+    def first_launch_pages(self):
+        return {
+            "paired": [("Paired with a computer", self.TOP), ("Set up notifications", self.BAR)],
+            "question": [(pairing.NOTIFY_QUESTION, self.TOP), ("Turn on notifications", self.BAR), ("Not now", self.BAR)],
+            "shell": [("Needs you", self.TOP), *self.TABS],
+        }
+
+    def test_the_first_launch_ends_in_the_application_with_the_question_answered_not_now(self):
+        leads = {("paired", "Set up notifications"): "question", ("question", "Not now"): "shell"}
+        phone = self.run_steps(self.first_launch_pages(), leads, "paired", pairing.finish_first_launch)
+        self.assertEqual(phone.page, "shell")
+        self.assertNotIn("Turn on notifications", phone.taps)
+
+    def test_a_press_before_the_question_has_stood_still_is_pressed_again(self):
+        leads = {("paired", "Set up notifications"): "question", ("question", "Not now"): "shell"}
+        phone = self.run_steps(self.first_launch_pages(), leads, "paired", pairing.finish_first_launch, settle=2.5)
+        self.assertEqual(phone.page, "shell")
+        self.assertGreater(phone.taps.count("Not now"), 1)
+
+    def test_a_first_launch_that_does_not_end_stops_the_run_within_its_time(self):
+        with self.assertRaises(SystemExit) as stopped:
+            self.run_steps(self.first_launch_pages(), {}, "paired", lambda phone: pairing.finish_first_launch(phone, 20))
+        self.assertIn("the first launch did not lead to the application", str(stopped.exception))
+
+    def test_the_tab_bar_is_told_from_a_heading_of_the_same_word(self):
+        title_and_bar = [("Sessions", self.TOP), *self.TABS]
+        self.assertTrue(pairing.place_is_open([node(label, box=box) for label, box in title_and_bar], "Sessions"))
+        bar_only = [node(label, box=box) for label, box in self.TABS]
+        self.assertFalse(pairing.place_is_open(bar_only, "Sessions"))
+        # A tab that counts what waits reads "Needs you, 1 waiting for you": the title is the exact word above it.
+        counted = [node("Needs you", box=self.TOP), node("Needs you, 1 waiting for you", box=self.BAR)]
+        self.assertTrue(pairing.place_is_open(counted, "Needs you"))
+        self.assertFalse(pairing.place_is_open(counted[1:], "Needs you"))
+
+    def test_only_the_application_draws_the_bar(self):
+        self.assertTrue(pairing.shell_is_up([node(label, box=box) for label, box in self.first_launch_pages()["shell"]]))
+        for page in ("paired", "question"):
+            nodes = [node(label, box=box) for label, box in self.first_launch_pages()[page]]
+            self.assertFalse(pairing.shell_is_up(nodes), page)
+
+    def test_the_pairing_flow_opens_from_the_computers_place_by_its_button(self):
+        pages = {
+            "sessions": [("Sessions", self.TOP), *self.TABS],
+            "computers": [("Computers", self.TOP), ("Pair another computer", [0, 900, 300, 1000]), *self.TABS],
+            "flow": [("Back to computers", self.TOP), ("Pair another computer", [0, 100, 300, 160]), *self.TABS],
+        }
+        leads = {("sessions", "Computers"): "computers", ("computers", "Pair another computer"): "flow"}
+        phone = self.run_steps(pages, leads, "sessions", pairing.open_pairing_flow)
+        self.assertEqual(phone.page, "flow")
 
 
 if __name__ == "__main__":
