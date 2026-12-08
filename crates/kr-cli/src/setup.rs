@@ -255,7 +255,7 @@ fn discover(paths: &HostPaths, running: &Running) -> Result<Host> {
 
 /// The directory of the `kr` that stays after an update: the store's `current/bin`, or, for a
 /// program that is not part of a store, the directory it runs from.
-pub(crate) fn stable_directory(running: &Running) -> PathBuf {
+fn stable_directory(running: &Running) -> PathBuf {
     running
         .stable(Program::Kr)
         .parent()

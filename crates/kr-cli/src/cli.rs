@@ -1801,12 +1801,6 @@ pub enum HostCommand {
     /// Confirm, as the person at this machine, the policy this host holds after it found that
     /// policy restored from an earlier state.
     Policy(PolicyArguments),
-    /// Take this host out of the system and stop its daemon: the login item, the service
-    /// definition, the shell entry, the search path entry and the terminal profile. Without `--yes`
-    /// it shows the plan and changes nothing. It deletes no folder: it lists the programs and the
-    /// data that stay, with the command that removes each, and you run those. It does not remove
-    /// the agents' hook entries.
-    Uninstall(UninstallArguments),
 }
 
 /// `kr setup`.
@@ -1824,17 +1818,6 @@ pub struct SetupArguments {
     /// does the steps and prints one document.
     #[arg(long)]
     pub yes: bool,
-}
-
-/// `kr host uninstall`.
-#[derive(Args)]
-pub struct UninstallArguments {
-    /// Carry out the plan. Without it the plan is shown and nothing changes.
-    #[arg(long)]
-    pub yes: bool,
-    /// End the live sessions first. Without it, live sessions stop the removal.
-    #[arg(long)]
-    pub end_sessions: bool,
 }
 
 /// `kr host policy`.
