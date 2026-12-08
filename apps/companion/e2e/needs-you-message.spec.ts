@@ -867,11 +867,14 @@ test('the message stays clear of the composer and of Send when the place scrolls
   await openSessionConversation(page, 'ios', SCREENS[1], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
-  // A keyboard stands only while a text field has the focus, so the field takes it. The page may scroll the place
-  // to the field as the keyboard comes; the place is then brought back to its top, as a person scrolls it, so
-  // that the reading starts where the place rests before any scroll of the case's own.
-  await page.getByLabel('Message this session').focus()
-  await keyboard(page, TALL_KEYBOARD)
+  // The keyboard's measure is written on the document with no text field in focus. The stand-in keyboard of the
+  // phone cases stands only while a field has the focus, and a field in focus under a keyboard is put on its
+  // edge by the page, which scrolls the place to its end: no scroll would be left for the case to make.
+  await page.evaluate((covered) => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    document.documentElement.style.setProperty('--keyboard', `${String(covered)}px`)
+  }, TALL_KEYBOARD)
+  await expect(page.locator('.m-session'), 'the session knows the keyboard is up').toHaveAttribute('data-keyboard', '')
   await expect
     .poll(async () => (await readScrolled(page)).room, {
       message: 'with the keyboard up the session is taller than the place, which scrolls',
@@ -920,6 +923,7 @@ test('the message stays clear of the composer and of Send when the place scrolls
   await holdMessage(page)
   const after = await readScrolled(page)
 
+  expect(after.scrolled - before.scrolled, 'the place scrolled, in pixels').toBeGreaterThanOrEqual(LEAST_SCROLL - 1)
   expect(before.composer.top - after.composer.top, 'the composer moved up with the place, in pixels').toBeGreaterThanOrEqual(
     LEAST_SCROLL - 1
   )
@@ -933,8 +937,11 @@ test('the message stays clear of the composer and of Send when the place scrolls
   )
   expect(after.toast.bottom, "the message's foot against the top of Send, in pixels").toBeLessThanOrEqual(after.send.top + 0.5)
 
-  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up.
+  // A prompt that can be sent, typed and pressed as a person does, with the keyboard still up: the field takes the
+  // focus and the stand-in keyboard stands while it has it, at the height that is written on the document.
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the host has received no send yet').toBe(0)
+  await page.getByLabel('Message this session').focus()
+  await keyboard(page, TALL_KEYBOARD)
   await page.getByLabel('Message this session').fill('Run the tests again.')
   await page.getByRole('button', { name: 'Send', exact: true }).click()
   await expect
