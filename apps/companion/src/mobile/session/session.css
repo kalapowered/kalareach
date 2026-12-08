@@ -183,17 +183,22 @@
 /*
  * The line is what the two panels (attach, and the ways to send) stand against: each is as wide as its
  * words ask and no wider than the line, so it stays inside the screen's edges at any text size, and
- * as tall as its items and no taller than the room the screen has above the line, scrolling inside
- * where they do not fit. The room is the window's height less what a keyboard covers, what lies
- * under the session, the bar above it and the line itself; it is never less than two targets.
+ * as tall as its items and no taller than the room the screen has, scrolling inside where they do not
+ * fit. That room runs from under the bar at the top to the line's foot: the window's height less what
+ * a keyboard covers, what lies under the session and the bar, and a little under the line. A panel
+ * stands on the line when the room above the line holds it at three targets or more; where the line
+ * (wrapped at the largest text) leaves less, the panel is lowered over the line until it has three
+ * targets, so it is never cut by the bar and every item is in reach by scrolling inside it. The
+ * percentage in `--panel-lift` is the line's own height, which the panels' containing block is.
  */
 .ms-composer-line {
-  --panel-room: max(
-    calc(var(--target) * 2),
-    calc(
-      100dvh - var(--keyboard, 0px) - max(0px, var(--under-session, 0px) - var(--keyboard, 0px)) -
-        var(--safe-top, 0px) - var(--target) * 3 - var(--chrome-unit, 1rem) * 4
-    )
+  --panel-above: calc(
+    100dvh - var(--keyboard, 0px) - max(0px, var(--under-session, 0px) - var(--keyboard, 0px)) -
+      var(--safe-top, 0px) - var(--gap-2) * 2 - var(--chrome-unit, 1rem) * 5
+  );
+  --panel-lift: max(
+    0px,
+    min(calc(100% + var(--gap-2)), calc(var(--panel-above) - var(--target) * 3))
   );
   display: flex;
   align-items: flex-end;
@@ -261,10 +266,10 @@
 .ms-attach-panel {
   position: absolute;
   inset-inline-start: 0;
-  inset-block-end: calc(100% + var(--gap-2));
+  inset-block-end: var(--panel-lift);
   min-inline-size: min(13rem, 100%);
   max-inline-size: 100%;
-  max-block-size: var(--panel-room);
+  max-block-size: max(calc(var(--target) * 2), calc(var(--panel-above) - var(--panel-lift)));
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -308,13 +313,13 @@
 .ms-send-panel {
   position: absolute;
   inset-inline-end: 0;
-  inset-block-end: calc(100% + var(--gap-2));
+  inset-block-end: var(--panel-lift);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-1);
   min-inline-size: min(15rem, 100%);
   max-inline-size: 100%;
-  max-block-size: var(--panel-room);
+  max-block-size: max(calc(var(--target) * 2), calc(var(--panel-above) - var(--panel-lift)));
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
@@ -365,16 +370,16 @@
 
 /* ---- Under the terminal ---------------------------------------------------------------------- */
 
+/* One column as wide as the window: a line of words that is longer ends in an ellipsis and never widens the dock. */
 .ms-dock {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   padding-block-start: var(--gap-2);
-/* One column as wide as the window: a line of words that is longer ends in an ellipsis and never widens the dock. */
 }
 
 /*
-  grid-template-columns: minmax(0, 1fr);
  * While a software keyboard covers part of the session, the keys and the switch keep their place and
  * the thin line gives way, all but the host's statement of what the view is: while the view is not
  * shown directly, that one line stays in view, since a person can take control and type from here.
@@ -391,12 +396,12 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-1);
+  min-inline-size: 0;
   margin: 0;
   font-size: var(--text-caption, 0.8125rem);
   color: var(--muted);
 }
 
-  min-inline-size: 0;
 /* Each line is one line; a line that is longer than the screen ends in an ellipsis. */
 .ms-thin-line {
   display: block;
