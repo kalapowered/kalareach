@@ -413,19 +413,25 @@ mod running {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use kr_cli::agent_hook::INPUT_LIMIT;
-    use kr_ipc::endpoint::Listener;
+    use kr_ipc::endpoint::{Connection, Listener};
+    use kr_ipc::framed::split;
     use kr_ipc::install::Program;
     use kr_ipc::testing::TempHost;
     use kr_ipc::testing::started_environment::StartedEnvironment;
     use kr_ipc::verify::WorkerIdentity;
-    use kr_protocol::hello::PROTOCOL_VERSION;
+    use kr_protocol::envelope::ControlFrame;
+    use kr_protocol::frame::StreamKind;
+    use kr_protocol::hello::{ActionWindow, PROTOCOL_VERSION, ReceiveLimits};
     use kr_protocol::identity::{DesktopBinding, WorkerProfile};
-    use kr_protocol::ids::{ControllerGeneration, SessionEpoch, SessionId};
-    use kr_protocol::scalars::TimestampMs;
+    use kr_protocol::ids::{
+        ActionWindowId, BootEpoch, ConnectionId, ControllerGeneration, SessionEpoch, SessionId,
+    };
+    use kr_protocol::local::{LocalBuild, LocalHelloAck, LocalPeer, LocalRole};
+    use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs, U64};
     use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
     use kr_protocol::update::ReleaseName;
     use kr_protocol::worker::WorkerDescriptor;
@@ -434,7 +440,9 @@ mod running {
     use kr_worker::service::{ServiceBinding, WorkerService};
     use kr_worker::session::{Session, SessionConfig};
 
-    use super::REQUEST;
+    use kr_protocol::signal::{AgentSignalSetParams, SignalAgent};
+
+    use super::{REQUEST, signal_for};
 
     /// How long a run may take in these cases: far over the command's own deadline.
     const OWN_LIMIT: Duration = Duration::from_secs(3);
@@ -726,12 +734,129 @@ mod running {
         Closes,
         /// A listener that takes every connection and never answers on it.
         Silent,
+        /// A listener that answers the hello and the challenge as the session's worker, takes the
+        /// call that follows, and never answers the call.
+        Answers,
+    }
+
+    /// One call that a stand-in worker took: the method it names, its parameters as text, and its
+    /// parameters as the signal they carry where they read as one.
+    #[derive(Clone)]
+    struct Call {
+        method: String,
+        text: String,
+        signal: Option<AgentSignalSetParams>,
+    }
+
+    impl Call {
+        /// The call is `agent.signal.set` with exactly the signal that the command makes for
+        /// `REQUEST` in `session`, and its text holds no word of the request: digests only.
+        fn is_the_signal_of_the_request(&self, session: SessionId) -> bool {
+            let expected = signal_for(SignalAgent::ClaudeCode, session, REQUEST.as_bytes());
+            // Words of the request: the conversation, the tool, its input and the person's words.
+            let words = [
+                "made-up-conversation-one",
+                "MadeUpTool",
+                "made-up-command",
+                "made-up words",
+            ];
+            self.method == "agent.signal.set"
+                && expected.is_some()
+                && self.signal == expected
+                && !words.iter().any(|word| self.text.contains(word))
+        }
+    }
+
+    /// How long a stand-in worker holds a call that it does not answer: far over the command's own
+    /// deadline. The held call ends sooner, with the case.
+    const WITHHELD_FOR: Duration = Duration::from_secs(30);
+
+    /// What a stand-in worker needs to answer as the worker that a descriptor names.
+    #[derive(Clone)]
+    struct Standing {
+        identity: Arc<WorkerIdentity>,
+        endpoint: String,
+        environment_id: kr_protocol::ids::EnvironmentId,
+        calls: Arc<Mutex<Vec<Call>>>,
+    }
+
+    /// Answers the hello and the challenge of one connection as the worker, then reads until the
+    /// call arrives, records it and holds it without an answer.
+    async fn answering(connection: Connection, uid: u64, gid: u64, standing: Standing) {
+        let (mut reader, mut writer) = split(connection, StreamKind::Control);
+        let Ok(ControlFrame::Hello(_)) = reader.read_message::<ControlFrame>().await else {
+            return;
+        };
+        let connection_id = ConnectionId::new(kr_ipc::new_uuid());
+        let acknowledgement = LocalHelloAck {
+            selected_version: PROTOCOL_VERSION,
+            role: LocalRole::Worker,
+            connection_id,
+            environment_id: standing.environment_id,
+            boot_identity: kr_ipc::identity::boot_identity().expect("a boot identity"),
+            peer: LocalPeer {
+                uid: U64::new(uid),
+                gid: U64::new(gid),
+                pid: Nullable::null(),
+            },
+            action_window: ActionWindow {
+                action_window_id: ActionWindowId::new("window-1").expect("a window identifier"),
+                connection_id,
+                boot_epoch: BootEpoch::new(1),
+                issued_at_ms: TimestampMs::new(0),
+                valid_for_ms: DurationMs::new(60_000),
+            },
+            capabilities: CanonicalSet::new(),
+            max_receive: ReceiveLimits::default(),
+            // A worker that states no build is one of another level, and the command sends it
+            // nothing: this one states this build's level.
+            build: Some(LocalBuild::this(kr_cli::build_id())),
+        };
+        if writer
+            .write_message(&ControlFrame::HelloAck(Box::new(acknowledgement)))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        while let Ok(frame) = reader.read_message::<ControlFrame>().await {
+            let (method, params) = match frame {
+                ControlFrame::VerifyChallenge(challenge) => {
+                    let Ok(proof) = standing.identity.answer(&challenge, &standing.endpoint) else {
+                        return;
+                    };
+                    if writer
+                        .write_message(&ControlFrame::VerifyProof(proof))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                ControlFrame::Request(request) => (request.method, request.params),
+                ControlFrame::Mutation(mutation) => (mutation.method, mutation.params),
+                _ => continue,
+            };
+            if let Ok(mut calls) = standing.calls.lock() {
+                calls.push(Call {
+                    method: method.as_str().to_owned(),
+                    text: serde_json::to_string(&params).unwrap_or_default(),
+                    signal: params.to_typed::<AgentSignalSetParams>().ok(),
+                });
+            }
+            // The call is held, with the connection open, until the case ends or the limit.
+            tokio::time::sleep(WITHHELD_FOR).await;
+            return;
+        }
     }
 
     /// A worker of one kind in `temp`, and the number of connections it took.
     struct Stood {
         session: SessionId,
         taken: Arc<AtomicUsize>,
+        /// The calls that a worker of the kind `Answers` took.
+        calls: Arc<Mutex<Vec<Call>>>,
         // Held until the case ends, so that the listener and the connections it holds are closed
         // by the case and by nothing else.
         serving: Option<tokio::task::JoinHandle<()>>,
@@ -745,7 +870,14 @@ mod running {
         }
     }
 
-    fn descriptor(temp: &TempHost, display: u64) -> (WorkerDescriptor, kr_ipc::paths::Endpoint) {
+    fn descriptor(
+        temp: &TempHost,
+        display: u64,
+    ) -> (
+        WorkerDescriptor,
+        kr_ipc::paths::Endpoint,
+        Arc<WorkerIdentity>,
+    ) {
         let environment = temp.environment();
         let session = SessionId::new(kr_ipc::new_uuid());
         let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
@@ -774,24 +906,49 @@ mod running {
             worker_profile: WorkerProfile::HeadlessUser,
             published_at_ms: TimestampMs::new(0),
         };
-        (descriptor, endpoint)
+        (descriptor, endpoint, Arc::new(identity))
     }
 
     fn stand(temp: &TempHost, kind: &Worker) -> Stood {
         let taken = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(Mutex::new(Vec::new()));
         if matches!(kind, Worker::Unpublished) {
             return Stood {
                 session: SessionId::new(kr_ipc::new_uuid()),
                 taken,
+                calls,
                 serving: None,
             };
         }
-        let (descriptor, endpoint) = descriptor(temp, 1);
+        let (descriptor, endpoint, identity) = descriptor(temp, 1);
         kr_ipc::descriptor::publish(&temp.environment(), &descriptor)
             .expect("publishes the descriptor");
         let session = descriptor.session_id;
         let serving = match kind {
             Worker::Unpublished | Worker::Gone => None,
+            Worker::Answers => {
+                let listener = Listener::bind(&endpoint).expect("binds the endpoint");
+                let counted = Arc::clone(&taken);
+                let standing = Standing {
+                    identity,
+                    endpoint: endpoint.as_text(),
+                    environment_id: temp.environment_id(),
+                    calls: Arc::clone(&calls),
+                };
+                Some(tokio::spawn(async move {
+                    // The connections' tasks end with this one: a set that is dropped aborts them.
+                    let mut connections = tokio::task::JoinSet::new();
+                    while let Ok((connection, peer)) = listener.accept().await {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        connections.spawn(answering(
+                            connection,
+                            u64::from(peer.uid),
+                            u64::from(peer.gid),
+                            standing.clone(),
+                        ));
+                    }
+                }))
+            }
             Worker::Closes | Worker::Silent => {
                 let listener = Listener::bind(&endpoint).expect("binds the endpoint");
                 let counted = Arc::clone(&taken);
@@ -810,8 +967,18 @@ mod running {
         Stood {
             session,
             taken,
+            calls,
             serving,
         }
+    }
+
+    /// The calls that a stand-in worker took so far.
+    fn calls_taken(stood: &Stood) -> Vec<Call> {
+        stood
+            .calls
+            .lock()
+            .map(|calls| calls.clone())
+            .unwrap_or_default()
     }
 
     /// A session's real worker, which refuses a call from a process that is not inside the session.
@@ -1178,11 +1345,13 @@ mod running {
 
     /// An input that arrives late, in full, leaves the call only what is left of the one deadline:
     /// the whole run ends near half a second against a worker that never answers, not near the
-    /// 0.9 seconds of a separate bound for the input and another for the call.
+    /// 0.9 seconds of a separate bound for the input and another for the call. Each run sent its
+    /// call: the stand-in worker took three, each `agent.signal.set` with the signal of the request
+    /// and digests only, and it never answered one.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_input_leaves_the_call_what_is_left_of_the_deadline() {
         let temp = TempHost::create();
-        let stood = stand(&temp, &Worker::Silent);
+        let stood = stand(&temp, &Worker::Answers);
         let session = stood.session.to_string();
         let late = || Input::Late(REQUEST.as_bytes().to_vec(), Duration::from_millis(300));
         let runs = three_runs(&temp, &session, late).await;
@@ -1192,8 +1361,16 @@ mod running {
             "the best of three took {best:?}"
         );
         assert!(runs.iter().all(Ran::quiet), "a run was not quiet");
-        // The control: each run took the input and made its connection.
-        assert_eq!(stood.taken.load(Ordering::SeqCst), 3);
+        // The control: each run took the input and sent its call.
+        let calls = calls_taken(&stood);
+        assert!(
+            calls.len() == 3
+                && calls
+                    .iter()
+                    .all(|call| call.is_the_signal_of_the_request(stood.session)),
+            "the stand-in took {} calls",
+            calls.len()
+        );
     }
 
     /// With no session variable, an input that is held open is not read: the command ends at once.
@@ -1243,7 +1420,7 @@ mod running {
     }
 
     /// A missing or a bad argument gives the neutral end, from the early entry and not from the
-    /// parser, and nothing is sent.
+    /// parser, and the command makes no connection to the worker.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_missing_or_bad_agent_name_gives_the_neutral_end() {
         let temp = TempHost::create();
@@ -1274,17 +1451,25 @@ mod running {
     }
 
     /// A command line that the parser reads, with an option before the command, ends the same way
-    /// and still sends the call.
+    /// and sends the call: the stand-in worker took one call, `agent.signal.set` with the signal of
+    /// the request and digests only, and it never answered.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_line_that_reaches_the_parser_ends_the_same_way() {
         let temp = TempHost::create();
-        let stood = stand(&temp, &Worker::Closes);
+        let stood = stand(&temp, &Worker::Answers);
         let session = stood.session.to_string();
         let ran = Run::of(&temp, request())
             .in_session(&session)
             .with_arguments(&["--json", "agent", "hook", "claude-code"])
             .go()
             .await;
+        let calls = calls_taken(&stood);
+        assert!(
+            calls.len() == 1 && calls[0].is_the_signal_of_the_request(stood.session),
+            "the stand-in took {} calls: {:?}",
+            calls.len(),
+            calls.first().map(|call| call.method.as_str())
+        );
         assert!(
             ran.quiet(),
             "printed {:?}, said {:?}, status {:?}, finished {}",
@@ -1293,17 +1478,25 @@ mod running {
             ran.status,
             ran.finished
         );
-        assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
     }
 
     /// A command line that the early entry takes ends the same way and sends the call, as the line
-    /// that reaches the parser does: the work runs on a thread of its own on both paths.
+    /// that reaches the parser does: the work runs on a thread of its own on both paths. The
+    /// stand-in worker took one call, `agent.signal.set` with the signal of the request and digests
+    /// only, and it never answered.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_line_that_the_early_entry_takes_sends_the_call_and_ends_the_same_way() {
         let temp = TempHost::create();
-        let stood = stand(&temp, &Worker::Closes);
+        let stood = stand(&temp, &Worker::Answers);
         let session = stood.session.to_string();
         let ran = Run::of(&temp, request()).in_session(&session).go().await;
+        let calls = calls_taken(&stood);
+        assert!(
+            calls.len() == 1 && calls[0].is_the_signal_of_the_request(stood.session),
+            "the stand-in took {} calls: {:?}",
+            calls.len(),
+            calls.first().map(|call| call.method.as_str())
+        );
         assert!(
             ran.quiet(),
             "printed {:?}, said {:?}, status {:?}, finished {}",
@@ -1312,12 +1505,11 @@ mod running {
             ran.status,
             ran.finished
         );
-        assert_eq!(stood.taken.load(Ordering::SeqCst), 1);
     }
 
     /// A line that holds a request for help is a person's question: the parser prints the usage,
-    /// the command ends with status 0, and nothing is sent. The same line without the request is
-    /// an agent's call and ends with the empty object after it sends the call.
+    /// the command ends with status 0, and it makes no connection to the worker. The same line
+    /// without the request is an agent's call and ends with the empty object after it connects.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_for_help_gets_the_usage_and_a_call_gets_the_empty_object() {
         let temp = TempHost::create();
@@ -1450,7 +1642,7 @@ mod running {
     }
 
     /// A release that another program holds exclusively, as a removal does, gives the neutral end
-    /// at once: the command does not wait for it and sends nothing.
+    /// at once: the command does not wait for it and makes no connection to the worker.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_busy_hold_gives_the_neutral_end_at_once() {
         let temp = TempHost::create();
