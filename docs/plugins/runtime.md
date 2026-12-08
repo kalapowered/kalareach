@@ -1209,11 +1209,16 @@ before the seed checks its own bundle. First every installation of that enrolmen
 the owner installed by hand too, with its grant kept in the disabled record and never carried to the
 new root; the caps of its retired releases are emptied; and the revision rises. Then the enrolment
 is removed, with the seed's records of it and of the packages it installed; the owner's own record of
-a removal stays. The same start seeds the new bundle. A restart between the two steps finds the
-enrolment still marked and not trusted with nothing left to disable, and goes on. The doctor says
-what was disabled and that one confirmation for each agent restores it, from the start that did it
-until the daemon's next start. A build with no tester set replaces nothing: the admission rule above
-acts alone.
+a removal stays. A record of its own keeps the old key's tester origin for as long as an installation
+or a retired release of that key exists, so that nothing of the old root reads as the owner's and no
+build honours it: enabling the old installation gives an empty cap and an end at the next boundary.
+The same start seeds the new bundle. A restart between the two steps finds the enrolment still marked
+and not trusted with nothing left to disable, and goes on. The old installation is not what an
+install from the new root is compared with, so every grant is asked again. The doctor says what was
+disabled and that a confirmed install of each agent from the new catalogue, and then an enable (the
+new installation takes the old one's disabled state), restores it, from the start that did it until
+the daemon's next start. A build with no tester set replaces nothing: the admission rule above acts
+alone.
 
 ### Granting a seeded bridge
 

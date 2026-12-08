@@ -2861,12 +2861,16 @@ impl Catalogue {
             )
         })?;
         let previous = self.installation(environment_id, plugin_id)?;
+        let previous_honoured = self
+            .db
+            .read(|records| replaced_is_honoured(&self.trust, records, previous.as_ref()))?;
         let confirmed = authority.owner_confirmed();
         check_installation(
             &entry,
             &enrolled.enrolment.ceiling,
             &grant,
             previous.as_ref(),
+            previous_honoured,
             confirmed,
         )?;
 
@@ -2892,6 +2896,7 @@ impl Catalogue {
 
         let root = self.root.clone();
         let key = enrolled.key.clone();
+        let trust = &self.trust;
         committing_checked(
             &mut self.db,
             &*self.broker,
@@ -2929,11 +2934,13 @@ impl Catalogue {
                         })?;
                 check_decided_under(id, &current.enrolment.ceiling, decided_under)?;
                 let previous = changes.installation(environment_id, plugin_id)?;
+                let previous_honoured = replaced_is_honoured(trust, changes, previous.as_ref())?;
                 check_installation(
                     &entry,
                     &current.enrolment.ceiling,
                     &grant,
                     previous.as_ref(),
+                    previous_honoured,
                     confirmed,
                 )?;
                 // The ceiling travels with the installation. What this package may do was decided
@@ -3380,6 +3387,9 @@ fn committing_checked<T>(
                 changes
                     .forget_retired_except(&live.releases.iter().map(LiveRelease::key).collect())?;
             }
+            // The tester origin the seed kept for an old root goes with the last installation and
+            // the last retired release of its key, and not before.
+            changes.forget_unused_tester_origins()?;
             if let Some(settlement) = settlement.as_mut() {
                 let result = (settlement.render)(&transition)?;
                 changes.settle_applied(&settlement.key, &result, settlement.now_ms)?;
@@ -3387,9 +3397,6 @@ fn committing_checked<T>(
             Ok(value)
         })
     })
-            // The tester origin the seed kept for an old root goes with the last installation and
-            // the last retired release of its key, and not before.
-            changes.forget_unused_tester_origins()?;
 }
 
 /// Makes room for `length` more bytes, without touching a live-bound or pinned payload.
@@ -3513,14 +3520,39 @@ fn admit_kept(
 /// runs under the application's own permissions and outside the component sandbox. `plugin.grant`
 /// takes the same confirmation for every widening, so removing a package and installing it again
 /// is not a way around it.
+///
+/// What an installation held counts only where this build honours the enrolment it came through:
+/// where it does not, as after a change of the tester root, the comparison is against the
+/// repository's ceiling alone and every grant is asked again.
 fn check_installation(
     entry: &IndexEntry,
     repository_ceiling: &CapabilityCeiling,
     grant: &InstallationGrant,
     previous: Option<&Installation>,
+    previous_honoured: bool,
     confirmed: bool,
 ) -> CatalogueResult<()> {
-    check_installation_rules(entry, repository_ceiling, grant, previous, confirmed, true)
+    check_installation_rules(
+        entry,
+        repository_ceiling,
+        grant,
+        previous,
+        previous_honoured,
+        confirmed,
+        true,
+    )
+}
+
+/// Whether this build honours the enrolment the installation that an install replaces came
+/// through; true where there is none.
+fn replaced_is_honoured(
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    previous: Option<&Installation>,
+) -> CatalogueResult<bool> {
+    previous.map_or(Ok(true), |previous| {
+        tester::honours(trust, records, &previous.enrolment)
+    })
 }
 
 /// What the seed holds an installation to: every rule of [`check_installation`] for a package
@@ -3536,6 +3568,7 @@ pub(crate) fn check_seeded_installation(
         repository_ceiling,
         &InstallationGrant::none(),
         None,
+        true,
         false,
         false,
     )
@@ -3546,6 +3579,7 @@ fn check_installation_rules(
     repository_ceiling: &CapabilityCeiling,
     grant: &InstallationGrant,
     previous: Option<&Installation>,
+    previous_honoured: bool,
     confirmed: bool,
     every_capability_granted: bool,
 ) -> CatalogueResult<()> {
@@ -3589,9 +3623,11 @@ fn check_installation_rules(
     // What the installation may do is compared as effective sets rather than as grant lists, and
     // the previous set under the ceiling the previous release was installed under: a release that
     // newly requests something the ceiling already permits, a wider enrolment, and a move between
-    // repositories must not make an increase look like something already held.
+    // repositories must not make an increase look like something already held. An installation
+    // that came through an enrolment this build does not honour holds nothing that counts: its
+    // grants were the old root's, and they are asked again.
     let proposed = ceiling::effective(&entry.capabilities, repository_ceiling, grant);
-    let (held, against) = match previous {
+    let (held, against) = match previous.filter(|_| previous_honoured) {
         Some(previous) => (
             ceiling::effective(&previous.requested, &previous.ceiling, &previous.grant),
             "the installed release",

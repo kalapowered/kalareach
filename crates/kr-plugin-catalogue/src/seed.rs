@@ -1067,10 +1067,15 @@ impl Catalogue {
     /// grants in the disabled record, empties the cap of the releases those installations left and
     /// raises the admission revision. The second removes the enrolment, the seed's records of it
     /// and the seed's record of each package it had installed, so that the seed that follows enrols
-    /// the bundle's own root afresh. A restart between the two finds the enrolment still marked and
-    /// still not trusted, with nothing left to disable, so the first changes nothing and the
-    /// second runs; a restart after the second finds no enrolment of that root. No grant reaches
-    /// the new root: its package is installed by the owner's confirmed install alone.
+    /// the bundle's own root afresh, and it leaves the record of the key's tester origin: the old
+    /// installations and retired releases keep reading as the tester catalogue's, and this build
+    /// honours nothing of them, for as long as one of them exists. A restart between the two finds
+    /// the enrolment still marked and still not trusted, with nothing left to disable, so the
+    /// first changes nothing and the second runs; a restart after the second finds no enrolment of
+    /// that root. No grant reaches the new root: the old installation is not the one an install
+    /// from the new root is compared with, so every grant is asked again. The way back is the
+    /// owner's confirmed install of the new package, which takes the old installation's disabled
+    /// state, and then an enable.
     ///
     /// An enrolment that the owner removed is not touched: it has no root to compare, and admission
     /// already leaves out what came through it.
@@ -1135,12 +1140,12 @@ impl Catalogue {
                         .collect();
                     changes.remove_enrolment(&key)?;
                     changes.delete_setting(&format!("{SEEDED}{key}"))?;
+                    changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
                     changes.delete_setting(&format!("{PROVENANCE}{key}"))?;
                     for plugin_id in &installed {
                         changes.delete_setting(&format!("{SEED_INSTALLED}{plugin_id}"))?;
                     }
                     Ok((
-                    changes.put_setting(&format!("{LEFT_TESTER}{key}"), "1")?;
                         installed.clone(),
                         Transition::Removed {
                             enrolment: current.enrolment,
@@ -1156,8 +1161,9 @@ impl Catalogue {
                     .to_owned()
             } else {
                 format!(
-                    "the tester catalogue changed its root: {} disabled, and installing each \
-                     again from the new catalogue, with one confirmation, restores it",
+                    "the tester catalogue changed its root: {} disabled; installing each again \
+                     from the new catalogue, with the owner's confirmation, and then enabling \
+                     it, restores it",
                     names.join(", ")
                 )
             });
