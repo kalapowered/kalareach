@@ -122,6 +122,16 @@ if (typeof globalThis.IntersectionObserver !== 'function') {
   })
 }
 
+// jsdom has no layout, so a range of text has no rectangles (and jsdom has no such function at all). A
+// page that reads where a line of text stands, as the sheet does for the caret, then reads none. A case
+// that needs rectangles gives them itself.
+if (typeof Range.prototype.getClientRects !== 'function') {
+  Object.defineProperty(Range.prototype, 'getClientRects', {
+    configurable: true,
+    value: () => []
+  })
+}
+
 // jsdom has no layout and does not scroll. A screen that brings a control into view asks the
 // element to, and there is nothing to move.
 Element.prototype.scrollIntoView = function scrollIntoView() {}
