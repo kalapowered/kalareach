@@ -15,6 +15,7 @@ import { AppProvider } from './app/state'
 import { fakeHost, type FakeHostControls } from './host/fake'
 import { FakeChannelMessageStore } from './host/fake-channel-messages'
 import { FakeDraftStore } from './host/fake-drafts'
+import type { HostPort } from './host/port'
 // The same shell choice the shipped entry makes, with `?surface=` so a browser test can ask for
 // the phone's one without pretending to be a phone.
 import { Shell, surfaceOf } from './mobile/entry'
@@ -30,7 +31,34 @@ declare global {
   interface Window {
     /** What a browser test drives the host with. */
     krTestHost?: FakeHostControls
+    /** Present while `?break=sessions` is on: `mend` lets the sessions list answer as it should. */
+    krTestBreak?: { readonly mend: () => void }
   }
+}
+
+/**
+ * `?break=sessions` makes the sessions list answer with an entry that the screen cannot draw, so
+ * that the screen throws while it renders, until `window.krTestBreak.mend()` is called. It is a
+ * fault of the data the host gives, which no code of the application is changed to produce.
+ */
+function breakable(port: HostPort, search: string): HostPort {
+  if (new URLSearchParams(search).get('break') !== 'sessions') return port
+  let broken = true
+  window.krTestBreak = {
+    mend: () => {
+      broken = false
+    }
+  }
+  return new Proxy(port, {
+    get(target, key) {
+      const member: unknown = Reflect.get(target, key)
+      if (key !== 'sessionList' || typeof member !== 'function') return member
+      return async (...args: unknown[]): Promise<unknown> => {
+        const list = (await Reflect.apply(member, target, args)) as object
+        return broken ? { ...list, sessions: [null] } : list
+      }
+    }
+  })
 }
 
 const root = document.getElementById('root')
@@ -41,10 +69,11 @@ applyPendingReset(window.localStorage, window.sessionStorage)
 
 // The device's drafts are kept in the page's storage, which is what lets a reload stand for the
 // application being started again.
-const { port, controls } = fakeHost({
+const { port: hostPort, controls } = fakeHost({
   drafts: new FakeDraftStore(window.localStorage),
   channelMessages: new FakeChannelMessageStore(window.localStorage)
 })
+const port = breakable(hostPort, window.location.search)
 window.krTestHost = controls
 
 // `?sessions=` lengthens the host's list past a screen, for a test of what a scrolled list asks.
