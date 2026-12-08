@@ -5591,6 +5591,75 @@ mod tests {
         }
     }
 
+    /// Every Mac gives `Library` and `Library/Application Support` one entry from the system (a
+    /// deny of delete for everyone), and the store lies under them. The program check reads the
+    /// mode and the owner of each step, so a program under two such folders is accepted, the hooks
+    /// are written and the installation reads as finished. Only this platform can set the entry.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_under_folders_that_carry_the_systems_entry_is_accepted_and_the_hooks_are_written()
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tree = Tree::create();
+        let program = tree.make_store("Library/Application Support/.kr-test-store");
+        let folders = ["Library", "Library/Application Support"];
+        for folder in folders {
+            std::fs::set_permissions(
+                tree.home().join(folder),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .expect("sets the mode");
+        }
+        // Declared after the tree, so they are dropped first: a folder this account may not delete
+        // would keep the tree it is in from ever being removed.
+        let entries: Vec<Restriction> = folders
+            .iter()
+            .map(|folder| Restriction(tree.home().join(folder)))
+            .collect();
+        for entry in &entries {
+            exacl::setfacl(
+                &[&entry.0],
+                &[exacl::AclEntry::deny_group(
+                    "everyone",
+                    exacl::Perm::DELETE,
+                    None,
+                )],
+                None,
+            )
+            .expect("puts the system's entry on the folder");
+        }
+        let installer = Installer::new(
+            tree.home(),
+            tree.root.join("state").join("agent-tools"),
+            program.display().to_string(),
+        );
+        assert!(
+            installer.hook_program().is_ok(),
+            "the program check passes: {:?}",
+            installer.hook_program()
+        );
+        let result = installer.install(&claude_params()).expect("installs");
+        assert!(result.unresolved.is_empty(), "{:?}", result.unresolved);
+        assert!(
+            result
+                .manifest
+                .operations
+                .iter()
+                .any(hooks::is_hook_operation),
+            "the hook elements are in the record"
+        );
+        let text = std::fs::read_to_string(settings(&tree)).expect("reads");
+        assert_eq!(
+            owned(&text).len(),
+            hooked_events().len(),
+            "every element is written: {text}"
+        );
+        let status = installer.status(&claude_params()).expect("status");
+        assert!(status.installed, "the installation reads as finished");
+        assert!(status.drift.is_empty(), "{:?}", status.drift);
+    }
+
     #[test]
     fn a_predicted_record_from_an_earlier_build_becomes_uncertain_rather_than_owned() {
         // The shape that recorded what an installation *meant* to do. Those operations may or may
