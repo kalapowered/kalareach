@@ -108,9 +108,9 @@ fn words() -> Vec<Shown> {
 /// # Errors
 ///
 /// Returns the failure to write the record.
-pub fn mark_told(paths: &HostPaths) -> kr_ipc::Result<()> {
-    let folder = paths.state_root().join(FOLDER);
-    kr_ipc::paths::create_private_tree(paths.state_root(), &folder)?;
+pub fn mark_told(state_root: &Path) -> kr_ipc::Result<()> {
+    let folder = state_root.join(FOLDER);
+    kr_ipc::paths::create_private_tree(state_root, &folder)?;
     kr_ipc::paths::write_owner_only_file(&folder.join(TOLD_FILE), b"told\n")
 }
 
@@ -500,7 +500,7 @@ mod tests {
     }
 
     fn told(paths: &HostPaths) {
-        mark_told(paths).expect("the record");
+        mark_told(paths.state_root()).expect("the record");
     }
 
     /// One run at a terminal that a person was told about, with the configuration document `edit`

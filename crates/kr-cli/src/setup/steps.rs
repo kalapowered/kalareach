@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use super::plan::{Outcome, Plan, Record, Step};
 use super::start::Machine;
 use super::{login, path, start};
+use crate::update_notice;
 
 /// An agent that setup offers to connect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,6 +219,14 @@ kr_client::debug_as_name!(Ran);
 pub trait Surface {
     /// Says one line.
     fn say(&self, line: &Shown);
+    /// Says these lines, and tells whether the person was shown them: false where this surface
+    /// says nothing or the write failed.
+    fn told(&self, lines: &[Shown]) -> bool {
+        for line in lines {
+            self.say(line);
+        }
+        true
+    }
     /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
     /// gives.
     fn confirm(&self, question: &Shown, default_yes: bool) -> bool;
@@ -280,6 +289,8 @@ pub struct Host {
     pub in_session: bool,
     /// What setup reads of the computer to choose which questions to ask.
     pub machine: Machine,
+    /// What the notice says of the daily read, where this build holds the address of the pointer.
+    pub telling: Option<Vec<Shown>>,
 }
 
 kr_client::debug_as_name!(Host);
@@ -479,15 +490,12 @@ pub fn execute(
             .collect();
     }
     // A person learns of the daily read before the first one: where it goes, what it tells the
-    // site, and both ways to stop it.
-    surface.say(&Shown::said(
-        "Once a day, an interactive `kr` command reads the update pointer that the project publishes at reach.kala.to. The site sees the address the read comes from, the time of the request and a fixed program name.",
-    ));
-    surface.say(&shown!(
-        "To stop it, set `{}` to `off` in the host's configuration, or set `{}=1` for one command.",
-        UPDATE_CHECK_SETTING,
-        UPDATE_CHECK_VARIABLE
-    ));
+    // site, and both ways to stop it. The words are the notice's own, and only a build that holds
+    // the address of the pointer has any: a build without one reads nothing.
+    let told = host
+        .telling
+        .as_deref()
+        .is_some_and(|words| surface.told(words));
     let mut results = Vec::new();
     for (index, step) in Step::ALL.into_iter().enumerate() {
         surface.say(&shown!("{}. {}", index + 1, step.title()));
@@ -500,6 +508,14 @@ pub fn execute(
         surface.say(&shown!("   {}", closing(&outcome)));
         record.note(step, &outcome);
         results.push((step, outcome));
+    }
+    // The notice reads nothing until the mark stands, and setup writes nothing before a yes: the
+    // mark goes down where its words were shown and a step ran.
+    if told && super::plan::acted(&results) && update_notice::mark_told(&host.state_root).is_err() {
+        surface.say(&Shown::said(
+            "   could not record that you were told about the daily read, so it stays off until \
+             setup runs again",
+        ));
     }
     results
 }
@@ -889,12 +905,6 @@ fn add_profile(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
 
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
-
-/// The configuration value that stops the daily read of the update pointer, set to `off`.
-const UPDATE_CHECK_SETTING: &str = "updates.check";
-
-/// The variable that stops the read for one command, set to `1`.
-const UPDATE_CHECK_VARIABLE: &str = "KR_NO_UPDATE_CHECK";
 
 fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     let later = || {
