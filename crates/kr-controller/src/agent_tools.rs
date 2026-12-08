@@ -44,10 +44,6 @@ use crate::given::Recorded;
 
 mod hooks;
 
-/// The one sentence that tells the person the trust step of Codex after its hook elements were
-/// written. `kr skill install` and `kr setup` both say it.
-pub use hooks::CODEX_TRUST;
-
 /// The events hooked for an agent, for the cases that hold them to the hook command's table.
 #[cfg(feature = "testing")]
 pub use hooks::hooked_events;
