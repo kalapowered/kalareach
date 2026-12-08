@@ -746,6 +746,30 @@ describe("the phone's long press on Send", () => {
     expect(log.sent).toEqual(['send'])
   })
 
+  it('ends the mark of a click that never came once the click wait has passed, never sooner, so an activation with no pointer acts once', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    const send = screen.getByRole('button', { name: 'Send' })
+    // Inside the wait the click of the release is still the press's own, and is swallowed.
+    holdLong(send)
+    fireEvent.pointerUp(document.body, OFF)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS - 1)
+    })
+    fireEvent.click(send)
+    expect(log.sent).toEqual([])
+
+    // No click comes of the next long press: once the wait has passed the mark is gone, and one activation acts.
+    holdLong(send)
+    fireEvent.pointerUp(document.body, OFF)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS + 1)
+    })
+    fireEvent.click(send)
+    expect(log.sent).toEqual(['send'])
+  })
+
   it('reads the control at its resting size: a release at its edge opens, one beyond it opens nothing', () => {
     fakeClocks()
     const log = logged()
