@@ -211,6 +211,21 @@ for (const scheme of ['light', 'dark'] as const) {
       expect(each.left, 'the answer starts inside the screen').toBeGreaterThanOrEqual(0)
       expect(each.right, 'the answer ends inside the screen').toBeLessThanOrEqual(shown.screen.width + 0.5)
     }
+
+    // The two labels of the pair share one size, and it is not smaller than the safety sentence's.
+    const sizes = await page.evaluate(() => {
+      const size = (selector: string): number => {
+        const element = document.querySelector(`[data-testid="needs-you-foot"] ${selector}`)
+        return element === null ? Number.NaN : Number.parseFloat(getComputedStyle(element).fontSize)
+      }
+      return {
+        refuse: size('[data-emphasis="refuse"]'),
+        strong: size('[data-emphasis="strong"]'),
+        sentence: size('[data-testid="approval-authority"]')
+      }
+    })
+    expect(sizes.refuse, 'the two labels have one size').toBe(sizes.strong)
+    expect(sizes.strong, 'the labels are not smaller than the safety sentence').toBeGreaterThanOrEqual(sizes.sentence)
     await page.screenshot({ path: screenshotPath(`approval-pair-largest-${scheme}-${info.project.name}`) })
   })
 
