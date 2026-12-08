@@ -130,6 +130,10 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
     await person.click(row)
     const allow = await screen.findByRole('button', { name: 'Allow once' })
     const state = () => controls.records.agentOf(MAIN_SESSION).resources[0]?.state
+    // The answers take a press only after they have stood still: the press comes after the settle time.
+    await waitFor(() => {
+      expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+    })
 
     await person.pointer({ keys: '[MouseLeft>]', target: allow })
     expect(state()).toBe('pending')
