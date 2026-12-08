@@ -500,7 +500,7 @@ fn refused_to_run_the_checks(found: &Shown) -> CliError {
 
 /// How this process is found to be inside a session by what is set in its environment, said as the
 /// end of a clause: `KR_SESSION` or `KR_ATTACHMENT` set here.
-fn variable_set_here() -> Option<Shown> {
+pub(crate) fn variable_set_here() -> Option<Shown> {
     [
         crate::resolve::SESSION_VARIABLE,
         crate::resolve::ATTACHMENT_VARIABLE,

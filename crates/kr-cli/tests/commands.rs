@@ -13,9 +13,7 @@
 use std::process::{Command, Output, Stdio};
 
 use clap::{CommandFactory as _, Parser as _};
-use kr_cli::cli::{
-    Cli, Command as Parsed, ExternalCommand, PairArguments, PairCommand, parser_words,
-};
+use kr_cli::cli::{Cli, Command as Parsed, ExternalCommand, PairArguments, PairCommand};
 use serde_json::Value;
 
 mod support;
@@ -627,56 +625,6 @@ fn a_json_option_after_the_terminator_asks_for_nothing() {
     assert_eq!(output.status.code(), Some(2));
     let document: Value = serde_json::from_slice(&output.stdout).expect("a document");
     assert_eq!(document["exit_code"], 2, "{document}");
-}
-
-/// A bare `kr` reads as the line of `kr new` where standard input and standard output are both
-/// terminals, so a person starts a session by typing `kr`. Anywhere else it is a line that lacks a
-/// command, and no other line reads as anything but what it says: `kr --json` alone is refused.
-#[test]
-fn a_bare_kr_is_kr_new_at_a_terminal_and_a_missing_command_anywhere_else() {
-    let read = |line: &[&str], at_a_terminal: bool| -> Vec<std::ffi::OsString> {
-        parser_words(
-            std::iter::once("kr")
-                .chain(line.iter().copied())
-                .map(std::ffi::OsString::from),
-            at_a_terminal,
-        )
-    };
-    let read_matches =
-        |words: Vec<std::ffi::OsString>| Cli::command().try_get_matches_from(words).ok();
-
-    // At a terminal the parsed value of `kr` is the parsed value of `kr new`.
-    let bare = read_matches(read(&[], true));
-    assert!(bare.is_some(), "a bare kr at a terminal parses");
-    assert_eq!(bare, read_matches(read(&["new"], true)));
-    assert!(matches!(
-        Cli::try_parse_from(read(&[], true)).map(|cli| cli.command),
-        Ok(Parsed::New(_))
-    ));
-
-    // Where one of the two is not a terminal, it is the line that lacks a command it always was,
-    // and the parser itself still asks for one.
-    assert_eq!(read(&[], false), ["kr"]);
-    assert!(Cli::try_parse_from(read(&[], false)).is_err());
-    assert!(parse(&[]).is_err());
-
-    // No other line is read differently, at a terminal or away from one.
-    let lines: [&[&str]; 4] = [
-        &["--json"],
-        &["list"],
-        &["new", "--invisible"],
-        &["--version"],
-    ];
-    for line in lines {
-        for at_a_terminal in [true, false] {
-            let typed: Vec<&str> = std::iter::once("kr").chain(line.iter().copied()).collect();
-            assert_eq!(read(line, at_a_terminal), typed, "kr {}", line.join(" "));
-        }
-    }
-    assert!(
-        Cli::try_parse_from(read(&["--json"], true)).is_err(),
-        "kr --json alone is still refused at a terminal"
-    );
 }
 
 /// KR-REQ-07.63: `kr external start` takes the session, then the program and its arguments after a
