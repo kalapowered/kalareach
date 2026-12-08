@@ -179,6 +179,9 @@ struct Hosted {
     launched: Arc<Mutex<Vec<Launched>>>,
     /// The example package's installed release.
     example: LiveRelease,
+    /// The second catalogue's package's installed release, where this daemon holds a second
+    /// catalogue.
+    second: Option<LiveRelease>,
     _repository: tempfile::TempDir,
     /// Last, so it goes last: it ends every worker the daemon started.
     tree: teardown::Tree,
@@ -193,6 +196,16 @@ impl Hosted {
     /// and enabled from it. Where `workers` is false there is no worker program, for a test that
     /// starts no session.
     async fn start_from(source: &Path, workers: bool) -> Self {
+        Self::start_with(source, workers, false).await
+    }
+
+    /// [`Self::start`] with a second catalogue enrolled, whose package is installed and enabled
+    /// too: the example package's and the second's come through two enrolments.
+    async fn start_with_second() -> Self {
+        Self::start_with(&fixture(), true, true).await
+    }
+
+    async fn start_with(source: &Path, workers: bool, second: bool) -> Self {
         let tree = teardown::Tree::create();
         let worker = tree.root().join("kr-worker");
         if workers {
@@ -206,7 +219,12 @@ impl Hosted {
         let repository = tempfile::tempdir().expect("a directory on the internal disk");
         let published = repository.path().join("development");
         copy_tree(source, &published);
-        let example = install_the_example(&tree, &published).await;
+        let example = install_from(&tree, "development", &published, &plugin()).await;
+        let second = if second {
+            Some(install_the_second(&tree, repository.path()).await)
+        } else {
+            None
+        };
         let environment = tree.environment();
         let mut hosted = Self {
             controller: None,
@@ -216,6 +234,7 @@ impl Hosted {
             worker,
             launched: Arc::default(),
             example,
+            second,
             _repository: repository,
             tree,
         };
@@ -433,6 +452,11 @@ impl Hosted {
 
     /// The example package as `plugin.list` reports it now.
     async fn summary(&self) -> wire::PluginSummary {
+        self.summary_of(&plugin()).await
+    }
+
+    /// `plugin` as `plugin.list` reports it now.
+    async fn summary_of(&self, plugin: &PluginId) -> wire::PluginSummary {
         let listed: wire::PluginListResult = self
             .client()
             .await
@@ -450,8 +474,8 @@ impl Hosted {
         listed
             .plugins
             .into_iter()
-            .find(|summary| summary.plugin_id == plugin())
-            .expect("the example package is installed")
+            .find(|summary| summary.plugin_id == *plugin)
+            .expect("the package is installed")
     }
 
     /// The example package's live bindings as `plugin.list` counts them now: known only when every
@@ -479,9 +503,14 @@ impl Hosted {
     /// Asks `plugin.list` until it counts `wanted` live bindings, or until the patience runs out,
     /// and returns the last count.
     async fn counted_as(&self, wanted: u64) -> Nullable<U64> {
+        self.counted_for(&plugin(), wanted).await
+    }
+
+    /// [`Self::counted_as`] for `plugin`.
+    async fn counted_for(&self, plugin: &PluginId, wanted: u64) -> Nullable<U64> {
         let deadline = tokio::time::Instant::now() + PATIENCE;
         loop {
-            let counted = self.counted().await;
+            let counted = self.summary_of(plugin).await.live_bindings;
             if counted == Nullable::some(U64::new(wanted))
                 || tokio::time::Instant::now() >= deadline
             {
@@ -776,10 +805,16 @@ impl Hosted {
     }
 }
 
-/// Enrols the published development catalogue, synchronises it, and installs and enables its
-/// example package, as the owner acting directly, before any daemon opens the catalogue, and
-/// returns the release installed, as a worker reports a binding of it.
-async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRelease {
+/// Enrols the catalogue published at `published` under the identifier `repository`, synchronises
+/// it, and installs and enables its package `plugin`, as the owner acting directly, before any
+/// daemon opens the catalogue, and returns the release installed, as a worker reports a binding
+/// of it.
+async fn install_from(
+    tree: &teardown::Tree,
+    repository: &str,
+    published: &Path,
+    plugin: &PluginId,
+) -> LiveRelease {
     let environment = tree.environment();
     let mut catalogue = Catalogue::open(
         &environment.state_dir().join("catalogue"),
@@ -788,7 +823,7 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
         )),
     )
     .expect("an openable catalogue");
-    let id = RepositoryId::new("development").expect("an identifier");
+    let id = RepositoryId::new(repository).expect("an identifier");
     catalogue
         .enrol(
             Enrolment::new(
@@ -809,14 +844,14 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
     let digest = catalogue
         .index(&id)
         .expect("activated")
-        .find(&plugin(), &version)
-        .expect("the example package")
+        .find(plugin, &version)
+        .expect("the catalogue's package")
         .manifest_digest;
     catalogue
         .install(
             &id,
             tree.environment_id(),
-            &plugin(),
+            plugin,
             &version,
             digest,
             InstallationGrant::none(),
@@ -824,15 +859,15 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
         .await
         .expect("installed");
     catalogue
-        .set_enabled(tree.environment_id(), &plugin(), true)
+        .set_enabled(tree.environment_id(), plugin, true)
         .await
         .expect("enabled");
     let installation = catalogue
         .installations()
         .expect("readable")
         .into_iter()
-        .find(|installation| installation.plugin_id == plugin())
-        .expect("the example package is installed");
+        .find(|installation| installation.plugin_id == *plugin)
+        .expect("the package is installed");
     LiveRelease {
         plugin_id: installation.plugin_id,
         publisher_id: PublisherId::new(installation.publisher_id.as_str()).expect("a publisher"),
@@ -845,6 +880,58 @@ async fn install_the_example(tree: &teardown::Tree, published: &Path) -> LiveRel
             enrolment_key: installation.enrolment.as_str().to_owned(),
         },
     }
+}
+
+/// The name of the package the second catalogue publishes, under the example package's publisher.
+const SECOND_NAME: &str = "example-second";
+
+/// The package the second catalogue publishes.
+fn second_plugin() -> PluginId {
+    PluginId::new(format!("kalareach/{SECOND_NAME}")).expect("an identifier")
+}
+
+/// The program the second package recognises, as the example package recognises `example-agent`.
+const SECOND_PROGRAM: &str = "second-agent";
+
+/// Publishes a second catalogue, signed with keys of its own, under `home`: one package, the
+/// example package with a name of its own that recognises [`SECOND_PROGRAM`]. Enrols it as
+/// `second` and installs and enables the package, as [`install_from`] does, and returns its
+/// release.
+async fn install_the_second(tree: &teardown::Tree, home: &Path) -> LiveRelease {
+    use kr_plugin_sdk::ids::PluginName;
+    use kr_plugin_sdk::matching::DistributionMatch;
+
+    let presentation = kr_plugin_sdk::example::example_presentation_json();
+    let mut manifest = kr_plugin_sdk::example::example_manifest_for(presentation.as_bytes());
+    manifest.plugin_name = PluginName::new(SECOND_NAME).expect("a plugin name");
+    let rule = manifest
+        .match_rules
+        .first_mut()
+        .expect("the example recognises its program");
+    rule.id = PluginName::new(SECOND_PROGRAM).expect("a rule id");
+    rule.executable.file_stem = SECOND_PROGRAM.to_owned();
+    rule.distribution = Nullable(Some(DistributionMatch::Npm {
+        package: format!("@kalareach/{SECOND_PROGRAM}"),
+    }));
+    let package = home.join("second-package");
+    std::fs::create_dir_all(&package).expect("a package directory");
+    let mut json = serde_json::to_string_pretty(&manifest).expect("a serialisable manifest");
+    json.push('\n');
+    std::fs::write(package.join(kr_plugin_sdk::package::MANIFEST_FILE), json).expect("a manifest");
+    std::fs::write(
+        package.join(kr_plugin_sdk::package::PRESENTATION_FILE),
+        presentation,
+    )
+    .expect("a presentation");
+    let generation = generations::Generation::build(
+        &home.join("second"),
+        generations::GenerationSpec {
+            package: Some(package),
+            ..generations::GenerationSpec::default()
+        },
+    )
+    .await;
+    install_from(tree, "second", &generation.directory(), &second_plugin()).await
 }
 
 /// Sends `signal` to a worker the daemon started, after checking that the process is still that
@@ -1682,6 +1769,18 @@ fn repair(documents: &[(PathBuf, Vec<u8>)]) {
     }
 }
 
+/// The documents among `documents` that belong to the catalogue enrolled under `enrolment_key`.
+fn documents_of(documents: &[(PathBuf, Vec<u8>)], enrolment_key: &str) -> Vec<(PathBuf, Vec<u8>)> {
+    documents
+        .iter()
+        .filter(|(path, _)| {
+            path.components()
+                .any(|part| part.as_os_str() == enrolment_key)
+        })
+        .cloned()
+        .collect()
+}
+
 /// While the index of a catalogue cannot be read, the doctor carries one note for it however
 /// many times it is asked, and no line of its own for each installation held back; the first
 /// snapshot made from a readable index takes the note away.
@@ -1863,6 +1962,142 @@ async fn a_host_whose_index_cannot_be_read_asks_each_worker_until_the_whole_set_
         Nullable::some(U64::new(0))
     );
     assert!(hosted.pending().await.is_empty());
+}
+
+/// Waits until the file `running` holds the process identifier of a stand-in program that has
+/// started, and returns it.
+async fn started_as(running: &Path) -> u32 {
+    let mut pid = None;
+    until("the program the line started runs", || {
+        pid = std::fs::read_to_string(running)
+            .ok()
+            .and_then(|said| said.trim().parse::<u32>().ok());
+        pid.is_some()
+    })
+    .await;
+    pid.expect("the wait ended on a process identifier")
+}
+
+/// With two catalogues enrolled and the index of one of them unreadable, a worker that is new gets
+/// the readable catalogue's package and binds a program it recognises; the unreadable catalogue's
+/// package is held back, and a program that only it recognises is not adopted. The host asks the
+/// new worker again at each pass while the fault lasts, with no new revision; once the index reads
+/// again the whole set is sent, the program that was running is adopted and bound, and nothing is
+/// owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_worker_started_while_one_index_cannot_be_read_binds_the_readable_catalogues_package() {
+    let mut hosted = Hosted::start_with_second().await;
+    let second = hosted.second.clone().expect("a second catalogue");
+    let documents = documents_of(
+        &index_documents(&hosted.tree.environment()),
+        &second.origin.enrolment_key,
+    );
+    assert!(!documents.is_empty(), "the second catalogue holds an index");
+    // The index is read when the admissions are next computed, which a daemon that starts again
+    // does before it has any snapshot to serve.
+    hosted.restart_after(|_| damage(&documents)).await;
+
+    let controller = Arc::clone(hosted.controller());
+    let created = hosted.session().await;
+    let member = created.session.session_id;
+    let frames = || controller.frames_sent();
+    let ended = || !controller.admission_round_out(member);
+    until("the new worker's first round is answered", || {
+        frames() >= 2 && ended()
+    })
+    .await;
+
+    // Both programs run in the terminal's foreground, which is what a worker adopts from: a
+    // pipeline holds them in one process group.
+    let example_program = hosted.tree.root().join("example-agent");
+    let second_program = hosted.tree.root().join(SECOND_PROGRAM);
+    let args = ["--exact", "the_stand_in_program", "--test-threads", "1"];
+    for program in [&example_program, &second_program] {
+        kr_ipc::testing::place_and_start_once(
+            &std::env::current_exe().expect("this test's own binary"),
+            program,
+            &args,
+        );
+    }
+    let example_running = hosted.tree.root().join("example-running");
+    let second_running = hosted.tree.root().join("second-running");
+    let line = |running: &Path, program: &Path| {
+        format!(
+            "{STAND_IN}=120 {STAND_IN_RUNNING}='{}' '{}' --exact the_stand_in_program \
+             --test-threads 1",
+            running.display(),
+            program.display()
+        )
+    };
+    let _typing = hosted
+        .type_into(
+            &created,
+            &format!(
+                "{} | {}\n",
+                line(&second_running, &second_program),
+                line(&example_running, &example_program)
+            ),
+        )
+        .await;
+    started_as(&example_running).await;
+    started_as(&second_running).await;
+
+    assert_eq!(
+        hosted.counted_as(1).await,
+        Nullable::some(U64::new(1)),
+        "the readable catalogue's package binds in the new worker"
+    );
+    assert_eq!(
+        hosted.summary_of(&second_plugin()).await.live_bindings,
+        Nullable::some(U64::new(0)),
+        "the held back package binds nothing: its program is not adopted"
+    );
+    let (reason, _) = left_out(&hosted.summary_of(&second_plugin()).await);
+    assert_eq!(reason, wire::PluginLeftOutReason::Incomplete);
+    let reported = controller.reported_releases();
+    assert!(
+        reported
+            .iter()
+            .any(|(release, _)| release.origin.enrolment_key == hosted.example.origin.enrolment_key),
+        "the worker reports the readable catalogue's release: {reported:?}"
+    );
+    assert!(
+        reported
+            .iter()
+            .all(|(release, _)| release.origin.enrolment_key != second.origin.enrolment_key),
+        "the worker reports no release of the unreadable catalogue: {reported:?}"
+    );
+
+    // The fault lasts and nothing moves: the new worker is asked again at the next pass.
+    let before = frames();
+    passes(&hosted, 1).await;
+    until("the new worker is asked again", || {
+        frames() > before && ended()
+    })
+    .await;
+
+    // The index reads again, with no new revision: the whole set is sent, and then nothing is owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole set was sent and answered");
+    assert!(hosted.pending().await.is_empty());
+    assert_eq!(
+        hosted.counted_for(&second_plugin(), 1).await,
+        Nullable::some(U64::new(1)),
+        "the program that was running is bound once the package is sent"
+    );
+    assert_eq!(
+        hosted.counted_for(&plugin(), 1).await,
+        Nullable::some(U64::new(1)),
+        "and the readable catalogue's binding stays"
+    );
+    assert_eq!(
+        hosted.summary_of(&second_plugin()).await.admission,
+        Nullable::some(wire::PluginAdmission::Admitted)
+    );
 }
 
 /// KR-REQ-23.29: the environment check: an installation for another platform is left out of what
