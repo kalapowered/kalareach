@@ -127,7 +127,7 @@ final class PairingTests: DeviceTestCase {
             app.buttons["Hosts"].tap()
             let end = Date().addingTimeInterval(20)
             while Date() < end {
-                if shows("Pair with a host") { return }
+                if shows("Pair another computer") { return }
                 Thread.sleep(forTimeInterval: 0.25)
             }
         }
@@ -406,7 +406,7 @@ final class PairingTests: DeviceTestCase {
         waitToShow("Code from a computer on your network")
         screenshot("scanned-summary")
         press("Pair")
-        waitToShow("Verification value")
+        waitToShow("Type this value on your computer")
         waitFor("host-value.txt")
         let host = read("host-value.txt").replacingOccurrences(of: " ", with: "")
         // The page spells the value out for a screen reader, one character at a time.
@@ -547,7 +547,7 @@ final class PairingTests: DeviceTestCase {
         let text = read("secrets-paste.txt").components(separatedBy: "\n").first ?? ""
         XCTAssertFalse(text.isEmpty, "the host wrote no invitation to paste")
         UIPasteboard.general.string = text
-        press("Paste invitation")
+        press("Paste code")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         var asked = false
         let end = Date().addingTimeInterval(60)
@@ -733,7 +733,7 @@ final class PairingTests: DeviceTestCase {
         waitToShow("Code from a computer on your network")
         screenshot("second-scanned-summary")
         press("Pair")
-        waitToShow("Verification value")
+        waitToShow("Type this value on your computer")
         waitFor("second-value.txt")
         let host = read("second-value.txt").replacingOccurrences(of: " ", with: "")
         let spelled = host.map { String($0) }.joined(separator: " ")
@@ -744,7 +744,7 @@ final class PairingTests: DeviceTestCase {
         waitFor("done-second")
         // The host the phone uses stays the first: a phone that already reaches a host keeps it.
         openHosts()
-        XCTAssertTrue(app.buttons["Use this host"].firstMatch.waitForExistence(timeout: 60), "the second host is not listed to be used")
+        XCTAssertTrue(app.buttons["Use this computer"].firstMatch.waitForExistence(timeout: 60), "the second host is not listed to be used")
         waitToShow("In use", timeout: 60)
         screenshot("tab-hosts-two-hosts")
         say("PAIRING the second host is paired by the same scan and listed beside the first, which stays in use")
@@ -818,7 +818,7 @@ final class PairingTests: DeviceTestCase {
         waitToShow("Code from a computer on your network")
         screenshot("\(shot)-scanned-summary")
         press("Pair")
-        waitToShow("Verification value")
+        waitToShow("Type this value on your computer")
         waitFor(valueFile)
         let host = read(valueFile).replacingOccurrences(of: " ", with: "")
         let spelled = host.map { String($0) }.joined(separator: " ")
@@ -945,7 +945,7 @@ final class PairingTests: DeviceTestCase {
             XCTAssertNotNil(environment.range(of: "^[0-9a-f]{8}$", options: .regularExpression), "a host named no environment: \(environment)")
         }
         openHosts()
-        XCTAssertTrue(app.buttons["Use this host"].firstMatch.waitForExistence(timeout: 60), "the second host is not listed to be used")
+        XCTAssertTrue(app.buttons["Use this computer"].firstMatch.waitForExistence(timeout: 60), "the second host is not listed to be used")
         XCTAssertEqual(hostInUse(), first, "the host in use is not the first")
         if let name = ProcessInfo.processInfo.environment["KR_PAIRING_PHONE_NAME"], !name.isEmpty {
             // The page's sentence reaches the tree in pieces: the name is the text of its own.
@@ -991,7 +991,7 @@ final class PairingTests: DeviceTestCase {
 
         // The second host is chosen, and its session is listed in place of the first host's.
         openTab("Hosts")
-        press("Use this host")
+        press("Use this computer")
         eventually("the second host to be in use", timeout: 60) { hostInUse() == second }
         screenshot("hosts-second-in-use")
         askAbout("chosen", "2")
@@ -1015,7 +1015,7 @@ final class PairingTests: DeviceTestCase {
 
         // The first host is chosen again: its two sessions return, and choosing sent nothing.
         openTab("Hosts")
-        press("Use this host")
+        press("Use this computer")
         eventually("the first host to be in use", timeout: 60) { hostInUse() == first }
         screenshot("hosts-first-in-use-again")
         askAbout("chosen", "1")

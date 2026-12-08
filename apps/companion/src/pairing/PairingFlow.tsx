@@ -684,13 +684,10 @@ export function PairingFlow({
       {screen === 'entry' ? (
         <section aria-labelledby="pairing-entry" className="pairing-section">
           <h1 id="pairing-entry" ref={heading} tabIndex={-1}>
-            Pair with a host
+            Pair another computer
           </h1>
           <p className="muted">
-            {view.sources.camera
-              ? 'Scan the QR code your host shows, or enter its pairing code. '
-              : 'Enter the pairing code your host shows. '}
-            On the host, <code>kr pair invite</code> makes one.
+            On your computer, run <code>kr pair</code>.
           </p>
           {view.sources.camera ? (
             <div className="pairing-scan" aria-busy={taking}>
@@ -756,7 +753,7 @@ export function PairingFlow({
                 disabled={taking}
                 onClick={paste}
               >
-                Paste invitation
+                Paste code
               </Button>
             </div>
             {pasteFailure !== null ? (
@@ -832,12 +829,12 @@ export function PairingFlow({
       {screen === 'awaiting' && view.state.state === 'awaiting_approval' ? (
         <section aria-labelledby="pairing-awaiting" className="pairing-section">
           <h1 id="pairing-awaiting" ref={heading} tabIndex={-1}>
-            Verification value
+            Type this value on your computer
           </h1>
           <VerificationValue value={view.state.value} />
           <p>
-            Type this value on the computer that asks for it. If a device that is already paired asks
-            instead, approve this one there only if it shows the same value.
+            Your computer is asking for the verification value now. If another {device} is already
+            paired, approve {thisDevice} there only if it shows the same value.
           </p>
           <p className="muted" data-testid="grant-line">
             If approved, {thisDevice} can {view.state.authority}
@@ -862,7 +859,7 @@ export function PairingFlow({
       {screen === 'reconnecting' && view.state.state === 'reconnecting' ? (
         <section aria-labelledby="pairing-reconnecting" className="pairing-section">
           <h1 id="pairing-reconnecting" ref={heading} tabIndex={-1}>
-            {view.state.value !== null ? 'Verification value' : 'Reaching the host'}
+            {view.state.value !== null ? 'Type this value on your computer' : 'Reaching your computer'}
           </h1>
           {view.state.value !== null ? <VerificationValue value={view.state.value} /> : null}
           <p className="pairing-status" role="status" data-testid="pairing-status">
@@ -897,7 +894,7 @@ export function PairingFlow({
                 stop()
               }}
             >
-              Done
+              Close
             </Button>
           </div>
         </section>
@@ -1048,7 +1045,7 @@ function Pasted({
       }}
     >
       <h1 id="pairing-pasted" ref={heading} tabIndex={-1}>
-        Pair with this invitation?
+        Pair with this code?
       </h1>
       <Card>
         <div className="card-body">
@@ -1103,7 +1100,7 @@ function HostNotifications({
     state === 'off'
       ? 'Notifications are off.'
       : state === 'on'
-        ? 'This host took this phone for notifications.'
+        ? 'Notifications are on for this computer.'
         : (row?.words ?? '')
   return (
     <div className="host-notifications" data-testid="host-notifications" data-state={state}>
@@ -1131,7 +1128,7 @@ function HostNotifications({
               ? 'Turn on notifications'
               : row?.unknown === undefined
                 ? 'Try again'
-                : 'Register again'}
+                : 'Turn on notifications again'}
           </Button>
           {row?.settings === true ? (
             <Button
@@ -1143,7 +1140,7 @@ function HostNotifications({
                 })
               }}
             >
-              Open settings
+              Open Settings
             </Button>
           ) : null}
         </div>
@@ -1155,10 +1152,10 @@ function HostNotifications({
           data-state={(asked ?? row.previews) ? 'on' : 'off'}
         >
           <div className="account-switch-head">
-            <p className="account-lead">Previews</p>
+            <p className="account-lead">Show previews</p>
             <Switch
               checked={asked ?? row.previews}
-              label="Previews"
+              label="Show previews"
               describedBy={previewsHelp}
               disabled={state === 'working'}
               onChange={(next) => {
@@ -1229,7 +1226,7 @@ function PairedHosts({
 
   return (
     <section aria-labelledby="paired-hosts" className="pairing-section">
-      <h2 id="paired-hosts">Paired hosts</h2>
+      <h2 id="paired-hosts">Paired computers</h2>
       <ul className="paired-hosts" data-testid="paired-hosts">
         {hosts.map((host) => (
           <li key={host.reference} className="divided-row">
@@ -1241,7 +1238,7 @@ function PairedHosts({
                   : `Can ${host.authority}${until(host.grant_expires_at_ms)}`}
               </p>
               <p className="small muted" data-testid="host-mark">
-                Mark <HostMark mark={host.mark} />
+                Fingerprint <HostMark mark={host.mark} />
               </p>
               {host.refusal === undefined ? null : (
                 <p className="small" data-testid="host-refusal">
@@ -1252,11 +1249,9 @@ function PairedHosts({
                 <HostNotifications host={host} notifications={notifications} />
               )}
             </div>
-            {host.in_contact === null ? null : (
+            {host.in_contact !== false ? null : (
               <span className="small muted">
-                <StatusLine connected={host.in_contact}>
-                  {host.in_contact ? 'In contact' : 'Not in contact'}
-                </StatusLine>
+                <StatusLine connected={false}>Offline</StatusLine>
               </span>
             )}
             {asking === host.reference && forgetHost !== undefined ? (
@@ -1267,9 +1262,9 @@ function PairedHosts({
                 data-testid="forget-host-ask"
               >
                 <p className="small">
-                  Forget {host.name}? This phone stops listing it and stops reaching it. The host
-                  keeps any access it still gives this phone until you remove the phone there.
-                  {host.owner ? ' This phone also stops confirming requests from it.' : ''}
+                  Forget {host.name}? This phone will no longer show or reach it. The computer still
+                  lets this phone in until you remove the phone there.
+                  {host.owner ? ' This phone also stops confirming its requests.' : ''}
                 </p>
                 <div className="row wrap">
                   <Button
@@ -1305,7 +1300,7 @@ function PairedHosts({
                         })
                     }}
                   >
-                    {forgetting === host.reference ? 'Forgetting' : 'Forget'}
+                    {forgetting === host.reference ? 'Forgetting…' : 'Forget this computer'}
                   </Button>
                 </div>
               </div>
@@ -1331,7 +1326,7 @@ function PairedHosts({
                         })
                     }}
                   >
-                    {using === host.reference ? 'Reaching the host' : 'Use this host'}
+                    {using === host.reference ? 'Reaching this computer' : 'Use this computer'}
                   </Button>
                 )}
                 {forgetHost === undefined ? null : (
@@ -1349,7 +1344,7 @@ function PairedHosts({
                       setAsking(host.reference)
                     }}
                   >
-                    Forget
+                    Forget this computer
                   </Button>
                 )}
               </>
