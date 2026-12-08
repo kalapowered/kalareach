@@ -681,6 +681,102 @@ async fn a_release_the_records_end_gets_the_empty_cap_and_the_end_while_its_inde
     ended(&plan, &key);
 }
 
+/// The list of what is installed does not fail because one index cannot be read: the installation
+/// that comes through that enrolment is listed with no revocation and with words that name the
+/// cause, and the installation of the readable enrolment is listed as it was. Both orders.
+#[tokio::test]
+async fn the_views_list_an_installation_whose_index_cannot_be_read_without_a_state() {
+    for installed_from_official in [true, false] {
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let mixed = mixed_store(home.path(), installed_from_official).await;
+        let whole = mixed
+            .catalogue
+            .installation_views(environment())
+            .expect("listed");
+        assert_eq!(whole.len(), 1, "{whole:?}");
+        assert!(
+            whole[0].index_unreadable.is_none(),
+            "the control: {whole:?}"
+        );
+
+        assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, false) > 0);
+        let views = mixed
+            .catalogue
+            .installation_views(environment())
+            .expect("listed whatever state an index is in");
+        assert_eq!(views.len(), 1, "{views:?}");
+        if installed_from_official {
+            let detail = views[0].index_unreadable.as_deref().expect("says why");
+            assert!(
+                detail.contains("official") && detail.contains("cannot be read"),
+                "{detail}"
+            );
+            assert!(!views[0].revoked, "no state: {:?}", views[0]);
+        } else {
+            assert!(
+                views[0].index_unreadable.is_none(),
+                "the readable enrolment's installation is listed as before: {views:?}"
+            );
+        }
+    }
+}
+
+/// An installation that is not enabled, of an enrolment whose index reads, beside a release that
+/// another enrolment's unreadable index holds back: the first is left out as disabled with no
+/// package and has the state it has when every index reads, and the second gets the empty cap and
+/// the end. The border of what the host's own records may end while an index cannot be read.
+#[tokio::test]
+async fn a_disabled_installation_of_a_readable_enrolment_is_left_out_as_it_is_beside_a_withheld_release()
+ {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut mixed = mixed_store(home.path(), false).await;
+    mixed
+        .catalogue
+        .set_enabled(environment(), &plugin(), false)
+        .await
+        .expect("disabled");
+    let live = [mixed.held.clone()];
+    let (readable, withheld) = (mixed.owners_key(), mixed.official_key());
+    let whole = mixed
+        .catalogue
+        .admission_plan(environment(), &live, &this_host())
+        .expect("a plan");
+    assert!(
+        whole.withheld().is_empty(),
+        "the control: every index reads"
+    );
+    assert_eq!(whole.pending().count(), 0, "the control: no package");
+    let owners_state = state_of(whole.releases(), &readable)
+        .expect("the installation's state")
+        .clone();
+
+    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, false) > 0);
+    let plan = mixed
+        .catalogue
+        .admission_plan(environment(), &live, &this_host())
+        .expect("a plan");
+    assert_eq!(plan.withheld().iter().collect::<Vec<_>>(), vec![&withheld]);
+    assert_eq!(plan.pending().count(), 0, "no package");
+    assert_eq!(
+        state_of(plan.releases(), &readable),
+        Some(&owners_state),
+        "the readable enrolment's installation has the state it had"
+    );
+    let ended = state_of(plan.releases(), &withheld).expect("the end is sent");
+    assert!(ended.grant_cap.is_empty(), "{ended:?}");
+    assert!(ended.ends_at_next_boundary, "{ended:?}");
+    assert!(ended.revocation.is_none(), "{ended:?}");
+    assert!(matches!(
+        mixed
+            .catalogue
+            .admissions(environment(), &live, &this_host())
+            .expect("admissions")
+            .not_admitted[0]
+            .reason,
+        NotAdmittedReason::Disabled
+    ));
+}
+
 /// While an enrolment's index cannot be read, a release of it that the host's own records do not
 /// end gets no state: a release that is still installed and enabled, and a retired release that a
 /// binding holds with a cap that is not empty, whose package is installed from another enrolment.
