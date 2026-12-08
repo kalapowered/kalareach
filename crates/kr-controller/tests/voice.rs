@@ -3015,7 +3015,7 @@ impl RawVoice {
                 &kr_protocol::session::SessionCreateParams {
                     environment_id: self.host.environment_id,
                     presentation: kr_protocol::session::Presentation::Attach,
-                    shell: Nullable::some("/bin/sh".to_owned()),
+                    shell: Nullable::null(),
                     shell_mode: kr_protocol::session::ShellMode::NativeCompat,
                     cwd: Nullable::null(),
                     dimensions: Nullable::null(),

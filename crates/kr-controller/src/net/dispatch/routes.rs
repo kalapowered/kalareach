@@ -1092,6 +1092,14 @@ impl RemoteConnection {
             // dropping a future is a cancellation and a durable commit cannot be left half done
             // because a peer went away.
             DeviceWrite::SessionCreate => {
+                // A create that names the shell its session starts is refused to a device that may
+                // not type in terminals, before it claims anything: a refused create uses no
+                // action identifier.
+                if let Some(refusal) =
+                    crate::service::named_shell_refusal(&mutation.params, &rights)
+                {
+                    return Err(refusal);
+                }
                 // A create claims the same action identity every other mutation claims, with this
                 // host named as the owner of what it produces. Without it, an identifier spent on
                 // a create would be free for a mutation on a worker, and section 9 makes

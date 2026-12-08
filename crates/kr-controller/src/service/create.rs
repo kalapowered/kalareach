@@ -8,7 +8,8 @@ use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActorId, SessionId};
 use kr_protocol::local::LocalClientKind;
-use kr_protocol::scalars::Nullable;
+use kr_protocol::rights::ActionRight;
+use kr_protocol::scalars::{CanonicalSet, Nullable};
 use kr_protocol::session::{
     EnvironmentVariable, Presentation, SessionCreateParams, SessionCreateResult, SessionState,
 };
@@ -99,6 +100,31 @@ pub(super) fn decide_origin(door: Door, create: &SessionCreateParams) -> Result<
             Ok(EnvironmentOrigin::HostContext)
         }
     }
+}
+
+/// What a paired device is told when its create names a shell and its grant lacks the right to type
+/// in terminals.
+const NAMED_SHELL_NEEDS_TYPING: &str = "naming the shell of a new session needs the right to type \
+     in terminals; a request with no shell starts this host's own";
+
+/// Refuses a create from a paired device that names a shell, unless `rights` hold the right to
+/// type in terminals.
+///
+/// A shell the request names is started as it stands, in either shell mode, so a device that may
+/// create sessions and may not type could otherwise make the host start any program its account
+/// can run. A request that names none is served as it always was.
+///
+/// The network door asks this before it claims the request's action identifier, so a refused
+/// request leaves nothing behind: no claim, no reservation, no recorded request, and the same
+/// identifier is free for a request that names no shell. A request whose parameters do not parse
+/// is not refused here: the create reports it as it does at every door.
+pub(crate) fn named_shell_refusal(
+    params: &ParamsValue,
+    rights: &CanonicalSet<ActionRight>,
+) -> Option<ProtocolError> {
+    let create: SessionCreateParams = params.to_typed().ok()?;
+    (create.shell.0.is_some() && !rights.contains(&ActionRight::TerminalInput))
+        .then(|| ProtocolError::new(ErrorCode::PermissionDenied, NAMED_SHELL_NEEDS_TYPING))
 }
 
 /// The names of a daemon's own environment that a session started with the host's environment

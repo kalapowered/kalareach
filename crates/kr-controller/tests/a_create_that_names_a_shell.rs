@@ -1,0 +1,282 @@
+//! What a paired device that may create sessions and may not type in terminals can make the host
+//! start.
+//!
+//! A create that names a shell asks the host to start that program, so the network door refuses it
+//! to a device whose grant lacks the right to type, in either shell mode, before it claims the
+//! action identifier, reserves a session or records the request. A create that names none, a create
+//! from a device that may type and a create at the owner's local door are taken as they always were.
+//!
+//! One real daemon on the loopback network and one real paired device over the transport. The
+//! directory the sessions' directories lie in is a file, so a create that gets past the door is
+//! refused after the host has reserved its session: the code of the refusal and the reservations
+//! the registry holds tell a create the door let through from one it stopped. This host starts no
+//! worker, so the cases that run a real program are in the network suite.
+#![cfg(unix)]
+
+mod net_support;
+
+use kr_crypto::keys::DeviceKeys;
+use kr_protocol::envelope::ActionTarget;
+use kr_protocol::error::{ErrorCode, ProtocolError};
+use kr_protocol::ids::ActionId;
+use kr_protocol::method::Method;
+use kr_protocol::rights::ActionRight;
+use kr_protocol::scalars::Nullable;
+use kr_protocol::session::{Presentation, SessionCreateParams, ShellMode};
+
+use net_support::{Device, Host, RawDevice, on_the_host, pair_with, proposal, refusal};
+
+/// What a person needs from the refusal: the right the device lacks.
+const THE_MISSING_RIGHT: &str = "right to type in terminals";
+
+/// A device that may create sessions and view them, and may not type.
+const WITHOUT_TYPING: &[ActionRight] = &[ActionRight::SessionView, ActionRight::SessionCreate];
+
+/// A device that may also type.
+const WITH_TYPING: &[ActionRight] = &[
+    ActionRight::SessionView,
+    ActionRight::SessionCreate,
+    ActionRight::TerminalInput,
+];
+
+/// A host whose sessions cannot be given a directory, and a device paired with the rights given.
+struct World {
+    host: Host,
+    device: RawDevice,
+    /// The program a create names: a path in the case's own folder, which this host never starts.
+    program: String,
+    _paired: Device,
+    // Declared last: the directory is removed after every field above has let go of its files.
+    _scratch: kr_ipc::testing::PrivateTempDir,
+}
+
+impl World {
+    async fn start(rights: &[ActionRight]) -> Self {
+        let scratch = kr_ipc::testing::PrivateTempDir::create();
+        let home = scratch.path().join("marge");
+        std::fs::create_dir_all(&home).expect("a home directory");
+        let program = scratch.path().join("the-shell").display().to_string();
+        let owner = DeviceKeys::generate().expect("owner keys");
+        let host = Host::start_under(&owner, &home).await;
+        let paired = Device::create().await;
+        let record = pair_with(&host, &paired, &owner, proposal(rights)).await;
+        let device = RawDevice::connect(&host, &paired, &record).await;
+        let workers = host.workers_dir();
+        std::fs::remove_dir_all(&workers).expect("the directory is there to remove");
+        std::fs::write(&workers, b"not a directory").expect("a file in its place");
+        Self {
+            host,
+            device,
+            program,
+            _paired: paired,
+            _scratch: scratch,
+        }
+    }
+
+    /// The request a create carries, naming `shell` when there is one.
+    fn params(&self, shell: Option<&str>, shell_mode: ShellMode) -> SessionCreateParams {
+        SessionCreateParams {
+            environment_id: self.host.environment_id,
+            presentation: Presentation::Attach,
+            shell: Nullable(shell.map(str::to_owned)),
+            shell_mode,
+            cwd: Nullable::some(self.host.work().display().to_string()),
+            dimensions: Nullable::null(),
+            worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+            palette: Nullable::null(),
+            environment_snapshot: Vec::new(),
+            launch_profile: kr_protocol::session::LaunchProfile::default(),
+            terminal: Nullable::null(),
+        }
+    }
+
+    /// Submits the create under `action` as the paired device, and returns what refused it: every
+    /// create in this host is refused, at the door or after the reservation.
+    async fn create(&self, action: ActionId, params: &SessionCreateParams) -> ProtocolError {
+        refusal(
+            self.device
+                .mutate(
+                    Method::SessionCreate,
+                    action,
+                    on_the_host(&self.host),
+                    params,
+                )
+                .await,
+        )
+    }
+
+    /// How many sessions the host's registry holds a reservation for.
+    fn reservations(&self) -> i64 {
+        let registry = rusqlite::Connection::open_with_flags(
+            self.host.registry_database(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("opens the registry to read");
+        registry
+            .query_row("SELECT COUNT(*) FROM reservations", [], |row| row.get(0))
+            .expect("counts the reservations")
+    }
+
+    async fn stop(self) {
+        self.device.close();
+        self.host.stop().await;
+    }
+}
+
+fn a_new_action() -> ActionId {
+    ActionId::new(kr_ipc::new_uuid())
+}
+
+/// The gap: a device that may create sessions and may not type names a program for a session in the
+/// stock-shell mode, and is refused, naming the right it lacks. Nothing is reserved for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_not_type_cannot_name_the_program_a_stock_session_starts() {
+    let world = World::start(WITHOUT_TYPING).await;
+    let named = world.params(Some(&world.program), ShellMode::NativeCompat);
+
+    let refused = world.create(a_new_action(), &named).await;
+
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(refused.message.contains(THE_MISSING_RIGHT), "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        0,
+        "the refused create reserved a session"
+    );
+
+    world.stop().await;
+}
+
+/// The same device naming a shell for a managed session is refused the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_not_type_cannot_name_the_shell_a_managed_session_starts() {
+    let world = World::start(WITHOUT_TYPING).await;
+    let named = world.params(Some("a-shell-of-the-case"), ShellMode::Managed);
+
+    let refused = world.create(a_new_action(), &named).await;
+
+    assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused:?}");
+    assert!(refused.message.contains(THE_MISSING_RIGHT), "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        0,
+        "the refused create reserved a session"
+    );
+
+    world.stop().await;
+}
+
+/// The same device naming no shell is served as it always was: the host's own shell is the one its
+/// session would start, and the create goes on to the reservation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_not_type_creates_a_session_that_names_no_shell() {
+    let world = World::start(WITHOUT_TYPING).await;
+    let unnamed = world.params(None, ShellMode::NativeCompat);
+
+    let refused = world.create(a_new_action(), &unnamed).await;
+
+    assert_eq!(refused.code, ErrorCode::ResourceUnavailable, "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "the create went on to its reservation"
+    );
+
+    world.stop().await;
+}
+
+/// A device that may type names a program for a session in the stock-shell mode as it always could:
+/// the create goes on to its reservation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_type_names_the_program_a_stock_session_starts() {
+    let world = World::start(WITH_TYPING).await;
+    let named = world.params(Some(&world.program), ShellMode::NativeCompat);
+
+    let refused = world.create(a_new_action(), &named).await;
+
+    assert_eq!(refused.code, ErrorCode::ResourceUnavailable, "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "the create went on to its reservation"
+    );
+
+    world.stop().await;
+}
+
+/// A device that may type names a shell for a managed session as it always could: the host looks
+/// for a qualified package of that name, finds none, and says so, before it reserves anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_type_names_the_shell_a_managed_session_starts() {
+    let world = World::start(WITH_TYPING).await;
+    let named = world.params(Some("a-shell-of-the-case"), ShellMode::Managed);
+
+    let refused = world.create(a_new_action(), &named).await;
+
+    assert_eq!(
+        refused.code,
+        ErrorCode::ShellIntegrationUnsupported,
+        "{refused:?}"
+    );
+    assert!(!refused.message.contains(THE_MISSING_RIGHT), "{refused:?}");
+
+    world.stop().await;
+}
+
+/// The owner's local door names a shell as it always could: no grant stands behind it, and the
+/// right to type is a paired device's. The create goes on to its reservation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_local_door_takes_the_shell_a_create_names() {
+    let world = World::start(WITHOUT_TYPING).await;
+    let named = world.params(Some(&world.program), ShellMode::NativeCompat);
+    let mut local = world.host.client().await;
+
+    let refused = refusal(
+        local
+            .mutate(
+                Method::SessionCreate,
+                a_new_action(),
+                ActionTarget::environment(world.host.environment_id),
+                &named,
+            )
+            .await
+            .expect("the call reaches the daemon"),
+    );
+
+    assert_eq!(refused.code, ErrorCode::ResourceUnavailable, "{refused:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "the create went on to its reservation"
+    );
+
+    world.stop().await;
+}
+
+/// A create that was refused for naming a shell used nothing: the same action identifier, with no
+/// shell, is served as a first request, not refused as the reuse of an identifier.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_create_leaves_its_action_identifier_free() {
+    let world = World::start(WITHOUT_TYPING).await;
+    let action = a_new_action();
+
+    let first = world
+        .create(
+            action,
+            &world.params(Some(&world.program), ShellMode::NativeCompat),
+        )
+        .await;
+    assert_eq!(first.code, ErrorCode::PermissionDenied, "{first:?}");
+    let then = world
+        .create(action, &world.params(None, ShellMode::NativeCompat))
+        .await;
+
+    assert_eq!(then.code, ErrorCode::ResourceUnavailable, "{then:?}");
+    assert_eq!(
+        world.reservations(),
+        1,
+        "the second create reserved its session"
+    );
+
+    world.stop().await;
+}

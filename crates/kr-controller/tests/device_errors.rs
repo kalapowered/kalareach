@@ -122,7 +122,7 @@ fn create_params(environment_id: EnvironmentId, cwd: &Path) -> SessionCreatePara
     SessionCreateParams {
         environment_id,
         presentation: Presentation::Attach,
-        shell: Nullable::some(kr_worker::testing::posix_shell()),
+        shell: Nullable::null(),
         shell_mode: ShellMode::NativeCompat,
         cwd: Nullable::some(cwd.display().to_string()),
         dimensions: Nullable::null(),

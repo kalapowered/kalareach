@@ -103,6 +103,7 @@ pub(crate) use barrier::HostWithdrawal;
 pub(crate) use barrier::{Asked, Told};
 pub use capabilities::{CAPABILITY_REVISION_FILE, DESKTOP_REREAD_INTERVAL};
 pub use close::{CLOSE_EXCHANGE, CLOSURE_WATCH_TIMEOUT};
+pub(crate) use create::named_shell_refusal;
 pub use create::{CREATE_WAIT, RENDEZVOUS_TIMEOUT};
 pub use footing::LeaseAsked;
 pub(crate) use footing::{Ask, Footing, Lapse, LeasedFooting, LeasedLapse};

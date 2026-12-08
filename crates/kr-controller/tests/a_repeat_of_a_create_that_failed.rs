@@ -56,7 +56,7 @@ impl World {
         SessionCreateParams {
             environment_id: self.host.environment_id,
             presentation: Presentation::Attach,
-            shell: Nullable::some(kr_worker::testing::posix_shell()),
+            shell: Nullable::null(),
             shell_mode: ShellMode::NativeCompat,
             cwd: Nullable::some(cwd.display().to_string()),
             dimensions: Nullable::null(),

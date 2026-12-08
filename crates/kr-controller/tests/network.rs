@@ -5391,8 +5391,10 @@ async fn each_session_method_needs_its_own_right_at_both_doors() {
     }
 
     // Creating is the create's right. A paired device's own environment is never the session's, so
-    // its create sends none.
+    // its create sends none, and it names no shell: choosing the program a session starts is the
+    // right to type's.
     let parameters = SessionCreateParams {
+        shell: Nullable::null(),
         environment_snapshot: Vec::new(),
         ..create_params(environment_id, host.tree().root())
     };
@@ -5452,6 +5454,220 @@ async fn each_session_method_needs_its_own_right_at_both_doors() {
         session.close();
     }
     close_session(&mut local, &host, session_id).await;
+    daemon.stop().await;
+}
+
+/// Pairs a device whose grant holds `rights` alone, over every session, and connects it.
+#[cfg(unix)]
+async fn device_with(
+    daemon: &RunningDaemon,
+    owner: &DeviceKeys,
+    rights: &[ActionRight],
+) -> (Device, Session) {
+    let device = Device::create(&loopback()).await;
+    let record = pair_with(
+        daemon,
+        &device,
+        owner,
+        proposing(rights, SessionSelector::Any),
+    )
+    .await;
+    let session = connect(daemon, &device, &record).await;
+    (device, session)
+}
+
+/// A program of the case's own that records that it ran: a script in `folder` that writes a marker
+/// file and then waits for a line from its terminal. Returns the script's path and the marker's.
+#[cfg(unix)]
+fn a_program_that_leaves_a_marker(folder: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = folder.join("the-case-shell");
+    let marker = folder.join("the-case-marker");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nprintf ran > '{}'\nread line\n",
+            marker.display()
+        ),
+    )
+    .expect("the program is written");
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+        .expect("the program can be run");
+    (program, marker)
+}
+
+/// Waits, for at most [`PATIENCE`], for `marker` to exist, and says whether it does.
+#[cfg(unix)]
+async fn marker_appears(marker: &Path) -> bool {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !marker.exists() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    marker.exists()
+}
+
+/// Asks, as the device `session` belongs to, for a session in the stock-shell mode that names
+/// `shell` when there is one, and returns what the host answered.
+#[cfg(unix)]
+async fn device_creates(
+    session: &Session,
+    host: &Host,
+    shell: Option<&Path>,
+) -> Result<SessionCreateResult, kr_client::error::ClientError> {
+    let parameters = SessionCreateParams {
+        shell: Nullable(shell.map(|shell| shell.display().to_string())),
+        environment_snapshot: Vec::new(),
+        ..create_params(host.environment_id, host.tree().root())
+    };
+    let settled = session
+        .mutate(
+            Method::SessionCreate,
+            ActionTarget::environment(host.environment_id),
+            None,
+            &ParamsValue::empty(),
+            &parameters,
+            DurationMs::new(120_000),
+        )
+        .await?;
+    Ok(settled.to_typed().expect("decodes"))
+}
+
+/// A paired device that may create sessions and view them, and may not type in terminals, names a
+/// program for a session in the stock-shell mode. The host refuses it for the right the device
+/// lacks, and the program does not run.
+#[cfg(unix)]
+#[ignore = "launches a worker process; run through scripts/end-to-end.sh"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_not_type_cannot_make_the_host_start_a_program() {
+    let host = Host::create();
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let daemon = host.start(loopback(), &owner).await;
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    let (program, marker) = a_program_that_leaves_a_marker(scratch.path());
+    let (_device, session) = device_with(
+        &daemon,
+        &owner,
+        &[ActionRight::SessionView, ActionRight::SessionCreate],
+    )
+    .await;
+
+    let refused = device_creates(&session, &host, Some(&program))
+        .await
+        .expect_err("a device that may not type names no shell");
+
+    let kr_client::error::ClientError::Host(error) = &refused else {
+        panic!("the host refused the create: {refused}");
+    };
+    assert_eq!(error.code, ErrorCode::PermissionDenied, "{error:?}");
+    assert!(
+        error.message.contains("right to type in terminals"),
+        "{error:?}"
+    );
+    assert!(!marker.exists(), "the program the device named ran");
+
+    session.close();
+    daemon.stop().await;
+}
+
+/// The control: a device that may type names the same program, and the host starts it.
+#[cfg(unix)]
+#[ignore = "launches a worker process; run through scripts/end-to-end.sh"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_type_makes_the_host_start_the_program_it_names() {
+    let host = Host::create();
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let daemon = host.start(loopback(), &owner).await;
+    let mut local = host.client().await;
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    let (program, marker) = a_program_that_leaves_a_marker(scratch.path());
+    let (_device, session) = device_with(
+        &daemon,
+        &owner,
+        &[
+            ActionRight::SessionView,
+            ActionRight::SessionCreate,
+            ActionRight::TerminalInput,
+        ],
+    )
+    .await;
+
+    let made = device_creates(&session, &host, Some(&program))
+        .await
+        .expect("a device that may type names a shell");
+
+    let ran = marker_appears(&marker).await;
+    close_session(&mut local, &host, made.session.session_id).await;
+    assert!(ran, "the program the device named did not run");
+
+    session.close();
+    daemon.stop().await;
+}
+
+/// A device that may not type creates a session that names no shell: the session starts the host's
+/// own, and the host starts nothing else.
+#[cfg(unix)]
+#[ignore = "launches a worker process; run through scripts/end-to-end.sh"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_may_not_type_makes_the_host_start_its_own_shell() {
+    let host = Host::create();
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let daemon = host.start(loopback(), &owner).await;
+    let mut local = host.client().await;
+    let (_device, session) = device_with(
+        &daemon,
+        &owner,
+        &[ActionRight::SessionView, ActionRight::SessionCreate],
+    )
+    .await;
+
+    let made = device_creates(&session, &host, None)
+        .await
+        .expect("a device that may create sessions names no shell");
+
+    close_session(&mut local, &host, made.session.session_id).await;
+    assert!(
+        Path::new(&made.session.shell_path).is_absolute(),
+        "the session reports the host's own shell: {:?}",
+        made.session.shell_path
+    );
+
+    session.close();
+    daemon.stop().await;
+}
+
+/// The owner's own door names a program as it always could, and the host starts it.
+#[cfg(unix)]
+#[ignore = "launches a worker process; run through scripts/end-to-end.sh"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_local_door_makes_the_host_start_the_program_it_names() {
+    let host = Host::create();
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let daemon = host.start(loopback(), &owner).await;
+    let mut local = host.client().await;
+    let scratch = kr_ipc::testing::PrivateTempDir::create();
+    let (program, marker) = a_program_that_leaves_a_marker(scratch.path());
+    let parameters = SessionCreateParams {
+        shell: Nullable::some(program.display().to_string()),
+        ..create_params(host.environment_id, host.tree().root())
+    };
+
+    let made: SessionCreateResult = local
+        .mutate(
+            Method::SessionCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host.environment_id),
+            &parameters,
+        )
+        .await
+        .expect("the call reaches the daemon")
+        .map(|value| value.to_typed().expect("decodes"))
+        .unwrap_or_else(|error| panic!("the create failed: {error}"));
+
+    let ran = marker_appears(&marker).await;
+    close_session(&mut local, &host, made.session.session_id).await;
+    assert!(ran, "the program the owner named did not run");
+
     daemon.stop().await;
 }
 
