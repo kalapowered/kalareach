@@ -1573,13 +1573,13 @@ export interface ConnectorManifest {
    * What the publisher says about the qualification behind this table.
    */
   qualification_note: Summary | null
-  request_id_path: FieldPath15
+  request_id_path: FieldPath18
   /**
    * How a response is matched to its request.
    */
   response_correlation:
     | {
-        id_path: FieldPath16
+        id_path: FieldPath19
         type: 'matching_id'
       }
     | {
@@ -1959,6 +1959,16 @@ export interface MethodClassification {
  */
 export interface Observation {
   /**
+   * The notification that reports a completed item with its whole text, which carries the
+   * agent's own words.
+   *
+   * The member arrived at SDK 0.1.13: a package that states it declares an `sdk_range` from
+   * that version. A table that does not state it gives no words, as before, and is written with
+   * the same bytes. It is refused in a table that selects no thread or routes no turn start and
+   * end, which binds no thread to read the words of.
+   */
+  agent_message?: AgentMessageRoute | null
+  /**
    * The messages after which the terminal has no thread selected.
    */
   leaves?: LeaveRoute[]
@@ -1980,6 +1990,83 @@ export interface Observation {
   turn_started?: TurnRoute | null
 }
 /**
+ * A notification that reports one completed item of the application's with its whole text, among
+ * which are the agent's own words.
+ *
+ * Every place is in the notification's parameters. `when` picks the agent's message among the
+ * kinds of item the method reports, by the conditions of a request that a table already has: the
+ * method also reports a person's message, a command's output, a reasoning item and a tool's
+ * result, and only an item that meets every condition is the agent's words. No text is joined from
+ * parts: a table that routes only the parts of a message states no such route and gives no words.
+ * The publisher of a qualified table is trusted to say which place holds the agent's words: a
+ * signature shows where the table came from, not what a place means.
+ */
+export interface AgentMessageRoute {
+  message: FieldPath8
+  /**
+   * The routed method, which travels from the application to the host.
+   */
+  method: string
+  text: FieldPath9
+  thread: FieldPath10
+  /**
+   * The conditions that make a reported item the agent's message. An empty list picks every
+   * item the method reports.
+   */
+  when?: RequestCondition[]
+}
+/**
+ * Where it names the application's own identifier for the item, from the root of the
+ * message.
+ */
+export interface FieldPath8 {
+  /**
+   * The path segments, from the root of the message.
+   */
+  segments: FieldSegment[]
+}
+/**
+ * Where it holds the item's whole text, from the root of the message.
+ */
+export interface FieldPath9 {
+  /**
+   * The path segments, from the root of the message.
+   */
+  segments: FieldSegment[]
+}
+/**
+ * Where the notification names the thread the item belongs to, from the root of the message.
+ */
+export interface FieldPath10 {
+  /**
+   * The path segments, from the root of the message.
+   */
+  segments: FieldSegment[]
+}
+/**
+ * A condition on a request: the place in its message must hold one of some scalar values.
+ *
+ * The place is a [`FieldPath`] from the root of the request's message. The condition is met when
+ * the message has a value at that place and the value is equal to one of `values`; a message
+ * with nothing at the place does not meet it, and neither does a condition that lists no value.
+ */
+export interface RequestCondition {
+  place: FieldPath11
+  /**
+   * The values the place may hold; the condition is met when it holds any one of them.
+   */
+  values: ConditionValue[]
+}
+/**
+ * Where the request's message holds the value, from the root of the message.
+ */
+export interface FieldPath11 {
+  /**
+   * The path segments, from the root of the message.
+   */
+  segments: FieldSegment[]
+}
+/**
  * A message after which the terminal no longer has a thread selected.
  *
  * It is a request the terminal sends or a notification the application sends; either way the
@@ -1990,7 +2077,7 @@ export interface LeaveRoute {
    * A native protocol method name in the connector's classification table.
    */
   method: string
-  thread: FieldPath8
+  thread: FieldPath12
 }
 /**
  * A bounded path into a decoded native message.
@@ -1999,7 +2086,7 @@ export interface LeaveRoute {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath8 {
+export interface FieldPath12 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2013,7 +2100,7 @@ export interface ResolvedRoute {
    * A native protocol method name in the connector's classification table.
    */
   method: string
-  request_id: FieldPath9
+  request_id: FieldPath13
 }
 /**
  * A bounded path into a decoded native message.
@@ -2022,7 +2109,7 @@ export interface ResolvedRoute {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath9 {
+export interface FieldPath13 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2046,21 +2133,7 @@ export interface SelectionRoute {
    * A native protocol method name in the connector's classification table.
    */
   method: string
-  thread: FieldPath11
-}
-/**
- * A condition on a request: the place in its message must hold one of some scalar values.
- *
- * The place is a [`FieldPath`] from the root of the request's message. The condition is met when
- * the message has a value at that place and the value is equal to one of `values`; a message
- * with nothing at the place does not meet it, and neither does a condition that lists no value.
- */
-export interface RequestCondition {
-  place: FieldPath10
-  /**
-   * The values the place may hold; the condition is met when it holds any one of them.
-   */
-  values: ConditionValue[]
+  thread: FieldPath14
 }
 /**
  * A bounded path into a decoded native message.
@@ -2069,20 +2142,7 @@ export interface RequestCondition {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath10 {
-  /**
-   * The path segments, from the root of the message.
-   */
-  segments: FieldSegment[]
-}
-/**
- * A bounded path into a decoded native message.
- *
- * The grammar is member names and array indices only, with no wildcard, no filter and no
- * recursive descent. The broker evaluates it against every framed message on the forwarding
- * path, so it must cost a fixed number of lookups.
- */
-export interface FieldPath11 {
+export interface FieldPath14 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2096,8 +2156,8 @@ export interface TurnRoute {
    * A native protocol method name in the connector's classification table.
    */
   method: string
-  thread: FieldPath12
-  turn: FieldPath13
+  thread: FieldPath15
+  turn: FieldPath16
 }
 /**
  * A bounded path into a decoded native message.
@@ -2106,7 +2166,7 @@ export interface TurnRoute {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath12 {
+export interface FieldPath15 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2119,7 +2179,7 @@ export interface FieldPath12 {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath13 {
+export interface FieldPath16 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2196,7 +2256,7 @@ export interface OperationRoute {
  * values keeps them, and the files follow.
  */
 export interface AttachmentRoute {
-  into: FieldPath14
+  into: FieldPath17
   /**
    * What one file is written as: an object that holds the hole `{"$": "attachment_path"}`
    * exactly once and no other hole. It is counted against the template's depth and size where
@@ -2211,7 +2271,7 @@ export interface AttachmentRoute {
  * root of `params`. It has no index segment, and the array is one the operation's `params`
  * already holds, empty or not.
  */
-export interface FieldPath14 {
+export interface FieldPath17 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2406,7 +2466,7 @@ export interface ProtocolPin {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath15 {
+export interface FieldPath18 {
   /**
    * The path segments, from the root of the message.
    */
@@ -2419,7 +2479,7 @@ export interface FieldPath15 {
  * recursive descent. The broker evaluates it against every framed message on the forwarding
  * path, so it must cost a fixed number of lookups.
  */
-export interface FieldPath16 {
+export interface FieldPath19 {
   /**
    * The path segments, from the root of the message.
    */
@@ -4212,7 +4272,7 @@ export interface ActionDeclaration {
  * One declared parameter bound to a field of an upstream request.
  */
 export interface ParameterBinding {
-  field: FieldPath17
+  field: FieldPath20
   /**
    * The declared parameter supplying the value.
    */
@@ -4221,7 +4281,7 @@ export interface ParameterBinding {
 /**
  * Where the value goes in the upstream request.
  */
-export interface FieldPath17 {
+export interface FieldPath20 {
   /**
    * The path segments, from the root of the message.
    */

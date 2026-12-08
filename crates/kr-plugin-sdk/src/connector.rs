@@ -598,6 +598,34 @@ pub struct ResolvedRoute {
     pub request_id: FieldPath,
 }
 
+/// A notification that reports one completed item of the application's with its whole text, among
+/// which are the agent's own words.
+///
+/// Every place is in the notification's parameters. `when` picks the agent's message among the
+/// kinds of item the method reports, by the conditions of a request that a table already has: the
+/// method also reports a person's message, a command's output, a reasoning item and a tool's
+/// result, and only an item that meets every condition is the agent's words. No text is joined from
+/// parts: a table that routes only the parts of a message states no such route and gives no words.
+/// The publisher of a qualified table is trusted to say which place holds the agent's words: a
+/// signature shows where the table came from, not what a place means.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub struct AgentMessageRoute {
+    /// The routed method, which travels from the application to the host.
+    pub method: MethodName,
+    /// The conditions that make a reported item the agent's message. An empty list picks every
+    /// item the method reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<RequestCondition>,
+    /// Where the notification names the thread the item belongs to, from the root of the message.
+    pub thread: FieldPath,
+    /// Where it names the application's own identifier for the item, from the root of the
+    /// message.
+    pub message: FieldPath,
+    /// Where it holds the item's whole text, from the root of the message.
+    pub text: FieldPath,
+}
+
 /// What the host reads out of a backend's stream to know which conversation and turn the
 /// terminal is in.
 ///
@@ -622,6 +650,15 @@ pub struct Observation {
     /// The notification that a request of the application's was answered or cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_resolved: Option<ResolvedRoute>,
+    /// The notification that reports a completed item with its whole text, which carries the
+    /// agent's own words.
+    ///
+    /// The member arrived at SDK 0.1.13: a package that states it declares an `sdk_range` from
+    /// that version. A table that does not state it gives no words, as before, and is written with
+    /// the same bytes. It is refused in a table that selects no thread or routes no turn start and
+    /// end, which binds no thread to read the words of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_message: Option<AgentMessageRoute>,
 }
 
 /// Why an answer could not be written.

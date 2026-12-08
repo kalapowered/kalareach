@@ -11,10 +11,10 @@
 
 use kr_plugin_sdk::capability::PluginCapability;
 use kr_plugin_sdk::connector::{
-    AttachmentRoute, ConditionValue, ConnectorManifest, DecisionResponse, DecisionValue, FieldPath,
-    FieldSegment, LeaveRoute, MAX_REQUEST_CONDITIONS, MessageMembers, MethodClass,
-    MethodClassification, Observation, OperationRoute, Operations, RequestCondition, ResolvedRoute,
-    ResponseCorrelation, Route, RouteDirection, SelectionRoute, TurnRoute,
+    AgentMessageRoute, AttachmentRoute, ConditionValue, ConnectorManifest, DecisionResponse,
+    DecisionValue, FieldPath, FieldSegment, LeaveRoute, MAX_REQUEST_CONDITIONS, MessageMembers,
+    MethodClass, MethodClassification, Observation, OperationRoute, Operations, RequestCondition,
+    ResolvedRoute, ResponseCorrelation, Route, RouteDirection, SelectionRoute, TurnRoute,
 };
 use kr_plugin_sdk::effect::{AttachmentContribution, AttachmentInsertion, EffectClass};
 use kr_plugin_sdk::example;
@@ -158,6 +158,7 @@ fn server_table() -> ConnectorManifest {
             method: method("request.resolved"),
             request_id: path(&["params", "requestId"]),
         }),
+        agent_message: None,
     });
     table.operations = Some(Operations {
         prompt_submit: Some(OperationRoute {
@@ -1213,4 +1214,200 @@ fn kr_req_12_29_an_upload_to_the_upstream_has_a_route_in_the_table() {
                 .any(|finding| finding.detail.contains(says))
         );
     }
+}
+
+/// The range a package states when its table routes the agent's own words, which is the first SDK
+/// that reads them.
+const READS_WORDS: &str = ">=0.1.13, <0.2.0";
+
+/// The server table with a route that reports a completed item with its whole text, picked as the
+/// agent's message by the item's type.
+fn speaking_table() -> ConnectorManifest {
+    let mut table = server_table();
+    table.routes.push(route(
+        "item.completed",
+        "item/completed",
+        RouteDirection::UpstreamToHost,
+    ));
+    table
+        .methods
+        .push(classified("item.completed", MethodClass::Observation));
+    observation(&mut table).agent_message = Some(AgentMessageRoute {
+        method: method("item.completed"),
+        when: vec![RequestCondition {
+            place: path(&["params", "item", "type"]),
+            values: vec![ConditionValue::Text("agentMessage".to_owned())],
+        }],
+        thread: path(&["params", "threadId"]),
+        message: path(&["params", "item", "id"]),
+        text: path(&["params", "item", "text"]),
+    });
+    table
+}
+
+fn speaking(table: &mut ConnectorManifest) -> &mut AgentMessageRoute {
+    observation(table)
+        .agent_message
+        .as_mut()
+        .expect("a route for the agent's words")
+}
+
+/// Asserts that a table in a package of the right range is refused with a finding that says
+/// `says`.
+fn words_refused(table: &ConnectorManifest, says: &str) {
+    let report = validated_in(table, READS_WORDS, None);
+    assert!(
+        includes(&report, FindingCode::ConnectorTableInvalid, says),
+        "no table finding says {says:?}: {:?}",
+        report.findings
+    );
+}
+
+#[test]
+fn a_table_that_routes_the_agents_words_validates_and_reads_back_as_written() {
+    let report = validated_in(&speaking_table(), READS_WORDS, None);
+    assert!(report.is_valid(), "{:?}", report.findings);
+    let written = serde_json::to_value(speaking_table()).expect("the table serialises");
+    let back: ConnectorManifest = serde_json::from_value(written).expect("it reads back");
+    assert_eq!(back, speaking_table());
+    // A table that states none is written with the same bytes as before.
+    let plain = serde_json::to_value(server_table()).expect("the table serialises");
+    assert!(plain["observation"].get("agent_message").is_none());
+}
+
+/// The words are the application's own report of a completed item, so the route is held to a
+/// method that travels from the application alone and reports without changing anything, and the
+/// three places it reads each hold a string inside the notification's parameters.
+#[test]
+fn the_route_of_the_agents_words_is_an_inbound_observation_with_places_that_hold_strings() {
+    for direction in [
+        RouteDirection::HostToUpstream,
+        RouteDirection::Bidirectional,
+    ] {
+        let mut table = speaking_table();
+        table
+            .routes
+            .iter_mut()
+            .find(|route| route.method == method("item.completed"))
+            .expect("the method is routed")
+            .direction = direction;
+        words_refused(
+            &table,
+            "as an agent's message, and the table routes it the other way",
+        );
+    }
+    for class in [
+        MethodClass::Mutation,
+        MethodClass::Credential,
+        MethodClass::Unsupported,
+    ] {
+        let mut table = speaking_table();
+        table
+            .methods
+            .iter_mut()
+            .find(|entry| entry.method == method("item.completed"))
+            .expect("the method is classified")
+            .class = class;
+        words_refused(&table, "does not classify it as an observation");
+    }
+    let mut unclassified = speaking_table();
+    unclassified
+        .methods
+        .retain(|entry| entry.method != method("item.completed"));
+    words_refused(&unclassified, "does not classify it as an observation");
+
+    let mut unrouted = speaking_table();
+    speaking(&mut unrouted).method = method("item.elsewhere");
+    words_refused(&unrouted, "which the table does not route");
+
+    let mut shared = speaking_table();
+    speaking(&mut shared).method = method("turn.completed");
+    words_refused(&shared, "a method has one role");
+
+    let mut outside = speaking_table();
+    speaking(&mut outside).text = path(&["result", "text"]);
+    words_refused(&outside, "which is not inside the table's params member");
+
+    let mut whole = speaking_table();
+    speaking(&mut whole).thread = path(&["params"]);
+    words_refused(&whole, "at the whole params member");
+
+    let mut overlapping = speaking_table();
+    let thread = speaking(&mut overlapping).thread.clone();
+    speaking(&mut overlapping).message = thread;
+    words_refused(&overlapping, "at overlapping places");
+}
+
+#[test]
+fn the_conditions_that_pick_the_agents_message_are_bounded_and_can_be_met() {
+    let condition = |names: &[&str], values: Vec<ConditionValue>| RequestCondition {
+        place: path(names),
+        values,
+    };
+    let text = |value: &str| ConditionValue::Text(value.to_owned());
+
+    let mut many = speaking_table();
+    speaking(&mut many).when = (0..=MAX_REQUEST_CONDITIONS)
+        .map(|_| condition(&["params", "item", "type"], vec![text("agentMessage")]))
+        .collect();
+    words_refused(&many, "the most is");
+
+    let mut outside = speaking_table();
+    speaking(&mut outside).when = vec![condition(&["result", "type"], vec![text("agentMessage")])];
+    words_refused(&outside, "which is not inside the table's params member");
+
+    let mut whole = speaking_table();
+    speaking(&mut whole).when = vec![condition(&["params"], vec![text("agentMessage")])];
+    words_refused(&whole, "so it can never be met");
+
+    let mut empty = speaking_table();
+    speaking(&mut empty).when = vec![condition(&["params", "item", "type"], Vec::new())];
+    words_refused(&empty, "lists 0 values");
+
+    // No condition picks every item the method reports, which the table states on purpose.
+    let mut none = speaking_table();
+    speaking(&mut none).when = Vec::new();
+    assert!(validated_in(&none, READS_WORDS, None).is_valid());
+}
+
+/// A table that selects no thread, or routes no start or end of a turn, binds no thread to read the
+/// words of and takes no privacy mark where a turn starts, so it states no route for them.
+#[test]
+fn the_route_of_the_agents_words_needs_a_selection_and_both_ends_of_a_turn() {
+    let mut no_selection = speaking_table();
+    observation(&mut no_selection).selections.clear();
+    words_refused(&no_selection, "no thread is bound to read the words of");
+
+    let mut no_start = speaking_table();
+    observation(&mut no_start).turn_started = None;
+    words_refused(&no_start, "no thread is bound to read the words of");
+
+    let mut no_end = speaking_table();
+    observation(&mut no_end).turn_ended = None;
+    words_refused(&no_end, "no thread is bound to read the words of");
+}
+
+#[test]
+fn a_table_that_routes_the_agents_words_needs_an_sdk_that_reads_them() {
+    let table = speaking_table();
+    for range in [">=0.1.1, <0.2.0", ">=0.1.7, <0.2.0", ">=0.1.12, <0.2.0"] {
+        assert!(includes(
+            &validated_in(&table, range, None),
+            FindingCode::ConnectorTableInvalid,
+            "Observation.agent_message, which arrived at SDK 0.1.13",
+        ));
+    }
+    assert!(includes(
+        &validated_in(&table, ">=0.1.13-alpha, <0.2.0", None),
+        FindingCode::ConnectorTableInvalid,
+        "has a prerelease part",
+    ));
+    assert!(validated_in(&table, READS_WORDS, None).is_valid());
+    // A table that routes none is not held to it.
+    assert!(
+        !validated_in(&server_table(), ">=0.1.7, <0.2.0", None)
+            .findings
+            .iter()
+            .any(|finding| finding.detail.contains("Observation.agent_message"))
+    );
 }

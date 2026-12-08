@@ -50,6 +50,9 @@ pub struct Arrival {
 /// file of a prompt, so a contribution an earlier host reads is one it could never carry out.
 pub const PROMPT_ATTACHMENTS: &str = "0.1.12";
 
+/// The SDK version the route of the agent's own words (`Observation.agent_message`) arrived at.
+pub const AGENT_MESSAGE: &str = "0.1.13";
+
 /// Every member that arrived inside a level, in the order it did.
 pub const ARRIVALS: &[Arrival] = &[
     Arrival {
@@ -108,6 +111,14 @@ pub const ARRIVALS: &[Arrival] = &[
                     .any(|route| route.get("attachments").is_some())
             })
         },
+    },
+    // The route that reports the agent's own words. A table that does not state it gives no words,
+    // as before; a host that predates it refuses a package that states it for its range.
+    Arrival {
+        definition: "Observation",
+        member: "agent_message",
+        sdk_version: AGENT_MESSAGE,
+        carried_by: |table| table["observation"].get("agent_message").is_some(),
     },
 ];
 

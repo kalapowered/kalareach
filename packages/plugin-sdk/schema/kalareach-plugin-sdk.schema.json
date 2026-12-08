@@ -502,6 +502,42 @@
         }
       ]
     },
+    "AgentMessageRoute": {
+      "additionalProperties": false,
+      "description": "A notification that reports one completed item of the application's with its whole text, among\nwhich are the agent's own words.\n\nEvery place is in the notification's parameters. `when` picks the agent's message among the\nkinds of item the method reports, by the conditions of a request that a table already has: the\nmethod also reports a person's message, a command's output, a reasoning item and a tool's\nresult, and only an item that meets every condition is the agent's words. No text is joined from\nparts: a table that routes only the parts of a message states no such route and gives no words.\nThe publisher of a qualified table is trusted to say which place holds the agent's words: a\nsignature shows where the table came from, not what a place means.",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/FieldPath",
+          "description": "Where it names the application's own identifier for the item, from the root of the\nmessage."
+        },
+        "method": {
+          "$ref": "#/$defs/MethodName",
+          "description": "The routed method, which travels from the application to the host."
+        },
+        "text": {
+          "$ref": "#/$defs/FieldPath",
+          "description": "Where it holds the item's whole text, from the root of the message."
+        },
+        "thread": {
+          "$ref": "#/$defs/FieldPath",
+          "description": "Where the notification names the thread the item belongs to, from the root of the message."
+        },
+        "when": {
+          "description": "The conditions that make a reported item the agent's message. An empty list picks every\nitem the method reports.",
+          "items": {
+            "$ref": "#/$defs/RequestCondition"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "method",
+        "thread",
+        "message",
+        "text"
+      ],
+      "type": "object"
+    },
     "ApprovalRequestId": {
       "description": "An upstream approval request identifier. Opaque to KalaReach.",
       "maxLength": 256,
@@ -3394,6 +3430,17 @@
       "additionalProperties": false,
       "description": "What the host reads out of a backend's stream to know which conversation and turn the\nterminal is in.\n\nNothing here lets a package say what happened: each route names a method the table routes and\nthe place in its message that names a thread, a turn or a request, and the host reads those\nplaces itself. A conversation is never taken from matching prompt text and timestamps.",
       "properties": {
+        "agent_message": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentMessageRoute"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The notification that reports a completed item with its whole text, which carries the\nagent's own words.\n\nThe member arrived at SDK 0.1.13: a package that states it declares an `sdk_range` from\nthat version. A table that does not state it gives no words, as before, and is written with\nthe same bytes. It is refused in a table that selects no thread or routes no turn start and\nend, which binds no thread to read the words of."
+        },
         "leaves": {
           "description": "The messages after which the terminal has no thread selected.",
           "items": {
