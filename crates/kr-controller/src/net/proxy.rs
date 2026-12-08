@@ -485,8 +485,7 @@ impl WorkerProxy {
             lease: vouched
                 .lease
                 .filter(|_| mutation.method.method().is_none_or(needs_a_dispatch_lease)),
-            items_readable: vouched.items_readable
-                && self.states(kr_protocol::local::FORWARDED_ITEM_REACH),
+            items_readable: item_member(&self.capabilities, vouched.items_readable),
         }));
         self.call(request_id, &frame, still_admitted).await
     }
@@ -500,8 +499,7 @@ impl WorkerProxy {
     /// Whether the worker this link is to stated `capability` in its answer to the hello.
     #[must_use]
     pub fn states(&self, capability: &str) -> bool {
-        kr_protocol::ids::CapabilityId::new(capability)
-            .is_ok_and(|capability| self.capabilities.contains(&capability))
+        states_capability(&self.capabilities, capability)
     }
 
     /// Forwards one admitted read and returns what the worker answered.
@@ -560,7 +558,7 @@ impl WorkerProxy {
             history: history.cloned(),
             // Only a worker that states the capability is sent the member, and only when it is
             // true: the frame to any other worker is the frame it always was.
-            items_readable: items_readable && self.states(kr_protocol::local::FORWARDED_ITEM_REACH),
+            items_readable: item_member(&self.capabilities, items_readable),
         }));
         self.call(request_id, &frame, still_admitted).await
     }
@@ -924,6 +922,25 @@ fn frame_name(frame: &ControlFrame) -> &'static str {
     }
 }
 
+/// Whether a worker that stated `capabilities` stated `capability`.
+fn states_capability(
+    capabilities: &kr_protocol::scalars::CanonicalSet<kr_protocol::ids::CapabilityId>,
+    capability: &str,
+) -> bool {
+    kr_protocol::ids::CapabilityId::new(capability)
+        .is_ok_and(|capability| capabilities.contains(&capability))
+}
+
+/// The item member of a forwarded frame: true only when the caller may be shown an item and the
+/// worker stated that it reads the member. A worker that did not state it is sent false, which a
+/// frame does not write, so its frame is the frame an earlier controller sent.
+fn item_member(
+    capabilities: &kr_protocol::scalars::CanonicalSet<kr_protocol::ids::CapabilityId>,
+    readable: bool,
+) -> bool {
+    readable && states_capability(capabilities, kr_protocol::local::FORWARDED_ITEM_REACH)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -934,8 +951,35 @@ mod tests {
     use kr_protocol::method::Method;
     use kr_protocol::session::SessionReadParams;
 
-    use super::{RELAY_DEPTH, RELAY_QUEUED_BYTES, RelayBudget, WorkerProxy};
+    use super::{RELAY_DEPTH, RELAY_QUEUED_BYTES, RelayBudget, WorkerProxy, item_member};
     use crate::service::a_link_that_is_not_given_back::Served;
+
+    /// The item member of a forwarded frame goes only to a worker that stated it, and only when it
+    /// is true. A worker that stated none is sent false whatever the caller may see, and a frame
+    /// that carries false writes no member, so its bytes are the bytes an earlier controller sent:
+    /// the protocol's own case reads that of the frame.
+    #[test]
+    fn the_item_member_goes_only_to_a_worker_that_states_it_and_only_when_true() {
+        let stating = |names: &[&str]| -> kr_protocol::scalars::CanonicalSet<_> {
+            names
+                .iter()
+                .map(|name| kr_protocol::ids::CapabilityId::new(*name).expect("a capability"))
+                .collect()
+        };
+        let reads_items = stating(&[
+            kr_protocol::local::FORWARDED_QUESTION_SCOPE,
+            kr_protocol::local::FORWARDED_ITEM_REACH,
+        ]);
+        let older = stating(&[
+            kr_protocol::local::FORWARDED_HISTORY_SCOPE,
+            kr_protocol::local::FORWARDED_QUESTION_SCOPE,
+        ]);
+        assert!(item_member(&reads_items, true));
+        assert!(!item_member(&reads_items, false));
+        assert!(!item_member(&older, true), "a worker that states none");
+        assert!(!item_member(&older, false));
+        assert!(!item_member(&stating(&[]), true));
+    }
 
     /// KR-REQ-09.12: a worker's refusal of the link itself, because a newer control daemon has
     /// taken it over, is delivered to the caller as the ordinary refusal of authority it is, without
