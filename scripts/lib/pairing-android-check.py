@@ -73,7 +73,7 @@ class SpokenAddress(unittest.TestCase):
                 self.assertEqual(pairing.spoken_address(written), said)
 
     def test_the_addresses_the_release_leg_waits_for_are_the_words_the_phone_shows(self):
-        # The pairing screen of the release build, as `uiautomator` dumped it: "Codes go through",
+        # The Pairing service page of the settings, as `uiautomator` dumps it: the row "Pairing service",
         # then the address as words, then "Change", and no node that holds the address as written.
         self.assertEqual(pairing.spoken_address("127.0.0.1"), "127 dot 0 dot 0 dot 1")
         self.assertEqual(pairing.spoken_address(pairing.DEPLOYED_HOST), "reach dot kala dot to")

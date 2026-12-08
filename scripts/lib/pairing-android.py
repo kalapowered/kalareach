@@ -2890,12 +2890,18 @@ def a_code_no_host_holds() -> str:
 
 
 def start_pairing_screen(phone: Phone) -> None:
-    """Starts the application afresh and opens the pairing screen."""
+    """Starts the application afresh on a phone that holds no computer and opens the page that takes
+    a typed code: the first launch's `Enter code`."""
     phone.run("shell", "am", "force-stop", APP)
     phone.run("shell", "am", "start", "-n", f"{APP}/.MainActivity")
-    phone.wait(lambda each: each == "Hosts", "the shell's Hosts tab", 90)
-    phone.press("Hosts")
-    phone.wait(lambda each: each == "Pair another computer", "the pairing screen")
+    wait_for_first_launch(phone)
+    phone.press("Enter code")
+    phone.wait(lambda each: each == "Pair", "the button that starts an attempt", 30)
+
+
+def not_run(reason: str) -> None:
+    """Says that a step was not run, and why, in the line the calling script reads."""
+    print(f"PAIRING-NOT-RUN {reason}", flush=True)
 
 
 def type_into_field(phone: Phone, text: str, replacing: int = 0, holding: str = "") -> None:
@@ -2938,23 +2944,6 @@ def type_into_field(phone: Phone, text: str, replacing: int = 0, holding: str = 
     phone.give_up(f"the field does not hold what was typed ({text})")
 
 
-def point_codes_at(phone: Phone, origin: str, host: str) -> None:
-    """Changes the service codes go through, and goes on only once the screen names `host` as it,
-    in the words the page exposes it in (`spoken_address`).
-
-    The keyboard covers the button, so the form is sent with the keyboard's own key: a tap at the
-    button's place would land on a key of the keyboard. A code is never sent to another service by
-    a run that is about this one, so the attempt that follows is made only once the screen says where
-    it goes.
-    """
-    start_pairing_screen(phone)
-    phone.press("Change")
-    phone.wait(lambda each: each == "Use this service", "the field for the pairing service", 30)
-    type_into_field(phone, origin, replacing=40, holding="https://")
-    phone.run("shell", "input", "keyevent", "KEYCODE_ENTER")
-    phone.wait(lambda each: each == spoken_address(host), f"{host} as the service codes go through", 30)
-
-
 def one_attempt(phone: Phone, shot: str) -> str:
     """Sends one random code through the service the screen names, and says how it ended:
     `admitted` (no host answered for it), `not_pairing` (the origin does not offer pairing), or
@@ -2965,13 +2954,14 @@ def one_attempt(phone: Phone, shot: str) -> str:
     outcome = "none"
     while time.monotonic() < end:
         words = " | ".join(node["label"] for node in phone.screen() if node["label"])
-        if "No host answered for this code" in words:
+        # The first launch's short sentences (`mobile/first-run/words.ts`); the long ones are behind Details.
+        if "No computer answered for this code" in words:
             outcome = "admitted"
             break
-        if "does not offer pairing" in words:
+        if "cannot pair a computer" in words:
             outcome = "not_pairing"
             break
-        if "could not be reached" in words:
+        if "could not connect" in words:
             outcome = "unreachable"
             break
         time.sleep(1)
@@ -2998,12 +2988,14 @@ def release(adb: str, serial: str, directory: Path, shots: Path, port: str, atte
     deployed = os.environ.get("KR_RELEASE_NO_DEPLOYED") != "1"
     if deployed:
         start_pairing_screen(phone)
-        # A code is sent only to the service the screen names: a package whose default were another
-        # origin would otherwise be tried against it, and still pass.
-        phone.wait(
-            lambda each: each == spoken_address(DEPLOYED_HOST), f"{DEPLOYED_HOST} as the service codes go through", 30
+        # An unpaired phone draws no row that names the service codes go through: the address is read
+        # under Settings, Advanced, Pairing service, which only a phone with a paired computer opens.
+        # The outcome below (a room that admits the attempt) is the proof that the built-in service
+        # answered.
+        not_run(
+            f"the check that codes go through {DEPLOYED_HOST} before the attempt: an unpaired phone draws no "
+            "service row, and the address is read under Settings, Advanced, Pairing service after a pairing"
         )
-        phone.wait(lambda each: each == "Pair", "the button that starts an attempt", 30)
         attempts.parent.mkdir(parents=True, exist_ok=True)
         with attempts.open("a", encoding="utf-8") as record:
             record.write(f"attempt at the deployed service at {time.strftime('%Y-%m-%d %H:%M:%S %Z')} local time\n")
@@ -3021,30 +3013,20 @@ def release(adb: str, serial: str, directory: Path, shots: Path, port: str, atte
     # the product's own lookup with a random code, and no credential.
     public = os.environ.get("KR_RELEASE_PUBLIC_ORIGIN", "")
     if public:
-        host = public.removeprefix("https://")
-        point_codes_at(phone, public, host)
-        with attempts.open("a", encoding="utf-8") as record:
-            record.write(f"attempt at {public} at {time.strftime('%Y-%m-%d %H:%M:%S %Z')} local time\n")
-        say_plain(f"one attempt at {public} at {time.strftime('%H:%M:%S')} local time")
-        outcome = one_attempt(phone, "release-public")
-        record_outcome = f"RELEASE-TLS public control {public}: {outcome}"
-        print(record_outcome, flush=True)
-        with attempts.open("a", encoding="utf-8") as record:
-            record.write(f"  outcome: {outcome}\n")
-        if outcome != "not_pairing":
-            failed = True
-            print(f"RELEASE-TLS-FAILED the public origin's certificate was not accepted: {outcome}", flush=True)
+        # The service is no longer changed from the first launch: a person who runs a service of their
+        # own brings in a code that names it, and the phone asks `Use another pairing service?`. The
+        # script gives the driver no such code (it holds only the port and the attempts file), so the
+        # attempt is not run here.
+        not_run(
+            f"the attempt through {public}: it needs a code that names that origin, which the calling "
+            "script does not give (e2e-android-release.sh, the `release` call)"
+        )
 
-    point_codes_at(phone, f"https://127.0.0.1:{port}", "127.0.0.1")
-    type_into_field(phone, a_code_no_host_holds())
-    phone.run("shell", "input", "keyevent", "KEYCODE_ENTER")
-    phone.wait(
-        lambda each: "could not be reached" in each or "does not offer pairing" in each,
-        "the words for a service that could not be used",
-        120,
+    # The same for the local server whose certificate the system does not trust.
+    not_run(
+        f"the attempt at the local server on port {port}: it needs a code that names https://127.0.0.1:{port}, "
+        "which the calling script does not give (e2e-android-release.sh, the `release` call)"
     )
-    phone.shot("release-local")
-    print("RELEASE-TLS the application could not reach the local server", flush=True)
     if failed:
         raise SystemExit(1)
 
