@@ -87,8 +87,17 @@ final class PushDeviceTests: DeviceTestCase {
     func testNotificationsAreTurnedOnAndEachBannerIsReadAndTapped() {
         guard eventually("the script to say the request is in place", timeout: 600, { exists("go-app") }) else { return }
         launch()
-        // The page asks the system once the phone is paired and the steps reach it.
-        let answered = answerPrompt(["Allow"], timeout: 240)
+        // The page asks the system once the phone is paired and the steps reach it. The first launch
+        // asks the person once, after the pairing, with a question of its own: where that question is
+        // on the screen, its own button starts the system's prompt, and a press that began before the
+        // question had stood still is not an answer, so the button is pressed again until the prompt is up.
+        let turnOn = app.buttons["Turn on notifications"]
+        let asking = Date().addingTimeInterval(240)
+        var answered = false
+        while !answered && Date() < asking {
+            if turnOn.exists && !springboard.alerts.firstMatch.exists { turnOn.tap() }
+            answered = answerPrompt(["Allow"], timeout: 3)
+        }
         XCTAssertTrue(answered, "the system never asked the person for permission to notify")
         touch("app-running")
 
@@ -100,30 +109,31 @@ final class PushDeviceTests: DeviceTestCase {
             // this test writes `is` when the application is there. The application is read for where
             // it is now and not trusted to stay where it was put, since a person's act, a tap on a
             // banner, brings it to the front; serving the same request again after such an act would
-            // take the page to Hosts and away from the question the person has just opened.
+            // take the page to Computers and away from the question the person has just opened.
             if !exists("is") {
                 let wanted = read("want")
                 let inFront = app.state == .runningForeground
                 if wanted == "background" && inFront {
                     // The person goes to another screen before going away, so that a tap on a notification
-                    // is seen to move the page to Attention and not to find it there already. A question's
+                    // is seen to move the page to Needs you and not to find it there already. A question's
                     // sheet that an earlier act left open holds the rest of the page out of reach, the tab
                     // bar among it, so the person closes it first.
                     let sheet = anyElement(labelled: "Close item", within: app)
                     if sheet.exists { sheet.tap() }
-                    let hosts = app.buttons.matching(NSPredicate(format: "label == 'Hosts'")).firstMatch
-                    let heading = app.staticTexts.matching(NSPredicate(format: "label == 'Hosts'")).firstMatch
+                    let computers = tab(.computers)
+                    let heading = titled("Computers")
                     // A tap that comes as a sheet goes or as a page starts is not always answered, and
                     // a person whose screen has not changed taps again.
-                    var onHosts = false
+                    var onComputers = false
                     var taps = 0
-                    while !onHosts && taps < 3 && hosts.waitForExistence(timeout: 10) {
-                        hosts.tap()
+                    while !onComputers && taps < 3 && computers.waitForExistence(timeout: 10) {
+                        computers.tap()
                         taps += 1
-                        onHosts = heading.waitForExistence(timeout: 4)
+                        onComputers = heading.waitForExistence(timeout: 4)
                     }
+                    // The script reads these two lines as they are worded.
                     note("tapped Hosts \(taps) time(s)")
-                    note("left the page on Hosts: \(onHosts)")
+                    note("left the page on Hosts: \(onComputers)")
                     XCUIDevice.shared.press(.home)
                     // The application may stay a background application with its audio mode and not be
                     // suspended: either way it is not in front, and the banner is the system's.
@@ -178,7 +188,7 @@ final class PushDeviceTests: DeviceTestCase {
         root.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
-    /// Does one thing a person does with the notification and the Attention screen, and says what the
+    /// Does one thing a person does with the notification and the Needs you screen, and says what the
     /// screen showed after it.
     private func perform(_ verb: String, _ act: Int) {
         switch verb {
@@ -263,7 +273,7 @@ final class PushDeviceTests: DeviceTestCase {
         XCTAssertTrue(opened, "the tap did not bring the application to the front")
         // A page that has just been started has no text yet, and is read once it has some.
         _ = front.staticTexts.firstMatch.waitForExistence(timeout: 30)
-        // What the page shows once the application is in front: the attention screen shows the
+        // What the page shows once the application is in front: the Needs you screen shows the
         // question, which the banner never did.
         let shown = front.staticTexts.allElementsBoundByIndex.prefix(60).map { $0.label }.joined(separator: " | ")
         screenshot("tapped-\(n)")
