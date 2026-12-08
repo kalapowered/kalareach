@@ -1804,7 +1804,7 @@ fn run_within(
     // waited for a short time only.
     let joined = |reader: Option<crate::child_output::Collected>| {
         reader
-            .map(|reader| reader.finish(crate::child_output::GRACE))
+            .map(|reader| reader.finish(crate::child_output::GRACE).bytes)
             .unwrap_or_default()
     };
     Ok(std::process::Output {
