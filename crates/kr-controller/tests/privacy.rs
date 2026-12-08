@@ -850,6 +850,7 @@ impl Environment {
                         suppression: None,
                         detail: None,
                         dispatched: false,
+                        signal: None,
                     })
                     .expect("admitted");
                 assert!(matches!(
@@ -2916,6 +2917,7 @@ impl Subsystems {
                 sessions: vec![session()],
                 at_ms: now,
             },
+            signal: None,
         };
         self.delivery
             .with(|producer| {

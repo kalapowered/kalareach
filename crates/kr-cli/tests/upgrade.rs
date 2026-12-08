@@ -888,6 +888,15 @@ impl Updated {
             "PRAGMA user_version",
             put_the_workflows_back,
         );
+        put_back_when_above(
+            "delivery",
+            environment
+                .state_dir()
+                .join(kr_controller::push::DELIVERY_JOURNAL)
+                .as_path(),
+            "SELECT version FROM delivery_schema",
+            put_the_delivery_back,
+        );
     }
 
     fn the_release_before_lists(&self, store: &str) -> &ReleaseStore {
@@ -1746,6 +1755,34 @@ fn put_a_store_back_when_above(
     if is_above_what_the_release_before_reads(found, listing) {
         put_back(path, listed);
     }
+}
+
+/// Writes `listed` as the version of the delivery journal at `path`, over a journal that a daemon of
+/// this build wrote at version 12, which the release before lists at version 11. The two differ by
+/// one column of each notification, `signal`, which the release before neither reads nor writes: it
+/// keeps the record of what a signal caused a delivery to be about in the notice of the delivery's
+/// event, where this build wrote it too. The cases that use this are about the rollback and not about
+/// that journal. A journal that is not at version 12 fails here and is not written back.
+///
+/// Remove it when the release before lists the delivery journal at version 12.
+fn put_the_delivery_back(path: &Path, listed: i64) {
+    let connection = rusqlite::Connection::open(path).expect("the delivery journal");
+    connection
+        .busy_timeout(Duration::from_secs(10))
+        .expect("a wait for the daemon's writes");
+    let found: i64 = connection
+        .query_row("SELECT version FROM delivery_schema", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(
+        found,
+        kr_delivery::journal::SCHEMA_VERSION,
+        "the delivery journal records version {found}; only version {} is written back to version {listed}",
+        kr_delivery::journal::SCHEMA_VERSION
+    );
+    let changed = connection
+        .execute("UPDATE delivery_schema SET version = ?1", [listed])
+        .expect("the version is written back");
+    assert_eq!(changed, 1, "the one row that records the version");
 }
 
 /// How many rows of `table` hold, in `column`, the name of the error code that this release added
@@ -5488,14 +5525,14 @@ async fn privacy_on_and_off(host: &Host) {
     }
 }
 
-/// KR-REQ-26.10, KR-REQ-26.08: the release before already writes the delivery journal at version
-/// 11, so the update leaves it at 11 and keeps what it holds; this release writes it; and after a
-/// rollback the release before opens it at 11, writes it too, and the file still says 11. The privacy generation is what the suite can see of
-/// the journal: no `kr` command reads a notification. Each daemon writes it from the privacy
-/// record it keeps, so the case shows the open, the write and the version, and not the content of
-/// a notification.
+/// KR-REQ-26.10, KR-REQ-26.08: the release before writes the delivery journal at version 11, so the
+/// update brings it to 12 and keeps what it holds; this release writes it; and after a rollback the
+/// release before opens it at 11 again, writes it too, and the file still says 11. The privacy
+/// generation is what the suite can see of the journal: no `kr` command reads a notification. Each
+/// daemon writes it from the privacy record it keeps, so the case shows the open, the write and the
+/// version, and not the content of a notification.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rollback_leaves_the_delivery_journal_at_version_11_and_the_release_before_reads_it() {
+async fn a_rollback_puts_the_delivery_journal_back_to_version_11_and_the_release_before_reads_it() {
     let prepared = Updated::prepare(Setup::default()).await;
     let host = &prepared.host;
 
@@ -5504,18 +5541,18 @@ async fn a_rollback_leaves_the_delivery_journal_at_version_11_and_the_release_be
     privacy_on_and_off(host).await;
     assert_eq!(delivery_journal_of(host), (11, 2));
 
-    // The update leaves it at 11 and keeps the generation.
+    // The update brings it to 12 as the daemon opens it, and keeps the generation.
     let updated = prepared.update().await;
     let host = &updated.host;
     assert_eq!(
         delivery_journal_of(host),
-        (11, 2),
-        "the update left the journal at version 11 and kept what it held"
+        (12, 2),
+        "the update brought the journal to version 12 and kept what it held"
     );
 
     // This release writes it.
     privacy_on_and_off(host).await;
-    assert_eq!(delivery_journal_of(host), (11, 4));
+    assert_eq!(delivery_journal_of(host), (12, 4));
 
     // The rollback starts the release before's daemon, which opens the journal at version 11,
     // reads the generation this release wrote and writes the next ones.
