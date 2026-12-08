@@ -160,12 +160,20 @@ running and that none is changed or added. A status never reads complete without
 - the file changed under this host on each of three tries.
 
 A folder or a file of the hooks that this account cannot write, or an access refusal while the file
-is read, compared or replaced, is a refusal of the same kind and never ends the whole command. A
-removal follows the same rule: it removes the rest, removes each recorded unchanged element and
-names each element that stays, with the path of its file. This host keeps no record of an element
-that stays, so a later installation does not know that it wrote it: remove it by hand. The next
-steps that are the person's own, such as trusting Codex's hooks, are listed apart from what is
+is read, compared or replaced, is a refusal of the same kind. Each of these comes before the
+settings file is replaced, so nothing of the hooks is written and the command goes on. A removal
+follows the same rule for a refusal: it removes the rest, removes each recorded unchanged element
+and names each element that stays, with the path of its file. This host keeps no record of an
+element that stays, so a later installation does not know that it wrote it: remove it by hand. The
+next steps that are the person's own, such as trusting Codex's hooks, are listed apart from what is
 unresolved, and an installation that has only those is finished.
+
+One failure comes after the replacement and is not a refusal. Where the settings file was replaced
+and this host could then not make its folder durable, the command fails with that error. The file
+holds the elements of that run, and this host keeps its notes of them. Run the installation again:
+it finds those elements by the notes, records them and writes none twice. A removal can end the same
+way after it changed or deleted the settings file: the elements that it removes are then out of the
+file. Run the removal again: it reports each of those elements as already gone.
 
 ## What the elements let an account do
 
