@@ -1813,7 +1813,7 @@ pub enum HostCommand {
 #[derive(Args)]
 pub struct SetupArguments {
     /// Skip one step: `check`, `path`, `shell`, `startup`, `network`, `login`, `start`, `boot`,
-    /// `linger`, `power`, `agents`, `terminal` or `pair`. May be given more than once.
+    /// `linger`, `power`, `agents`, `terminal`, `account` or `pair`. May be given more than once.
     #[arg(long = "skip", value_name = "STEP")]
     pub skip: Vec<String>,
     /// Ask nothing: take the default answer to every question, and stop before the step that needs
