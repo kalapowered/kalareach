@@ -919,6 +919,40 @@ fn pass_of(environment: &Environment, gateway: &GatewayDouble, now_ms: u64) -> u
         .expect("a pass")
 }
 
+/// A clock whose time of day and whose steady reading are each set by the test, which is what lets
+/// a pass at a later steady reading find a delivery that is due only seconds after its time of day.
+#[derive(Debug)]
+struct Instants {
+    wall_ms: u64,
+    steady_ms: u64,
+}
+
+impl kr_controller::push::Clock for Instants {
+    fn now_ms(&self) -> u64 {
+        self.wall_ms
+    }
+
+    fn steady_ms(&self) -> u64 {
+        self.steady_ms
+    }
+}
+
+/// One pass of the outbox at `clock` against a gateway double. Returns how many deliveries it
+/// attempted.
+fn pass_with(environment: &Environment, gateway: &GatewayDouble, clock: &Instants) -> usize {
+    environment
+        .module
+        .run_due(
+            gateway,
+            gateway,
+            &held(clock.wall_ms + 30 * 24 * 60 * 60 * 1000),
+            &ExternalDouble::answering(Vec::new()),
+            &Granted(BTreeSet::new()),
+            clock,
+        )
+        .expect("a pass")
+}
+
 /// The state and the reason of every delivery in the journal.
 fn every_delivery(environment: &Environment) -> Vec<(DeliveryState, String)> {
     environment
@@ -949,72 +983,309 @@ fn environment_with_a_phone_and(
     (environment, destination)
 }
 
-/// Three waits of one session, each decided in a pass of its own at `NOW`.
-fn three_waits_of_one_session(
+/// One wait of one session, number `number`, decided in a pass whose steady reading is `steady_ms`.
+fn wait_decided_at(
     environment: &Environment,
     destination: &DestinationRecord,
+    number: u64,
+    steady_ms: u64,
+) -> Notice {
+    environment
+        .module
+        .observe_steady(steady_ms)
+        .expect("a pass begins");
+    let wait = waiting_notice(number, &format!("wait-{number}"), session());
+    take_and_produce(
+        environment,
+        &wait,
+        std::slice::from_ref(destination),
+        number,
+    );
+    wait
+}
+
+/// `count` waits of one session, each decided in a pass of its own at `NOW`, so that every one of
+/// them is queued before any push leaves.
+fn waits_of_one_session(
+    environment: &Environment,
+    destination: &DestinationRecord,
+    count: u64,
 ) -> Vec<Notice> {
-    (1..=3)
-        .map(|number| {
-            environment
-                .module
-                .observe_steady(NOW)
-                .expect("a pass begins");
-            let wait = waiting_notice(number, &format!("wait-{number}"), session());
-            take_and_produce(
-                environment,
-                &wait,
-                std::slice::from_ref(destination),
-                number,
-            );
-            wait
-        })
+    (1..=count)
+        .map(|number| wait_decided_at(environment, destination, number, NOW))
         .collect()
 }
 
-/// The names of the three waits that [`three_waits_of_one_session`] makes.
-fn the_three_waits_stand() -> Arc<StillWaiting> {
+/// The store says that the waits that [`waits_of_one_session`] makes, `count` of them, still stand.
+fn the_waits_stand(count: u64) -> Arc<StillWaiting> {
     Arc::new(StillWaiting(
-        (1..=3).map(|number| format!("wait-{number}")).collect(),
+        (1..=count).map(|number| format!("wait-{number}")).collect(),
     ))
 }
 
-/// The count of a session's pushes is taken at every attempt of a push that has not left: three
-/// pushes whose first attempts fail come back in the same window, and the limit holds for them too,
-/// so none of them leaves and each is settled with the reason.
-#[test]
-fn a_push_that_comes_back_after_a_failed_attempt_meets_the_sessions_limit_again() {
-    let (environment, destination) = environment_with_a_phone_and(the_three_waits_stand());
-    let waits = three_waits_of_one_session(&environment, &destination);
-    assert_eq!(waits.len(), kr_delivery::signal_limits::SHORT_LIMIT);
-    let failed = |_: usize| SendOutcome::NotDispatched {
+/// The identifier of the one delivery that a notice made.
+fn notification_of(environment: &Environment, wait: &Notice) -> NotificationId {
+    environment
+        .module
+        .with(|producer| {
+            let records = producer
+                .journal()
+                .deliveries_for(&wait.event)
+                .expect("a read");
+            assert_eq!(records.len(), 1, "one delivery for the one phone");
+            Ok(records[0].notification_id)
+        })
+        .expect("the producer")
+}
+
+/// The identifiers of what the gateway was sent, in order.
+fn sent_ids(gateway: &GatewayDouble) -> Vec<NotificationId> {
+    gateway
+        .sent()
+        .iter()
+        .map(|request| request.notification_id)
+        .collect()
+}
+
+fn the_gateway_is_unreachable() -> SendOutcome {
+    SendOutcome::NotDispatched {
         detail: "the gateway could not be reached".to_owned(),
-    };
-    let gateway = GatewayDouble::answering((0..waits.len()).map(failed).collect());
-    assert_eq!(pass_of(&environment, &gateway, NOW), waits.len());
+    }
+}
+
+/// A push is counted against the other pushes of its session and phone and never against itself:
+/// three pushes whose first attempts fail come back inside the window and leave, and a fourth
+/// push that was queued before any of them was tested sends nothing and is settled with the
+/// reason.
+#[test]
+fn a_push_whose_attempts_fail_costs_one_slot_and_a_fourth_queued_push_sends_nothing() {
+    let limit = kr_delivery::signal_limits::SHORT_LIMIT;
+    let (environment, destination) = environment_with_a_phone_and(the_waits_stand(4));
+    let waits = waits_of_one_session(&environment, &destination, 4);
+    let gateway =
+        GatewayDouble::answering((0..limit).map(|_| the_gateway_is_unreachable()).collect());
     assert_eq!(
-        gateway.sent().len(),
-        waits.len(),
-        "three attempts, all failed"
+        pass_of(&environment, &gateway, NOW),
+        limit,
+        "three first attempts, and the fourth push is never attempted"
     );
-    for (state, _) in every_delivery(&environment) {
-        assert_eq!(state, DeliveryState::Retrying);
+    let first = sent_ids(&gateway);
+    assert_eq!(first.len(), limit, "three sends, all failed");
+    let (cancelled, retrying): (Vec<&Notice>, Vec<&Notice>) = waits
+        .iter()
+        .partition(|wait| standing_of(&environment, &wait.event).0 == DeliveryState::Cancelled);
+    assert_eq!(cancelled.len(), 1, "the fourth push is settled cancelled");
+    assert_eq!(
+        retrying.len(),
+        limit,
+        "the three that were sent wait to be tried again"
+    );
+    let (state, detail) = standing_of(&environment, &cancelled[0].event);
+    assert_eq!(state, DeliveryState::Cancelled);
+    assert!(
+        detail.contains("pushed as often as the limits"),
+        "the record says why: {detail}"
+    );
+    assert!(
+        !first.contains(&notification_of(&environment, cancelled[0])),
+        "the fourth push was not sent"
+    );
+    for wait in &retrying {
+        assert_eq!(
+            standing_of(&environment, &wait.event).0,
+            DeliveryState::Retrying,
+            "a push whose first attempt failed"
+        );
     }
 
-    // They come back a few seconds later, in the same window of the session's pushes.
+    // They come back a few seconds later, in the same window: their own attempts are not counted
+    // against them, so all three leave.
+    assert_eq!(
+        pass_of(&environment, &gateway, NOW + 10_000),
+        limit,
+        "the three retries are attempted"
+    );
+    let all = sent_ids(&gateway);
+    assert_eq!(
+        all.len(),
+        2 * limit,
+        "three first attempts and three retries"
+    );
+    assert_eq!(
+        all[limit..].iter().collect::<BTreeSet<_>>(),
+        first.iter().collect::<BTreeSet<_>>(),
+        "the retries are the same three pushes"
+    );
+    for wait in &retrying {
+        assert_eq!(
+            standing_of(&environment, &wait.event).0,
+            DeliveryState::Accepted,
+            "a retry that came back inside the window"
+        );
+    }
+    assert_eq!(
+        standing_of(&environment, &cancelled[0].event).0,
+        DeliveryState::Cancelled,
+        "the fourth push stays cancelled"
+    );
+}
+
+/// A push that comes back after its own window is counted like a new one: three pushes whose first
+/// attempts failed in three older windows come back into a window that one new push already holds,
+/// and exactly two of them leave. The time of day stands still, so that no retry is due before the
+/// pass that brings them back, and the steady reading moves on.
+#[test]
+fn three_failed_pushes_of_older_windows_meet_the_window_of_a_new_push_when_they_come_back() {
+    let (environment, destination) = environment_with_a_phone_and(the_waits_stand(5));
+    let gateway = GatewayDouble::answering(vec![
+        the_gateway_is_unreachable(),
+        the_gateway_is_unreachable(),
+        the_gateway_is_unreachable(),
+    ]);
+    let mut older = Vec::new();
+    for (number, steady_ms) in [(1, NOW), (2, NOW + 400_000), (3, NOW + 800_000)] {
+        let wait = wait_decided_at(&environment, &destination, number, steady_ms);
+        let instants = Instants {
+            wall_ms: NOW,
+            steady_ms,
+        };
+        assert_eq!(
+            pass_with(&environment, &gateway, &instants),
+            1,
+            "the first attempt of push {number}"
+        );
+        assert_eq!(
+            standing_of(&environment, &wait.event).0,
+            DeliveryState::Retrying,
+            "the first attempt of push {number} failed"
+        );
+        older.push(wait);
+    }
+    assert_eq!(gateway.sent().len(), 3);
+
+    let newest = NOW + 1_500_000;
+    let new = wait_decided_at(&environment, &destination, 5, newest);
+    let instants = Instants {
+        wall_ms: NOW + 10_000,
+        steady_ms: newest,
+    };
+    assert_eq!(
+        pass_with(&environment, &gateway, &instants),
+        3,
+        "the new push and two of the three that come back are attempted"
+    );
+    assert_eq!(
+        gateway.sent().len(),
+        6,
+        "three first attempts, then the new push and two retries"
+    );
+    assert_eq!(
+        standing_of(&environment, &new.event).0,
+        DeliveryState::Accepted,
+        "the new push left"
+    );
+    let (came_back, refused): (Vec<&Notice>, Vec<&Notice>) = older
+        .iter()
+        .partition(|wait| standing_of(&environment, &wait.event).0 == DeliveryState::Accepted);
+    assert_eq!(came_back.len(), 2, "two of the three left again");
+    assert_eq!(refused.len(), 1, "the third did not");
+    let (state, detail) = standing_of(&environment, &refused[0].event);
+    assert_eq!(
+        state,
+        DeliveryState::Cancelled,
+        "the third is settled cancelled"
+    );
+    assert!(
+        detail.contains("pushed as often as the limits"),
+        "the record says why: {detail}"
+    );
+}
+
+/// The limits are each phone's at the dispatch too: an owner with two phones is pushed every wait on
+/// both, and the count of one phone does not use the other's. Four waits queued for two phones
+/// leave as three pushes for each phone, and the fourth wait is cancelled for each.
+#[test]
+fn each_of_an_owners_phones_has_the_limits_of_its_own_at_the_dispatch() {
+    let limit = kr_delivery::signal_limits::SHORT_LIMIT;
+    let waits = u64::try_from(limit).expect("a small limit") + 1;
+    let environment = environment();
+    let first = push_destination(&environment, true);
+    let second = DestinationRecord {
+        id: DestinationId::new("tablet").expect("an identifier"),
+        ..push_destination(&environment, true)
+    };
+    for phone in [&first, &second] {
+        environment.module.configure(phone).expect("a destination");
+    }
+    assert!(environment.module.attach_standing(the_waits_stand(waits)));
+    let phones = [first, second];
+    for number in 1..=waits {
+        environment
+            .module
+            .observe_steady(NOW)
+            .expect("a pass begins");
+        let wait = waiting_notice(number, &format!("wait-{number}"), session());
+        take_and_produce(&environment, &wait, &phones, number);
+    }
+    let gateway = one_pass(&environment);
+    assert_eq!(
+        gateway.sent().len(),
+        2 * limit,
+        "every wait up to the limit is sent to both phones"
+    );
+    let states = every_delivery(&environment);
+    assert_eq!(states.len(), 2 * (limit + 1));
+    let cancelled = states
+        .iter()
+        .filter(|(state, detail)| {
+            *state == DeliveryState::Cancelled && detail.contains("pushed as often as the limits")
+        })
+        .count();
+    assert_eq!(
+        cancelled, 2,
+        "the last wait is cancelled for each phone: {states:?}"
+    );
+}
+
+/// A push whose outcome is unknown keeps its slot, and the host does not send it again: of five
+/// queued pushes the first to leave is answered as unknown, three leave in all, the two that were
+/// tested after it are cancelled, and a later pass sends nothing more.
+#[test]
+fn a_push_of_an_unknown_outcome_keeps_its_slot_and_is_not_sent_again() {
+    let limit = kr_delivery::signal_limits::SHORT_LIMIT;
+    let (environment, destination) = environment_with_a_phone_and(the_waits_stand(5));
+    let waits = waits_of_one_session(&environment, &destination, 5);
+    let gateway = GatewayDouble::answering(vec![SendOutcome::Unknown {
+        detail: "the gateway timed out".to_owned(),
+    }]);
+    assert_eq!(pass_of(&environment, &gateway, NOW), limit);
+    assert_eq!(gateway.sent().len(), limit, "three leave in all");
+    let states: Vec<DeliveryState> = waits
+        .iter()
+        .map(|wait| standing_of(&environment, &wait.event).0)
+        .collect();
+    let count = |state: DeliveryState| states.iter().filter(|held| **held == state).count();
+    assert_eq!(
+        count(DeliveryState::OutcomeUnknown),
+        1,
+        "one is unknown: {states:?}"
+    );
+    assert_eq!(
+        count(DeliveryState::Accepted),
+        limit - 1,
+        "two were taken: {states:?}"
+    );
+    assert_eq!(
+        count(DeliveryState::Cancelled),
+        waits.len() - limit,
+        "the slot of the unknown one is held, so the rest are cancelled: {states:?}"
+    );
     pass_of(&environment, &gateway, NOW + 10_000);
     assert_eq!(
         gateway.sent().len(),
-        waits.len(),
-        "no push leaves for a session that has pushed as often as the limit allows"
+        limit,
+        "nothing is sent again for the unknown outcome"
     );
-    for (state, detail) in every_delivery(&environment) {
-        assert_eq!(state, DeliveryState::Cancelled);
-        assert!(
-            detail.contains("pushed as often as the limits"),
-            "the record says why: {detail}"
-        );
-    }
 }
 
 /// What the attention store says where a push is to leave: the wait stands for the first
