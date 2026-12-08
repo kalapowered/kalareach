@@ -191,9 +191,10 @@
  * as tall as its items and no taller than the room the screen has, scrolling inside where they do not
  * fit. That room runs from under the bar at the top to the line's foot: the window's height less what
  * a keyboard covers, what lies under the session and the bar, and a little under the line. A panel
- * stands on the line when the room above the line holds it at three targets or more; where the line
- * (wrapped at the largest text) leaves less, the panel is lowered over the line until it has three
- * targets, so it is never cut by the bar and every item is in reach by scrolling inside it. The
+ * stands on the line when the room above the line holds it at six targets or more (room for a whole
+ * item of the Send panel at the largest text); where the line (wrapped at the largest text) leaves
+ * less, the panel is lowered over the line until it has that room or all the room there is, so it is
+ * never cut by the bar and every item is in reach by scrolling inside it. The
  * percentage in `--panel-lift` is the line's own height, which the panels' containing block is.
  */
 .ms-composer-line {
@@ -201,10 +202,8 @@
     100dvh - var(--keyboard, 0px) - max(0px, var(--under-session, 0px) - var(--keyboard, 0px)) -
       var(--safe-top, 0px) - var(--gap-2) * 2 - var(--chrome-unit, 1rem) * 5
   );
-  --panel-lift: max(
-    0px,
-    min(calc(100% + var(--gap-2)), calc(var(--panel-above) - var(--target) * 3))
-  );
+  --panel-floor: min(calc(var(--target) * 6), var(--panel-above));
+  --panel-lift: max(0px, min(calc(100% + var(--gap-2)), calc(var(--panel-above) - var(--panel-floor))));
   display: flex;
   align-items: flex-end;
   gap: var(--gap-2);
