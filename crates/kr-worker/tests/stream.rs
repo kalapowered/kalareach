@@ -78,6 +78,9 @@ struct World {
     admissions: Admissions,
     sources: ConnectorSources,
     source: kr_worker::broker::connectors::ConnectorSource,
+    /// The frame of the admissions the instance was bound under, so that a second agent is bound
+    /// under it too.
+    frame: kr_protocol::admission::FrameId,
 }
 
 impl World {
@@ -234,6 +237,7 @@ impl World {
             admissions,
             sources,
             source,
+            frame,
         }
     }
 
@@ -2653,9 +2657,17 @@ impl World {
     /// What the instance's history holds, oldest first: the kind, the text, the binding revision
     /// each entry was observed under and the turn it names.
     fn history(&self) -> Vec<(String, String, u64, Option<String>)> {
+        self.history_of(instance())
+    }
+
+    /// What the history of `held` holds, as `history` gives it for the world's own instance.
+    fn history_of(
+        &self,
+        held: ApplicationInstanceId,
+    ) -> Vec<(String, String, u64, Option<String>)> {
         self.broker
             .replay(
-                instance(),
+                held,
                 None,
                 &kr_worker::broker::GrantLowerBound {
                     from: kr_protocol::ids::StreamCursor::new(1),
@@ -4554,6 +4566,222 @@ impl World {
     fn no_line(&self, reason: kr_worker::broker::words::NoLine) -> u64 {
         self.broker.words_given_no_line(reason)
     }
+}
+
+/// The instance of a second agent of the world's session.
+fn second_instance() -> ApplicationInstanceId {
+    ApplicationInstanceId::new(Uuid::from_bytes([12; 16]))
+}
+
+fn second_process() -> ProcessStartIdentity {
+    ProcessStartIdentity::new(42, ProcessStartSource::MacosProcBsdInfo, 901)
+}
+
+/// A second agent of the world's session: its own instance, process, credential, binding and
+/// connection, bound to the same package, whose owner the case drives by hand as the world's own.
+struct SecondAgent {
+    owner: Arc<Duplex>,
+    upstream: tokio::io::DuplexStream,
+    _client: tokio::io::DuplexStream,
+    writes: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for SecondAgent {
+    fn drop(&mut self) {
+        self.writes.abort();
+    }
+}
+
+impl SecondAgent {
+    /// The terminal selects a thread, and the server answers, so the binding names it. The wait for
+    /// what the owner sent to the server has a deadline.
+    async fn selects(&mut self, thread: &str) {
+        let asked = match self
+            .owner
+            .from_client(START.as_bytes(), NOW)
+            .await
+            .expect("the request is carried")
+        {
+            Carried::ClientRequest {
+                upstream_request_id,
+                ..
+            } => upstream_request_id,
+            other => panic!("not a request of the terminal's: {other:?}"),
+        };
+        let reading = async {
+            let mut line = Vec::new();
+            let mut byte = [0_u8; 1];
+            loop {
+                self.upstream.read_exact(&mut byte).await.expect("a byte");
+                if byte[0] == b'\n' {
+                    break;
+                }
+                line.push(byte[0]);
+            }
+            line
+        };
+        let line = tokio::time::timeout(std::time::Duration::from_secs(10), reading)
+            .await
+            .expect("the owner sent the request on within the deadline");
+        let sent: serde_json::Value = serde_json::from_slice(&line).expect("a frame");
+        assert_eq!(sent["method"], "thread/start");
+        self.says(&format!(r#"{{"id":{},{}}}"#, asked.as_str(), named(thread)))
+            .await;
+    }
+
+    /// The server says something of its own.
+    async fn says(&self, frame: &str) {
+        self.owner
+            .from_upstream(frame.as_bytes(), NOW)
+            .await
+            .expect("the frame is carried");
+    }
+}
+
+impl World {
+    /// Registers a second instance in the world's broker, binds the same package to it and opens
+    /// its connection, as the world's own is opened.
+    fn second_agent(&self) -> SecondAgent {
+        let connector = InstalledConnector::read(self.source.clone()).expect("the package is read");
+        let held = second_instance();
+        self.broker
+            .register_instance(
+                held,
+                IntegrationMode::Gateway,
+                None,
+                Some(ManagedProcess::new(
+                    held,
+                    second_process(),
+                    TransportHandle {
+                        transport: BrokerTransport::PrivateSocket,
+                        application_instance_id: held,
+                        executable_digest: executable(),
+                        process: second_process(),
+                    },
+                    Credential::from_bytes([10; 32]),
+                    TimestampMs::new(1),
+                )),
+            )
+            .expect("the second instance is registered");
+        self.broker
+            .bind(
+                BrokerBindingId::new(Uuid::from_bytes([15; 16])),
+                held,
+                self.source.package_digest,
+                self.frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/codex".to_owned(),
+                    digest: executable(),
+                },
+                NOW,
+            )
+            .expect("the package is bound to the second instance");
+        self.broker
+            .withhold_thread(held)
+            .expect("the second instance withholds its thread");
+        let tables = self
+            .broker
+            .pin_compiled(held, &connector, &executable())
+            .expect("the compiled tables are pinned");
+        let connection = self
+            .broker
+            .open_native_connection(
+                held,
+                &[10; 32],
+                &second_process(),
+                &connector.plugin_id(),
+                &tables.protocol_version,
+            )
+            .expect("a native connection opens");
+        let (upstream_here, upstream) = tokio::io::duplex(1 << 20);
+        let (client_here, client) = tokio::io::duplex(1 << 20);
+        let (owner, writes) = Duplex::new(
+            Arc::clone(&self.broker),
+            connection,
+            Framing::new(NativeFraming::JsonLines),
+            upstream_here,
+            client_here,
+            EnvironmentId::new(Uuid::from_bytes([4; 16])),
+            "agent-user",
+        );
+        let dispatch = owner.dispatch().expect("the connection has a dispatch");
+        self.broker
+            .bind_connection_dispatch(connection, dispatch.clone());
+        self.broker
+            .bind_dispatch(held, dispatch)
+            .expect("the second instance has a transport");
+        SecondAgent {
+            owner,
+            upstream,
+            _client: client,
+            writes: tokio::spawn(writes),
+        }
+    }
+}
+
+/// A second agent in one session writes its own words to its own history alone, under an upstream
+/// identifier that the first agent used too; the session is served while either runs, and stays
+/// served after one ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_agent_of_the_session_has_words_of_its_own_and_the_session_stays_served() {
+    use kr_protocol::agent::ConversationService::Served;
+    let world = World::in_a_turn().await;
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "The first agent's words.",
+        ))
+        .await;
+    let mut second = world.second_agent();
+    second.selects("thread-2").await;
+    second
+        .says(&turn_event("turn/started", "thread-2", "turn-2"))
+        .await;
+    second
+        .says(&item_completed(
+            "thread-2",
+            "i-1",
+            "agentMessage",
+            "The second agent's words.",
+        ))
+        .await;
+    let words_of = |held: ApplicationInstanceId| -> Vec<String> {
+        world
+            .history_of(held)
+            .into_iter()
+            .filter(|(kind, ..)| kind == "message")
+            .map(|(_, text, ..)| text)
+            .collect()
+    };
+    assert_eq!(
+        words_of(instance()),
+        vec!["The first agent's words.".to_owned()]
+    );
+    assert_eq!(
+        words_of(second_instance()),
+        vec!["The second agent's words.".to_owned()],
+        "one identifier on another instance is not a second completion"
+    );
+    assert!(
+        world.broker.words_given_no_line_by_reason().is_empty(),
+        "nothing was refused: {:?}",
+        world.broker.words_given_no_line_by_reason()
+    );
+    assert_eq!(conversation_of(&world, &owner_view()), Served);
+
+    assert!(world.broker.end(instance()), "the first instance ends");
+    assert_eq!(
+        conversation_of(&world, &owner_view()),
+        Served,
+        "the second agent still runs, and the first one's end renewed the mark"
+    );
+    assert_eq!(
+        words_of(second_instance()),
+        vec!["The second agent's words.".to_owned()],
+        "the end of the first agent leaves the second's words alone"
+    );
 }
 
 /// The agent's message that the upstream completes is written as the agent's own words, under the
