@@ -1017,7 +1017,12 @@ for (const scheme of ['light', 'dark'] as const) {
     await openSessionConversation(page, 'ios', SCREENS[0], 1)
     await fillTooLong(page)
     await raiseOnSession(page)
-    await page.screenshot({ path: screenshotPath(`session-message-${scheme}-${info.project.name}`) })
+    // The test harness's control strip stands in the corner of the page; it is no part of the screen and is
+    // left out of the picture, while the screenshot is made.
+    await page.screenshot({
+      path: screenshotPath(`session-message-${scheme}-${info.project.name}`),
+      style: '#kr-strip { visibility: hidden !important; }'
+    })
   })
 }
 
