@@ -457,7 +457,7 @@ async fn a_round_of_admissions_dropped_part_way_gives_up_its_link() {
         silent.worker.descriptor.process_start_identity.clone(),
     );
     abandoned_part_way(&heard, 1, async move {
-        controller.admissions_round(session_id).await;
+        controller.admissions_round(session_id, None).await;
     })
     .await;
     the_link_was_given_up(&silent, &heard, 1).await;
