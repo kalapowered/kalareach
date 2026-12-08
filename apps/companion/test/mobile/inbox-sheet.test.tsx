@@ -644,7 +644,7 @@ describe('the request, as the sheet draws it', () => {
     const group = inFoot().getByRole('group', { name: heading.textContent })
     expect(group.getAttribute('aria-labelledby')).toBe(heading.id)
     expect(within(group).getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
-    // The sentence about what an answer allows stands in the foot's part that never scrolls, before the
+    // The sentence about what an answer allows is the first part of the block that commits, before the
     // group of answers that it speaks of: it is no longer one of the group's rows.
     const sentence = inFoot().getByTestId('approval-authority')
     expect(group.contains(sentence)).toBe(false)
