@@ -1354,6 +1354,35 @@ impl Changes<'_> {
         Ok(())
     }
 
+    /// Empties the cap of every release that an installation of one enrolment left, in every
+    /// environment, and says whether any cap held something.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when it cannot be read or written.
+    pub fn empty_retired_of(&self, key: &EnrolmentKey) -> CatalogueResult<bool> {
+        let mut emptied = false;
+        for row in self.retired_where(None)? {
+            if &row.origin.enrolment_key != key || row.cap.is_empty() {
+                continue;
+            }
+            emptied = true;
+            self.execute(
+                "UPDATE retired_releases SET cap = ?5
+                  WHERE environment_id = ?1 AND plugin_id = ?2 AND package_digest = ?3
+                    AND enrolment_key = ?4",
+                params![
+                    row.environment_id.to_string(),
+                    row.plugin_id.as_str(),
+                    row.package_digest.to_string(),
+                    row.origin.enrolment_key.as_str(),
+                    json(&capability_names(Vec::new()))?,
+                ],
+            )?;
+        }
+        Ok(emptied)
+    }
+
     /// Forgets one release an installation left, because an installation holds it again.
     ///
     /// # Errors
@@ -2072,6 +2101,63 @@ mod tests {
             .read(|records| records.setting("kept"))
             .expect("reads the row");
         assert_eq!(kept.as_deref(), Some("as it was"), "and keeps its rows");
+    }
+
+    /// The cap of every release that the installations of one enrolment left is emptied, the caps
+    /// of the releases of another enrolment are not, and a second call finds nothing to empty.
+    #[test]
+    fn emptying_the_retired_releases_of_one_enrolment_touches_no_other() {
+        use crate::authority::{Effect, committed};
+        use crate::seed::SeedAuthority;
+
+        let root = tempfile::tempdir().expect("a directory");
+        let mut db = Db::open(root.path()).expect("a database");
+        let environment_id = EnvironmentId::new(kr_protocol::scalars::Uuid::NIL);
+        let released = |key: &EnrolmentKey, digest: &[u8]| RetiredRelease {
+            environment_id,
+            plugin_id: PluginId::new("kalareach/example-declarative").expect("a plugin"),
+            package_digest: PayloadDigest::of(digest),
+            origin: ReleaseOrigin {
+                repository_id: RepositoryId::new("official").expect("an identifier"),
+                enrolment_key: key.clone(),
+            },
+            cap: [PluginCapability::MetadataMatch].into_iter().collect(),
+        };
+        let old = EnrolmentKey::generate().expect("a key");
+        let other = EnrolmentKey::generate().expect("a key");
+
+        let mut write = |change: &dyn Fn(&Changes<'_>) -> CatalogueResult<bool>| {
+            committed(&SeedAuthority, &Effect::Records, |permit| {
+                db.begin()?.run(permit, change)
+            })
+            .expect("the change commits")
+        };
+        write(&|changes| {
+            changes.retire_release(&released(&old, b"one"))?;
+            changes.retire_release(&released(&other, b"two"))?;
+            Ok(true)
+        });
+        assert!(
+            write(&|changes| changes.empty_retired_of(&old)),
+            "a cap held something"
+        );
+        assert!(
+            !write(&|changes| changes.empty_retired_of(&old)),
+            "and the second call found nothing"
+        );
+
+        let rows = db
+            .read(|records| records.retired_releases(environment_id))
+            .expect("the rows read");
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let held = row.origin.enrolment_key == other;
+            assert_eq!(
+                row.cap.is_empty(),
+                !held,
+                "only the releases of the old enrolment are emptied"
+            );
+        }
     }
 }
 
