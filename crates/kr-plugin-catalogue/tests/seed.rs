@@ -2180,7 +2180,8 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     none_is_effective(&restarted, "after a restart");
 
-    // The owner's confirmed install is the act that grants them.
+    // The owner's confirmed install is the act that grants them, with everything else that the
+    // package asks for beyond its repository's ceiling.
     let installation = installed(&restarted).expect("installed");
     let id = restarted.repositories().expect("records")[0].id.clone();
     restarted
@@ -2190,7 +2191,12 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
             &plugin(),
             &version(),
             installation.package_digest,
-            InstallationGrant::with(asked),
+            InstallationGrant::with(
+                installation
+                    .requested
+                    .iter()
+                    .map(|request| request.capability),
+            ),
             None,
             &mut Change::new(&Owner::confirming()),
         )
