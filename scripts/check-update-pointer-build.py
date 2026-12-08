@@ -24,19 +24,20 @@ else, and these checks hold every step of that:
     `"$KR_SITE_URL"` and names no site of its own; a script over the limit is refused, not read in part.
   * `check`: the built program holds the address. Three things decide it, and each proves one thing.
     (a) The compiler's own record: the `# env-dep:KR_TESTER_POINTER_ADDRESS=` line that rustc writes
-    into the dependency record (`*.d`) of the crate that read the variable, in the build that made the
-    program (`--record-dir`, the `deps` folder of the build's target folder), holds exactly the file's
-    address, the whole value compared as text. A longer value, another value, two lines or none is
-    refused. This proves what value the compiler took in; it does not prove which bytes of the program
-    `kr` reads. (b) The record and the program are of this build step: both are newer than the file
-    that `--built-after` names, which the build step writes into a new, empty target folder before it
-    builds. This proves that neither is a leftover or came from a cache; it does not prove that the
-    build step used the file's address, which (a) does. (c) The address occurs in the program's bytes.
-    This proves that the value reached the program; it does not prove that `kr` reads that copy. The
-    bytes beside the address are not tested: a Rust string constant has no terminator, and the linker
-    lays constants one after another in an order that differs by target, so what stands beside a
-    copy is the neighbour's. The library case `the_address_this_build_holds_makes_a_place_to_read_from`
-    of `kr-cli` is the test of what the program does with the value.
+    into the dependency record of the crate that reads the variable (the one file `kr_cli-<hash>.d` in
+    `--record-dir`, the `deps` folder of the build's target folder; a record of another crate is not
+    read) holds exactly the file's address, the whole value compared as text. A longer value, another
+    value, two lines or none is refused. This proves the value that the compiler took in for that
+    crate. (b) The record and the program are not older than the build step: both are newer than the
+    file that `--built-after` names, which the build step writes before it builds (the release
+    workflow writes it into the runner's temporary folder and makes no new target folder; the build
+    host's job builds in a new, empty one). This proves that neither is a leftover or came from a
+    cache; it does not prove that the build step used the file's address. (c) The address occurs in
+    the program's bytes. This proves that the bytes are in the program; it does not prove that `kr`
+    reads that copy. None of the three proves which constant the program reads. The bytes beside the
+    address are not tested: a Rust string constant has no terminator, and the linker lays constants
+    one after another in an order that differs by target, so what stands beside a copy is the
+    neighbour's.
   * `check --none`: a build that must hold no pointer. No record line has a value, and the program
     holds no text that begins with the address's scheme, host and folder.
   * `check-workflow`: the release workflow has exactly one step that runs the library case above,
@@ -60,6 +61,10 @@ import tempfile
 
 VARIABLE = "KR_TESTER_POINTER_ADDRESS"
 RECORD_LINE = "# env-dep:" + VARIABLE
+# The compiler writes the dependency record of a crate as `<crate name>-<hash of its metadata>.d` in the
+# `deps` folder of the build. `option_env!` reads the variable in the library of `kr-cli`, crate name
+# `kr_cli`, so its record is the one file of this form; the record of another crate says nothing of it.
+RECORD_NAME = re.compile(r"kr_cli-[0-9a-f]+\.d")
 LONGEST_ADDRESS = 200
 ADDRESS_END = "/latest.json"
 LARGEST_RECORD = 16 * 1024 * 1024
@@ -215,13 +220,14 @@ def modified(path):
 
 
 def record_values(folder, built_after):
-    """What each dependency record in the folder says the compiler read for the variable: a list of
-    (file, value), the value None where the variable was not set."""
+    """What the dependency record of the crate that reads the variable says the compiler read for it: a
+    list of (file, value), the value None where the variable was not set. Only the records named by
+    `RECORD_NAME` are read; a record of another crate is not looked at."""
     if not os.path.isdir(folder):
         raise Refused(f"{folder} is not a folder: the build left no dependency record there")
-    names = sorted(name for name in os.listdir(folder) if name.endswith(".d") and os.path.isfile(os.path.join(folder, name)))
+    names = sorted(name for name in os.listdir(folder) if RECORD_NAME.fullmatch(name) and os.path.isfile(os.path.join(folder, name)))
     if not names:
-        raise Refused(f"{folder} holds no dependency record")
+        raise Refused(f"{folder} holds no dependency record of the crate that reads {VARIABLE} (a file named kr_cli-<hash>.d)")
     since = modified(built_after) if built_after is not None else None
     found = []
     for name in names:
@@ -279,15 +285,18 @@ def plant(path, data, when=None):
     return path
 
 
-def build_of(scratch, program, record, program_time=FRESH, record_time=FRESH):
+RECORD_FILE = "kr_cli-0123456789abcdef.d"
+
+
+def build_of(scratch, program, record, program_time=FRESH, record_time=FRESH, record_file=RECORD_FILE):
     """A built program, the record of its build, and the file that the build step wrote before it built.
-    `record` is the text of the one dependency record, or None for no record."""
+    `record` is the text of the one dependency record, or None for no record; `record_file` its name."""
     stamp = plant(os.path.join(scratch, "stamp"), b"", STAMP_TIME)
     deps = os.path.join(scratch, "deps")
     os.makedirs(deps, exist_ok=True)
     plant(os.path.join(deps, "other-1.d"), b"/a/b.rs: /a/b.rs\n", record_time)
     if record is not None:
-        plant(os.path.join(deps, "kr_cli-1.d"), record.encode(), record_time)
+        plant(os.path.join(deps, record_file), record.encode(), record_time)
     return plant(os.path.join(scratch, "kr"), program, program_time), deps, stamp
 
 
@@ -415,16 +424,20 @@ def case_a_longer_address_or_one_inside_another_is_refused(scratch):
 def case_a_record_that_is_absent_or_not_one_line_is_refused(scratch):
     program = b"x" + ADDRESS.encode() + b"\x00"
     path, deps, stamp = build_of(os.path.join(scratch, "no-record"), program, None)
-    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "says what")
+    refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "holds no dependency record of")
     refuses(lambda: check_program(path, ADDRESS, os.path.join(scratch, "no-folder"), stamp, False), "is not a folder")
     empty = os.path.join(scratch, "empty")
     os.makedirs(empty)
-    refuses(lambda: check_program(path, ADDRESS, empty, stamp, False), "holds no dependency record")
+    refuses(lambda: check_program(path, ADDRESS, empty, stamp, False), "holds no dependency record of")
+    # The one record is of another crate, and says the address: it is no record of the crate that reads it.
+    for name, other in (("the program's own crate", "kr-0123456789abcdef.d"), ("a crate of a longer name", "kr_cli_extra-0123456789abcdef.d"), ("a name with no hash", "kr_cli.d")):
+        path, deps, stamp = build_of(os.path.join(scratch, "another-crate-" + name.split()[-1]), program, said(ADDRESS), record_file=other)
+        refuses(lambda path=path, deps=deps, stamp=stamp: check_program(path, ADDRESS, deps, stamp, False), "holds no dependency record of")
     path, deps, stamp = build_of(os.path.join(scratch, "twice"), program, said(ADDRESS) + said(ADDRESS))
     refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "lines of the dependency records")
     # Two records, one of which says the value and one that it was not set.
     path, deps, stamp = build_of(os.path.join(scratch, "split"), program, said(ADDRESS))
-    plant(os.path.join(deps, "kr_cli-2.d"), said(None).encode(), FRESH)
+    plant(os.path.join(deps, "kr_cli-fedcba9876543210.d"), said(None).encode(), FRESH)
     refuses(lambda: check_program(path, ADDRESS, deps, stamp, False), "lines of the dependency records")
     # A record that a cache restored, and a program that one did.
     path, deps, stamp = build_of(os.path.join(scratch, "cached-record"), program, said(ADDRESS), record_time=STALE)
