@@ -104,6 +104,7 @@ fn agent_tools_results_carrying_change_operations_decode_in_a_rust_client() {
         manifest: manifest.clone(),
         already_installed: false,
         unresolved: Vec::new(),
+        next_steps: Vec::new(),
     });
     travels(&AgentToolsStatusResult {
         agent: AgentTarget::Codex,
