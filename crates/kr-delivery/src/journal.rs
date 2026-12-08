@@ -84,9 +84,8 @@ use crate::error::{DeliveryError, Result};
 /// older build did for them, which is no second test of the wait before the send and no count
 /// against the session's limits: a delivery that had settled, one that no signal caused, and the
 /// alert of privacy mode, whose event holds no notice. A journal written under any other version is
-/// refused rather than read
-/// with the columns of another shape, matched against bindings this build no longer computes the
-/// same way, or trusted to hold no request it should not.
+/// refused rather than read with the columns of another shape, matched against bindings this build
+/// no longer computes the same way, or trusted to hold no request it should not.
 pub const SCHEMA_VERSION: i64 = 12;
 
 /// The oldest schema version this build opens: it brings that one forward and reads no other.
@@ -854,16 +853,21 @@ impl DeliveryJournal {
 
     /// Brings a journal written under schema version 11 to version 12, in one transaction: the
     /// column that keeps what an agent's signal caused a delivery to be about is added, and each
-    /// delivery that has not settled and was caused by a signal gets it from the notice of its event,
-    /// the one place version 11 kept it. A delivery that has settled needs none, since nothing of it
-    /// can leave, and a delivery whose event holds no notice, as the alert of privacy mode does, gets
-    /// none and keeps what the older build did: no second test of the wait and no count. This and [`crate::producer::signal_of_stored_notice`] go when version 11 is no
+    /// delivery that has not settled and was caused by a signal gets it from the notice of its
+    /// event, the one place version 11 kept it. A delivery that has settled needs none, since
+    /// nothing of it can leave, and a delivery whose event holds no notice, as the alert of
+    /// privacy mode does, gets none and keeps what the older build did: no second test of the wait
+    /// and no count. This and [`crate::producer::signal_of_stored_notice`] go when version 11 is no
     /// longer opened.
     ///
     /// The step can be repeated. The transaction takes the write lock before it reads anything, so
-    /// two openers that both read version 11 take turns, and the second finds version 12 and changes
-    /// nothing. A file that is labelled 11 and already holds the column, which only a change of the
-    /// file from outside makes, gets the version and keeps every row as it was.
+    /// two openers that both read version 11 take turns, and the second finds version 12 and
+    /// changes nothing. A file that is labelled 11 and already holds the column, which only a
+    /// change of the file from outside makes, gets the version and keeps every row as it was, so a
+    /// delivery that an earlier release wrote there has no record of its signal: its push is not
+    /// asked about before the send and not counted against the session's limits. The product
+    /// cannot make such a file: its rollback lowers only the transfers journal and refuses a
+    /// release that lists 11 while the journal records 12.
     fn bring_forward_from_11(connection: &Connection) -> Result<()> {
         let transaction = rusqlite::Transaction::new_unchecked(
             connection,

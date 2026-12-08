@@ -19,9 +19,9 @@
 //!   signal, and a wait for [`WAIT_LEASE_MS`] from when it was set. A lease ends with no row and
 //!   leaves the wait itself, its item and its pushes as they are: the person must still answer. A
 //!   `blocked` that joins a wait whose lease holds leaves the wait's time as it was, and a record
-//!   that holds a wait gives the evidence of its waits alone. A `blocked` after the lease sets a new time and adds to
-//!   the count, so a program that repeats the call holds the computer for as long as it repeats,
-//!   each hold lasting two hours from a call.
+//!   that holds a wait gives the evidence of its waits alone. A `blocked` after the lease sets a
+//!   new time and adds to the count, so a program that repeats the call holds the computer for as
+//!   long as it repeats, each hold lasting two hours from a call.
 //! * **The clock.** Every time here is a reading of the machine's own continuous clock, which a
 //!   change of the wall clock cannot move and which counts the time a computer sleeps. A change's
 //!   time is read at the change, under the lock of the records, so the times of two changes follow
