@@ -953,15 +953,19 @@ for (const phone of PHONES) {
     const program = page.getByLabel('Type to the program')
     await program.focus()
     await keyboard(page, phone.keyboard)
-    const before = (await programInputs(page)).length
+    // A key is its press and its release: the program takes both, and the release may come a moment
+    // after the press ends, so what is counted is each key's press and every other input.
+    const taken = async () =>
+      (await programInputs(page)).filter((input) => !(input.kind === 'key' && input.event === 'release'))
+    const before = (await taken()).length
     await page.getByRole('group', { name: 'Terminal keys' }).getByRole('button', { name: 'Tab' }).click()
     await expect(program).toBeFocused()
-    const after = await programInputs(page)
+    const after = await taken()
     expect(after.length - before, 'the inputs the program took for one key').toBe(1)
     expect(after.at(-1)?.kind, 'what the program took').toBe('key')
     await page.getByRole('button', { name: 'More keys and options' }).click()
     await expect(program).toBeFocused()
-    expect((await programInputs(page)).length, 'the tray opener sends nothing').toBe(before + 1)
+    expect((await taken()).length, 'the tray opener sends nothing').toBe(before + 1)
     expect(await keyboardIsDown(page), 'the keyboard after the key and the opener').toBe(false)
   })
 }
