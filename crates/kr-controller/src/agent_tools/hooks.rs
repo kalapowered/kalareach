@@ -458,10 +458,7 @@ fn read_settings(path: &Path) -> Step<Option<Snapshot>> {
         ));
     }
     json::Document::read(&text).map_err(|reason| inexact(path, &reason))?;
-    check_access(path).map_err(|error| match error {
-        ControllerError::PermissionDenied { detail } => Stop::Refused(detail),
-        other => Stop::Refused(format!("{}: {other}", display(path))),
-    })?;
+    check_access(path).map_err(|error| Stop::Refused(access_words(path, error)))?;
     Ok(Some(Snapshot { text, identity }))
 }
 
@@ -475,6 +472,16 @@ fn check_access(path: &Path) -> Result<()> {
         return answer;
     }
     guard_access_controls(path, ACCESS_REMEDY)
+}
+
+/// The words of a refusal where the access state of a settings file says no or cannot be read. The
+/// read and the last look before the replacement map an error of the check the same way: it is a
+/// refusal of the hooks alone, never a failure of the whole command.
+fn access_words(path: &Path, error: ControllerError) -> String {
+    match error {
+        ControllerError::PermissionDenied { detail } => detail,
+        other => format!("{}: {other}", display(path)),
+    }
 }
 
 /// What the person can do about an access control that stops the hooks: it says no more than that,
@@ -542,8 +549,11 @@ fn superseded(path: &Path, read: Option<&Snapshot>) -> Result<bool> {
         return Ok(true);
     };
     // The protection is looked at as the read looked at it: an access list or an owner that
-    // appeared since would be lost in the replacement.
-    check_access(path)?;
+    // appeared since would be lost in the replacement. A failure to read it is mapped as the read
+    // maps it: a refusal of the hooks alone.
+    check_access(path).map_err(|error| ControllerError::PermissionDenied {
+        detail: access_words(path, error),
+    })?;
     let mut file = match kr_ipc::install::open_regular_file(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
@@ -1889,6 +1899,27 @@ mod tests {
             std::fs::read_to_string(&path).expect("reads"),
             "{\"a\": 1}\n",
             "the file is as it was"
+        );
+        // A check that cannot be read at the last look is a refusal of the hooks alone too.
+        let later = std::rc::Rc::new(std::cell::Cell::new(0_usize));
+        let counted = std::rc::Rc::clone(&later);
+        SEAMS.with(|seams| {
+            seams.borrow_mut().access = Some(Box::new(move |_: &Path| {
+                counted.set(counted.get() + 1);
+                if counted.get() < 2 {
+                    return Ok(());
+                }
+                Err(ControllerError::Storage {
+                    operation: "read the access state",
+                    detail: "cannot tell".to_owned(),
+                })
+            }));
+        });
+        let read = read_settings(&path).ok().flatten().expect("a file");
+        let outcome = replace_settings(&path, Some(&read), "{\"a\": 1, \"hooks\": {}}\n");
+        assert!(
+            matches!(&outcome, Err(Stop::Refused(words)) if words.contains("cannot tell")),
+            "an access state that cannot be read at the last look stops the hooks alone"
         );
         assert_eq!(
             std::fs::read_dir(&folder).expect("lists").count(),
