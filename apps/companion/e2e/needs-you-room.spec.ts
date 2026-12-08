@@ -363,15 +363,16 @@ async function holdTheAllowingAnswer(page: Page, scale: number): Promise<void> {
   await recordAnswers(page)
   await page.waitForTimeout(AFTER_THE_TIME)
   await holdOn(page, page.locator('.approval-pair [data-option]').last())
-  await expect.poll(() => sent(page), { message: 'a press held for a tap sends the pressed answer once' }).toBe(1)
 }
 
 test('a press that is held for a quarter of a second at text 100% sends the pressed answer once', async ({ page }) => {
   await holdTheAllowingAnswer(page, 1)
+  await expect.poll(() => sent(page), { message: 'a press held for a tap sends the pressed answer once' }).toBe(1)
 })
 
 test('a press that is held for a quarter of a second at text 200% sends the pressed answer once', async ({ page }) => {
   await holdTheAllowingAnswer(page, 2)
+  await expect.poll(() => sent(page), { message: 'a press held for a tap sends the pressed answer once' }).toBe(1)
 })
 
 test('a press on Send answer that is held for a quarter of a second sends the answer once', async ({ page }) => {
