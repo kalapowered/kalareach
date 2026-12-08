@@ -42,7 +42,10 @@ own would not change.
   starts: the program, every folder above it, and every folder the unit goes into up to your home
   folder must belong to you or to the superuser and must not be writable by a group or by others, and
   a link on the way is followed and its target held to the same rule. Otherwise the command names the
-  first place that fails and writes nothing. The login item on macOS has no such check.
+  first place that fails and writes nothing. The login item gets the same check on both systems,
+  for the program that it names and for the folder that it is written into; on macOS a folder that
+  the group `admin` can write is accepted, because a member of that group can already act as the
+  superuser.
 
 ## The steps
 
@@ -137,12 +140,24 @@ system.
   `loginctl show-user <uid> --property=Linger --value` and, on a yes, runs `kr host linger --enable`,
   which runs `loginctl enable-linger <uid>` as your own user. It never uses `sudo`. Where the system
   refuses, it changes nothing and prints `sudo loginctl enable-linger <uid>` for an administrator.
-  The command records a change from off to on that it made itself in the file `host-linger` in the
-  state root, together with which file the login manager made for you (its device, file number and
-  change time). `kr host linger --disable` turns lingering off only while lingering is on and that
+  The command turns lingering on only from a setting that it read as off, and records that change
+  in the file `host-linger` in the state root, together with which file the login manager made for
+  you (its file number and change time; the file also holds the device's number for you to read,
+  and it is never compared, since it can change at a reboot). Where the record cannot be made, or
+  where the setting cannot be read after the request, the command turns lingering off again, which
+  returns it to the state before, says so and fails. Where it cannot do even that, it says that
+  lingering may be on with no record and prints `loginctl disable-linger <uid>`. With `--json` the
+  command names the end that it reached in the field `end`: `turned_on_and_recorded`,
+  `already_on_and_left_alone`, `refused_by_the_system`, `taken_back_record_not_written`,
+  `taken_back_value_unreadable` or `taking_back_failed`; setup says one sentence for each, and says
+  that the system refused only for the true refusal. A command that is ended by force between the
+  enable and the record can leave lingering on with no record: `kr host linger --disable` then says
+  that kr did not turn it on, and `loginctl disable-linger <uid>` turns it off.
+  `kr host linger --disable` turns lingering off only while lingering is on and the login manager's
   file is still the recorded one: if you or an administrator turned lingering off and on again
-  since, the record is removed and nothing else changes. A setting that cannot be read changes
-  nothing. `kr host startup --clear` leaves lingering on and says so.
+  since, the record is removed and nothing else changes. A setting that cannot be read before a
+  change changes nothing. `kr host startup --clear` leaves lingering on and says so, while the
+  record still fits what stands now.
 - **A computer with a battery.** A laptop sleeps while an agent works unless a power policy keeps it
   awake. Setup asks, and after a yes runs `kr host power --set <choice>` once the daemon runs.
 
