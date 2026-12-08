@@ -85,6 +85,50 @@ describe('a request whose parent gives no foot', () => {
     })
   })
 
+  // Each decision is pressed by itself, the last one too: a button that sent another decision's
+  // identifier, the first one's say, would pass a case that presses only the first.
+  it.each(
+    (['pinned', 'desktop'] as const).flatMap((form) =>
+      ['approved', 'approved_for_session', 'denied'].map((option): [string, string] => [form, option])
+    )
+  )(
+    'sends_the_identifiers_of_the_request_and_of_the_pressed_decision_once_in_the_%s_form_for_%s',
+    async (form, option) => {
+      const { port } = paired()
+      const answers: { readonly resource: string; readonly option: string }[] = []
+      const respond = port.approvalRespond.bind(port)
+      const wrapped: HostPort = {
+        ...port,
+        approvalRespond: async (params) => {
+          answers.push({ resource: params.resource_id, option: params.option_id })
+          return respond(params)
+        }
+      }
+      render(
+        <AppProvider port={wrapped}>
+          {form === 'desktop' ? (
+            <ApprovalRequests sessionId={SESSION_MAIN} />
+          ) : (
+            <WithoutFoot>{(pin) => <ApprovalRequests sessionId={SESSION_MAIN} pin={pin} />}</WithoutFoot>
+          )}
+        </AppProvider>
+      )
+      // The desktop page draws every request that waits; the first stands for them.
+      const approval = (await screen.findAllByTestId('approval')).at(0)
+      expect(approval, 'a request is drawn').toBeDefined()
+      const button = approval?.querySelector<HTMLButtonElement>(`[data-option="${option}"]`) ?? null
+      expect(button, `the decision ${option} is drawn`).not.toBeNull()
+      if (approval === undefined || button === null) return
+      await waitFor(() => {
+        expect(button).toBeEnabled()
+      })
+      await userEvent.click(button)
+      await waitFor(() => {
+        expect(answers).toHaveLength(1)
+      })
+      expect(answers).toEqual([{ resource: approval.getAttribute('data-resource'), option }])    }
+  )
+
   it('draws_the_send_of_a_question_in_place_and_it_commits', async () => {
     const { port, controls } = paired()
     render(
