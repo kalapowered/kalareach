@@ -960,6 +960,13 @@ fn plan_install(
         }
         None => Value::Null,
     };
+    // Every event that stands is checked for its shape, the events this host does not hook too:
+    // a value of the wrong shape stops the hooks, with words that name the event.
+    if let Some(events) = parsed.get("hooks").and_then(Value::as_object) {
+        for event in events.keys() {
+            elements_of(path, &parsed, event)?;
+        }
+    }
     refuse_foreign(path, &parsed, record, table)?;
     let hooks_stand = parsed.get("hooks").is_some();
     let operation =
@@ -1231,6 +1238,15 @@ impl Installer {
             record,
             created_document,
         )?;
+        // The file this host writes must be one it reads: a file just under the limit that grows
+        // past it with the elements would be refused by every later status and removal.
+        if u64::try_from(plan.edited.len()).is_ok_and(|length| length > SETTINGS_LIMIT) {
+            return Err(refusal(
+                path,
+                "would be larger than 4 MiB with the hook elements added, and this host does not \
+                 read a file of that size",
+            ));
+        }
         let changes_file = read.as_ref().is_none_or(|read| read.text != plan.edited);
         // An older element that stands and that only a note names is recorded before the
         // replacement that takes its place is noted: a second stop then leaves it owned.

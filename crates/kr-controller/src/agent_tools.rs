@@ -3389,6 +3389,8 @@ mod tests {
             ),
             ("[]", "is not a document this host can edit exactly"),
             ("{\"hooks\": {\"Stop\": {}}}", ""),
+            // An event that this host does not hook, with a value of the wrong shape.
+            ("{\"hooks\": {\"PreToolUse\": {}}}", "hooks.PreToolUse"),
             ("{\"a\": 1, \"a\": 2}", ""),
         ] {
             let tree = Tree::create();
@@ -4132,6 +4134,37 @@ mod tests {
                 .count(),
             hooked_events().len() - 1
         );
+    }
+
+    /// A valid file just under the limit that the elements would carry past it: nothing is written,
+    /// the reason stands, and the rest is installed.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_just_under_the_limit_that_the_elements_would_grow_past_it_stops_the_hooks_alone()
+     {
+        let tree = Tree::create();
+        let text = format!(
+            "{{\"padding\": \"{}\"}}\n",
+            "x".repeat(4 * 1024 * 1024 - 200)
+        );
+        assert!(text.len() < 4 * 1024 * 1024, "the file is under the limit");
+        put_settings(&tree, &text);
+        let result = tree
+            .installer()
+            .install(&claude_params())
+            .expect("the rest installs");
+        assert_eq!(result.unresolved.len(), 1, "{:?}", result.unresolved);
+        assert!(
+            result.unresolved[0].contains("larger than 4 MiB"),
+            "{:?}",
+            result.unresolved
+        );
+        assert_eq!(
+            std::fs::read_to_string(settings(&tree)).expect("reads"),
+            text,
+            "the file is as it was"
+        );
+        assert_hooks_stopped_alone(&tree, &result, "larger than 4 MiB");
     }
 
     /// Gives a folder its access back when a case ends, even by a failed assertion, so that the
