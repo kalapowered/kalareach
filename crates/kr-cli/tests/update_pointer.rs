@@ -584,7 +584,8 @@ fn kr_in_pipes(
 /// release is out.
 fn told_and_offered() -> (Host, PointerServer) {
     let (host, server, _archive) = offered(2, second().name().as_str());
-    kr_cli::update_notice::mark_told(host.tree.paths()).expect("the mark that setup writes");
+    kr_cli::update_notice::mark_told(host.tree.paths().state_root())
+        .expect("the mark that setup writes");
     let mark = host
         .tree
         .paths()

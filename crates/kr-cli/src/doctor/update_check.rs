@@ -282,7 +282,7 @@ mod tests {
     #[test]
     fn the_line_says_what_the_named_release_is_to_this_host() {
         let (_temp, paths) = host_holding(&document(|_| {}));
-        update_notice::mark_told(&paths).expect("the mark that setup writes");
+        update_notice::mark_told(paths.state_root()).expect("the mark that setup writes");
         let standing = |running, rolled_back_from| Standing {
             running,
             rolled_back_from,
