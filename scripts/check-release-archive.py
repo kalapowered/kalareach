@@ -28,8 +28,8 @@ refuse, from the archive alone and never from a host:
   * from the command line, an archive that does not carry `share/LICENSE` and
     `share/THIRD-PARTY-NOTICES.txt` as files with something in them (every release tree has both,
     from `scripts/build-release.sh`). A caller of `check()` in Python names the files it requires
-    with `required`: the tester pointer's maker gives none, and its own archives stand in for a
-    release.
+    with `required`, and every caller that reads a host archive gives `CARRIED`: the command line and
+    the tester pointer's maker (`scripts/make-tester-latest.py`) do.
 
 What it does not read is a signature: `kr-release verify` holds the manifest to the channel's root,
 and the host holds it again when it installs the release.
