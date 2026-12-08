@@ -38,9 +38,9 @@ The installed program's own doctor shows that the build holds a pointer, on ever
 which address. The step that installs and starts the tree sets
 `KR_HOST_START_EXPECTS_UPDATE_POINTER`, which makes `scripts/check-host-start.sh` run
 `kr --json doctor` while its daemon is up and refuse a build whose `update-check` gives the
-sentence `this build holds no update pointer, so kr reads none`. The step prints one line when the
-installed program holds a pointer. This is the only test that runs the shipped program's own
-reading.
+sentence `this build holds no update pointer, so the daily read does not run`. The step prints one
+line when the installed program holds a pointer. This is the only test that runs the shipped
+program's own reading.
 
 The text guards of the workflow checks guard against an accident. The guard of the workflow reads
 the lines of three steps and nothing of the job around them, so a line added to a step, a condition
