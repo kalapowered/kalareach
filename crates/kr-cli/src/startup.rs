@@ -910,16 +910,29 @@ async fn standalone_can_be_started(environment: &EnvironmentPaths) -> Result<()>
 }
 
 /// The service definition is the one kr wrote, and the manager holds nothing else under its label.
-/// The environment's service lock that the check takes is given up at once, so that two restarts
-/// are not made to wait for each other.
+/// A unit that an earlier release wrote starts the daemon, but a stop of the daemon under it ends
+/// the sessions, which a restart does not do: it is refused here, before anything is stopped. The
+/// environment's service lock that the check takes is given up at once, so that two restarts are
+/// not made to wait for each other.
 #[cfg(unix)]
 async fn service_is_set_up(environment: &EnvironmentPaths) -> std::result::Result<(), Unstartable> {
     let checking = environment.clone();
     match tokio::task::spawn_blocking(move || service_manager::verify(&checking)).await {
-        Ok(Ok(verified)) => {
-            drop(verified);
-            Ok(())
-        }
+        Ok(Ok(verified)) => match verified.earlier_release() {
+            Some(file) => Err(Unstartable {
+                why: shown!(
+                    "the service definition {} is an earlier release's, and a stop of the daemon \
+                     under it ends its sessions, which kr host restart does not do",
+                    *file
+                ),
+                remedy: Some(Shown::said(
+                    "Run kr host startup --set service to write this release's definition, then \
+                     run kr host restart again.",
+                )),
+                not_set_up: true,
+            }),
+            None => Ok(()),
+        },
         Ok(Err(service_manager::Refusal::NotSetUp(why))) => Err(Unstartable {
             why,
             remedy: None,
