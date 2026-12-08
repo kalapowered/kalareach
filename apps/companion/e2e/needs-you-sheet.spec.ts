@@ -270,6 +270,9 @@ for (const scale of [1, 1.5, LARGEST]) {
     await expect(field).toBeVisible()
     const resting = await questionLooks(page)
     expect(resting.state, 'no keyboard, no state').toBeNull()
+    await page.screenshot({
+      path: screenshotPath(`needs-you-question-rest-${String(Math.round(scale * 100))}-light-${info.project.name}`)
+    })
     const keyboard = 270
     const keyboardTop = 568 - keyboard
     const setKeyboard = (height: number): Promise<void> =>
