@@ -5,7 +5,8 @@
  * every other answer and the way to the session stand in the rows above. At each size below, at open
  * and with the rows at their start, middle and end, both answers of the pair are whole inside the
  * sheet and the screen, a finger finds each where it is drawn, the refusal is never below or after the
- * allowing answer, and the way to the session lies clear of every answer. Every answer of the foot is
+ * allowing answer, the sentence about what an answer allows stands directly above the pair, and the way
+ * to the session lies clear of every answer. Every answer of the foot is
  * at most the pair's size. A request the table does not name keeps every answer alike. Each case
  * keeps a picture, in light and dark.
  */
@@ -157,6 +158,13 @@ const measure = (page: Page) =>
     const bodyBox = box(body)
     const footerBox = box(footer)
     const lastLine = document.elementFromPoint((bodyBox.left + bodyBox.right) / 2, Math.min(bodyBox.bottom, footerBox.top) - 3)
+    // The sentence about what an answer allows: where it stands, and what a finger at its centre finds.
+    const sentenceElement = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
+    const sentenceBox = sentenceElement === null ? null : box(sentenceElement)
+    const sentenceHit =
+      sentenceElement === null || sentenceBox === null
+        ? null
+        : document.elementFromPoint((sentenceBox.left + sentenceBox.right) / 2, (sentenceBox.top + sentenceBox.bottom) / 2)
     return {
       screen: { width: window.innerWidth, height: window.innerHeight },
       root: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
@@ -178,6 +186,17 @@ const measure = (page: Page) =>
           open
       },
       look: foot.querySelector('.approval-decisions')?.getAttribute('data-look') ?? null,
+      form: document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary',
+      sentence:
+        sentenceElement === null || sentenceBox === null
+          ? null
+          : {
+              ...sentenceBox,
+              inPair: sentenceElement.parentElement?.classList.contains('nu-foot-pair') === true,
+              inRows: sentenceElement.closest('[data-testid="needs-you-foot-rows"]') !== null,
+              gap: Number.parseFloat(getComputedStyle(sentenceElement.parentElement ?? sentenceElement).rowGap),
+              found: sentenceHit !== null && sentenceElement.contains(sentenceHit)
+            },
       answers: Array.from(foot.querySelectorAll<HTMLElement>('[data-option]')).map((each) => ({
         ...answerOf(each),
         inRows: inRows(box(each))
@@ -270,6 +289,26 @@ function expectThePair(shown: Measured, when: string): void {
   expect(shown.body.lastLineIsTheBody, say('a finger at the body\'s last visible line finds the body')).toBe(true)
   expect(shown.foot.bottom, say('the foot ends inside the screen')).toBeLessThanOrEqual(shown.screen.height + 0.5)
   expect(shown.sheet.top, say('the sheet starts inside the screen')).toBeGreaterThanOrEqual(-0.5)
+
+  // The sentence about what an answer allows stands in the part with the pair, directly above it, wherever the
+  // rows stand. In the ordinary form that part never scrolls, so the sentence is whole inside the sheet and found
+  // by a finger; in the short form it is the first line of the foot's own scroll, above the answers all the same.
+  const { sentence } = shown
+  if (sentence === null) throw new Error('the foot draws no sentence')
+  const pairTop = Math.min(refuse.top, strong.top)
+  expect(sentence.inPair, say('the sentence stands in the part that holds the pair')).toBe(true)
+  expect(sentence.bottom, say('the sentence is above the pair')).toBeLessThanOrEqual(pairTop + 0.5)
+  expect(pairTop - sentence.bottom, say("the sentence is directly above the pair, one gap of the part away")).toBeLessThanOrEqual(
+    sentence.gap + 1
+  )
+  if (shown.form === 'ordinary') {
+    expect(sentence.inRows, say('the sentence is outside the rows, which scroll')).toBe(false)
+    expect(sentence.top, say('the sentence starts inside the sheet and the screen')).toBeGreaterThanOrEqual(
+      Math.max(shown.sheet.top, 0) - 0.5
+    )
+    expect(sentence.bottom, say('the sentence ends inside the sheet and the screen')).toBeLessThanOrEqual(floor + 0.5)
+    expect(sentence.found, say('a finger at the centre of the sentence finds it')).toBe(true)
+  }
 }
 
 /** Holds `check` at open and with the rows scrolled to their start, their middle and their end. */
