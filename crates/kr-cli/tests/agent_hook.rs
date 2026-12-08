@@ -1641,6 +1641,43 @@ mod running {
         );
     }
 
+    /// A panic in the work gives the agent the neutral answer, status 0 and an empty error stream:
+    /// the command's panic hook says nothing. The build with the `testing` feature panics at the
+    /// start of the work when the variable is set. The control: the panic came before the call,
+    /// which the same run without the variable does send.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_in_the_work_gives_the_neutral_answer_and_an_empty_error_stream() {
+        let temp = TempHost::create();
+        let stood = stand(&temp, &Worker::Answers);
+        let session = stood.session.to_string();
+        let ran = Run::of(&temp, request())
+            .in_session(&session)
+            .with_variable("KR_TEST_HOOK_PANIC", "1")
+            .go()
+            .await;
+        assert!(ran.errors.is_empty(), "said {:?}", ran.errors);
+        assert!(
+            ran.quiet(),
+            "printed {:?}, status {:?}, finished {} after {:?}",
+            ran.printed,
+            ran.status,
+            ran.finished,
+            ran.took
+        );
+        assert!(
+            calls_taken(&stood).is_empty(),
+            "the call was sent: the panic did not come first"
+        );
+        let control = Run::of(&temp, request()).in_session(&session).go().await;
+        assert!(
+            control.quiet(),
+            "printed {:?}, said {:?}",
+            control.printed,
+            control.errors
+        );
+        assert_eq!(calls_taken(&stood).len(), 1);
+    }
+
     /// A release that another program holds exclusively, as a removal does, gives the neutral end
     /// at once: the command does not wait for it and makes no connection to the worker.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
