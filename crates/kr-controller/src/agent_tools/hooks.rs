@@ -1689,6 +1689,11 @@ fn plan_removal(path: &Path, text: &str, group: &[&ChangeOperation]) -> Step<Rem
 /// Returns why a program, or a folder above it up to the person's home or the root, could be
 /// replaced by an account other than the person's, or `Ok` when only the person (or the
 /// superuser) can write each of them. The line runs inside every tool call of the agent.
+///
+/// Each step is judged by its mode and its owner. No access list is read: on macOS the folders
+/// that hold the store (`Library` and `Library/Application Support`) carry one entry from the
+/// system, so a test for any list would refuse every installation. A list that lets another
+/// account write a step is not seen.
 #[cfg(unix)]
 fn only_the_person_can_write(program: &Path, home: &Path) -> std::result::Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
@@ -1723,19 +1728,6 @@ fn only_the_person_can_write(program: &Path, home: &Path) -> std::result::Result
                 return Err(format!(
                     "{} belongs to an account that is neither the person's nor the superuser's, so \
                      it could replace the program that every hook runs",
-                    display(item)
-                ));
-            }
-            // The settings file's own check of access lists, on each step: an account that a list
-            // names could replace the program through it. A step whose answer cannot be read has
-            // passed the mode and owner checks above and is not refused for that alone.
-            if matches!(
-                crate::catalogue::files::extended_access_controls(item),
-                Ok(true)
-            ) {
-                return Err(format!(
-                    "{} carries an access control list, so an account that the list names could \
-                     replace the program that every hook runs",
                     display(item)
                 ));
             }
