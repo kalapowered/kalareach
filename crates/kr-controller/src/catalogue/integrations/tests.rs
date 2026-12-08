@@ -835,6 +835,41 @@ fn two_packages_integrating_one_command_are_reported_as_a_conflict() {
     }
 }
 
+/// Of two packages that integrate one command, one that a snapshot holds back (the index of its
+/// catalogue cannot be read) leaves the other the only one to integrate it: it is reported as an
+/// integration, not as a conflict. The control: with both, each is reported as a conflict.
+#[test]
+fn a_package_whose_rival_for_a_command_is_held_back_is_not_in_conflict() {
+    let store = Store::new("conflict-survivor");
+    let rival = || {
+        store.admitted(
+            &fixture::Shape {
+                plugin_name: "another-qoder",
+                ..fixture::Shape::qoder_cli()
+            },
+            |_| {},
+        )
+    };
+    let both = Integrations::new().read(&[
+        store.admitted(&fixture::Shape::qoder_cli(), |_| {}),
+        rival(),
+    ]);
+    let reports = report(Some(&both), &[], &[], &able(Vec::new())).reports;
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|reported| reported.state == CommandIntegrationState::Conflict),
+        "the control: {reports:?}"
+    );
+
+    let alone = Integrations::new().read(&[rival()]);
+    let reports = report(Some(&alone), &[], &[], &able(Vec::new())).reports;
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_ne!(reports[0].state, CommandIntegrationState::Conflict);
+    assert_eq!(reports[0].command.0.as_deref(), Some("qodercli"));
+}
+
 /// KR-REQ-07.45: the check is not applicable with no integration anywhere, passes while every
 /// integration the configuration turns on can be used, and warns when one cannot.
 #[test]
