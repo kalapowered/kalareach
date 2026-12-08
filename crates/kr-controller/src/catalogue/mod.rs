@@ -1389,12 +1389,33 @@ impl CatalogueModule {
                     summary.live_bindings = Nullable::from(counts.map(|counts| {
                         U64::new(counts.get(&key).map_or(0, |(_, count, _)| *count))
                     }));
-                    summary.admission = Nullable::from(admissions.and_then(|admissions| {
+                    let said = admissions.and_then(|admissions| {
                         admissions.admission_of(
                             &installation.installation.plugin_id,
                             installation.installation.package_digest,
                         )
-                    }));
+                    });
+                    summary.admission =
+                        Nullable::from(match (&installation.index_unreadable, said) {
+                            // What the host's own records decide stands whatever the index is in.
+                            (
+                                Some(_),
+                                Some(
+                                    left @ wire::PluginAdmission::LeftOut {
+                                        reason:
+                                            wire::PluginLeftOutReason::Disabled
+                                            | wire::PluginLeftOutReason::NotAllowed,
+                                        ..
+                                    },
+                                ),
+                            ) => Some(left),
+                            // The rest of what the admissions say of it would need the index.
+                            (Some(detail), _) => Some(wire::PluginAdmission::LeftOut {
+                                reason: wire::PluginLeftOutReason::Incomplete,
+                                detail: detail.clone(),
+                            }),
+                            (None, said) => said,
+                        });
                     plugins.push(summary);
                 }
                 let installed: std::collections::BTreeSet<bridge::ReleaseKey> = views
@@ -1410,7 +1431,7 @@ impl CatalogueModule {
                     .filter(|(key, _)| !installed.contains(*key))
                     .map(|(_, (release, _))| release.clone())
                     .collect();
-                let states = admissions::release_states(
+                let (states, withheld) = admissions::release_states(
                     catalogue,
                     self.environment_id,
                     &left,
@@ -1439,7 +1460,11 @@ impl CatalogueModule {
                             live_bindings: Nullable::from(counts.map(|counts| {
                                 U64::new(counts.get(&key).map_or(0, |(_, count, _)| *count))
                             })),
-                            ending: view.live.get(&key).is_some_and(|(_, ending)| *ending)
+                            // A release held back shows what its state says, which is the end only
+                            // where the host's own records decide it, and not what a worker
+                            // reported of it: that would say what the index would have said.
+                            ending: (!withheld.contains(&key)
+                                && view.live.get(&key).is_some_and(|(_, ending)| *ending))
                                 || state.is_some_and(|state| state.ends_at_next_boundary),
                             revoked: state.is_some_and(|state| state.revocation.is_present()),
                         }

@@ -304,27 +304,36 @@ pub fn plan(
 }
 
 /// Returns the state of each release in `live` and of every installed one, which the records
-/// alone decide: no package is checked.
+/// alone decide: no package is checked. A release whose catalogue's index cannot be read has a
+/// state only where the host's own records end it; the second answer names each one held back.
 ///
 /// # Errors
 ///
-/// Returns what the catalogue returned when a record or an index cannot be read.
+/// Returns what the catalogue returned when a record cannot be read.
 pub fn release_states(
     catalogue: &Catalogue,
     environment_id: EnvironmentId,
     live: &[LiveRelease],
     host: &HostPlatform,
-) -> CatalogueResult<Vec<ReleaseState>> {
+) -> CatalogueResult<(Vec<ReleaseState>, BTreeSet<ReleaseKey>)> {
     let reported: Vec<kr_plugin_catalogue::LiveRelease> = live
         .iter()
         .filter_map(super::bridge::catalogue_release)
         .collect();
-    Ok(catalogue
-        .admission_plan(environment_id, &reported, host)?
-        .releases()
-        .iter()
-        .map(state)
-        .collect())
+    let plan = catalogue.admission_plan(environment_id, &reported, host)?;
+    Ok((
+        plan.releases().iter().map(state).collect(),
+        plan.withheld()
+            .iter()
+            .map(|(plugin_id, package_digest, release_origin)| {
+                (
+                    plugin_id.clone(),
+                    digest(*package_digest),
+                    origin(release_origin),
+                )
+            })
+            .collect(),
+    ))
 }
 
 /// Turns the catalogue's admissions into records on the wire, leaving out what breaks a bound.
