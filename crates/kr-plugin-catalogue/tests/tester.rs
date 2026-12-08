@@ -202,7 +202,8 @@ fn spoil_the_index_of(catalogue: &Catalogue, id: &RepositoryId, remove: bool) ->
 /// A release of an enrolment this build does not honour gets its empty cap and its end whatever
 /// state the index of its enrolment is in: a damaged index and a missing one leave the plan whole
 /// for it, so the round that takes the grant away is sent. The control: a build that honours the
-/// enrolment cannot read the same index, and then no plan is made.
+/// enrolment cannot read the same index, and then no plan is made. The enrolment's own record,
+/// damaged as well, stops no plan in a build with no tester set or in one that has the set.
 #[tokio::test]
 async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -237,6 +238,57 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
             assert!(state.ends_at_next_boundary, "an end at the next boundary");
         }
     }
+
+    // The record of the enrolment is one this build cannot read as well. A build with no tester set
+    // reads none for a tester enrolment, whatever it holds, and a build with the set does not
+    // honour a tester enrolment whose record it cannot read: each still makes the plan, with the
+    // empty cap and the end, and the settle at the daemon's start goes on in the build with no set.
+    drop(catalogue);
+    let connection =
+        rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
+            .expect("the records open");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .expect("a bound on the wait for the records");
+    connection
+        .execute("UPDATE enrolments SET kind = 'not a kind'", [])
+        .expect("a record this build cannot read");
+    drop(connection);
+    let mut catalogue = offline(home.path());
+    for (build, trust) in [
+        ("with no tester set", no_tester_set()),
+        ("with the tester set", tester_trust_of(&generation)),
+    ] {
+        catalogue.trust_as(trust);
+        let plan = catalogue.admission_plan(environment(), &live, &this_host());
+        assert!(
+            plan.is_ok(),
+            "a build {build} makes the plan over a tester enrolment's unreadable record: {:?}",
+            plan.as_ref().err()
+        );
+        let releases = plan.expect("a plan").releases().to_vec();
+        assert_eq!(
+            releases.len(),
+            2,
+            "{build}: the installed release and the live one"
+        );
+        for state in &releases {
+            assert!(
+                state.grant_cap.is_empty(),
+                "{build}: an empty cap: {state:?}"
+            );
+            assert!(
+                state.ends_at_next_boundary,
+                "{build}: an end at the next boundary"
+            );
+        }
+    }
+    catalogue.trust_as(no_tester_set());
+    let settled = catalogue.settle_tester_standing(&kr_plugin_catalogue::Owner::acting());
+    assert!(
+        settled.is_ok(),
+        "the settle reads no record of a tester enrolment in a build with no set: {settled:?}"
+    );
 }
 
 /// A release that a binding still holds and no installation describes any more is held to the
