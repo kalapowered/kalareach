@@ -18,8 +18,8 @@
 //!   lease holds ([`Agents::evidence`]): an agent's work for [`WORK_LEASE_MS`] from its last counted
 //!   signal, and a wait for [`WAIT_LEASE_MS`] from when it was set. A lease ends with no row and
 //!   leaves the wait itself, its item and its pushes as they are: the person must still answer. A
-//!   `blocked` that joins a wait whose lease holds renews nothing, and a record that holds a wait
-//!   gives the evidence of its waits alone. A `blocked` after the lease sets a new time and adds to
+//!   `blocked` that joins a wait whose lease holds leaves the wait's time as it was, and a record
+//!   that holds a wait gives the evidence of its waits alone. A `blocked` after the lease sets a new time and adds to
 //!   the count, so a program that repeats the call holds the computer for as long as it repeats,
 //!   each hold lasting two hours from a call.
 //! * **The clock.** Every time here is a reading of the machine's own continuous clock, which a
@@ -398,19 +398,11 @@ impl Table {
             }
         });
         record.product = product;
-        // Any counted signal renews the work lease of a record that works, except a `blocked` that
-        // joins a wait whose lease still holds: that call renews nothing, neither the wait's time nor
-        // the record's work, so a program that repeats it cannot lengthen what the first call began.
-        let joins = matches!(state, AgentSignalState::Blocked)
-            && key.is_some_and(|key| {
-                record
-                    .waits
-                    .get(&key)
-                    .is_some_and(|wait| now.saturating_sub(wait.set_ms) < WAIT_LEASE_MS)
-            });
-        if !joins {
-            record.touched_ms = now;
-        }
+        // Any counted signal renews the work lease of a record that works. A record that holds a wait
+        // gives the evidence of its waits alone (see `evidence`), so the work lease is not read while
+        // a wait stands, and a repeated `blocked` that joins a wait lengthens nothing: it leaves the
+        // wait's time as it was, below.
+        record.touched_ms = now;
         let was_waiting = !record.waits.is_empty();
         let was_phase = record.phase;
         // The row that follows, and whether the queue may shed it, and whether a row that ends the
@@ -1485,9 +1477,9 @@ mod tests {
         );
     }
 
-    /// A `blocked` that joins a wait whose lease holds renews nothing, neither the wait's time nor
-    /// the record's work, and a record that holds a wait gives the evidence of its waits alone:
-    /// when their leases have ended it gives none, however lately it counted a signal.
+    /// A `blocked` that joins a wait whose lease holds leaves the wait's time as it was, and a
+    /// record that holds a wait gives the evidence of its waits alone: when their leases have ended
+    /// it gives none, however lately it counted a signal.
     #[test]
     fn a_repeat_at_the_end_of_a_wait_lease_holds_the_computer_no_longer() {
         // A repeat at minute 119 joins the wait set at minute 0.
@@ -1499,7 +1491,7 @@ mod tests {
         assert_eq!(
             rig.evidence(AT + 121 * MINUTE),
             None,
-            "the repeat renewed neither the wait nor the work lease of the record"
+            "a record that holds a wait gives its waits' evidence alone, and the repeat did not lengthen the wait"
         );
         assert_eq!(
             rig.evidence(AT + 179 * MINUTE),
