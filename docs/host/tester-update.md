@@ -97,8 +97,12 @@ whenever a person runs it and the host names no update channel:
 build, the read stopped by the variable or turned off by the value, the read not made because the
 configuration document names an update channel or cannot be used, the person not yet told, no read
 yet, a read that was asked for and has given no answer yet, or the last ask, by its second since
-1970, and whether the pointer named a release that `kr host update` would take. The line asks no
-one, and it cannot tell why a read gave no answer.
+1970, with what the pointer named. A release above the one that runs is a warning, and the remedy
+is `kr host update`. A release above the one that runs but at or below the one this host rolled
+back from is not a warning: the line says that the daily line is held back for it and that
+`kr host update` run by hand takes it. Where this host's own release cannot be read, the line says
+that it is not known whether the named release is newer. Where the pointer named no release above
+the one that runs, it says that none is newer. The line asks no one, and it cannot tell why a read gave no answer.
 
 A host of another release reads the `updates` section of the configuration document as follows. A
 release that reads configuration level 9 or lower ignores the whole section. A level-10 release
