@@ -1914,15 +1914,15 @@ fn put_the_workflows_back(path: &Path, listed: i64) {
 }
 
 /// Writes `listed` as the version of the attention store at `path`, over a store that a daemon of
-/// this build wrote at version 15, which the release before lists at version 12. At this build the
+/// this build wrote at version 16, which the release before lists at version 12. At this build the
 /// two versions differ in their number alone, and the cases that use this are about the rollback
 /// and not about that store, so the version is written back first. The refusal itself is the
-/// subject of the case in `update.rs` that rolls back over the attention store at version 15. A
-/// store that is not at version 15, or that holds a value naming `attention.receipt_uncertain`,
-/// `attention.receipts_gap` or `attention.agent_waiting`, which the release before cannot read,
-/// fails here and is not written back.
+/// subject of the case in `update.rs` that rolls back over the attention store at version 16. A
+/// store that is not at version 16, or that holds a value naming `attention.receipt_uncertain`,
+/// `attention.receipts_gap`, `attention.agent_waiting` or `attention.quiet_item`, which the release
+/// before cannot read, fails here and is not written back.
 ///
-/// Remove it when the release before lists the attention store at version 15.
+/// Remove it when the release before lists the attention store at version 16.
 fn put_the_attention_back(path: &Path, listed: i64) {
     use kr_attention::store::SCHEMA_VERSION;
     let connection = rusqlite::Connection::open(path).expect("the attention store");
@@ -1959,6 +1959,7 @@ fn put_the_attention_back(path: &Path, listed: i64) {
                 "attention.receipt_uncertain",
                 "attention.receipts_gap",
                 "attention.agent_waiting",
+                "attention.quiet_item",
             ] {
                 held += connection
                     .query_row(
@@ -2068,6 +2069,7 @@ fn the_version_of_an_attention_store_that_holds_a_value_naming_the_receipt_rule_
         ("attention.receipt_uncertain", "the receipt rule"),
         ("attention.receipts_gap", "the results gap rule"),
         ("attention.agent_waiting", "the waiting agent rule"),
+        ("attention.quiet_item", "the quiet link item rule"),
     ] {
         let held = directory.path().join(format!("{word}.sqlite3"));
         std::fs::copy(&store, &held).expect("a copy of the store");
@@ -2098,10 +2100,10 @@ fn the_version_of_an_attention_store_that_holds_a_value_naming_the_receipt_rule_
     }
 }
 
-/// The version of an attention store that is not at 15 is not written back, whether it is below or
-/// above 15.
+/// The version of an attention store that is not at 16 is not written back, whether it is below or
+/// above 16.
 #[test]
-fn the_version_of_an_attention_store_that_is_not_at_15_is_not_written_back() {
+fn the_version_of_an_attention_store_that_is_not_at_16_is_not_written_back() {
     use kr_attention::store::SCHEMA_VERSION;
     let directory = tempfile::tempdir().expect("a temporary directory");
     let store = directory.path().join("attention.sqlite3");
