@@ -1,0 +1,165 @@
+/**
+ * The place "Needs you" has one filled control and its other actions are tonal; the compact form is a
+ * first card and lines; a settings row with a switch keeps the switch at the row's right edge, whole,
+ * at every size. Each case keeps a picture.
+ */
+
+import { expect, test, type Page } from '@playwright/test'
+
+import { PRESENTATION_DEADLINE } from './bounds'
+import { screenshotPath } from './evidence'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
+const LARGEST = 53 / 17
+
+/** The ratio the system gives the page, set before it loads. */
+async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
+  await page.addInitScript((value) => {
+    const apply = (): boolean => {
+      const root = document.documentElement as HTMLElement | null
+      if (root === null) return false
+      root.style.setProperty('--text-scale', String(value))
+      return true
+    }
+    if (!apply()) {
+      new MutationObserver((_, observer) => {
+        if (apply()) observer.disconnect()
+      }).observe(document, { childList: true })
+    }
+  }, ratio)
+}
+
+/** Reads the host's list again now. */
+async function readNow(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
+/** Makes the host hold `extra` more requests that wait, as the scripted host's notices raised as approvals. */
+async function raiseRequests(page: Page, count: number): Promise<void> {
+  await page.evaluate((wanted) => {
+    for (let index = 0; index < wanted; index += 1) {
+      const item = window.krTestHost?.records.attentionItem('attention.application_notice') as unknown as
+        | { rule: string; summary: string | null; trusted: boolean }
+        | undefined
+      if (item === undefined) throw new Error('the host holds no notice')
+      item.rule = 'attention.pending_approval'
+      item.trusted = true
+      item.summary = `Request ${String(index + 1)}`
+    }
+  }, count)
+  await readNow(page)
+}
+
+/** What the place draws: how many filled controls, tonal controls, cards and lines. */
+const shapes = (page: Page) =>
+  page.evaluate(() => ({
+    filled: document.querySelectorAll('[data-testid="needs-you-list"] .btn-primary').length,
+    tonal: document.querySelectorAll('[data-testid="needs-you-list"] .btn.nu-tonal').length,
+    cards: document.querySelectorAll('[data-testid="needs-you-list"] .nu-card').length,
+    lines: document.querySelectorAll('[data-testid="needs-you-list"] .nu-line').length,
+    firstFilled: document.querySelector('[data-testid="needs-you-list"] > li:first-child .btn-primary') !== null
+  }))
+
+for (const scheme of ['light', 'dark'] as const) {
+  test(`the place has one filled action with the scripted host's two decisions, ${scheme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/harness.html?surface=ios&tab=attention')
+    await page.locator('.nu-card').first().waitFor()
+    const seen = await shapes(page)
+    expect(seen.filled, 'one filled action').toBe(1)
+    expect(seen.firstFilled, 'it is the first card’s').toBe(true)
+    expect(seen.tonal, 'every other card’s action is tonal').toBe(seen.cards - 1)
+    await page.screenshot({ path: screenshotPath(`needs-you-one-${scheme}-${info.project.name}`) })
+  })
+
+  test(`the place has one filled action with three waiting items, ${scheme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/harness.html?surface=ios&tab=attention')
+    await page.evaluate((session) => {
+      window.krTestHost?.records.raiseAgentWaiting(session, 'strong', 'Claude Code is waiting for you')
+    }, SESSION_MAIN)
+    await readNow(page)
+    await expect(page.getByTestId('needs-you-agent-card')).toBeVisible()
+    const seen = await shapes(page)
+    expect(seen.filled, 'one filled action').toBe(1)
+    expect(seen.firstFilled, 'it is the first card’s').toBe(true)
+    expect(seen.tonal).toBe(seen.cards - 1)
+    await page.screenshot({ path: screenshotPath(`needs-you-three-${scheme}-${info.project.name}`) })
+  })
+
+  test(`the compact form is a first card and lines with no filled shape, ${scheme}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/harness.html?surface=ios&tab=attention')
+    await page.locator('.nu-card').first().waitFor()
+    await raiseRequests(page, 1)
+    await expect(page.locator('.nu-line').first()).toBeVisible()
+    const seen = await shapes(page)
+    expect(seen.cards, 'the first item is always a card').toBe(1)
+    expect(seen.lines).toBeGreaterThanOrEqual(2)
+    expect(seen.filled, 'one filled action, and no line carries one').toBe(1)
+    expect(seen.firstFilled).toBe(true)
+    await page.screenshot({ path: screenshotPath(`needs-you-compact-${scheme}-${info.project.name}`) })
+  })
+}
+
+test('the place at 320 by 568 with the largest text keeps one filled action', async ({ page }, info) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.evaluate((session) => {
+    window.krTestHost?.records.raiseAgentWaiting(session, 'largest', 'Claude Code is waiting for you')
+  }, SESSION_MAIN)
+  await readNow(page)
+  await expect(page.getByTestId('needs-you-agent-card')).toBeVisible()
+  const seen = await shapes(page)
+  expect(seen.filled).toBe(1)
+  expect(seen.firstFilled).toBe(true)
+  await page.screenshot({ path: screenshotPath(`needs-you-largest-${info.project.name}`) })
+})
+
+for (const size of [
+  { name: '390 by 844', width: 390, height: 844, scale: 1 },
+  { name: '320 by 568 with the largest text', width: 320, height: 568, scale: LARGEST }
+]) {
+  test(`the two notification rows keep their switches at one right edge, whole, at ${size.name}`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: 'light' })
+    if (size.scale !== 1) await withSystemTextScale(page, size.scale)
+    await page.setViewportSize({ width: size.width, height: size.height })
+    await page.goto('/harness.html?surface=ios&tab=attention')
+    await page.waitForSelector('.m-shell')
+    await page.getByRole('button', { name: 'Settings' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Settings' })
+    await expect(sheet).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
+    const rows = await page.evaluate(() =>
+      ['settings-notifications', 'settings-previews'].map((id) => {
+        const row = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+        const control = row?.querySelector<HTMLElement>('[role="switch"]')
+        if (row === null || row === undefined || control === null || control === undefined) {
+          throw new Error(`the row ${id} holds no switch`)
+        }
+        const box = row.getBoundingClientRect()
+        const mark = control.getBoundingClientRect()
+        const label = row.querySelector<HTMLElement>('.ms-row-text')?.getBoundingClientRect()
+        return {
+          id,
+          right: mark.right,
+          inside: mark.left >= box.left && mark.right <= box.right && mark.top >= box.top && mark.bottom <= box.bottom,
+          beside: label === undefined ? false : label.right <= mark.left + 0.5 && mark.top < label.bottom
+        }
+      })
+    )
+    expect(rows[0]?.right, 'the two switches share their right edge').toBeCloseTo(rows[1]?.right ?? Number.NaN, 0)
+    for (const row of rows) {
+      expect(row.inside, `the switch of ${row.id} lies whole inside its row`).toBe(true)
+      expect(row.beside, `the switch of ${row.id} stands beside its label, not under it`).toBe(true)
+    }
+    await page.screenshot({ path: screenshotPath(`settings-switch-rows-${size.width}-${info.project.name}`) })
+  })
+}
