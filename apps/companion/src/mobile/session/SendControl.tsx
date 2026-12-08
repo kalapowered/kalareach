@@ -29,7 +29,7 @@ import {
 
 import { CommitButton, Sheet } from '../../components/ui'
 import { useLongPress } from './long-press'
-import { SETTLE_MS } from './settle'
+import { CLICK_WAIT_MS, SETTLE_MS } from './settle'
 
 /** One action of the composer, as the caller decides it. */
 export interface SendAction {
@@ -59,7 +59,7 @@ export type Role = 'send' | 'stop'
  * mount (another session was shown under the finger) is found by the present one, and commits nothing.
  * A pointer press belongs to its own pointer: only that pointer's release or cancel ends it. `ended` says
  * that the press has just ended on this control, so the click that follows is its click; a click that
- * finds no such record begins when it comes.
+ * finds no such record begins when it comes. An ended press that gets no click is dropped (see the record).
  */
 export interface Press {
   readonly mount: string
@@ -76,13 +76,35 @@ export interface PressRecord {
   readonly write: (press: Press | null) => void
 }
 
-/** Makes an empty record. */
+/**
+ * Makes an empty record. A press that has ended and got no click is dropped by the record itself, at the
+ * next pointer's or key's start anywhere and `CLICK_WAIT_MS` after it was written as ended, whichever is first:
+ * the click of the press clears the record before either, and nothing else clears an ended press sooner.
+ */
 export function createPressRecord(): PressRecord {
   let held: Press | null = null
+  // Takes away the timer and the listeners of the ended press that is held.
+  let forget: (() => void) | null = null
   return {
     read: () => held,
     write: (press) => {
+      forget?.()
+      forget = null
       held = press
+      if (press === null || !press.ended) return
+      const drop = () => {
+        forget?.()
+        forget = null
+        if (held === press) held = null
+      }
+      const timer = setTimeout(drop, CLICK_WAIT_MS)
+      document.addEventListener('pointerdown', drop, true)
+      document.addEventListener('keydown', drop, true)
+      forget = () => {
+        clearTimeout(timer)
+        document.removeEventListener('pointerdown', drop, true)
+        document.removeEventListener('keydown', drop, true)
+      }
     }
   }
 }
@@ -225,10 +247,13 @@ export function SendControl({
   // under the finger is heard too. Only the press's own pointer ends it.
   const released = (event: ReactPointerEvent<HTMLElement>) => {
     const held = pressed.read()
-    if (held === null || held.mount !== mount || held.by !== 'pointer' || held.pointer !== event.pointerId) return
+    if (held === null || held.by !== 'pointer' || held.pointer !== event.pointerId) return
+    // A press of an earlier mount ends here too, so that its click is met by it (and refused) and that it
+    // is dropped with the others if no click comes.
     pressed.write({ ...held, ended: true })
-    // The slot was re-made under the finger: the press is dropped, and the line says so.
-    if (held.role !== role) onDropped(held.role)
+    // The slot was re-made under the finger: the press is dropped, and the line says so. A press of an
+    // earlier mount says nothing in this one.
+    if (held.mount === mount && held.role !== role) onDropped(held.role)
   }
   const wrapper = useRef<HTMLDivElement | null>(null)
   // A pointer press ends where its own pointer ends, wherever that is: a cancel, a release that lands outside
