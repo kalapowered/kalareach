@@ -1,14 +1,15 @@
 /**
  * The phone's approval sheet where the reviewed table names the request, measured in a page: the one
  * strong answer and the refusal are the pair, equal in size, side by side where both fit and one
- * under the other where they do not, standing under the foot's rows and never scrolling with them;
- * every other answer and the way to the session stand in the rows above. At each size below, at open
- * and with the rows at their start, middle and end, both answers of the pair are whole inside the
- * sheet and the screen, a finger finds each where it is drawn, the refusal is never below or after the
- * allowing answer, the sentence about what an answer allows stands directly above the pair, and the way
- * to the session lies clear of every answer. Every answer of the foot is
- * at most the pair's size. A request the table does not name keeps every answer alike. Each case
- * keeps a picture, in light and dark.
+ * under the other where they do not, the block's last part; every other answer stands above them in the
+ * block, under the sentence about what an answer allows, and the way to the session goes by with the
+ * request. The sheet is one scroll. At each size below, at open and with the sheet's scroll at its start,
+ * middle and end, both answers of the pair are whole in the room that a person sees wherever the block
+ * fits and where the scroll has reached the end, a finger finds each where it is drawn, the refusal is
+ * never below or after the allowing answer, the sentence is the block's first part above every answer in
+ * view, and the way to the session lies clear of every answer. Every answer of the block is at most the
+ * pair's size. Where the block does not fit the allowing answer has no strong look. A request the table
+ * does not name keeps every answer alike. Each case keeps a picture, in light and dark.
  */
 
 import { readFileSync } from 'node:fs'
@@ -17,6 +18,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { defineSeenRoom, type SeenRoom } from './seen-room'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -113,15 +115,26 @@ async function openSheet(page: Page, asked: boolean): Promise<void> {
     timeout: PRESENTATION_DEADLINE
   })
   await expect(page.locator('[data-testid="needs-you-foot"] [data-option]').first()).toBeEnabled()
+  await defineSeenRoom(page)
 }
 
+/** Scrolls the sheet's one scroll to its start, its middle or its end, as a finger does. */
+const scrollSheet = (page: Page, where: 'start' | 'middle' | 'end') =>
+  page.evaluate((to) => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet === null) throw new Error('the sheet is not drawn')
+    const most = sheet.scrollHeight - sheet.clientHeight
+    sheet.scrollTop = to === 'start' ? 0 : to === 'middle' ? Math.round(most / 2) : most
+  }, where)
+
 /**
- * Where the sheet, the screen, the body, the foot's rows, the way to the session and each answer of
- * the foot stand, what a finger finds at each answer's centre and just inside its lower edge, and the
- * size of its type.
+ * Where the sheet, the screen, the body, the block that commits, the way to the session and each answer of
+ * the block stand, whether each lies whole in the room that a person sees, what a finger finds at each
+ * answer's centre and just inside its lower edge, and the size of its type.
  */
 const measure = (page: Page) =>
   page.evaluate(() => {
+    const { seen } = window as unknown as { seen: SeenRoom }
     const need = (selector: string): HTMLElement => {
       const found = document.querySelector<HTMLElement>(selector)
       if (found === null) throw new Error(`the page draws no ${selector}`)
@@ -132,17 +145,10 @@ const measure = (page: Page) =>
       return { left, top, right, bottom, width, height }
     }
     const foot = need('[data-testid="needs-you-foot"]')
-    const rows = need('[data-testid="needs-you-foot-rows"]')
     const open = need('.nu-open')
     const body = need('.sheet > .dialog-body')
     const footer = foot.parentElement
     if (footer === null) throw new Error('the foot has no footer')
-    const rowsBox = box(rows)
-    const sheetForm = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') ?? 'ordinary'
-    // What of the rows is in view: their own box where they scroll, the foot's where the foot is the one scroller.
-    const viewBox = sheetForm === 'short' ? box(foot) : rowsBox
-    const inRows = (where: { readonly top: number; readonly bottom: number }): boolean =>
-      where.top >= viewBox.top - 0.5 && where.bottom <= viewBox.bottom + 0.5
     const answerOf = (element: HTMLElement) => {
       const where = box(element)
       const x = (where.left + where.right) / 2
@@ -152,6 +158,7 @@ const measure = (page: Page) =>
         size: Number.parseFloat(getComputedStyle(element).fontSize),
         ...where,
         stands: element.closest('.nu-foot-pair') === null ? 'rows' : 'pair',
+        inView: seen.whole(element),
         // A finger at the centre of the answer, and just inside its lower edge, finds the answer.
         atCentre: document.elementFromPoint(x, (where.top + where.bottom) / 2)?.closest('[data-option]') === element,
         atEdge: document.elementFromPoint(x, where.bottom - 2)?.closest('[data-option]') === element
@@ -159,15 +166,14 @@ const measure = (page: Page) =>
     }
     const openBox = box(open)
     const bodyBox = box(body)
-    const footerBox = box(footer)
-    const lastLine = document.elementFromPoint((bodyBox.left + bodyBox.right) / 2, Math.min(bodyBox.bottom, footerBox.top) - 3)
+    // Just above where the block's sticking edge begins, a finger finds the request's body, not the block
+    // (where the body has gone by above the room there is no such place, and the claim holds of nothing).
+    const room = seen.room(open)
+    const above = Math.min(bodyBox.bottom, room.bottom) - 3
+    const lastLine = document.elementFromPoint((bodyBox.left + bodyBox.right) / 2, above)
     // The sentence about what an answer allows: where it stands, and what a finger at its centre finds.
     const sentenceElement = document.querySelector<HTMLElement>('[data-testid="approval-authority"]')
     const sentenceBox = sentenceElement === null ? null : box(sentenceElement)
-    const sentenceHit =
-      sentenceElement === null || sentenceBox === null
-        ? null
-        : document.elementFromPoint((sentenceBox.left + sentenceBox.right) / 2, (sentenceBox.top + sentenceBox.bottom) / 2)
     return {
       screen: { width: window.innerWidth, height: window.innerHeight },
       root: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
@@ -175,37 +181,27 @@ const measure = (page: Page) =>
       header: box(need('.sheet > .dialog-header')),
       pairPart: box(need('.nu-foot-pair')),
       foot: box(foot),
-      footer: footerBox,
-      body: { ...bodyBox, lastLineIsTheBody: lastLine !== null && body.contains(lastLine) },
-      rows: {
-        ...rowsBox,
-        gap: Number.parseFloat(getComputedStyle(rows.firstElementChild ?? rows).rowGap),
-        scrollTop: rows.scrollTop,
-        room: rows.scrollHeight - rows.clientHeight
-      },
+      footer: box(footer),
+      // 'fits': the block sticks at the sheet's lower edge and is in view wherever the scroll stands;
+      // 'scrolls': it is the last part of the sheet's one scroll.
+      fit: need('[data-testid="needs-you-sheet"]').getAttribute('data-fit') ?? '',
+      body: { ...bodyBox, lastLineIsTheBody: above <= room.top || (lastLine !== null && body.contains(lastLine)) },
       open: {
         ...openBox,
-        inRows: inRows(openBox),
-        atCentre:
-          document.elementFromPoint((openBox.left + openBox.right) / 2, (openBox.top + openBox.bottom) / 2)?.closest('.nu-open') ===
-          open
+        inView: seen.whole(open),
+        atCentre: seen.found(open)
       },
       look: foot.querySelector('.approval-decisions')?.getAttribute('data-look') ?? null,
-      form: sheetForm,
       sentence:
         sentenceElement === null || sentenceBox === null
           ? null
           : {
               ...sentenceBox,
-              inPair: sentenceElement.parentElement?.classList.contains('nu-foot-pair') === true,
-              inRows: sentenceElement.closest('[data-testid="needs-you-foot-rows"]') !== null,
-              gap: Number.parseFloat(getComputedStyle(sentenceElement.parentElement ?? sentenceElement).rowGap),
-              found: sentenceHit !== null && sentenceElement.contains(sentenceHit)
+              inLead: sentenceElement.closest('.nu-foot-lead') !== null,
+              inView: seen.whole(sentenceElement),
+              found: seen.found(sentenceElement)
             },
-      answers: Array.from(foot.querySelectorAll<HTMLElement>('[data-option]')).map((each) => ({
-        ...answerOf(each),
-        inRows: inRows(box(each))
-      }))
+      answers: Array.from(foot.querySelectorAll<HTMLElement>('[data-option]')).map(answerOf)
     }
   })
 
@@ -220,17 +216,20 @@ function pairOf(shown: Measured) {
 }
 
 /**
- * What holds of a request that the table names wherever the rows stand: both answers of the pair
- * whole inside the sheet and the screen and found by a finger, the refusal never below or after the
- * allowing answer, the two equal, no answer of the foot larger than the pair, the way to the session
- * clear of every answer, and the foot over the sheet's body and not over it.
+ * What holds of a request that the table names wherever the sheet's scroll stands: the pair is whole in
+ * the room that a person sees and found by a finger wherever the block fits, and, with `reached` (the
+ * sheet scrolled to where the block ends), wherever it does not; the refusal never below or after the
+ * allowing answer, the two equal, no answer of the block larger than the pair, the sentence the block's
+ * first part and above every answer in view, the way to the session clear of every answer, and a finger
+ * above the block finding the body and not the block. The marks follow the measure: the strong look only
+ * where the block fits.
  */
-function expectThePair(shown: Measured, when: string): void {
+function expectThePair(shown: Measured, when: string, reached: boolean): void {
   const { refuse, strong } = pairOf(shown)
   // The boxes that stand, in every message: top and bottom of each part, and the screen's height.
   const span = (box: { readonly top: number; readonly bottom: number }) => [Math.round(box.top), Math.round(box.bottom)]
   const numbers = JSON.stringify({
-    form: shown.form,
+    fit: shown.fit,
     screen: shown.screen.height,
     sheet: span(shown.sheet),
     header: span(shown.header),
@@ -242,8 +241,13 @@ function expectThePair(shown: Measured, when: string): void {
   })
   const say = (what: string) => `${when}: ${what} ${numbers}`
   expect(shown.answers.map((each) => each.id), say('the others above, in the data order, then the pair')).toEqual(PAIR_IDS)
-  expect(shown.answers.map((each) => each.mark)).toEqual(PAIR_MARKS)
-  expect(shown.answers.map((each) => each.stands), say('the pair is outside the rows')).toEqual([
+  // Where the block does not fit the room the allowing answer loses the strong look and the refusal and it
+  // take one default look; the quiet answers stay quiet.
+  expect(
+    shown.answers.map((each) => each.mark),
+    say(shown.fit === 'fits' ? 'the pair has its marks where the block fits' : 'the pair has the one default look where it does not')
+  ).toEqual(shown.fit === 'fits' ? PAIR_MARKS : ['quiet', 'quiet', 'neutral', 'neutral'])
+  expect(shown.answers.map((each) => each.stands), say("the pair is the block's last part")).toEqual([
     'rows',
     'rows',
     'pair',
@@ -251,14 +255,21 @@ function expectThePair(shown: Measured, when: string): void {
   ])
   const floor = Math.min(shown.sheet.bottom, shown.screen.height)
   for (const each of [refuse, strong]) {
-    expect(each.top, say(`${each.id} starts inside the sheet and the screen`)).toBeGreaterThanOrEqual(
-      Math.max(shown.sheet.top, 0) - 0.5
-    )
-    expect(each.bottom, say(`${each.id} ends inside the sheet and the screen`)).toBeLessThanOrEqual(floor + 0.5)
-    expect(each.left, say(`${each.id} starts inside the screen`)).toBeGreaterThanOrEqual(-0.5)
-    expect(each.right, say(`${each.id} ends inside the screen`)).toBeLessThanOrEqual(shown.screen.width + 0.5)
-    expect(each.atCentre, say(`a finger at the centre of ${each.id} finds it`)).toBe(true)
-    expect(each.atEdge, say(`a finger just inside the lower edge of ${each.id} finds it`)).toBe(true)
+    // Wherever the block fits it is in view, whatever the scroll; where it does not, the scroll that
+    // reaches the end of the sheet brings the pair into view.
+    if (shown.fit === 'fits' || reached) {
+      expect(each.inView, say(`${each.id} is whole in the room that a person sees`)).toBe(true)
+      expect(each.top, say(`${each.id} starts inside the sheet and the screen`)).toBeGreaterThanOrEqual(
+        Math.max(shown.sheet.top, 0) - 0.5
+      )
+      expect(each.bottom, say(`${each.id} ends inside the sheet and the screen`)).toBeLessThanOrEqual(floor + 0.5)
+      expect(each.left, say(`${each.id} starts inside the screen`)).toBeGreaterThanOrEqual(-0.5)
+      expect(each.right, say(`${each.id} ends inside the screen`)).toBeLessThanOrEqual(shown.screen.width + 0.5)
+    }
+    if (each.inView) {
+      expect(each.atCentre, say(`a finger at the centre of ${each.id} finds it`)).toBe(true)
+      expect(each.atEdge, say(`a finger just inside the lower edge of ${each.id} finds it`)).toBe(true)
+    }
     expect(each.width, say('a finger fits across it')).toBeGreaterThanOrEqual(TOUCH)
     expect(each.height, say('a finger fits down it')).toBeGreaterThanOrEqual(TOUCH)
   }
@@ -275,85 +286,60 @@ function expectThePair(shown: Measured, when: string): void {
     expect(each.size, say(`${each.id} is no larger than the pair`)).toBeLessThanOrEqual(strong.size + 0.01)
   }
   // The allowing answer is the last of the answers as they stand in the document (the id check above)
-  // and the lowest of those in view: an answer of the rows that has scrolled out of view lies, as
-  // boxes go, below the pair, behind the rows' edge, where nothing shows it.
-  for (const each of shown.answers.filter((one) => one.stands === 'pair' || one.inRows)) {
+  // and the lowest of those in view.
+  for (const each of shown.answers.filter((one) => one.inView)) {
     expect(strong.bottom, say('the allowing answer is the last of the answers in view')).toBeGreaterThanOrEqual(
       each.bottom - 0.5
     )
   }
 
   // The answers of the rows that are in view are found by a finger as well.
-  for (const each of shown.answers.filter((one) => one.stands === 'rows' && one.inRows)) {
+  for (const each of shown.answers.filter((one) => one.stands === 'rows' && one.inView)) {
     expect(each.atCentre, say(`a finger at the centre of ${each.id} finds it`)).toBe(true)
     expect(each.atEdge, say(`a finger just inside the lower edge of ${each.id} finds it`)).toBe(true)
   }
 
-  // The way to the session is a gap under the last of the rows' answers and clear of the pair.
-  const lastRow = shown.answers.filter((each) => each.stands === 'rows').at(-1)
-  if (lastRow === undefined) throw new Error('the rows hold no answer')
-  expect(shown.open.top, say('the way to the session is a gap under the last answer of the rows')).toBeGreaterThanOrEqual(
-    lastRow.bottom + shown.rows.gap - 0.5
-  )
-  if (shown.open.inRows) {
-    expect(shown.open.bottom, say('the way to the session in view is clear of the pair')).toBeLessThanOrEqual(
-      Math.min(refuse.top, strong.top) + 0.5
-    )
+  // The way to the session goes by with the request: where it is in view it is clear of every answer and a
+  // finger at its centre finds it.
+  if (shown.open.inView) {
+    const first = Math.min(...shown.answers.map((each) => each.top))
+    expect(shown.open.bottom, say('the way to the session is clear of every answer')).toBeLessThanOrEqual(first + 0.5)
     expect(shown.open.atCentre, say('a finger at the centre of the way to the session finds it')).toBe(true)
   }
 
-  // The foot lies under the body and not over it.
-  expect(shown.body.bottom, say('the body ends where the foot begins')).toBeLessThanOrEqual(shown.footer.top + 0.5)
-  expect(shown.body.lastLineIsTheBody, say('a finger at the body\'s last visible line finds the body')).toBe(true)
-  expect(shown.foot.bottom, say('the foot ends inside the screen')).toBeLessThanOrEqual(shown.screen.height + 0.5)
+  // A finger just above where the block sticks finds the request's body, and the sheet is on the screen.
+  expect(shown.body.lastLineIsTheBody, say("a finger at the body's last visible line finds the body")).toBe(true)
   expect(shown.sheet.top, say('the sheet starts inside the screen')).toBeGreaterThanOrEqual(-0.5)
+  if (reached) {
+    expect(shown.foot.bottom, say('the block ends inside the screen')).toBeLessThanOrEqual(shown.screen.height + 0.5)
+  }
 
-  // The sentence about what an answer allows stands in the part with the pair, directly above it, wherever the
-  // rows stand. In the ordinary form that part never scrolls, so the sentence is whole inside the sheet and found
-  // by a finger; in the short form it is the first line of the foot's own scroll, above the answers all the same.
+  // The sentence about what an answer allows is the first part of the block, above every answer of it. It is
+  // in view, whole and found by a finger, wherever the block fits and where the scroll has reached the pair.
   const { sentence } = shown
   if (sentence === null) throw new Error('the foot draws no sentence')
-  const pairTop = Math.min(refuse.top, strong.top)
-  expect(sentence.inPair, say('the sentence stands in the part that holds the pair')).toBe(true)
-  expect(sentence.bottom, say('the sentence is above the pair')).toBeLessThanOrEqual(pairTop + 0.5)
-  expect(pairTop - sentence.bottom, say("the sentence is directly above the pair, one gap of the part away")).toBeLessThanOrEqual(
-    sentence.gap + 1
-  )
-  if (shown.form === 'ordinary') {
-    expect(sentence.inRows, say('the sentence is outside the rows, which scroll')).toBe(false)
-    expect(sentence.top, say('the sentence starts inside the sheet and the screen')).toBeGreaterThanOrEqual(
-      Math.max(shown.sheet.top, 0) - 0.5
-    )
-    expect(sentence.bottom, say('the sentence ends inside the sheet and the screen')).toBeLessThanOrEqual(floor + 0.5)
+  expect(sentence.inLead, say("the sentence is the block's first part")).toBe(true)
+  for (const each of shown.answers.filter((one) => one.inView)) {
+    expect(sentence.top, say(`the sentence begins above ${each.id}, which is in view`)).toBeLessThanOrEqual(each.top + 0.5)
+  }
+  if (shown.fit === 'fits' || reached) {
+    expect(sentence.inView, say('the sentence is whole in the room that a person sees')).toBe(true)
     expect(sentence.found, say('a finger at the centre of the sentence finds it')).toBe(true)
   }
 }
 
-/** Holds `check` at open and with the rows scrolled to their start, their middle and their end. */
-async function atEachPlace(page: Page, check: (shown: Measured, when: string) => void): Promise<void> {
-  // In the short form the foot is the one scroller and the pair is the last of what it holds: it is reached by
-  // the foot's scroll to its end, and the checks hold of what the foot shows there.
-  const reachPair = () =>
-    page.getByTestId('needs-you-foot').evaluate((element) => {
-      const short = document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-form') === 'short'
-      if (short) element.scrollTop = element.scrollHeight
-    })
-  // At open, before any scroll of the foot: where the head, the one line and the part that stays fit the
-  // screen, the pair is whole at once; the soft check prints the boxes that stand where it is not.
-  const atOpen = await measure(page)
-  if (atOpen.form === 'short') expect.soft(() => { check(atOpen, 'at open, before the foot scrolls') }).not.toThrow()
-  await reachPair()
-  check(await measure(page), 'at open')
-  for (const [name, share] of [
-    ['start', 0],
-    ['middle', 0.5],
-    ['end', 1]
-  ] as const) {
-    await page.getByTestId('needs-you-foot-rows').evaluate((element, at) => {
-      element.scrollTop = (element.scrollHeight - element.clientHeight) * at
-    }, share)
-    await reachPair()
-    check(await measure(page), `with the rows at their ${name}`)
+/**
+ * Holds `check` at open, then with the sheet's one scroll at its start, its middle and its end, and then
+ * where the scroll has reached the pair (the end, where the block's last part stands in view).
+ */
+async function atEachPlace(
+  page: Page,
+  check: (shown: Measured, when: string, reached: boolean) => void
+): Promise<void> {
+  check(await measure(page), 'at open', false)
+  for (const where of ['start', 'middle', 'end'] as const) {
+    await scrollSheet(page, where)
+    check(await measure(page), `with the sheet at its ${where}`, where === 'end')
   }
 }
 
@@ -369,7 +355,7 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(page.locator('.approval-decisions')).toHaveAttribute('data-look', 'pair')
       await page.screenshot({ path: screenshotPath(`approval-pair-${size.slug}-${scheme}-${info.project.name}`) })
       await atEachPlace(page, expectThePair)
-      // The rows at their end: the last of them and the way to the session are in view.
+      // The sheet at its end: the pair stands in view, with the sentence above it.
       await page.screenshot({ path: screenshotPath(`approval-pair-${size.slug}-end-${scheme}-${info.project.name}`) })
     })
   }
@@ -391,9 +377,10 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(Math.abs(first.width - row), "the other answers are as wide as the pair's row").toBeLessThanOrEqual(2)
     expect(Math.abs(second.width - row)).toBeLessThanOrEqual(2)
 
-    // Every answer is in view, with no scroll.
-    expect(shown.rows.room, 'the rows have nothing to scroll').toBeLessThanOrEqual(1)
+    // The block fits this room, so every answer is in view with no scroll of the sheet.
+    expect(shown.fit, 'the block fits the room').toBe('fits')
     for (const each of shown.answers) {
+      expect(each.inView, `${each.id} is whole in the room that a person sees`).toBe(true)
       expect(each.top, 'the answer starts inside the foot').toBeGreaterThanOrEqual(shown.foot.top - 0.5)
       expect(each.bottom, 'the answer ends inside the foot').toBeLessThanOrEqual(shown.foot.bottom + 0.5)
     }
