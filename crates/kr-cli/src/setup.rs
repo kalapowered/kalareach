@@ -415,13 +415,13 @@ impl Surface for Console {
         answered(&mut std::io::stdin().lock(), question, default_yes)
     }
 
-    fn invoke(&self, call: &Call) -> Ran {
+    fn invoke_within(&self, call: &Call, bound: Duration) -> Ran {
         run_own_program(
             &self.program,
             call,
             Streams::Captured,
             self.quiet,
-            COMMAND_BOUND,
+            bound.min(COMMAND_BOUND),
         )
         .0
     }
