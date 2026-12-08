@@ -178,6 +178,35 @@ describe("the phone's Stop beside Send", () => {
     expect(screen.getByTestId('press-dropped').textContent).toBe('')
   })
 
+  it('keeps the line of a dropped press while the next press is down and lifts, and takes it away at the commit, which interrupts once', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    tap(screen.getByRole('button', { name: 'Send' }))
+    const stop = await screen.findByTestId('composer-interrupt')
+
+    // A press inside the settle time is dropped, and the line says so.
+    tap(stop)
+    await quiet()
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+
+    // The next press goes down and lifts with the line in place, so no control moves under the finger.
+    await settled()
+    fireEvent.pointerDown(stop, FINGER)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    fireEvent.pointerUp(stop, FINGER)
+    expect(screen.getByTestId('press-dropped').textContent).toBe(NOT_STOPPED)
+    expect(seen.interrupted).toEqual([])
+
+    // The click is the commit: the turn is interrupted once, and the line is empty.
+    fireEvent.click(stop, { detail: 1 })
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+    await quiet()
+    expect(seen.interrupted).toHaveLength(1)
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
+  })
+
   it('commits nothing for a press that was already down when Stop took the slot, and says so', async () => {
     const { seen, person } = await open()
     const field = screen.getByLabelText('Message this session')

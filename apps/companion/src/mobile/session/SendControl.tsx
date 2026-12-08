@@ -371,8 +371,9 @@ export function SendControl({
         style={{ minBlockSize: target, minInlineSize: target }}
         data-armed={armed === role && canOpen ? 'true' : undefined}
         onPointerDown={(event) => {
+          // The line of the press before stays: it leaves at the commit, and taking it away here would move the
+          // controls under the finger that has just gone down on one of them.
           onPress()
-          onDropped(null)
           if (event.isPrimary) {
             pressed.write({
               mount,
