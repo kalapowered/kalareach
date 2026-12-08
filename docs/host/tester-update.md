@@ -57,12 +57,12 @@ A build made without the variable holds no address: it reads nothing, prints no 
 builds. Nothing tells two kinds of release apart today, and a second kind would need the tree job to
 read its kind from the tree before the build step.
 
-The cut checks the value it builds in. Its step sets a second variable, `KR_TESTER_POINTER_CUT`,
-to `1` in the same environment and runs the library case
-`the_address_this_build_holds_makes_a_place_to_read_from`: with the second variable set, the case
-fails where the address is absent, misspelled or not an `https` address with a host and no user
-information, query or fragment, so a cut that loses the address cannot pass as a build that reads
-nothing. Without the second variable the case stands down with a notice.
+The cut checks the value it builds in. Its step builds the test program with the address from
+`release/tester-channel/pointer-address` and runs the library case
+`the_address_this_build_holds_makes_a_place_to_read_from` with the expected line set from that same
+file. A cut whose build lost the address, or holds another one, fails the case, so it cannot pass as
+a build that reads nothing. A build that holds no address, run with no expected line, has nothing to
+check, and the case says so on a line that the report reads as a skip.
 
 The reader is strict. It refuses a file longer than 65,536 bytes, a member that is not `schema`,
 `release`, `sequence` or `targets`, a release name that is not `<version>+<twelve hexadecimal
