@@ -9,6 +9,8 @@
 import { expect, test, type Page } from '@playwright/test'
 
 import { PRESENTATION_DEADLINE } from './bounds'
+import { nameTheRequest } from './named-request'
+import { defineSeenRoom, type SeenRoom } from './seen-room'
 
 const APPROVAL = 'attention.pending_approval'
 const QUESTION = 'attention.pending_input'
@@ -42,9 +44,18 @@ interface RoomHelpers {
 }
 
 /** Opens the phone's inbox at a size and the sheet of the item that `rule` raised, once its answers stand still. */
-async function openSheet(page: Page, size: { readonly width: number; readonly height: number }, rule: string): Promise<void> {
+async function openSheet(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+  rule: string,
+  prepare?: () => Promise<void>
+): Promise<void> {
   await page.setViewportSize(size)
   await page.goto('/harness.html?surface=ios&tab=attention')
+  // What a case sets in the host before the item is opened (the computer's name).
+  if (prepare !== undefined) await prepare()
+  // An approval is drawn with its pair only where the table names the request.
+  if (rule === APPROVAL) await nameTheRequest(page)
   await page.locator(`[data-attention^="${rule}"]`).first().click()
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
   await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
@@ -200,27 +211,34 @@ for (const size of [
   }
 }
 
-/** Cuts one part of the block out of the room that a person sees, by a visual viewport that excludes it. */
-async function cutOut(page: Page, part: 'sentence' | 'allow' | 'refuse'): Promise<void> {
-  await page.evaluate((which) => {
-    const target =
-      which === 'sentence'
-        ? document.querySelector('[data-testid="approval-authority"]')
-        : document.querySelector(`.approval-pair [data-option]:${which === 'allow' ? 'last' : 'first'}-child`)
-    if (target === null) throw new Error('the part is not drawn')
-    const at = target.getBoundingClientRect()
-    const side = which === 'refuse'
-    const viewport = {
-      offsetLeft: side ? at.left + 3 : 0,
-      offsetTop: which === 'sentence' ? at.top + 3 : 0,
-      width: window.innerWidth,
-      height: which === 'allow' ? at.bottom - 3 : window.innerHeight,
-      scale: 1,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined
-    }
-    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
-  }, part)
+/**
+ * Cuts one part of the block out of the room that a person sees, by a visual viewport that excludes `by`
+ * pixels of it (3 where the part is to be plainly cut, a fraction either side of the 1 pixel tolerance at
+ * the exact stops).
+ */
+async function cutOut(page: Page, part: 'sentence' | 'allow' | 'refuse', by = 3): Promise<void> {
+  await page.evaluate(
+    ({ which, cut }) => {
+      const target =
+        which === 'sentence'
+          ? document.querySelector('[data-testid="approval-authority"]')
+          : document.querySelector(`.approval-pair [data-option]:${which === 'allow' ? 'last' : 'first'}-child`)
+      if (target === null) throw new Error('the part is not drawn')
+      const at = target.getBoundingClientRect()
+      const side = which === 'refuse'
+      const viewport = {
+        offsetLeft: side ? at.left + cut : 0,
+        offsetTop: which === 'sentence' ? at.top + cut : 0,
+        width: window.innerWidth,
+        height: which === 'allow' ? at.bottom - cut : window.innerHeight,
+        scale: 1,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined
+      }
+      Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport })
+    },
+    { which: part, cut: by }
+  )
 }
 
 for (const part of ['sentence', 'allow', 'refuse'] as const) {
@@ -247,7 +265,7 @@ for (const size of [
     }) => {
       await withSystemTextScale(page, scale)
       await openSheet(page, size, QUESTION)
-      await page.getByRole('radio', { name: 'Something else' }).last().check()
+      await page.getByTestId('question').first().getByRole('radio').first().check()
       // The keyboard, as the phone measures it, and the visual viewport that it leaves.
       await page.evaluate((height) => {
         document.documentElement.style.setProperty('--keyboard', `${String(height)}px`)
@@ -280,7 +298,7 @@ test('a question whose keyboard the shell measures as none, under a visual viewp
   page
 }) => {
   await openSheet(page, { width: 390, height: 844 }, QUESTION)
-  await page.getByRole('radio', { name: 'Something else' }).last().check()
+  await page.getByTestId('question').first().getByRole('radio').first().check()
   await page.waitForTimeout(AFTER_THE_TIME)
   await page.evaluate(() => {
     const at = document.querySelector('[data-testid="question-send"]')?.getBoundingClientRect()
@@ -305,7 +323,7 @@ test('a question whose sheet a keyboard covers with no change of the visual view
   page
 }) => {
   await openSheet(page, { width: 390, height: 844 }, QUESTION)
-  await page.getByRole('radio', { name: 'Something else' }).last().check()
+  await page.getByTestId('question').first().getByRole('radio').first().check()
   await page.waitForTimeout(AFTER_THE_TIME)
   // The shell measures a keyboard of 300, and the sheet stays at the screen's foot (it is not lifted by
   // it), so the keyboard's strip lies over the sheet's block while the visual viewport is whole.
@@ -353,7 +371,99 @@ for (const size of [
       )
     }))
     expect(state.quiet.every((each) => each === 'quiet'), 'the quiet answers stay quiet in both states').toBe(true)
+    // Both states are seen: this screen at the largest text does not fit the block, the other does.
+    expect(state.fit, 'the block fits the room only on the larger screen').toBe(size.scale === 1 ? 'fits' : 'scrolls')
     expect(state.refuse, 'the refusal is drawn as the pair draws it').toBe(state.fit === 'fits' ? 'refuse' : 'neutral')
     expect(state.allow, 'the allowing answer is strong only where the block fits').toBe(state.fit === 'fits' ? 'strong' : 'neutral')
   })
 }
+
+// The exact stops at the edge of the room: a part cut by a pixel and a half is out of it (the tolerance is
+// one pixel), so a press sends nothing and the line says so; a part cut by half a pixel is whole, so the
+// press sends one. A part cannot be placed to a hundredth of a pixel in a page, so each side keeps half a
+// pixel of margin from the tolerance.
+for (const part of ['sentence', 'allow', 'refuse'] as const) {
+  test(`a paired approval with its ${part} cut by a pixel and a half: a press on the allowing answer sends nothing and the line says so`, async ({
+    page
+  }) => {
+    await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+    await recordAnswers(page)
+    await page.waitForTimeout(AFTER_THE_TIME)
+    await cutOut(page, part, 1.5)
+    await page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+    await expect(refusedLine(page), 'the refused press says so').toBeVisible()
+    expect(await sent(page), 'nothing was sent').toBe(0)
+  })
+
+  test(`a paired approval with its ${part} cut by half a pixel: the press on the allowing answer sends one`, async ({ page }) => {
+    await openSheet(page, { width: 390, height: 844 }, APPROVAL)
+    await recordAnswers(page)
+    await page.waitForTimeout(AFTER_THE_TIME)
+    await cutOut(page, part, 0.5)
+    await page.locator('.approval-pair [data-option]').last().evaluate((element) => (element as HTMLElement).click())
+    await expect.poll(() => sent(page), { message: 'a part within the tolerance is whole, and the press sends one' }).toBe(1)
+  })
+}
+
+test("a computer named by 63 characters at 320 by 568 and the largest text: one scroll reaches the head's last word and the request's first line, and the allowing answer sends one", async ({
+  page
+}) => {
+  const name = `${'desk '.repeat(11)}lastword`
+  expect(name.length, 'the name has 63 characters').toBe(63)
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 320, height: 568 }, APPROVAL, async () => {
+    await page.evaluate((computer) => {
+      window.krTestHost?.reachAsPhone({ host: computer, rights: ['session.view', 'agent.approval.respond'] })
+    }, name)
+  })
+  await defineSeenRoom(page)
+  // The head's last word, and the request's first line, each brought into the room that a person sees by the
+  // sheet's scroll alone, and found at its centre.
+  const reach = (scope: string, word: string | null) =>
+    page.evaluate(
+      ({ within, last }) => {
+        const { seen } = window as unknown as { seen: SeenRoom }
+        const sheet = document.querySelector<HTMLElement>('.sheet')
+        const root = document.querySelector<HTMLElement>(within)
+        if (sheet === null || root === null) throw new Error('the part is not drawn')
+        const rangeOf = (): Range => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+          const range = document.createRange()
+          for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+            const text = node.textContent ?? ''
+            const at = last === null ? (text.trim() === '' ? -1 : 0) : text.indexOf(last)
+            if (at >= 0) {
+              range.setStart(node, at)
+              range.setEnd(node, last === null ? Math.min(1, text.length) : at + last.length)
+              return range
+            }
+          }
+          throw new Error('the part holds no such words')
+        }
+        sheet.scrollTop = 0
+        const view = seen.room(root)
+        const before = rangeOf().getBoundingClientRect()
+        if (before.top < view.top - 1 || before.bottom > view.bottom + 1) {
+          sheet.scrollTop += (before.top + before.bottom) / 2 - (view.top + view.bottom) / 2
+        }
+        const at = rangeOf().getBoundingClientRect()
+        const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+        return { whole: seen.inside(at, root), found: hit !== null && root.contains(hit) }
+      },
+      { within: scope, last: word }
+    )
+  expect(await reach('.sheet > .dialog-header', 'lastword'), "the head's last word is reached, whole and found").toEqual({
+    whole: true,
+    found: true
+  })
+  expect(
+    await reach('[data-testid="approval"] h3', null),
+    "the request's first line is reached, whole and found"
+  ).toEqual({ whole: true, found: true })
+  await recordAnswers(page)
+  await scrollSheet(page, 'end')
+  await page.waitForTimeout(AFTER_THE_TIME)
+  expect(await whole(page), 'the set is whole at the sheet end').toMatchObject({ allow: true, refuse: true, sentence: true })
+  await pressAllow(page)
+  await expect.poll(() => sent(page), { message: 'the press on the allowing answer sends one' }).toBe(1)
+})
