@@ -7,8 +7,10 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { PendingResource } from '@kalareach/protocol'
 
+import { pressAnswer } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
+import { keyboard } from './keyboard'
 import { defineSeenRoom, NOT_SCROLLED, type SeenRoom } from './seen-room'
 import { press } from './tap'
 
@@ -49,10 +51,19 @@ const scrollSheet = (page: Page, where: 'start' | 'middle' | 'end') =>
     sheet.scrollTop = to === 'start' ? 0 : to === 'middle' ? Math.round(most / 2) : most
   }, where)
 
-/** Opens the phone's inbox at a size and the sheet of the item that `rule` raised, once its answers stand still. */
-async function openSheet(page: Page, size: { readonly width: number; readonly height: number }, rule: Rule): Promise<void> {
+/**
+ * Opens the phone's inbox at a size and the sheet of the item that `rule` raised, once its answers stand still.
+ * `beforeOpening` runs with the inbox drawn and the sheet shut: what it changes is the first read's.
+ */
+async function openSheet(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+  rule: Rule,
+  beforeOpening?: (page: Page) => Promise<void>
+): Promise<void> {
   await page.setViewportSize(size)
   await page.goto('/harness.html?surface=ios&tab=attention')
+  await beforeOpening?.(page)
   await page.locator(`[data-attention^="${rule}"]`).first().click()
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
     timeout: PRESENTATION_DEADLINE
@@ -529,8 +540,8 @@ async function recordAnswers(page: Page): Promise<void> {
 const answersGiven = (page: Page) =>
   page.evaluate(() => (window as unknown as { answersGiven?: string[] }).answersGiven ?? [])
 
-/** A second request of the session arrives, and the sheet reads the session's requests again: the sheet counts 'Request 1 of 2'. */
-async function holdASecondRequest(page: Page): Promise<void> {
+/** A second request of the session arrives: the host lists it as it lists the first, waiting. */
+async function addASecondRequest(page: Page): Promise<void> {
   await page.evaluate((session) => {
     const records = window.krTestHost?.records as unknown as
       | {
@@ -551,21 +562,24 @@ async function holdASecondRequest(page: Page): Promise<void> {
         ? { ...reading, resource_id: 'second-request', state: 'pending' }
         : inspect(params)
   }, SESSION_MAIN)
+}
+
+/** A second request of the session arrives, and the sheet reads the session's requests again: the sheet counts 'Request 1 of 2'. */
+async function holdASecondRequest(page: Page): Promise<void> {
+  await addASecondRequest(page)
   await readNow(page)
   await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
 }
 
 /**
  * Opens the sheet of an item that is one of several: the questions of the harness come in twos, and an approval
- * gets a second request while its sheet is open, as a request that arrives does. The count line stands.
+ * is given its second request before the sheet's first read. The sheet holds its form from the request it first
+ * draws, so the count line stands as the sheet takes its form.
  */
 async function openSheetOfSeveral(page: Page, size: { readonly width: number; readonly height: number }, rule: Rule): Promise<void> {
-  await openSheet(page, size, rule)
-  if (rule === 'attention.pending_approval') {
-    await holdASecondRequest(page)
-    await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  }
+  await openSheet(page, size, rule, rule === 'attention.pending_approval' ? addASecondRequest : undefined)
   await expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2')
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
 }
 
 /**
@@ -870,4 +884,366 @@ test('what the agent sent fails the case when it is hidden', async ({ page }) =>
   await page.addStyleTag({ content: '[data-testid="approval-sent"] { display: none !important }' })
   const found = await sentLines(page)
   expect(found.failures, 'a hidden request is seen by the measure').toContain('what the agent sent is hidden')
+})
+
+// ---- THE FORM IS HELD WHILE ONE REQUEST STANDS ----
+// The sheet takes its form as a request is first drawn in it. Content that comes above the request later (the
+// banner of a failed read, the count line of a second request, a message of the app) changes no form: where the
+// block stands at the sheet's lower edge it stays there, with its rectangles and marks, and where it is the last
+// part of the scroll the form stays and a press just after the block moved sends nothing. The form is decided
+// again only when the request, the head, the block, the room, the text size or an opening of the sheet changes.
+
+/** The words of the banner that a failed read draws above the request that the last good read found. */
+const STALE_READ = 'last read some time ago'
+
+/** The longest that a read is given to fail or to answer again: the reads come every 1.5 seconds. */
+const READ_BOUND = 10_000
+
+/** Makes the host's reads of the session's requests fail (the banner comes at the next read), or answer again. */
+async function failReads(page: Page, rule: Rule, failing: boolean): Promise<void> {
+  await page.evaluate(
+    ({ asked, fail }) => {
+      if (asked === 'attention.pending_input') {
+        window.krTestHost?.questions.setReachable(!fail)
+        return
+      }
+      const records = window.krTestHost?.records as unknown as { sessionAgents: (session: string) => unknown } | undefined
+      if (records === undefined) throw new Error('the host is not held')
+      const kept = window as unknown as { agentsAsRead?: (session: string) => unknown }
+      if (fail) {
+        if (kept.agentsAsRead === undefined) kept.agentsAsRead = records.sessionAgents.bind(records)
+        records.sessionAgents = () => {
+          throw new Error('The host cannot be reached.')
+        }
+      } else if (kept.agentsAsRead !== undefined) {
+        records.sessionAgents = kept.agentsAsRead
+      }
+    },
+    { asked: rule, fail: failing }
+  )
+}
+
+/** The held request ends: the host no longer lists it (a question is answered elsewhere). */
+const endTheHeldRequest = (page: Page, rule: Rule) =>
+  page.evaluate(
+    ({ asked, session }) => {
+      if (asked === 'attention.pending_input') {
+        const first = window.krTestHost?.questions.held()[0]
+        if (first === undefined) throw new Error('the host holds no question')
+        window.krTestHost?.questions.answerElsewhere(first.question_id)
+        return
+      }
+      const resources = window.krTestHost?.records.agentOf(session).resources as unknown as PendingResource[] | undefined
+      const at = resources?.findIndex((each) => each.kind === 'approval' && each.state === 'pending') ?? -1
+      if (resources === undefined || at < 0) throw new Error('the session holds no approval')
+      resources.splice(at, 1)
+    },
+    { asked: rule, session: SESSION_MAIN }
+  )
+
+/**
+ * What a person sees of the block that commits: the form, the block's rectangle, and each answer's rectangle and
+ * mark; `shapes` are the answers' sizes and marks with no place.
+ */
+const lookOfBlock = (page: Page) =>
+  page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('[data-testid="needs-you-sheet"]')
+    const block = document.querySelector<HTMLElement>('.sheet > .dialog-footer')
+    if (root === null || block === null) throw new Error('the sheet is not drawn')
+    const round = (value: number) => (Math.round(value * 4) / 4).toFixed(2)
+    const size = (element: Element) => {
+      const at = element.getBoundingClientRect()
+      return `${round(at.width)} by ${round(at.height)}`
+    }
+    const place = (element: Element) => {
+      const at = element.getBoundingClientRect()
+      return `${round(at.left)} ${round(at.top)}`
+    }
+    const buttons = Array.from(block.querySelectorAll<HTMLElement>('button'))
+    const named = (each: HTMLElement) =>
+      `${each.getAttribute('data-option') ?? each.textContent?.trim() ?? ''}, mark ${each.closest('[data-emphasis]')?.getAttribute('data-emphasis') ?? 'none'}`
+    return {
+      form: root.getAttribute('data-fit'),
+      block: `${place(block)}, ${size(block)}`,
+      answers: buttons.map((each) => `${named(each)}, ${place(each)}, ${size(each)}`),
+      shapes: buttons.map((each) => `${named(each)}, ${size(each)}`)
+    }
+  })
+
+/** How many answers the host was given: an approval's through the recorded respond, a question's as sent. */
+const answersSent = (page: Page, rule: Rule) =>
+  rule === 'attention.pending_input'
+    ? page.evaluate(() => window.krTestHost?.questions.sent.length ?? 0)
+    : answersGiven(page).then((given) => given.length)
+
+/** The answer that commits: Send answer of a question, the allowing answer of an approval's pair. */
+const committing = (page: Page, rule: Rule) =>
+  rule === 'attention.pending_input' ? page.getByTestId('question-send') : page.locator('.approval-pair [data-option]').last()
+
+/** The room left over for the request's first line above the block, as the sheet draws it now. */
+const spareOf = (page: Page) =>
+  page.evaluate(() => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    const block = sheet?.querySelector<HTMLElement>(':scope > .dialog-footer')
+    const heading = document.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
+    if (!sheet || !block || !heading) throw new Error('the sheet is not drawn')
+    const range = document.createRange()
+    range.selectNodeContents(heading)
+    const line = range.getClientRects()[0]
+    if (line === undefined) throw new Error('the request has no line')
+    const cap = Number.parseFloat(getComputedStyle(sheet).maxHeight)
+    const seen = window.visualViewport?.height ?? window.innerHeight
+    const room = Number.isFinite(cap) ? Math.min(cap, seen) : seen
+    return room - block.offsetHeight - (line.bottom - (sheet.getBoundingClientRect().top - sheet.scrollTop))
+  })
+
+/**
+ * Opens the sheet of one of several at 390 wide, in a room whose height leaves `spare` px for the first line above
+ * the block: the sheet is opened at 844, measured, and opened again at the height that gives that spare (the room
+ * is 88 per cent of the screen's height).
+ */
+async function openWithSpare(page: Page, rule: Rule, scale: number, spare: number): Promise<void> {
+  await withSystemTextScale(page, scale)
+  await openSheetOfSeveral(page, { width: 390, height: 844 }, rule)
+  const height = Math.round(844 - ((await spareOf(page)) - spare) / 0.88)
+  await openSheetOfSeveral(page, { width: 390, height }, rule)
+  expect(Math.abs((await spareOf(page)) - spare), `the sheet opens with about ${String(spare)} px to spare, at ${String(height)} high`).toBeLessThan(12)
+}
+
+/** A thing that comes above the request while the sheet stands open, and goes again. */
+interface Disturbance {
+  readonly words: string
+  readonly start: (page: Page, rule: Rule) => Promise<void>
+  readonly arrived: (page: Page) => Promise<void>
+  readonly stop: (page: Page, rule: Rule) => Promise<void>
+  readonly gone: (page: Page) => Promise<void>
+}
+
+const theSheet = (page: Page) => page.getByTestId('needs-you-sheet')
+
+const bannerOfAFailedRead: Disturbance = {
+  words: 'the banner of a failed read',
+  start: (page, rule) => failReads(page, rule, true),
+  arrived: (page) => expect(theSheet(page).getByText(STALE_READ).first()).toBeVisible({ timeout: READ_BOUND }),
+  stop: (page, rule) => failReads(page, rule, false),
+  gone: (page) => expect(theSheet(page).getByText(STALE_READ)).toHaveCount(0, { timeout: READ_BOUND })
+}
+
+const aSecondRequest: Disturbance = {
+  words: "a second request's count line",
+  start: async (page) => {
+    await addASecondRequest(page)
+    await readNow(page)
+  },
+  arrived: (page) => expect(page.getByTestId('needs-you-step')).toHaveText('Request 1 of 2'),
+  stop: async (page) => {
+    await page.evaluate((session) => {
+      const resources = window.krTestHost?.records.agentOf(session).resources as unknown as PendingResource[] | undefined
+      const at = resources?.findIndex((each) => each.resource_id === 'second-request') ?? -1
+      if (resources !== undefined && at >= 0) resources.splice(at, 1)
+    }, SESSION_MAIN)
+    await readNow(page)
+  },
+  gone: (page) => expect(page.getByTestId('needs-you-step')).toHaveCount(0, { timeout: READ_BOUND })
+}
+
+/**
+ * The walk of a disturbance over an open sheet: where the sheet opened in 'fits', the form, the rectangles of the
+ * answers and their marks are the same at every step, and a press after the settle time sends exactly one; where it
+ * opened in 'scrolls', the form stays, the answers keep their sizes and marks, and a press just after the block
+ * moved sends nothing and says why. The claims come last, after every reading.
+ */
+async function walkOver(page: Page, rule: Rule, scale: number, disturbance: Disturbance): Promise<void> {
+  await withSystemTextScale(page, scale)
+  await openSheet(page, { width: 390, height: 844 }, rule)
+  if (rule === 'attention.pending_approval') await recordAnswers(page)
+  else await page.getByTestId('question').first().getByRole('radio').first().check()
+  const opened = await lookOfBlock(page)
+
+  await disturbance.start(page, rule)
+  await disturbance.arrived(page)
+  const during = await lookOfBlock(page)
+  // Where the block goes by with the request it has just moved: a press at once is the first of the time.
+  let hasty: { sent: number; said: number } | null = null
+  if (opened.form === 'scrolls') {
+    await committing(page, rule).evaluate((element) => (element as HTMLElement).click())
+    hasty = { sent: await answersSent(page, rule), said: await page.getByTestId('needs-you-refused').count() }
+  }
+  await disturbance.stop(page, rule)
+  await disturbance.gone(page)
+  const after = await lookOfBlock(page)
+  let pressed = -1
+  if (opened.form === 'fits') {
+    await pressAnswer(page, committing(page, rule))
+    await page.waitForTimeout(400)
+    pressed = await answersSent(page, rule)
+  }
+
+  if (hasty !== null) {
+    expect(hasty.sent, `a press just after ${disturbance.words} moved the block sends nothing`).toBe(0)
+    expect(hasty.said, 'the block says why').toBe(1)
+    expect(during.shapes, `the answers keep their sizes and marks while ${disturbance.words} stands`).toEqual(opened.shapes)
+    expect(after.shapes, `the answers keep their sizes and marks after ${disturbance.words} has gone`).toEqual(opened.shapes)
+  } else {
+    expect(pressed, 'a press after the settle time sends exactly one').toBe(1)
+    expect(during.answers, `the answers' rectangles and marks while ${disturbance.words} stands`).toEqual(opened.answers)
+    expect(during.block, `the block's rectangle while ${disturbance.words} stands`).toBe(opened.block)
+    expect(after.answers, `the answers' rectangles and marks after ${disturbance.words} has gone`).toEqual(opened.answers)
+  }
+  expect(during.form, `the form while ${disturbance.words} stands, the sheet opened in '${String(opened.form)}'`).toBe(opened.form)
+  expect(after.form, `the form after ${disturbance.words} has gone`).toBe(opened.form)
+}
+
+for (const where of [
+  { rule: 'attention.pending_input', words: 'a question', scale: 1.5 },
+  { rule: 'attention.pending_input', words: 'a question', scale: LARGEST },
+  { rule: 'attention.pending_approval', words: 'a paired approval', scale: 1.5 },
+  { rule: 'attention.pending_approval', words: 'a paired approval', scale: LARGEST }
+] as const) {
+  test(`${where.words} holds the form it opened in while the banner of a failed read comes and goes, 390 by 844 at text ${String(Math.round(where.scale * 100))}%`, async ({
+    page
+  }) => {
+    test.setTimeout(120_000)
+    await walkOver(page, where.rule, where.scale, bannerOfAFailedRead)
+  })
+}
+
+for (const scale of [1.5, LARGEST]) {
+  test(`a paired approval holds the form it opened in while a second request arrives and goes, 390 by 844 at text ${String(Math.round(scale * 100))}%`, async ({
+    page
+  }) => {
+    test.setTimeout(120_000)
+    await walkOver(page, 'attention.pending_approval', scale, aSecondRequest)
+  })
+}
+
+// The press that is refused needs no scroll where the block stands at the sheet's lower edge, which the default text
+// gives at this size in both engines (about 230 px to spare).
+test('a paired approval holds the form it opened in while the message of a refused answer comes and goes, 390 by 844 at text 100%', async ({
+  page
+}) => {
+    test.setTimeout(120_000)
+    await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+    await recordAnswers(page)
+    const opened = await lookOfBlock(page)
+    expect(opened.form, "the sheet opens in 'fits' at the default text").toBe('fits')
+    // The host refuses the first answer: the request stays, and the app says so in a message at the top of the body.
+    await page.evaluate(() => {
+      const records = window.krTestHost?.records as unknown as
+        | { respond: (params: { resource_id: string; option_id: string }, unconfirmed: boolean) => unknown }
+        | undefined
+      if (records === undefined) throw new Error('the host is not held')
+      const respond = records.respond.bind(records)
+      let refusing = true
+      records.respond = (params, unconfirmed) => {
+        if (!refusing) return respond(params, unconfirmed)
+        refusing = false
+        const action = 'c4c4c4c4-0000-4000-8000-000000000001'
+        return {
+          receipt: {
+            accepted_deadline_ms: null,
+            action_id: action,
+            actor_id: 'phone',
+            error: null,
+            method: 'agent.approval.respond',
+            method_version: 1,
+            payload_digest: '',
+            reason: null,
+            revision: '1',
+            state: 'refused',
+            updated_at_ms: '0'
+          },
+          value: null,
+          action_id: action,
+          answer_lost: false
+        }
+      }
+    })
+    await pressAnswer(page, committing(page, 'attention.pending_approval'))
+    const message = page.locator('.sheet .toast')
+    await expect(message).toBeVisible({ timeout: READ_BOUND })
+    const during = await lookOfBlock(page)
+    await message.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(message).toHaveCount(0, { timeout: READ_BOUND })
+    const after = await lookOfBlock(page)
+    expect(during.answers, "the answers' rectangles and marks while the message stands").toEqual(opened.answers)
+    expect(after.answers, "the answers' rectangles and marks after the message has gone").toEqual(opened.answers)
+    expect(during.form, 'the form while the message stands').toBe(opened.form)
+    expect(after.form, 'the form after the message has gone').toBe(opened.form)
+})
+
+// A sheet that opens over a banner counts it and keeps its form when the banner goes: the held request ends, the
+// next read fails, and Next request draws the next request under the banner. A question at the largest text and
+// a paired approval with 60 px to spare both open in 'fits', and the banner is taller than what they have to spare.
+for (const where of [
+  { rule: 'attention.pending_input', words: 'a question', scale: LARGEST, spare: null },
+  { rule: 'attention.pending_approval', words: 'a paired approval', scale: 1, spare: 60 }
+] as const) {
+  test(`${where.words} that opens over a banner counts it, and keeps its form when the banner goes, 390 wide at text ${String(Math.round(where.scale * 100))}%`, async ({
+    page
+  }) => {
+    test.setTimeout(120_000)
+    if (where.spare === null) {
+      await withSystemTextScale(page, where.scale)
+      await openSheet(page, { width: 390, height: 844 }, where.rule)
+    } else {
+      await openWithSpare(page, where.rule, where.scale, where.spare)
+    }
+    const opened = await lookOfBlock(page)
+    await endTheHeldRequest(page, where.rule)
+    await expect(page.getByTestId('needs-you-ended')).toBeVisible({ timeout: READ_BOUND })
+    await failReads(page, where.rule, true)
+    await expect(theSheet(page).getByText(/could not be read|last read some time ago/).first()).toBeVisible({
+      timeout: READ_BOUND
+    })
+    await page.getByRole('button', { name: /^Next request/ }).click()
+    await expect(theSheet(page).getByText(STALE_READ).first()).toBeVisible({ timeout: READ_BOUND })
+    const over = await lookOfBlock(page)
+    await failReads(page, where.rule, false)
+    await expect(theSheet(page).getByText(STALE_READ)).toHaveCount(0, { timeout: READ_BOUND })
+    const after = await lookOfBlock(page)
+    expect(opened.form, "the sheet opened in 'fits' before the request ended").toBe('fits')
+    expect(over.form, "the form after Next request counts the banner above the request: 'scrolls'").toBe('scrolls')
+    expect(after.form, 'the form after the banner has gone is the form the sheet took under it').toBe('scrolls')
+  })
+}
+
+// Each of these decides the form again, and the form it gives is the one the new size, room or keyboard gives.
+test('a change of the text size decides the form again: a paired approval in fits at 100% scrolls at the largest text', async ({
+  page
+}) => {
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  const opened = await lookOfBlock(page)
+  await page.evaluate((ratio) => {
+    document.documentElement.style.setProperty('--text-scale', String(ratio))
+  }, LARGEST)
+  await expect(theSheet(page)).toHaveAttribute('data-settled', 'true', { timeout: READ_BOUND })
+  const after = await lookOfBlock(page)
+  expect(opened.form, "the sheet opens in 'fits' at the default text").toBe('fits')
+  expect(after.form, 'the form is decided again at the largest text').toBe('scrolls')
+})
+
+test('a turn of the phone decides the form again: a paired approval in fits at 390 by 844 scrolls at 844 by 390', async ({
+  page
+}) => {
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_approval')
+  const opened = await lookOfBlock(page)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await expect(theSheet(page)).toHaveAttribute('data-settled', 'true', { timeout: READ_BOUND })
+  const after = await lookOfBlock(page)
+  expect(opened.form, "the sheet opens in 'fits' upright").toBe('fits')
+  expect(after.form, 'the form is decided again on its side').toBe('scrolls')
+})
+
+test('a keyboard decides the form again: a question in fits at the largest text scrolls with 400 px of keyboard', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await openSheet(page, { width: 390, height: 844 }, 'attention.pending_input')
+  const opened = await lookOfBlock(page)
+  await keyboard(page, 400)
+  await expect(theSheet(page)).toHaveAttribute('data-settled', 'true', { timeout: READ_BOUND })
+  const after = await lookOfBlock(page)
+  expect(opened.form, "the sheet opens in 'fits' with no keyboard").toBe('fits')
+  expect(after.form, 'the form is decided again with the keyboard up').toBe('scrolls')
 })
