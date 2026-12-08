@@ -1461,14 +1461,15 @@ async function readRest(page: Page): Promise<Rest> {
  * Waits for the layout to rest, then reads the composer twice, a moment apart: the page still stands, the two readings
  * are the same (nothing changes by itself), and a label that stands says the count of lines that the field draws.
  */
-async function expectRest(page: Page, where: string): Promise<Rest> {
+async function expectRest(page: Page, where: string, truth = true): Promise<Rest> {
   await page.waitForTimeout(220)
   const first = await readRest(page)
   await page.waitForTimeout(120)
   const second = await readRest(page)
   expect(first.standing && second.standing, `the page still stands ${where}`).toBe(true)
   expect(second, `the composer rests ${where}: ${JSON.stringify([first, second])}`).toEqual(first)
-  if (second.label !== null) {
+  // A case that says the label itself asks for no reading of its truth here, so that its own assertion is the one that fails.
+  if (truth && second.label !== null) {
     expect(second.label, `the label says the count of lines that the field draws ${where}: ${JSON.stringify(second)}`).toBe(
       `${String(second.drawn)} lines`
     )
@@ -1534,19 +1535,24 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
   )
 }
 
-/** At every row the page stands, the two readings are the same, and a label says the count of lines that the field draws. */
-function expectSteadyRows(rows: readonly SizedRow[], what: string): void {
+/**
+ * What is wrong at the rows, as sentences (at most three, the first rows that go wrong): the page does not stand, the two
+ * readings differ, or a label does not say the count of lines that the field draws. A case asserts that there are none.
+ */
+function steadyProblems(rows: readonly SizedRow[], what: string): string[] {
+  const problems: string[] = []
   for (const row of rows) {
-    const said = JSON.stringify(row)
-    expect(row.standing && row.first !== null && row.second !== null, `the page still stands ${what} at a frame of ${String(row.frame)} px and a text of ${String(row.size)}%: ${said}`).toBe(true)
-    if (row.first === null || row.second === null) return
-    expect(row.second, `the composer rests ${what} at a frame of ${String(row.frame)} px and a text of ${String(row.size)}%: ${said}`).toEqual(row.first)
-    if (row.second.label !== null) {
-      expect(row.second.label, `the label says the count of lines that the field draws ${what} at ${String(row.frame)} px and ${String(row.size)}%: ${said}`).toBe(
-        `${String(row.second.drawn)} lines`
-      )
+    const at = `${what} at a frame of ${String(row.frame)} px and a text of ${String(row.size)}%`
+    if (!row.standing || row.first === null || row.second === null) {
+      problems.push(`the page does not stand ${at}: ${JSON.stringify(row)}`)
+    } else if (JSON.stringify(row.second) !== JSON.stringify(row.first)) {
+      problems.push(`the composer does not rest ${at}: ${JSON.stringify([row.first, row.second])}`)
+    } else if (row.second.label !== null && row.second.label !== `${String(row.second.drawn)} lines`) {
+      problems.push(`the label does not say the count of lines that the field draws ${at}: ${JSON.stringify(row.second)}`)
     }
+    if (problems.length >= 3 || !row.standing) break
   }
+  return problems
 }
 
 // KR-REQ-13.12, rule B: a draft on the edge of the text's column comes to rest. The mark's label sets the room the
@@ -1638,8 +1644,9 @@ test(`the mark's label stays true when the count of lines gains or loses a figur
   await keyboard(page, phone.keyboard)
   for (const count of [9, 10, 99, 100, 99, 10, 9]) {
     await field.fill(Array.from({ length: count }, () => 'a').join('\n'))
-    const rest = await expectRest(page, `with ${String(count)} lines`)
+    const rest = await expectRest(page, `with ${String(count)} lines`, false)
     expect(rest.label, `the label with ${String(count)} lines`).toBe(`${String(count)} lines`)
+    expect(rest.drawn, `the lines that the field draws with ${String(count)} lines`).toBe(count)
   }
 })
 
@@ -1660,7 +1667,7 @@ test(`a draft of two lines at the edge of the field's least height keeps its mar
   await keyboard(page, phone.keyboard)
   const sizes = Array.from({ length: 161 }, (_, index) => 60 + index / 2)
   const rows = await sweepSizes(page, [0], sizes)
-  expectSteadyRows(rows, 'with two lines')
+  expect(steadyProblems(rows, 'with two lines'), 'the page stands and the composer rests at every size of the text').toEqual([])
   const met: string[] = []
   for (const row of rows) {
     const said = `${row.second?.mark === true ? 'mark' : 'no mark'}, field ${String(row.second?.field)} px`
@@ -1745,7 +1752,7 @@ test(`a change of the text size on a standing draft at the edge leaves the compo
   await expectWideTwo(page)
   const up = Array.from({ length: 21 }, (_, index) => 90 + index * 2)
   const rows = await sweepSizes(page, [130, 150, 170], [...up, ...up.slice(0, -1).reverse()])
-  expectSteadyRows(rows, 'on a standing draft')
+  expect(steadyProblems(rows, 'on a standing draft'), 'the page stands and the composer rests at every size and width').toEqual([])
 })
 
 // KR-REQ-13.12, rule B: the window's height sets the composer's form (the short form where the session shows fewer lines
