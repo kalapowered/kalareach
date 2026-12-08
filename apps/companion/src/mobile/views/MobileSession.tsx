@@ -327,8 +327,8 @@ export function MobileSession({
   // controls: a press that began in an earlier mount (another session shown under the finger) commits
   // nothing in the present one.
   const [sendPress] = useState(createPressRecord)
-  // Which press on Send or Stop was dropped, so that the line of the send's state says so. The control
-  // clears it at the next press on it and at the next change of its slot.
+  // Which press on Send or Stop was dropped, so that the line of the send's state says so. The control clears
+  // it at the next commit, where the next drop gives another line, at a change of its slot and at a key's start.
   const [dropped, setDropped] = useState<Role | null>(null)
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   const sessionRef = useRef<HTMLDivElement | null>(null)
