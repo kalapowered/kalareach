@@ -463,7 +463,9 @@ test('answers that come back with Try again take no press at once, and one that 
   await recordAnswers(page)
   await page.locator('[data-attention^="attention.pending_approval"]').first().click()
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
-  await expect(page.getByText('The requests waiting here could not be read')).toBeVisible()
+  // The words are drawn once in the request and once more in the region kept for a screen reader, which
+  // stands outside the request: the request's own copy is the one a person reads.
+  await expect(page.getByTestId('needs-you-sheet').getByText('The requests waiting here could not be read')).toBeVisible()
   await expect(page.locator('[data-testid="needs-you-foot"] [data-option]')).toHaveCount(0)
   await page.evaluate(() => {
     ;(window as unknown as { restoreReads: () => void }).restoreReads()
