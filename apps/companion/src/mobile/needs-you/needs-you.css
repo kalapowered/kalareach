@@ -384,6 +384,25 @@ li:has(> .nu-line) {
   font: 500 var(--text-small) / 1.45 var(--font-mono);
 }
 
+/* Registered, so that each computes to a number of pixels (or a plain number) that the sheet can read. */
+@property --nu-calm {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --nu-line {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+@property --nu-short-lines {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 /*
  * Above a software keyboard the sheet rests on the keyboard's top edge, by the measure the phone
  * keeps (`--keyboard`, less what the platform has panned the page by), and is no taller than what is
@@ -401,10 +420,15 @@ li:has(> .nu-line) {
  */
 .sheet:has(.nu-sheet) {
   --nu-lift: max(0px, calc(var(--keyboard, 0px) - var(--pan, 0px)));
-  /* What is left of the screen for the sheet: the foot's share is measured against it. The gap under
-     the top edge is in the bars' unit: a gap in the text's own unit would take the screen at the
-     largest size. */
-  --nu-room: min(88vh, 88dvh, calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
+  /* What the screen leaves the sheet with no keyboard. The gap under the top edge is in the bars'
+     unit: a gap in the text's own unit would take the screen at the largest size. */
+  --nu-calm: min(88vh, 88dvh, calc(100dvh - var(--safe-top, 0px) - var(--gap-3)));
+  /* The text's own line, and below how many of them the room is too low for the sheet's ordinary
+     form (see the short form below). The sheet reads these three as lengths and a number. */
+  --nu-line: calc(var(--text-body) * 1.45);
+  --nu-short-lines: 7.5;
+  /* What is left of the screen for the sheet: the foot's share is measured against it. */
+  --nu-room: min(var(--nu-calm), calc(100dvh - var(--nu-lift) - var(--safe-top, 0px) - var(--gap-3)));
   /* Every answer of the foot, the pair and the others and the one that sends a question, takes this
      one size, which grows with the person's setting only up to one and a half times the base size,
      the cap that the safety sentence above them has. The body keeps the person's whole size. */
@@ -413,23 +437,36 @@ li:has(> .nu-line) {
   max-height: var(--nu-room);
 }
 
-/* With the keyboard up the head is one row: the close control whole, and the heading on one line,
-   cut with an ellipsis at the size that the bars have (its whole text stays its name). The line
-   under the heading is not shown while the keyboard is up, and is back when it goes. */
-.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-header {
+/*
+ * THE SHORT FORM. The sheet has two forms and no shrink factors beyond them. The ordinary form: the
+ * head whole, the body takes what is left and scrolls, the foot as below. The short form, for every
+ * request, has two causes that the sheet reads into one attribute, `data-form="short"`: a keyboard
+ * that is up over a question, and a room under `--nu-short-lines` lines of the text (so low that the
+ * ordinary form would leave the request less than a line). In it: the head is one row (the close
+ * control whole, the heading on one line cut with an ellipsis at the size that the bars have, its
+ * whole text still its name, and no line under it); the body never has less than one line of its
+ * text in view; and the foot takes what is left of the room and scrolls inside itself where its
+ * answers do not fit, never under one answer's height. When the form goes the head comes back whole.
+ */
+.sheet:has(.nu-sheet[data-form='short']) > .dialog-header {
   align-items: center;
   padding-block: var(--gap-2);
 }
 
-.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-header h2 {
+.sheet:has(.nu-sheet[data-form='short']) > .dialog-header h2 {
   margin: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.sheet:has(.nu-sheet[data-keyboard='up']) > .dialog-header p {
+.sheet:has(.nu-sheet[data-form='short']) > .dialog-header p {
   display: none;
+}
+
+/* One line of the text and the body's own padding above and below it. */
+.sheet:has(.nu-sheet[data-form='short']) > .dialog-body {
+  min-block-size: calc(var(--nu-line) + 48px);
 }
 
 /*
@@ -480,10 +517,6 @@ li:has(> .nu-line) {
   background: var(--raised);
 }
 
-.sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot-rows {
-  max-block-size: 0;
-}
-
 .nu-foot-flow {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -502,13 +535,56 @@ li:has(> .nu-line) {
   padding-block-end: 4px;
 }
 
+/* The parts that never scroll: the sentence above the rows where no pair stands, and under the rows
+   the answer that commits with the sentence directly above it. */
+.nu-foot-lead,
 .nu-foot-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-3);
   flex: none;
   min-inline-size: 0;
 }
 
+.nu-foot-lead {
+  padding-block-end: var(--gap-3);
+}
+
+.nu-foot-lead p,
+.nu-foot-pair p {
+  margin: 0;
+}
+
+.nu-foot-lead:empty,
 .nu-foot-pair:empty {
   display: none;
+}
+
+/* In the short form the foot is the one scroller: the sentence, the rows and the pair go by together,
+   and the foot never gives up less than the room of one answer. The footer holds what the foot
+   needs, and gives the rest to the body first (the body's shrink is the greater), then to the foot. */
+.sheet:has(.nu-sheet[data-form='short']) .dialog-footer:has(> .nu-foot) {
+  flex: 0 1 auto;
+  min-block-size: calc(max(54px, var(--target)) + 30px);
+}
+
+.sheet:has(.nu-sheet[data-form='short']) .nu-foot {
+  flex: 0 1 auto;
+  max-block-size: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sheet:has(.nu-sheet[data-form='short']) .nu-foot-rows {
+  flex: none;
+  overflow: visible;
+}
+
+/* With the keyboard up over a question the rows (the way to the session) are nothing, and the foot
+   holds "Send answer" alone, whole above the keyboard. */
+.sheet:has(.nu-sheet[data-keyboard='up']) .nu-foot-rows {
+  max-block-size: 0;
+  overflow: hidden;
 }
 
 /* The safety sentence grows with the text up to one and a half times the base size and holds there,
