@@ -151,10 +151,20 @@
 
 /* ---- Three or more waiting: one line each ---------------------------------------------------- */
 
-/* The parts of a line wrap onto more lines as the text grows: nothing runs past the screen. */
+/* The parts of a line wrap inside their own columns as the text grows: nothing runs past the screen.
+   The wait time stands at the right of the first row, and never under the words. Where the line is
+   narrower than 19 root text sizes (the largest text on any phone, or the smallest screen with a
+   large one) the columns would be too narrow to read, so the time takes a row of its own above the
+   words, at the right, and the title and the request stand under it in the line's whole width. The
+   line's list item is the container the condition reads, so the line follows its own width against
+   the text size and not a list of screens. */
+li:has(> .nu-line) {
+  container-type: inline-size;
+}
+
 .nu-line {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--gap-1) var(--gap-3);
   inline-size: 100%;
@@ -180,10 +190,9 @@
 }
 
 .nu-line-title {
-  flex: 0 1 auto;
   min-inline-size: 0;
   font-weight: 600;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .nu-line-where {
@@ -193,15 +202,25 @@
 }
 
 .nu-line-ask {
-  flex: 1 1 8rem;
   min-inline-size: 0;
   color: var(--muted);
   font-size: var(--text-caption, 0.8125rem);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .nu-line .nu-wait {
-  margin-inline-start: auto;
+  justify-self: end;
+  text-align: end;
+}
+
+@container (inline-size < 19rem) {
+  .nu-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nu-line .nu-wait {
+    grid-row: 1;
+  }
 }
 
 /* ---- Nothing waits --------------------------------------------------------------------------- */
