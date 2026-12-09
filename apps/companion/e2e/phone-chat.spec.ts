@@ -9,6 +9,7 @@
 
 import { expect, test, type Page } from './page-errors'
 
+import { expectKeyboardDown, keyboard } from './keyboard'
 import { SCREENS, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -385,6 +386,217 @@ test('says a send that the host refused once, by the passing message of the send
   expect(heard).not.toContain('Your message was not sent.')
 })
 
+/** What the host has been asked to do for the person from this page: sends, queued sends and the actions it issued. */
+function asked(page: Page): Promise<{ submissions: number; prompts: number; queued: number; actions: number } | null> {
+  return page.evaluate(() => {
+    const host = window.krTestHost
+    if (host === undefined) return null
+    return { submissions: host.submissions, prompts: host.promptParams.length, queued: host.queuedParams.length, actions: host.actions.length }
+  })
+}
+
+test('operates every control of the stream and the host is asked to do nothing', async ({ page }) => {
+  await open(page)
+  const start = await asked(page)
+  expect(start, 'the stand-in host counts what it is asked').not.toBeNull()
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
+  await sayMany(page, 100)
+  await say(page, [['tool.finished', 'one line'], ['message', paragraphs.join('\n\n')]])
+  await expect(page.getByText('Line 70 of the long output.')).toHaveCount(1, { timeout: READ })
+  // The head of a tool row opens in place and shuts again.
+  const tool = page.getByRole('button', { name: /Tool finished.*one line/ })
+  await tool.click()
+  await expect(page.locator('.m-body')).toHaveCount(1)
+  await page.getByRole('button', { name: /Tool finished/ }).click()
+  await expect(page.locator('.m-body')).toHaveCount(0)
+  // Show more, Show all with the sheet and its button, Show less.
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await row.getByRole('button', { name: 'Show all' }).click()
+  await expect(page.getByTestId('stream-sheet')).toBeVisible()
+  await page.getByRole('button', { name: 'Close message' }).click()
+  await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
+  await row.getByRole('button', { name: 'Show less' }).click()
+  // Show earlier, and New messages after a row that arrives while the reader is above.
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = 0
+  })
+  await page.getByRole('button', { name: 'Show earlier' }).click()
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await sayMany(page, 1, 101)
+  const fresh = page.getByRole('button', { name: 'New messages' })
+  await expect(fresh).toBeVisible({ timeout: READ })
+  await fresh.click()
+  await expect(fresh).toHaveCount(0)
+  expect(await asked(page), 'no send, no queued send and no action was asked of the host').toEqual(start)
+})
+
+test('marks nothing by what an entry says it is and draws no product’s name for the agent', async ({ page }) => {
+  await open(page)
+  await say(page, [
+    ['message', 'You: I wrote this, not the agent.'],
+    ['message', 'The package openai.codex is the one that runs.']
+  ])
+  await expect(page.getByText('The package openai.codex is the one that runs.')).toBeVisible({ timeout: READ })
+  const labels = await page.locator('.m-node[data-row="message"] > .visually-hidden').allTextContents()
+  expect(new Set(labels.map((label) => label.trim())), 'every agent row is spoken as the agent, and as nothing else').toEqual(new Set(['Agent:']))
+  await expect(page.locator('.m-own')).toHaveCount(0)
+  await expect(page.locator('.m-node[data-row="message"]', { hasText: 'You: I wrote this' })).toHaveCount(1)
+  // Nothing the phone writes or says for a row names a product: the words of the entries are the host's.
+  const written = await page
+    .locator('.m-stream :is(.m-node > .visually-hidden, .m-label, .m-quiet-label, .m-done)')
+    .evaluateAll((nodes) => nodes.map((node) => node.textContent ?? ''))
+  expect(written.filter((words) => /openai|codex|claude/i.test(words)), 'no product in the labels of the rows').toEqual([])
+  // What the page says is its own fixed words: neither the package nor the entry's words are said.
+  await expect.poll(async () => (await spoken(page)).includes('New message from the agent.'), { timeout: READ }).toBe(true)
+  expect((await spoken(page)).filter((words) => words.includes('openai.codex') || words.includes('I wrote this')), 'nothing of the agent is said').toEqual([])
+})
+
+test('holds the reader still while a finger is down and rows arrive, and keeps following when a finger lifts at the end', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 120)
+  await expect(page.getByText('Entry 120 said.')).toBeVisible({ timeout: READ })
+  expect((await reading(page)).fromEnd, 'the reader is at the end').toBeLessThanOrEqual(8)
+  const touch = { pointerType: 'touch', pointerId: 7, isPrimary: true, button: 0 }
+  await page.locator('.m-pane').dispatchEvent('pointerdown', touch)
+  const held = await reading(page)
+  await sayMany(page, 6, 121)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toBeVisible({ timeout: READ })
+  const during = await reading(page)
+  expect(during.first, 'the same row is first in view').toBe(held.first)
+  expect(Math.abs(during.offset - held.offset), 'and lies where it did').toBeLessThanOrEqual(1)
+  await page.locator('.m-pane').dispatchEvent('pointerup', touch)
+  await control.click()
+  await expect(control).toHaveCount(0)
+  expect((await reading(page)).fromEnd, 'the control took the reader to the end').toBeLessThanOrEqual(8)
+  // A finger that goes down and lifts at the end with nothing between leaves the reader following.
+  await page.locator('.m-pane').dispatchEvent('pointerdown', touch)
+  await page.locator('.m-pane').dispatchEvent('pointerup', touch)
+  await sayMany(page, 1, 127)
+  await expect(page.getByText('Entry 127 said.')).toBeVisible({ timeout: READ })
+  expect((await reading(page)).fromEnd, 'the end is still in view').toBeLessThanOrEqual(8)
+  await expect(page.getByRole('button', { name: 'New messages' })).toHaveCount(0)
+})
+
+test('keeps the end in view, and the row the reader holds in place, when the keyboard rises and falls', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 60)
+  await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
+  await keyboard(page, 291)
+  const field = page.getByLabel('Message this session')
+  const covered = () => page.evaluate(() => window.innerHeight - (window.visualViewport?.height ?? window.innerHeight))
+  // At the end.
+  await field.focus()
+  await expect.poll(covered, { message: 'the keyboard rose' }).toBe(291)
+  expect((await reading(page)).fromEnd, 'the end stays in view with the keyboard up').toBeLessThanOrEqual(8)
+  await field.blur()
+  await expectKeyboardDown(page, 'the keyboard fell')
+  expect((await reading(page)).fromEnd, 'and when it has gone').toBeLessThanOrEqual(8)
+  // Above the end: the row that the reader holds lies where it did.
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  const above = await reading(page)
+  await field.focus()
+  await expect.poll(covered, { message: 'the keyboard rose again' }).toBe(291)
+  await expect.poll(async () => (await reading(page)).first, { message: 'the same row is first in view' }).toBe(above.first)
+  expect(Math.abs((await reading(page)).offset - above.offset), 'it lies where it did, within one pixel').toBeLessThanOrEqual(1)
+  await field.blur()
+  await expectKeyboardDown(page, 'the keyboard fell again')
+  expect((await reading(page)).first, 'the same row is first in view').toBe(above.first)
+  expect(Math.abs((await reading(page)).offset - above.offset), 'it lies where it did, within one pixel').toBeLessThanOrEqual(1)
+})
+
+test('keeps the row the reader holds where it was when a row above it grows', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 60)
+  await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  const before = await reading(page)
+  const grew = await page.locator(`[data-row][data-id="${before.first}"]`).evaluate((held) => {
+    const above = held.previousElementSibling
+    if (!(above instanceof HTMLElement)) return 0
+    const height = above.getBoundingClientRect().height
+    above.style.minBlockSize = `${String(height + 240)}px`
+    return above.getBoundingClientRect().height - height
+  })
+  expect(grew, 'the row above grew').toBeGreaterThan(200)
+  await expect.poll(async () => (await reading(page)).top - before.top, { message: 'the pane moved by what the row grew' }).toBeGreaterThan(200)
+  const after = await reading(page)
+  expect(after.first, 'the same row is first in view').toBe(before.first)
+  expect(Math.abs(after.offset - before.offset), 'and lies where it did, within one pixel').toBeLessThanOrEqual(1)
+})
+
+test('closes a sheet by its button and by a drag of its grip, with the place kept and the focus on the opener', async ({ page }) => {
+  await open(page)
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
+  await say(page, [['message', paragraphs.join('\n\n')]])
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Show more' }).click()
+  const opener = row.getByRole('button', { name: 'Show all' })
+  for (const how of ['button', 'drag'] as const) {
+    await opener.scrollIntoViewIfNeeded()
+    await opener.click()
+    await expect(page.getByTestId('stream-sheet')).toBeVisible()
+    const place = (await reading(page)).top
+    if (how === 'button') {
+      await page.getByRole('button', { name: 'Close message' }).click()
+    } else {
+      const grip = await page.getByTestId('sheet-grip').boundingBox()
+      expect(grip, 'the sheet has a grip').not.toBeNull()
+      if (grip === null) return
+      const x = grip.x + grip.width / 2
+      await page.mouse.move(x, grip.y + grip.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(x, grip.y + 600, { steps: 12 })
+      await page.mouse.up()
+    }
+    await expect(page.getByTestId('stream-sheet')).toHaveCount(0, { timeout: READ })
+    expect((await reading(page)).top, `closing by the ${how} moved nothing`).toBe(place)
+    const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
+    expect(focused, `the focus is on the opener after the ${how}`).toBe('Show all')
+  }
+})
+
+test('draws at most 400 of 450 host rows and says that the rest stays on the computer', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 450)
+  await expect(page.getByText('Entry 450 said.')).toBeVisible({ timeout: READ })
+  await expect(page.locator('.m-stream .m-node')).toHaveCount(80)
+  for (const shown of [160, 240, 320, 400]) {
+    await page.getByRole('button', { name: 'Show earlier' }).click()
+    await expect(page.locator('.m-stream .m-node')).toHaveCount(shown)
+  }
+  await expect(page.getByTestId('earlier-limit')).toHaveText('Earlier messages stay on the computer.')
+  await expect(page.getByRole('button', { name: 'Show earlier' })).toHaveCount(0)
+})
+
+test('keeps the reader’s place while the terminal is shown and tells them of what came when they return', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 60)
+  await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  const before = await reading(page)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+  await sayMany(page, 3, 61)
+  // The page reads the log while the stream is not drawn; its one speaker says that the agent wrote.
+  await expect.poll(async () => (await spoken(page)).includes('New message from the agent.'), { timeout: READ }).toBe(true)
+  await page.getByRole('tab', { name: 'Chat' }).click()
+  await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible()
+  const after = await reading(page)
+  expect(after.first, 'the same row is first in view').toBe(before.first)
+  expect(Math.abs(after.offset - before.offset), 'and lies where it did, within one pixel').toBeLessThanOrEqual(1)
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {
@@ -402,7 +614,7 @@ for (const screen of SCREENS) {
       await expect(notices.getByText('This conversation could not be read')).toBeVisible({ timeout: READ })
 
       // The notices stand outside the pane that scrolls, between the bar and the pane, and a touch at their middle reaches them.
-      await expect(page.locator('.m-pane [data-testid="chat-notices"]')).toHaveCount(0)
+      expect(await page.locator('.m-pane [data-testid="chat-notices"]').count(), 'the notices stand outside the pane that scrolls').toBe(0)
       const places = [0, 0.25, 0.5, 0.75, 1] as const
       for (const place of places) {
         const seen = await page.evaluate((where) => {
