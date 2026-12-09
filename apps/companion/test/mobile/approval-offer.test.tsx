@@ -57,10 +57,19 @@ function start(
   {
     channel = true,
     inSession = false,
-    read = false
-  }: { channel?: boolean; inSession?: boolean; read?: boolean } = {}
+    read = false,
+    unreadable = false
+  }: { channel?: boolean; inSession?: boolean; read?: boolean; unreadable?: boolean } = {}
 ): FakeHostControls {
-  const { port, controls } = fakeHost()
+  const { port: hostPort, controls } = fakeHost()
+  // A host whose conversation cannot be read: the session's agent is never bound in the window.
+  const port = unreadable
+    ? {
+        ...hostPort,
+        agentSnapshot: () =>
+          Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: 'This host cannot be contacted right now.' })
+      }
+    : hostPort
   if (channel) controls.records.useChannel(SESSION_MAIN, 0)
   arrange(controls)
   if (inSession) window.history.replaceState({}, '', `/?session=${SESSION_MAIN}`)
@@ -174,11 +183,16 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
   })
 
   it('the_footer_opens_the_session_on_its_terminal_when_no_conversation_is_read', async () => {
-    start(surface, (controls) => {
-      controls.records.withoutCapability(SESSION_MAIN, 'agent.approval')
-      // The host serves no conversation of this session, so there is none to open it on.
-      controls.records.setConversation(SESSION_MAIN, 'absent')
-    })
+    start(
+      surface,
+      (controls) => {
+        controls.records.withoutCapability(SESSION_MAIN, 'agent.approval')
+        // The host serves no conversation of this session and none of its agent is read, so there is
+        // none to open it on: a bound agent would have the screen open on Chat.
+        controls.records.setConversation(SESSION_MAIN, 'absent')
+      },
+      { unreadable: true }
+    )
     await openCard()
     await userEvent.click(screen.getByRole('button', { name: 'Open the session' }))
     await waitFor(() => {
