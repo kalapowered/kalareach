@@ -63,10 +63,18 @@ export interface QuietRow extends Host {
 
 export type HostRow = MessageRow | DoneRow | ToolRow | QuietRow
 
-/** The row an entry of the host's log is, by its kind. A document node is no row: this layer draws entries. */
+/**
+ * The entries that are the host's own marks of a turn. They are neither an agent's words nor
+ * anything a person acts on, so the conversation draws no row for them. A kind that is not in this
+ * list and not known to the rule below keeps a quiet row: that is what a newer host's kind gets.
+ */
+const TURN_MARKS: ReadonlySet<string> = new Set(['turn.started', 'turn.dropped'])
+
+/** The row an entry of the host's log is, by its kind. A document node and a turn's mark are no row. */
 export function hostRowOf(item: ConversationItem): HostRow | null {
   if (item.source !== 'entry') return null
   const { entry } = item
+  if (TURN_MARKS.has(entry.kind)) return null
   const host: Host = {
     id: item.id,
     entryKind: entry.kind,
@@ -93,11 +101,11 @@ export function hostRowOf(item: ConversationItem): HostRow | null {
   }
 }
 
-/** The last row of the host's log, or null where it holds none. */
+/** The last row of the host's log, or null where it holds none. A turn's mark is no row. */
 export function lastRowOf(items: readonly ConversationItem[]): string | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]
-    if (item !== undefined && item.source === 'entry') return item.id
+    if (item !== undefined && hostRowOf(item) !== null) return item.id
   }
   return null
 }

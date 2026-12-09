@@ -17,6 +17,7 @@ import {
   buildStream,
   earlierOf,
   hostRowOf,
+  lastRowOf,
   phaseOf,
   phaseWords,
   pin,
@@ -89,6 +90,23 @@ describe('the host’s entries as rows', () => {
   it('draws no row for a document node: this layer draws entries', () => {
     const node = { source: 'node', id: 'n', revision: '1', node: { id: 'n', revision: '1' }, under: null } as unknown as ConversationItem
     expect(hostRowOf(node)).toBeNull()
+  })
+
+  it('draws no row for the host’s mark that a turn started', () => {
+    expect(hostRowOf(entry(9, 'turn.started', 'The turn began'))).toBeNull()
+  })
+
+  it('draws no row for the host’s mark that a turn was dropped', () => {
+    expect(hostRowOf(entry(10, 'turn.dropped', 'The turn was dropped'))).toBeNull()
+  })
+
+  it('counts a turn’s marks toward no row, no window figure and no place a send follows', () => {
+    const items = [entry(1), entry(2, 'turn.started'), entry(3), entry(4, 'turn.dropped')]
+    const stream = buildStream(items, [], FIRST_VIEW, null)
+    expect(stream.ids).toEqual([items[0]?.id, items[2]?.id])
+    expect(stream.shown).toBe(2)
+    expect(lastRowOf(items)).toBe(items[2]?.id)
+    expect(lastRowOf([entry(5, 'turn.started')])).toBeNull()
   })
 })
 
