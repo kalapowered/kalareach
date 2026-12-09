@@ -3,9 +3,10 @@
 //! A connector's table can name the one notification that reports a completed item with its whole
 //! text, which of the items it reports are the agent's message, and the places of the thread, of
 //! the item's identifier and of the text ([`crate::broker::reading::WordsRoute`]). This module is
-//! the one entry that joins that route to the history: it decodes a frame into
-//! [`AgentWords`] and writes them with the one writer of the kind `message`, and nothing else in
-//! the worker does either (a case that reads the sources keeps it so).
+//! the one entry that joins that route to the history: it decodes a frame into `AgentWords` and
+//! writes them with the one writer of the kind `message`, and nothing else in the worker does
+//! either. The compiler keeps the decoder and the writer inside the broker's modules, and a case
+//! that reads the sources keeps each to one call.
 //!
 //! # What gives a line
 //!

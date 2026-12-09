@@ -51,9 +51,9 @@ use kr_protocol::semantic::{
 
 mod agent_words;
 
-pub use agent_words::{
-    AgentWords, MAX_MESSAGE_BYTES, MAX_MESSAGE_ENTRIES, NotWords, WordsPlaces, WordsRefused,
-};
+pub use agent_words::{MAX_MESSAGE_BYTES, MAX_MESSAGE_ENTRIES, WordsPlaces};
+// The one decoder and the one writer are the broker's alone, and so are the types they speak.
+pub(in crate::broker) use agent_words::{AgentWords, NotWords, WordsRefused};
 
 /// How many semantic entries one instance's log retains.
 ///
@@ -316,7 +316,7 @@ fn cut(entry: &AgentSnapshotEntry, allowance: u64) -> Result<AgentSnapshotEntry,
 /// life.
 ///
 /// The kind `message`, an agent's own words, is not on it. An entry of that kind is written only
-/// by [`SemanticLog::append_agent_words`], from the item of a qualified connector, so the kind of
+/// by `SemanticLog::append_agent_words`, from the item of a qualified connector, so the kind of
 /// an entry says that the words came from there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HistoryKind {
