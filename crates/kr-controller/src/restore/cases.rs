@@ -1091,6 +1091,40 @@ fn the_list_is_frozen_once_in_a_boot_and_offers_nothing_that_lives() {
     );
 }
 
+#[test]
+fn a_persons_own_close_ends_the_offer_and_the_hosts_shutdown_leaves_it() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(directory.path().join(RESTORE_FILE), seams(&probe, &clock));
+    for id in 1..=3 {
+        restore.created(session(id), Some("/work"));
+    }
+    settled(&restore);
+    restore.begin_boot(&boot(1), &BTreeSet::new());
+    restore.begin_boot(&boot(2), &BTreeSet::new());
+    assert_eq!(
+        restore.offer().len(),
+        3,
+        "control: every session whose worker is gone is offered"
+    );
+
+    // A session that was held for a later recovery is closed after the offer was made.
+    restore.closed(session(1), ClosureReason::CloseRequested, clock.now_ms());
+    restore.closed(session(2), ClosureReason::HostShutdown, clock.now_ms());
+    let offered: Vec<_> = restore.offer().iter().map(|e| e.session_id).collect();
+    assert_eq!(
+        offered,
+        vec![session(2), session(3)],
+        "a person's own close takes the entry off the offer, the host's shutdown does not"
+    );
+    assert!(
+        entries(&restore)
+            .iter()
+            .all(|entry| entry.state == State::Offered && entry.closed_at_ms.is_none()),
+        "the entries that stay are offered as they were"
+    );
+}
+
 #[tokio::test]
 async fn a_volume_that_is_not_mounted_is_not_there_yet_and_another_folder_is_replaced() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));

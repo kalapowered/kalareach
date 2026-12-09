@@ -540,16 +540,16 @@ impl Restore {
 
     /// A session's closure has been recorded.
     ///
-    /// A close that a person or a client asked for takes the entry off the list at once. Any other
-    /// close gives the entry the time of the close, and it leaves the list ten minutes later.
+    /// A close that a person or a client asked for takes the entry off the list at once, an offered
+    /// entry too: a person's own close ends the offer. Any other close gives a listed entry the time
+    /// of the close, and it leaves the list ten minutes later; it leaves an offered entry as it is.
     pub fn closed(&self, session_id: SessionId, reason: ClosureReason, closed_at_ms: u64) {
         let mut inner = self.shared.lock();
-        let Some(position) = inner
-            .list
-            .entries
-            .iter()
-            .position(|entry| entry.session_id == session_id && entry.state == State::Listed)
-        else {
+        let asked_for = reason == ClosureReason::CloseRequested;
+        let Some(position) = inner.list.entries.iter().position(|entry| {
+            entry.session_id == session_id
+                && (entry.state == State::Listed || (asked_for && entry.state == State::Offered))
+        }) else {
             // A closure of a session with no entry is held for the entry only where the session
             // is a shell's create in flight.
             if let Some(early) = inner.early.get_mut(&session_id) {
@@ -557,7 +557,7 @@ impl Restore {
             }
             return;
         };
-        if reason == ClosureReason::CloseRequested {
+        if asked_for {
             inner.list.entries.remove(position);
         } else {
             inner.list.entries[position].closed_at_ms = Some(closed_at_ms);
