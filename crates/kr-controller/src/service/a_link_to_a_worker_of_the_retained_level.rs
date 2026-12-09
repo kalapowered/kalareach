@@ -114,6 +114,7 @@ fn asking_for_a_page() -> AttentionSourcesRequest {
         wait_ms: U64::ZERO,
         fingerprint_key: SecretBytes32::from_bytes([9; 32]),
         recorded_generation: Nullable::null(),
+        item_forms: false,
     }
 }
 

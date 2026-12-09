@@ -333,6 +333,7 @@ fn forwarded_read(
         actor: actor.clone(),
         history,
         items_readable: false,
+        file_items_readable: false,
     }))
 }
 
@@ -3585,6 +3586,7 @@ impl Wired {
             actor: device(revision),
             history: None,
             items_readable: false,
+            file_items_readable: false,
         }));
         answer(daemon, frame, request_id)
             .await

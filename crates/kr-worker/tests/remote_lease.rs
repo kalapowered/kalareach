@@ -348,6 +348,7 @@ fn forwarded(
         workflow_run_id: None,
         lease,
         items_readable: false,
+        file_items_readable: false,
     }))
 }
 

@@ -17,7 +17,7 @@ use kr_protocol::ids::{
     ActorId, AgentBindingRevision, ConnectionId, SessionEpoch, SessionId, StreamCursor,
 };
 use kr_protocol::question::{
-    Question, QuestionAnswer, QuestionAnswerParams, QuestionCreateParams, QuestionKind,
+    ItemReach, Question, QuestionAnswer, QuestionAnswerParams, QuestionCreateParams, QuestionKind,
     QuestionReadParams, QuestionState,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
@@ -304,7 +304,7 @@ fn question_of(
                 include_resolved: true,
             },
             now(at),
-            false,
+            ItemReach::NONE,
         )
         .expect("the answering surface reads")
         .0

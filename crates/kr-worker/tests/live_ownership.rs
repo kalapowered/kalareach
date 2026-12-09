@@ -57,7 +57,7 @@ use kr_protocol::ids::{
 use kr_protocol::local::{ForwardedMutation, ForwardedRequest, LocalClientKind};
 use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::question::{
-    CallerToken, Question, QuestionAnswer, QuestionAnswerParams, QuestionCreateParams,
+    CallerToken, ItemReach, Question, QuestionAnswer, QuestionAnswerParams, QuestionCreateParams,
     QuestionKind, QuestionReadOwnParams, QuestionReadParams, QuestionReadResult,
     QuestionResolveResult, QuestionState,
 };
@@ -636,6 +636,7 @@ async fn forward<T: serde::Serialize>(
         workflow_run_id: None,
         lease: None,
         items_readable: false,
+        file_items_readable: false,
     }));
     exchange(daemon, frame, request_id).await
 }
@@ -667,6 +668,7 @@ impl Reader<'_> {
                     actor: person.clone(),
                     history: None,
                     items_readable: false,
+                    file_items_readable: false,
                 }));
                 exchange(daemon, frame, request_id).await
             }
@@ -1117,7 +1119,7 @@ fn kr_req_24_06_a_workers_death_ends_what_it_held_live_and_leaves_its_dispatch_u
                 include_resolved: true,
             },
             now(),
-            false,
+            ItemReach::NONE,
         )
         .expect("reads the questions");
     let [question] = read.questions.as_slice() else {

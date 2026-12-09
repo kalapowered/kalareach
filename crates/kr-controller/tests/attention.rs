@@ -5895,6 +5895,7 @@ mod session_work {
                 wait_ms: U64::new(0),
                 fingerprint_key: kr_protocol::scalars::SecretBytes32::from_bytes([5; 32]),
                 recorded_generation: Nullable::null(),
+                item_forms: false,
             },
             0,
             1 << 20,

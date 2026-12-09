@@ -6052,6 +6052,7 @@ pub(crate) mod tests {
                     recorded_at_ms: now,
                     text: Nullable::null(),
                     quiet_item: false,
+                    item_form: None,
                 }],
             },
             approvals: AttentionApprovalSlice {
@@ -6259,6 +6260,7 @@ pub(crate) mod tests {
             recorded_at_ms: now,
             text: Nullable::null(),
             quiet_item,
+            item_form: None,
         }
     }
 

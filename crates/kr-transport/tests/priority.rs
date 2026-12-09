@@ -217,7 +217,7 @@ fn header_for(kind: StreamKind, connection_id: ConnectionId) -> StreamHeader {
             attachment_id: Nullable::null(),
             transfer_id: Nullable::null(),
         },
-        StreamKind::AttachmentChunks => StreamResource {
+        StreamKind::AttachmentChunks | StreamKind::DownloadChunks => StreamResource {
             environment_id: EnvironmentId::new(Uuid::from_bytes([9; 16])),
             session_id: Nullable::null(),
             attachment_id: Nullable::null(),

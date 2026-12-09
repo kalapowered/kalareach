@@ -481,6 +481,7 @@ async fn a_narrowed_part_spends_nothing_on_what_it_withheld_and_counts_none_of_i
         actor: device(),
         history: Some(reaching_back_to(2_000)),
         items_readable: false,
+        file_items_readable: false,
     }));
     let outcome = within("the worker's answer", async {
         daemon.send(&read).await.expect("writes the read");
@@ -688,6 +689,7 @@ async fn forwarded_part(
         actor: actor.clone(),
         history: Some(reaching_back_to(0)),
         items_readable: false,
+        file_items_readable: false,
     }));
     let outcome = within("the worker's answer", async {
         daemon.send(&read).await.expect("writes the read");

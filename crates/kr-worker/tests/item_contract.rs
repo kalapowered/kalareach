@@ -10,8 +10,8 @@ use std::path::Path;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{ConnectionId, QuestionId, SessionEpoch, SessionId};
 use kr_protocol::question::{
-    ITEM_LIFETIME, ItemCreateParams, ItemInput, Question, QuestionCancelParams, QuestionEventKind,
-    QuestionKind, QuestionReadParams, QuestionState, QuietItem,
+    ITEM_LIFETIME, ItemCreateParams, ItemInput, ItemReach, Question, QuestionCancelParams,
+    QuestionEventKind, QuestionKind, QuestionReadParams, QuestionState, QuietItem,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
 use kr_worker::privacy::subsystems::ItemAddresses;
@@ -109,7 +109,14 @@ fn naming(question_id: QuestionId) -> QuestionReadParams {
 /// Every question the ledger lists to a reader that may be shown items.
 fn listed(questions: &Questions, at: u64) -> Vec<Question> {
     questions
-        .read(&everything(), now(at), true)
+        .read(
+            &everything(),
+            now(at),
+            ItemReach {
+                link: true,
+                file: false,
+            },
+        )
         .expect("the ledger reads")
         .0
         .questions
@@ -118,7 +125,7 @@ fn listed(questions: &Questions, at: u64) -> Vec<Question> {
 fn address_of(question: &Question) -> Option<String> {
     match question.item.0.as_ref() {
         Some(QuietItem::Link { address }) => address.0.clone(),
-        None => None,
+        Some(QuietItem::File { .. }) | None => None,
     }
 }
 
@@ -247,16 +254,16 @@ fn a_link_items_address_is_in_memory_alone() {
     assert_eq!(shown.len(), 1);
     assert_eq!(address_of(&shown[0]).as_deref(), Some(ADDRESS));
     let hidden = questions
-        .read(&everything(), now(1_100), false)
+        .read(&everything(), now(1_100), ItemReach::NONE)
         .expect("the ledger reads")
         .0;
     assert!(hidden.questions.is_empty());
     let unnamed = QuestionId::new(Uuid::from_bytes([77; 16]));
     let refused = questions
-        .read(&naming(item_id), now(1_100), false)
+        .read(&naming(item_id), now(1_100), ItemReach::NONE)
         .expect_err("a named item is not read");
     let nothing = questions
-        .read(&naming(unnamed), now(1_100), false)
+        .read(&naming(unnamed), now(1_100), ItemReach::NONE)
         .expect_err("no such question");
     assert_eq!(refused.code(), nothing.code());
     assert_eq!(

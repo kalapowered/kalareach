@@ -766,6 +766,7 @@ impl Viewer {
                 )),
                 history: self.scope.clone(),
                 items_readable: false,
+                file_items_readable: false,
             })),
             None => ControlFrame::Request(request),
         };
@@ -807,6 +808,7 @@ impl Viewer {
                     workflow_run_id: None,
                     lease: Some(common::a_lease(1, 1)),
                     items_readable: false,
+                    file_items_readable: false,
                 }));
                 self.call(frame, request_id)
                     .await

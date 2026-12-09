@@ -24,9 +24,9 @@ use kr_protocol::ids::{
     SessionEpoch, SessionId,
 };
 use kr_protocol::question::{
-    CallerToken, Question, QuestionAnswer, QuestionAnswerParams, QuestionCancelOwnParams,
-    QuestionCreateParams, QuestionEventKind, QuestionKind, QuestionReadOwnParams,
-    QuestionReadParams, QuestionState,
+    CallerToken, ItemReach, Question, QuestionAnswer, QuestionAnswerParams,
+    QuestionCancelOwnParams, QuestionCreateParams, QuestionEventKind, QuestionKind,
+    QuestionReadOwnParams, QuestionReadParams, QuestionState,
 };
 use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, Uuid};
 use kr_worker::broker::{Broker, BrokerTransport, Credential, ManagedProcess, TransportHandle};
@@ -160,7 +160,7 @@ fn every_question(questions: &Questions, at: u64) -> Vec<Question> {
                 include_resolved: true,
             },
             now(at),
-            false,
+            ItemReach::NONE,
         )
         .expect("the answering surface reads")
         .0

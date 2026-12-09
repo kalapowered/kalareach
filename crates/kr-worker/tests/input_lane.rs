@@ -154,6 +154,7 @@ impl Lane {
                 authority_deadline_boot_ms: deadline,
                 history: None,
                 items_readable: false,
+                file_items_readable: false,
             })))
             .await
             .expect("the frame is written");
@@ -186,6 +187,7 @@ impl Lane {
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
                 items_readable: false,
+                file_items_readable: false,
             }));
             if self.link.send(&frame).await.is_err() {
                 return sent;
@@ -1677,6 +1679,7 @@ async fn proxy_write_of(
             authority_deadline_boot_ms: deadline,
             history: None,
             items_readable: false,
+            file_items_readable: false,
         })))
         .await
         .expect("the frame is written");
@@ -1975,6 +1978,7 @@ async fn parent_asks<T: serde::Serialize>(
             )),
             history,
             items_readable: false,
+            file_items_readable: false,
         })))
         .await
         .expect("the frame is written");
@@ -2333,6 +2337,7 @@ async fn a_lane_connection_that_sends_before_its_bind_is_written_nothing_and_is_
         authority_deadline_boot_ms: Nullable::null(),
         history: None,
         items_readable: false,
+        file_items_readable: false,
     }));
     for early in [a_request(), write] {
         let mut link = rig

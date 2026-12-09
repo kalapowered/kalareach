@@ -1564,6 +1564,7 @@ pub async fn the_devices_receipt(
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
                 items_readable: false,
+                file_items_readable: false,
             },
         )))
         .await

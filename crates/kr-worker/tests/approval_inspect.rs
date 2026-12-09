@@ -568,6 +568,7 @@ fn forwarded<T: serde::Serialize>(
         actor,
         history: None,
         items_readable: false,
+        file_items_readable: false,
     }))
 }
 

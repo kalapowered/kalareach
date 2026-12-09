@@ -590,6 +590,7 @@ async fn kr_req_23_30_a_forwarded_action_revoked_while_the_component_prepared_is
                 workflow_run_id: None,
                 lease: Some(a_lease(&acting, 1, 5_000)),
                 items_readable: false,
+                file_items_readable: false,
             },
         )))
         .await
@@ -676,6 +677,7 @@ async fn kr_req_09_10_a_lease_that_ends_while_the_component_prepared_rejects_the
                 workflow_run_id: None,
                 lease: Some(a_lease(&acting, 1, 3_000)),
                 items_readable: false,
+                file_items_readable: false,
             },
         )))
         .await
@@ -719,6 +721,7 @@ async fn kr_req_09_10_a_lease_that_ends_while_the_component_prepared_rejects_the
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
                 items_readable: false,
+                file_items_readable: false,
             },
         )))
         .await

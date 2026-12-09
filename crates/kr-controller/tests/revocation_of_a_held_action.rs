@@ -95,6 +95,7 @@ impl HeldDeviceAction {
                     workflow_run_id: None,
                     lease: Some(a_lease(&acting, 1, 60_000)),
                     items_readable: false,
+                    file_items_readable: false,
                 },
             )))
             .await

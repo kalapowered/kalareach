@@ -15,9 +15,10 @@ use kr_protocol::ids::{
     ActorId, ConnectionId, DeviceId, QuestionId, QuestionRevision, SessionEpoch, SessionId,
 };
 use kr_protocol::question::{
-    AlertCreateParams, AlertSeverity, CallerToken, DEFAULT_EXPIRY, MAX_EXPIRY, QuestionAnswer,
-    QuestionAnswerParams, QuestionCancelOwnParams, QuestionCancelParams, QuestionCreateParams,
-    QuestionEventKind, QuestionKind, QuestionReadOwnParams, QuestionReadParams, QuestionState,
+    AlertCreateParams, AlertSeverity, CallerToken, DEFAULT_EXPIRY, ItemReach, MAX_EXPIRY,
+    QuestionAnswer, QuestionAnswerParams, QuestionCancelOwnParams, QuestionCancelParams,
+    QuestionCreateParams, QuestionEventKind, QuestionKind, QuestionReadOwnParams,
+    QuestionReadParams, QuestionState,
 };
 use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs, Uuid};
 use kr_worker::questions::store::Store;
@@ -185,7 +186,7 @@ fn the_caller_token_is_in_no_event_record_or_log_and_ends_with_the_workers_key()
                 include_resolved: true,
             },
             now(2_100),
-            false,
+            ItemReach::NONE,
         )
         .expect("the answering surface reads");
     assert!(
@@ -857,7 +858,7 @@ fn an_alert_carries_its_identifier_label_text_severity_and_link_and_asks_nothing
                 include_resolved: true,
             },
             now(1_300),
-            false,
+            ItemReach::NONE,
         )
         .expect("reads");
     assert!(read.questions.is_empty(), "an alert is not a question");

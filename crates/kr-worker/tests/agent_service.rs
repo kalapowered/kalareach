@@ -5530,6 +5530,7 @@ async fn forwarded_receipt_answer(
         actor: envelope.clone(),
         history: None,
         items_readable: false,
+        file_items_readable: false,
     }));
     daemon.send(&frame).await.expect("writes the read");
     loop {
@@ -6434,7 +6435,7 @@ async fn a_yes_to_a_question_leaves_the_connectors_approval_to_its_own_path() {
                 include_resolved: true,
             },
             now,
-            false,
+            kr_protocol::question::ItemReach::NONE,
         )
         .expect("the question reads");
     assert_eq!(read.questions.len(), 1);
@@ -8998,6 +8999,7 @@ async fn forwarded_approval_record(
         actor: a_test_phone(),
         history: Some(common::a_scope_with_the_live_screen()),
         items_readable: false,
+        file_items_readable: false,
     }));
     let outcome = within("the device's read of the approval's record", async {
         daemon.send(&frame).await.expect("writes the read");

@@ -324,6 +324,7 @@ fn sources(questions_after: u64, host_events_after: u64, wait_ms: u64) -> Attent
         fingerprint_key: SecretBytes32::from_bytes([9; 32]),
         // The generation a session starts at; [`page`] names what the link has recorded instead.
         recorded_generation: Nullable::some(U64::ZERO),
+        item_forms: false,
     }
 }
 

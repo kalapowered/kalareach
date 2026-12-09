@@ -755,6 +755,7 @@ impl Device {
             )),
             history: Some(self.scope.clone()),
             items_readable: false,
+            file_items_readable: false,
         }));
         self.call(frame, request_id).await
     }
@@ -794,6 +795,7 @@ impl Device {
             workflow_run_id: None,
             lease: Some(common::a_lease(1, 1)),
             items_readable: false,
+            file_items_readable: false,
         }));
         let attached: SessionAttachResult = self
             .call(frame, request_id)
