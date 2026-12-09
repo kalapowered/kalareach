@@ -630,6 +630,16 @@ async function raiseOnSession(page: Page): Promise<Locator> {
   return over
 }
 
+/** What the foot holds, printed beside the checks: the class of each part of its body and the part's height. */
+async function printFootParts(page: Page, moment: string): Promise<void> {
+  const parts = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.m-session > .m-composer .m-composer-body > *'))
+      .map((part) => `${String(part.className).split(' ')[0] || part.tagName}:${String(Math.round(part.getBoundingClientRect().height * 10) / 10)}`)
+      .join(' ')
+  )
+  console.log(`FOOT-PARTS ${test.info().project.name} ${moment}: ${parts}`)
+}
+
 /** The sizes that the terminal has told the host, in order. */
 function gridsTold(page: Page): Promise<string[]> {
   return page.evaluate(() =>
@@ -776,6 +786,7 @@ for (const place of SESSION_SCREENS) {
     await settle(page)
     const before = await gridsTold(page)
     expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
+    await printFootParts(page, 'before the message')
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
     // The terminal's own place, the composer's place under it and the dock in that place: each is found
@@ -794,6 +805,7 @@ for (const place of SESSION_SCREENS) {
     const over = page.locator('.m-shell > .toast')
     await expect(over, 'the message stands over the session').toContainText('notes.png')
     await atRest(page)
+    await printFootParts(page, 'the message at rest')
     // The pointer is on its words, so that it stands until the case sends it away.
     const words = await over.locator('.toast-text').boundingBox()
     if (words === null) throw new Error('the message has no words drawn')
