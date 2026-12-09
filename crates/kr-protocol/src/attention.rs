@@ -1574,6 +1574,53 @@ mod tests {
         assert_eq!(back, a_question_record(true));
     }
 
+    /// A record names its item's form only when it has one to name, so the record of a worker built
+    /// before files were offered, which names none, reads as a link.
+    #[test]
+    fn a_question_record_names_its_item_form_only_when_it_has_one() {
+        let plain = serde_json::to_string(&a_question_record(true)).expect("encodes");
+        assert!(!plain.contains("item_form"), "{plain}");
+        let back: AttentionQuestionRecord = serde_json::from_str(&plain).expect("decodes");
+        assert_eq!(back.item_form, None);
+
+        let file = AttentionQuestionRecord {
+            item_form: Some(crate::question::ItemForm::File),
+            ..a_question_record(true)
+        };
+        let named = serde_json::to_string(&file).expect("encodes");
+        assert!(named.contains("\"item_form\":\"file\""), "{named}");
+        let back: AttentionQuestionRecord = serde_json::from_str(&named).expect("decodes");
+        assert_eq!(back, file);
+    }
+
+    /// The request asks for the forms of items by a member that is absent from the wire unless it is
+    /// true, so a worker built before files were offered, which refuses a member it does not know,
+    /// is sent the request it always read.
+    #[test]
+    fn a_sources_request_asks_for_item_forms_by_a_member_that_is_absent_unless_true() {
+        let request = |item_forms| AttentionSourcesRequest {
+            request_id: RequestId::new(1),
+            questions_after: U64::ZERO,
+            approvals_after: U64::ZERO,
+            host_events_after: U64::ZERO,
+            receipts_after: U64::ZERO,
+            max_records: U64::new(8),
+            wait_ms: U64::ZERO,
+            fingerprint_key: SecretBytes32::from_bytes([1; 32]),
+            recorded_generation: Nullable::null(),
+            item_forms,
+        };
+        let plain = serde_json::to_string(&request(false)).expect("encodes");
+        assert!(!plain.contains("item_forms"), "{plain}");
+        let back: AttentionSourcesRequest = serde_json::from_str(&plain).expect("decodes");
+        assert!(!back.item_forms);
+
+        let asking = serde_json::to_string(&request(true)).expect("encodes");
+        assert!(asking.contains("\"item_forms\":true"), "{asking}");
+        let back: AttentionSourcesRequest = serde_json::from_str(&asking).expect("decodes");
+        assert_eq!(back, request(true));
+    }
+
     fn a_receipt_record() -> AttentionReceiptRecord {
         AttentionReceiptRecord {
             cursor: U64::new(7),

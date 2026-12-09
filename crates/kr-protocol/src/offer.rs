@@ -335,12 +335,81 @@ fn destination_accepts(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::{
-        OFFER_EXTENSION_MAX_BYTES, OFFER_NAME_FALLBACK, OFFER_NAME_MAX_BYTES, cleaned_name,
+        OFFER_EXTENSION_MAX_BYTES, OFFER_NAME_FALLBACK, OFFER_NAME_MAX_BYTES, OfferBeginParams,
+        OfferSourceRequest, cleaned_name,
     };
+    use crate::ids::{EnvironmentId, OfferId, RequestId, SessionId};
+    use crate::scalars::Uuid;
 
     fn cleaned(text: &str) -> String {
         cleaned_name(text.as_bytes())
+    }
+
+    /// What a request must not take beside its own members: a member no type names, a path, a
+    /// folder, a scope, and a member that holds another object.
+    fn members_that_are_refused() -> [(&'static str, Value); 5] {
+        [
+            ("unknown", json!(1)),
+            ("path", json!("/etc/hostname")),
+            ("folder", json!("/etc")),
+            ("scope", json!("everything")),
+            ("nested", json!({ "path": "/etc/hostname" })),
+        ]
+    }
+
+    /// The phone names an offer and its session and nothing more: a request that carries a path, a
+    /// folder, a scope or any other member is refused when it is read.
+    #[test]
+    fn an_offer_begin_refuses_an_unknown_member_a_path_a_folder_a_scope_and_a_nested_member() {
+        let begin = OfferBeginParams {
+            environment_id: EnvironmentId::new(Uuid::from_bytes([1; 16])),
+            session_id: SessionId::new(Uuid::from_bytes([2; 16])),
+            offer_id: OfferId::new(Uuid::from_bytes([3; 16])),
+        };
+        let whole = serde_json::to_value(begin).expect("encodes");
+        let read: OfferBeginParams =
+            serde_json::from_value(whole.clone()).expect("the request as it is read");
+        assert_eq!(read, begin);
+        for (member, value) in members_that_are_refused() {
+            let mut object = whole.clone();
+            object
+                .as_object_mut()
+                .expect("an object")
+                .insert(member.to_owned(), value);
+            assert!(
+                serde_json::from_value::<OfferBeginParams>(object).is_err(),
+                "a begin that carries `{member}` is refused"
+            );
+        }
+    }
+
+    /// The daemon asks a worker about an offer by its identifier and its session and nothing more.
+    #[test]
+    fn an_offer_source_request_refuses_an_unknown_member_a_path_a_folder_a_scope_and_a_nested_member()
+     {
+        let request = OfferSourceRequest {
+            request_id: RequestId::new(1),
+            offer_id: OfferId::new(Uuid::from_bytes([3; 16])),
+            session_id: SessionId::new(Uuid::from_bytes([2; 16])),
+        };
+        let whole = serde_json::to_value(request).expect("encodes");
+        let read: OfferSourceRequest =
+            serde_json::from_value(whole.clone()).expect("the request as it is read");
+        assert_eq!(read, request);
+        for (member, value) in members_that_are_refused() {
+            let mut object = whole.clone();
+            object
+                .as_object_mut()
+                .expect("an object")
+                .insert(member.to_owned(), value);
+            assert!(
+                serde_json::from_value::<OfferSourceRequest>(object).is_err(),
+                "a source request that carries `{member}` is refused"
+            );
+        }
     }
 
     /// Dots followed by a character that shows nothing read as the parent directory to a person,

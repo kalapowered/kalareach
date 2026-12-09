@@ -654,6 +654,35 @@ mod tests {
         )
     }
 
+    /// The list a connection is told names the kind that carries a download's chunks only when its
+    /// hello selected the capability of the file form, so a client built before files were offered
+    /// decodes the list it always did. Whatever is listed is a kind the listener takes.
+    #[test]
+    fn the_download_kind_is_listed_only_to_a_connection_that_selected_the_file_capability() {
+        let without = streams_listed_to(false);
+        assert_eq!(
+            without,
+            vec![StreamKind::AttachmentChunks, StreamKind::TerminalInput],
+            "the list a client of today reads"
+        );
+        let with = streams_listed_to(true);
+        assert_eq!(
+            with,
+            vec![
+                StreamKind::AttachmentChunks,
+                StreamKind::TerminalInput,
+                StreamKind::DownloadChunks,
+            ],
+            "the same list and the download kind"
+        );
+        for kind in without.iter().chain(with.iter()) {
+            assert!(
+                ACCEPTED_STREAMS.contains(kind),
+                "{kind:?} is a kind the listener takes"
+            );
+        }
+    }
+
     /// KR-REQ-23.21: a stream that is revoked before the registry registers it replaces nothing and
     /// revokes nothing, so the stream of a connection that was lost while its header's lookup ran
     /// never takes the transfer from the live stream of the device's new connection. The control is

@@ -6291,6 +6291,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// A file item's record raises no entry of the inbox here, and a link item's record, whether it
+    /// names its form or an older worker's record names none, raises the entry it always did.
+    #[test]
+    fn a_file_item_record_raises_no_entry_and_a_link_item_record_raises_one() {
+        let session_id = SessionId::new(kr_protocol::scalars::Uuid::from_bytes([3; 16]));
+        let created = |item_form| {
+            question_event(
+                session_id,
+                &AttentionQuestionRecord {
+                    item_form,
+                    ..question_record(QuestionEventKind::Created, true)
+                },
+            )
+            .kind
+        };
+        assert!(matches!(
+            created(Some(kr_protocol::question::ItemForm::File)),
+            EventKind::Observed
+        ));
+        assert!(matches!(
+            created(Some(kr_protocol::question::ItemForm::Link)),
+            EventKind::ItemPending { .. }
+        ));
+        assert!(matches!(created(None), EventKind::ItemPending { .. }));
+    }
+
     #[test]
     fn only_a_device_caller_can_be_made_to_read_items_and_it_starts_not_reading_them() {
         let reads = |caller: &Caller| {
