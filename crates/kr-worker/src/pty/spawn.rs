@@ -66,7 +66,9 @@ impl Reads {
                 .and_then(kr_transfer::identity_chain_from)
         });
         Self {
-            named_is_there: opened.is_ok() || named.is_dir(),
+            // What the open said is all there is to say of the name: no name is read again after it.
+            // A held start that did not open is refused before anything reads this.
+            named_is_there: opened.is_ok(),
             opened,
             climbed,
             room: kr_ipc::inheritance::TableRoom::make(),
