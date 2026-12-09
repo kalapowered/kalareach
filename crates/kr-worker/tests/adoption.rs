@@ -3524,6 +3524,26 @@ async fn a_script_started_under_privacy_mode_is_named_by_its_image() {
         [path.as_str()],
         "its answer is still given to the adoption"
     );
+    // The adoption of a program that holds the terminal on that line still takes the bypass the
+    // line was answered with: the stand-in is the program, under the path the shell named.
+    let stand_in = setup.start();
+    let mut adopting = Setup::foreground(
+        &stand_in,
+        vec![(setup.program.display().to_string(), private.answered[0].1)],
+    );
+    adopting.private = true;
+    let told = setup.adopt(&adopting);
+    assert_eq!(told.len(), 1, "the stand-in is adopted: {told:?}");
+    assert!(
+        private.answered[0].1.is_some(),
+        "the session answered the line with a reason"
+    );
+    assert_eq!(
+        told[0].bypass.as_ref(),
+        private.answered[0].1.as_ref(),
+        "the adoption carries the bypass the private line was answered with"
+    );
+    stand_in.end();
     let image = look_until_named(
         &mut following,
         &producer,
@@ -3554,6 +3574,17 @@ async fn a_script_started_under_privacy_mode_is_named_by_its_image() {
     producer.settle();
     started.end();
     let recorded = typing.runtime.session().summary().application;
+    // The row of its own that the journal keeps the application's name in, read from the same
+    // database.
+    let stored: Vec<u8> =
+        rusqlite::Connection::open(setup.host.environment().journal_database(session()))
+            .expect("the session's journal opens")
+            .query_row("SELECT application FROM session_application", [], |row| {
+                row.get(0)
+            })
+            .expect("the journal holds the application's row");
+    let journaled: String =
+        kr_cbor::from_canonical_slice(&stored, &kr_cbor::Limits::DEFAULT).expect("a stored name");
     typing.close().await;
     assert_ne!(
         later, "assistant",
@@ -3568,6 +3599,7 @@ async fn a_script_started_under_privacy_mode_is_named_by_its_image() {
         Some(image.as_str()),
         "the session's record holds the image's name"
     );
+    assert_eq!(journaled, image, "the journal's row holds the image's name");
 }
 
 /// A shell that is not yet running the script the line named, and then execs the interpreter on
