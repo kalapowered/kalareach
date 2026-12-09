@@ -62,11 +62,25 @@ enum Mode {
 /// The forwarded reads a stand-in was sent, in the order they came.
 type Seen = Arc<Mutex<Vec<ForwardedRequest>>>;
 
+/// What a case does while the host waits for a worker: it runs after the worker has noted a read
+/// and before the worker answers it.
+type Step = Arc<dyn Fn() + Send + Sync>;
+
 /// An endpoint that proves itself as a worker and answers each forwarded glance as `mode` says.
 /// Every connection it accepts is a task of its own, which ends when the endpoint's task does.
 fn glance_worker(
     mode: Mode,
     seen: Seen,
+) -> impl FnOnce(Listener, Arc<WorkerIdentity>, String) -> tokio::task::JoinHandle<()> {
+    glance_worker_stepping(mode, seen, None)
+}
+
+/// As [`glance_worker`], and where a `step` is given the worker runs it after it has noted each
+/// forwarded glance and before it answers.
+fn glance_worker_stepping(
+    mode: Mode,
+    seen: Seen,
+    step: Option<Step>,
 ) -> impl FnOnce(Listener, Arc<WorkerIdentity>, String) -> tokio::task::JoinHandle<()> {
     move |listener, identity, endpoint_text| {
         tokio::spawn(async move {
@@ -75,10 +89,11 @@ fn glance_worker(
                 let Ok((connection, peer)) = listener.accept().await else {
                     return;
                 };
-                let (identity, endpoint_text, seen) = (
+                let (identity, endpoint_text, seen, step) = (
                     Arc::clone(&identity),
                     endpoint_text.clone(),
                     Arc::clone(&seen),
+                    step.clone(),
                 );
                 connections.spawn(async move {
                     let (mut reader, mut writer) = split(connection, StreamKind::Control);
@@ -121,6 +136,9 @@ fn glance_worker(
                         seen.lock()
                             .unwrap_or_else(PoisonError::into_inner)
                             .push((*read).clone());
+                        if let Some(step) = &step {
+                            step();
+                        }
                         let asked: SessionGlanceParams = read
                             .request
                             .params
@@ -183,11 +201,30 @@ async fn world(mode: Mode) -> (Silent, Seen) {
     (world, seen)
 }
 
+/// A daemon on clocks the case moves by hand, with one worker as `world` has, which the daemon has
+/// not reached: the worker a case reads is made with [`another_worker_stepping`].
+async fn world_on(clocks: crate::service::Clocks, mode: Mode) -> (Silent, Seen) {
+    let seen = Seen::default();
+    let world = fake::fake_world_on(Some(clocks), glance_worker(mode, Arc::clone(&seen))).await;
+    (world, seen)
+}
+
 /// A second worker for another session, in the same daemon.
 async fn another_worker(
     world: &Silent,
     mode: Mode,
     level: kr_protocol::retained::Level,
+) -> (SessionId, Seen, tokio::task::JoinHandle<()>) {
+    another_worker_stepping(world, mode, level, None).await
+}
+
+/// As [`another_worker`], with a `step` that the worker runs after it has noted a read and before
+/// it answers.
+async fn another_worker_stepping(
+    world: &Silent,
+    mode: Mode,
+    level: kr_protocol::retained::Level,
+    step: Option<Step>,
 ) -> (SessionId, Seen, tokio::task::JoinHandle<()>) {
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let environment = world._temp.environment();
@@ -220,7 +257,11 @@ async fn another_worker(
     };
     let seen = Seen::default();
     let listener = Listener::bind(&endpoint).expect("binds the worker endpoint");
-    let serving = glance_worker(mode, Arc::clone(&seen))(listener, identity, endpoint.as_text());
+    let serving = glance_worker_stepping(mode, Arc::clone(&seen), step)(
+        listener,
+        identity,
+        endpoint.as_text(),
+    );
     world
         .controller
         .local_access
@@ -775,4 +816,123 @@ async fn an_answer_is_written_under_its_decision_and_the_feeds_refusal_stops_it(
         .await
         .expect("the case ends in time");
     }
+}
+
+/// A call that the decision refuses before the batch is refused whole, as that decision refuses it:
+/// no worker is asked, and the answer holds no entry. The control is a device whose grant carries
+/// `session.view`, which the same worker answers. The call is awaited to its end, so a worker the
+/// host would have asked has been asked, and has been noted, by the time it returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_the_decision_refuses_before_the_batch_is_refused_whole_and_no_worker_is_asked() {
+    use kr_protocol::rights::ActionRight;
+
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, seen) = world(Mode::Working).await;
+        let controller = &world.controller;
+        let request = glance_request(1, &[world.session_id]);
+
+        let viewing = super::RemoteConnection::for_test(controller, paired(controller, 20, |_| {}));
+        let control = glance_within(&viewing, &request, bounds(LONG, LONG)).await;
+        assert_eq!(
+            told(&control)
+                .expect("a grant that sees sessions is answered")
+                .len(),
+            1
+        );
+        assert_eq!(reads(&seen).len(), 1, "the control's worker was asked");
+
+        let renaming = super::RemoteConnection::for_test(
+            controller,
+            paired(controller, 21, |grant| {
+                grant.actions = [ActionRight::SessionRename].into_iter().collect();
+            }),
+        );
+        let refused = glance_within(&renaming, &request, bounds(LONG, LONG)).await;
+        assert_eq!(
+            told(&refused),
+            Err(ErrorCode::PermissionDenied),
+            "the whole call is refused, with no entry: {refused:?}"
+        );
+        assert_eq!(
+            reads(&seen).len(),
+            1,
+            "the refused call asked no worker beyond the control's"
+        );
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A call that the decision holds before the batch and refuses after it is refused whole: what the
+/// worker said is not in the answer. The grant's own end comes while the worker answers. The
+/// control is the same call before the end comes, which is answered with the worker's entry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_the_decision_refuses_after_the_batch_is_refused_whole_and_the_workers_word_is_dropped()
+ {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (_continuous, wall, clocks) = crate::service::net::tests::manual_clocks();
+        let (world, _seen) = world_on(clocks, Mode::Stalled).await;
+        let controller = &world.controller;
+        let expires_at_ms = wall.load(Ordering::SeqCst) + 10 * 60 * 1000;
+        let ending = Arc::new(AtomicBool::new(false));
+        let step: Step = {
+            let (ending, wall) = (Arc::clone(&ending), Arc::clone(&wall));
+            Arc::new(move || {
+                if ending.load(Ordering::SeqCst) {
+                    wall.store(expires_at_ms + 1_000, Ordering::SeqCst);
+                }
+            })
+        };
+        let (other, other_seen, other_serving) =
+            another_worker_stepping(&world, Mode::Working, Level::this(), Some(step)).await;
+        let device = paired(controller, 22, |grant| {
+            grant.expiry = kr_protocol::grant::GrantExpiry::At {
+                expires_at_ms: kr_protocol::scalars::TimestampMs::new(expires_at_ms),
+            };
+        });
+        let connection = super::RemoteConnection::for_test(controller, device);
+
+        let control = glance_within(
+            &connection,
+            &glance_request(1, &[other]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            told(&control)
+                .expect("the grant stands, and the call is answered")
+                .len(),
+            1
+        );
+        assert_eq!(
+            reads(&other_seen).len(),
+            1,
+            "the control's worker was asked"
+        );
+
+        ending.store(true, Ordering::SeqCst);
+        let refused = glance_within(
+            &connection,
+            &glance_request(2, &[other]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            reads(&other_seen).len(),
+            2,
+            "the worker was asked, and its answer came before the grant ended"
+        );
+        assert_eq!(
+            told(&refused),
+            Err(ErrorCode::PermissionDenied),
+            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
+        );
+        other_serving.abort();
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
 }
