@@ -1178,11 +1178,12 @@ for (const phone of PHONES) {
 }
 
 /**
- * The height of a window on the narrowest phone that is low by the style file's measure. The top bar and the tab bar
- * take 162.5 points of any window, so the session is 405.5 points high in one 568 high, 11.6 over the 17 lines of
- * 23.2 points (394.4) that the style file counts as low; in a window of 548 it is 385.5, 8.9 under.
+ * The height of a window on the narrowest phone that is low by the style file's measure. The session's own bar takes
+ * about 103 points of any window (the form changes at 497, where the session is the 394.4 points of the 17 lines of
+ * 23.2 points that the style file counts as low), so the session is 465 points high in one 568 high, 70.6 over that
+ * measure; in a window of 480 it is 377, 17 under.
  */
-const LOW_WINDOW = 548
+const LOW_WINDOW = 480
 
 // KR-REQ-13.12, rule B: on the narrowest phone a window that is low by the style file's measure gives the
 // composer its short form with no keyboard too: the caret's line stays in the field with the keyboard up and
