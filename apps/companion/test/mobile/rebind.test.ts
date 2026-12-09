@@ -12,6 +12,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { connectionLost, edit, startDraft, type Draft } from '../../src/model/drafts'
 import { liveInstance } from '../../src/model/agent'
+import { SessionAnswers } from '../../src/model/session-answers'
 import {
   attachmentFor,
   detachedSessions,
@@ -51,7 +52,7 @@ function detached(draftId: string, sessionId: string, instance: string | null, r
 
 /** What the page offers the drafts of one session for what a read of it found. */
 async function offered(port: HostPort, drafts: readonly Draft[], sessionId: string) {
-  const stands = await observeSession(port, sessionId, WANTED)
+  const stands = await observeSession(port, sessionId, WANTED, new SessionAnswers())
   return stands === undefined ? undefined : targetsOf(drafts, sessionId, stands)
 }
 
@@ -114,8 +115,8 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
     const refused = { code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' }
     const noAgents: HostPort = { ...port, sessionAgents: () => Promise.reject(refused) }
     const noBinding: HostPort = { ...port, agentCapabilities: () => Promise.reject(refused) }
-    expect(await observeSession(noAgents, SESSION_MAIN, WANTED)).toBeUndefined()
-    expect(await observeSession(noBinding, SESSION_MAIN, WANTED)).toBeUndefined()
+    expect(await observeSession(noAgents, SESSION_MAIN, WANTED, new SessionAnswers())).toBeUndefined()
+    expect(await observeSession(noBinding, SESSION_MAIN, WANTED, new SessionAnswers())).toBeUndefined()
   })
 
   it('asks the host once for each session, by itself, however many drafts wait on it', async () => {
@@ -208,7 +209,7 @@ describe('an observation that is no longer wanted (KR-ACC-012)', () => {
   it('makes the second read only while it is wanted, and the third likewise', async () => {
     const { port } = fakeHost()
     const first = noting(port)
-    expect(await observeSession(first.port, SESSION_MAIN, () => false)).toBeUndefined()
+    expect(await observeSession(first.port, SESSION_MAIN, () => false, new SessionAnswers())).toBeUndefined()
     expect(first.made).toEqual(['sessionRead'])
 
     const second = noting(port)
@@ -218,11 +219,15 @@ describe('an observation that is no longer wanted (KR-ACC-012)', () => {
       reads += 1
       return reads < 2
     }
-    expect(await observeSession(second.port, SESSION_MAIN, stopsAfterTheSecond)).toBeUndefined()
+    expect(
+      await observeSession(second.port, SESSION_MAIN, stopsAfterTheSecond, new SessionAnswers())
+    ).toBeUndefined()
     expect(second.made).toEqual(['sessionRead', 'sessionAgents'])
 
     const third = noting(port)
-    expect(await observeSession(third.port, SESSION_MAIN, WANTED)).toMatchObject({ sessionId: SESSION_MAIN })
+    expect(await observeSession(third.port, SESSION_MAIN, WANTED, new SessionAnswers())).toMatchObject({
+      sessionId: SESSION_MAIN
+    })
     expect(third.made).toEqual(['sessionRead', 'sessionAgents', 'agentCapabilities'])
   })
 
@@ -233,6 +238,30 @@ describe('an observation that is no longer wanted (KR-ACC-012)', () => {
       sessionRead: () =>
         Promise.reject({ code: 'UNKNOWN_SESSION', message: 'That session is not on this host.', user_action: 'none' })
     }
-    expect(await observeSession(unknown, SESSION_MAIN, () => false)).toBeNull()
+    expect(await observeSession(unknown, SESSION_MAIN, () => false, new SessionAnswers())).toBeNull()
+  })
+
+  it('posts what its one read of the session answered, and nothing where that read failed', async () => {
+    const { port } = fakeHost()
+    const answers = new SessionAnswers()
+    await observeSession(port, SESSION_MAIN, WANTED, answers)
+    expect(answers.newest(SESSION_MAIN)?.read.session.session_id).toBe(SESSION_MAIN)
+
+    const failing: HostPort = {
+      ...port,
+      sessionRead: () => Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+    }
+    const none = new SessionAnswers()
+    expect(await observeSession(failing, SESSION_MAIN, WANTED, none)).toBeUndefined()
+    expect(none.newest(SESSION_MAIN)).toBeUndefined()
+  })
+
+  it('keeps the answer to the later request when the earlier one comes back last', async () => {
+    const { port } = fakeHost()
+    const read = await port.sessionRead({ session_id: SESSION_MAIN })
+    const answers = new SessionAnswers()
+    answers.post(SESSION_MAIN, { read, askedAt: 2_000 })
+    answers.post(SESSION_MAIN, { read, askedAt: 1_000 })
+    expect(answers.newest(SESSION_MAIN)?.askedAt).toBe(2_000)
   })
 })
