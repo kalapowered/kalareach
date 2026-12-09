@@ -41,11 +41,16 @@ async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
   }, ratio)
 }
 
-/** Opens the session screen on the narrowest phone, with the host saying `answer` to its open. */
+/**
+ * Opens the session screen on the narrowest phone, with the host saying `answer` to its open, and
+ * presses Chat where `onChat` is true. A session whose open the host refuses has no conversation to
+ * show: its first view is the terminal alone, and Chat is offered only once the host serves one.
+ */
 async function openSession(
   page: Page,
   ratio: number,
-  answer?: object
+  answer?: object,
+  { onChat = true }: { onChat?: boolean } = {}
 ): Promise<void> {
   await withSystemTextScale(page, ratio)
   await page.setViewportSize({ width: 320, height: 720 })
@@ -71,7 +76,7 @@ async function openSession(
   }
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   // A session opened with no pane named opens on Chat where the host serves its conversation, which it does for this one.
-  await page.getByRole('tab', { name: 'Chat' }).click()
+  if (onChat) await page.getByRole('tab', { name: 'Chat' }).click()
 }
 
 function say(page: Page, standing: object): Promise<void> {
@@ -141,10 +146,12 @@ for (const size of SIZES) {
     test('says a refusal in the host’s sentence, and Try again opens the session as a new opening', async ({
       page
     }, info) => {
-      await openSession(page, size.ratio, {
-        code: 'PERMISSION_DENIED',
-        message: 'This device holds no share of that session.'
-      })
+      await openSession(
+        page,
+        size.ratio,
+        { code: 'PERMISSION_DENIED', message: 'This device holds no share of that session.' },
+        { onChat: false }
+      )
       const banner = page.getByTestId('standing-banner')
       await expect(banner).toContainText('This device holds no share of that session.')
       await expect(banner.getByRole('button', { name: 'Back' })).toBeVisible()
@@ -165,6 +172,8 @@ for (const size of SIZES) {
         })
       }, SESSION)
       await banner.getByRole('button', { name: 'Try again' }).click()
+      // The view stays where it was decided, the terminal; once the host serves a conversation Chat is offered.
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await expect(page.getByTestId('standing-banner')).toHaveCount(0)
       const opens = await page.evaluate(() => window.krTestHost?.standings.opens.length ?? 0)
@@ -266,10 +275,12 @@ test.describe('where the focus goes', () => {
   })
 
   test('moves from Try again to the screen it opens, and not to nothing', async ({ page }) => {
-    await openSession(page, 1, {
-      code: 'PERMISSION_DENIED',
-      message: 'This device holds no share of that session.'
-    })
+    await openSession(
+      page,
+      1,
+      { code: 'PERMISSION_DENIED', message: 'This device holds no share of that session.' },
+      { onChat: false }
+    )
     const banner = page.getByTestId('standing-banner')
     await expect(banner).toBeVisible()
     await page.evaluate((session) => {
@@ -286,8 +297,10 @@ test.describe('where the focus goes', () => {
     const retry = banner.getByRole('button', { name: 'Try again' })
     await retry.focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await expect(page.locator('.m-pane')).toBeFocused()
+    // The view stays where it was decided, the terminal; Chat is offered once the host serves a conversation.
+    await page.getByRole('tab', { name: 'Chat' }).click()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   })
 
   test('moves to the banner when the share ends under a key of the terminal the person is typing with', async ({
