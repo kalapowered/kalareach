@@ -42,6 +42,10 @@ const SHORT: Duration = Duration::from_millis(100);
 /// The bound of a read that is expected to be answered. It decides nothing.
 const LONG: Duration = Duration::from_secs(30);
 
+/// The bound that must not be the one to end a read: it is longer than a case may run, so that a
+/// read it would have to end runs the case out of its deadline instead.
+const NEVER: Duration = Duration::from_secs(600);
+
 /// How a stand-in answers a forwarded glance.
 #[derive(Clone, Copy)]
 enum Mode {
@@ -486,7 +490,7 @@ async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_work
         let answer = glance_within(
             &connection,
             &glance_request(1, &[world.session_id, wrong, without]),
-            bounds(SHORT, LONG),
+            bounds(SHORT, NEVER),
         )
         .await;
         let entries = told(&answer).expect("the call is answered");
@@ -516,7 +520,7 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
         let device = paired(&world.controller, 14, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let request = glance_request(1, &[world.session_id]);
-        let stalled = glance_within(&connection, &request, bounds(LONG, SHORT)).await;
+        let stalled = glance_within(&connection, &request, bounds(NEVER, SHORT)).await;
         assert_eq!(
             told(&stalled)
                 .expect("answered")
@@ -527,7 +531,7 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
         );
         // The directory held: the lookup inside the batch waits, and the batch's bound ends it.
         let held = world.controller.directory.lock().await;
-        let lookup = glance_within(&connection, &request, bounds(LONG, SHORT)).await;
+        let lookup = glance_within(&connection, &request, bounds(NEVER, SHORT)).await;
         drop(held);
         assert_eq!(
             told(&lookup)
