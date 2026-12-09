@@ -8,7 +8,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { keyboard, expectKeyboardDown } from './keyboard'
-import { SCREENS } from './phone-sizes'
+import { LARGEST, SCREENS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -368,4 +368,46 @@ test.describe('the tray under a finger', () => {
     await expect(page.locator('.ms-tray')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'false')
   })
+})
+
+// A label that is cut or that overlaps at the largest text is a fault of the screen that draws it: the keys keep their
+// labels inside them and apart, and the switch's caption goes at the largest text while its name stays.
+test.describe('the keys and the switch of the foot', () => {
+  for (const [name, ratio] of [
+    ['the default text', 1],
+    ['the largest text', LARGEST]
+  ] as const) {
+    test(`hold their labels at 320 by 568 at ${name}`, async ({ page }) => {
+      await withSystemTextScale(page, ratio)
+      await openTerminal(page, 320, 568)
+      const read = await page.evaluate(() => {
+        const keys = Array.from(document.querySelectorAll<HTMLElement>('.ms-keyrow .ms-keys .ms-key'))
+        const boxes = keys.map((key) => key.getBoundingClientRect())
+        const range = document.createRange()
+        const cut = keys
+          .filter((key) => {
+            range.selectNodeContents(key)
+            return range.getBoundingClientRect().width > key.clientWidth + 0.5
+          })
+          .map((key) => key.textContent ?? '')
+        const overlapping = boxes.filter((box, index) => index > 0 && box.left < (boxes[index - 1]?.right ?? 0) - 0.5).length
+        const caption = document.querySelector<HTMLElement>('.ms-take-label')
+        const cell = document.querySelector<HTMLElement>('.ms-take')?.getBoundingClientRect()
+        return {
+          keys: keys.length,
+          cut,
+          overlapping,
+          caption: caption === null ? null : getComputedStyle(caption).fontSize,
+          cell: cell === undefined ? null : { width: cell.width, right: cell.right }
+        }
+      })
+      expect(read.keys, 'the row has its keys').toBeGreaterThan(0)
+      expect(read.cut, 'a label that is wider than its key').toEqual([])
+      expect(read.overlapping, 'keys that meet').toBe(0)
+      expect(read.caption, "the switch's caption: 12 px, and none at the largest text").toBe(ratio === 1 ? '12px' : '0px')
+      expect(read.cell?.width ?? 0, "the switch's cell").toBeCloseTo(ratio === 1 ? 64 : 52, 0)
+      expect(read.cell?.right ?? 1000, 'the cell lies inside the window').toBeLessThanOrEqual(320)
+      await expect(page.getByRole('switch', { name: 'Take control' })).toBeVisible()
+    })
+  }
 })

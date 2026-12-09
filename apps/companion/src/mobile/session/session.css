@@ -659,19 +659,24 @@
   min-inline-size: 0;
 }
 
-/* The switch with its caption under it, at the least width the caption needs. */
+/*
+ * The switch with its caption under it, at the least width the caption needs. At the larger text sizes the caption goes
+ * and the cell is the switch's own width: the caption is 12 px at the most and would not fit in the row at 320 points.
+ * The switch keeps its spoken name, which is the caption's words. The size follows the system's text scale and reaches
+ * nothing at a scale of two or more (a size that is not above zero, for a scale that is not below two).
+ */
 .ms-take {
   display: grid;
   flex: none;
   justify-items: center;
   align-content: center;
   gap: 2px;
-  min-inline-size: 64px;
+  min-inline-size: clamp(52px, calc((2 - var(--text-scale, 1)) * 1000px), 64px);
   min-block-size: var(--target);
 }
 
 .ms-take-label {
-  font-size: min(0.75rem, 12px);
+  font-size: clamp(0px, calc((2 - var(--text-scale, 1)) * 1000px), 12px);
   line-height: 1.2;
   color: var(--muted);
   white-space: nowrap;
@@ -751,7 +756,8 @@
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: var(--text-caption, 0.8125rem);
+  /* A key's label follows the text size up to 14 px: a word such as "ctrl" at a larger size is wider than its key. */
+  font-size: min(var(--text-caption, 0.8125rem), 14px);
   transition:
     background-color var(--press) var(--ease-out),
     transform var(--press) var(--ease-out);
