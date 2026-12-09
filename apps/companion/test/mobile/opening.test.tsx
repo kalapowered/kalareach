@@ -435,6 +435,9 @@ describe('an opening that is over', () => {
 
     controls.standings.answerOpens(SESSION_MAIN, share(['session.view']))
     await person.click(within(banner).getByRole('button', { name: 'Try again' }))
+    // The first view was decided while the opening was over, and a conversation the host serves
+    // afterwards adds the row and leaves the view where the person is: the person goes to Chat.
+    await person.click(await screen.findByRole('tab', { name: 'Chat' }))
     await screen.findByText(FIRST_ENTRY)
     expect(screen.queryByTestId('standing-banner')).toBeNull()
     expect(controls.standings.opens).toHaveLength(2)
