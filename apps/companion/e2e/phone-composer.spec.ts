@@ -10,6 +10,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { Buffer } from 'node:buffer'
+import { platform } from 'node:os'
 
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
@@ -48,6 +49,15 @@ test.afterEach(({ page }) => {
   // it more than four times fails.
   expect(noticed, 'notices of the browser about its observers during the case (at most four are allowed)').toBeLessThanOrEqual(4)
 })
+
+/**
+ * The keys that move between controls. WebKit on a Mac stops at text fields with a plain Tab and
+ * moves between every control with Option+Tab; every other engine moves between them with Tab.
+ */
+function tabKeys(): { readonly forward: string; readonly back: string } {
+  const option = test.info().project.name === 'webkit' && platform() === 'darwin'
+  return option ? { forward: 'Alt+Tab', back: 'Alt+Shift+Tab' } : { forward: 'Tab', back: 'Shift+Tab' }
+}
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -909,7 +919,7 @@ for (const phone of PHONES) {
           await control.dispatchEvent('click')
         } else if (way === 'Enter after Tab') {
           for (let tabs = 0; tabs < 6 && !(await control.evaluate((node) => node === document.activeElement)); tabs += 1) {
-            await page.keyboard.press('Tab')
+            await page.keyboard.press(tabKeys().forward)
           }
           await expect(control).toBeFocused()
           await page.keyboard.press('Enter')
@@ -986,7 +996,8 @@ for (const phone of PHONES) {
         await opener.click()
         await sheetAtRest(page, title)
         expect(await focusedOf(page), 'where the focus goes as the sheet opens').toBe('Close')
-        for (const key of ['Tab', 'Shift+Tab']) {
+        const keys = tabKeys()
+        for (const key of [keys.forward, keys.back]) {
           for (let step = 1; step <= 6; step += 1) {
             await page.keyboard.press(key)
             expect(
@@ -1261,7 +1272,7 @@ for (const phone of CROSSING_PHONES) {
       await field.focus()
       const reached: string[] = []
       for (let tabs = 0; tabs < 6; tabs += 1) {
-        await page.keyboard.press('Tab')
+        await page.keyboard.press(tabKeys().forward)
         const name = await page.evaluate(() => {
           const node = document.activeElement
           if (!(node instanceof HTMLElement) || node.closest('.m-composer') === null) return null
