@@ -1566,7 +1566,7 @@ impl Broker {
     /// as far as the caller's history reaches.
     ///
     /// The session is served where an instance of it is qualified to have its words now (the one
-    /// test of [`BrokerState::words_route_of`]), or where the newest moment of service is not
+    /// test of `BrokerState::words_route_of`), or where the newest moment of service is not
     /// before the caller's bound: what the mark keeps says when, so a caller whose history begins
     /// later is not told of service from before it. The host owner's own authority has no bound.
     /// The answer stays `Served` after the instance ends; the mark is the broker's own memory and

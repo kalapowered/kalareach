@@ -125,7 +125,7 @@ impl AgentWords {
     /// revision in force when it did, and the package whose connection carried it.
     ///
     /// Each place must hold a non-empty string, and the message's identity at most
-    /// [`MAX_UPSTREAM_MESSAGE_BYTES`] bytes.
+    /// `MAX_UPSTREAM_MESSAGE_BYTES` bytes.
     ///
     /// # Errors
     ///
