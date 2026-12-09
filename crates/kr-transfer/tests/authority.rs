@@ -3291,8 +3291,8 @@ const CREATION_PAUSES: [std::time::Duration; 7] = {
     ]
 };
 
-/// Creates the disk image `image` of `size` with `filesystem` in it, where a tool that refuses
-/// for a moment is asked again and one that cannot make the image fails.
+/// Creates the disk image `image` of `size` with `filesystem` in it, where a tool whose refusal
+/// may pass (see [`may_pass_at_create`]) is asked again and one that cannot make the image fails.
 ///
 /// # Errors
 ///
@@ -3319,6 +3319,14 @@ fn make_image(
 #[cfg(target_os = "macos")]
 fn is_transient(said: &str) -> bool {
     said.contains("Resource busy") || said.contains("Resource temporarily unavailable")
+}
+
+/// What `hdiutil create` says that may pass: a refusal of [`is_transient`], or that the image it
+/// formatted showed no file system to mount, which the tool has said for one image and not for the
+/// next one of the same kind, made a moment later by the same call.
+#[cfg(target_os = "macos")]
+fn may_pass_at_create(said: &str) -> bool {
+    is_transient(said) || said.contains("no mountable file systems")
 }
 
 /// How a program ended and what it wrote.
@@ -3375,7 +3383,7 @@ fn run_tool<A: AsRef<std::ffi::OsStr>>(
 /// Why one attempt to make an image did not.
 #[cfg(target_os = "macos")]
 enum Refusal {
-    /// The tool said it could not have the access for a moment. Asked again.
+    /// The tool refused in a way that may pass, such as for want of access for a moment. Asked again.
     Transient(String),
     /// Anything else. The creation fails.
     Fatal(String),
@@ -3475,7 +3483,7 @@ fn attempt_once(
     }
     *left_something = true;
     let said = format!("{}: {}", ran.status, ran.stderr.trim());
-    Err(if is_transient(&ran.stderr) {
+    Err(if may_pass_at_create(&ran.stderr) {
         Refusal::Transient(said)
     } else {
         Refusal::Fatal(said)
@@ -4045,6 +4053,79 @@ fn a_creation_refused_every_time_fails_after_its_bound() {
         ["create"; 3],
         "the tool was asked as often as the bound allows and no more"
     );
+}
+
+/// What the tool printed when it refused to make an image that holds no file system to mount.
+#[cfg(target_os = "macos")]
+const NO_MOUNTABLE: &str = "no mountable file systems";
+
+/// A creation the tool refuses once with `no mountable file systems` is made again after what the
+/// refusal left is released: the image of the second attempt is made.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_creation_with_no_mountable_file_system_once_is_made_again() {
+    let root = kr_ipc::testing::PrivateTempDir::create();
+    let stand_in = StandIn::new(
+        root.path(),
+        &Behaviour {
+            create_refusals: 1,
+            create_said: NO_MOUNTABLE,
+            attached: true,
+            ..Behaviour::default()
+        },
+    );
+    let image = stand_in.directory.join("elsewhere.dmg");
+    make_image_with(
+        &stand_in.tool,
+        &[NO_PAUSE; 3],
+        &image,
+        ["1m", "MS-DOS", "elsewhere"],
+    )
+    .expect("the second attempt makes the image");
+    assert_eq!(
+        stand_in.calls(),
+        ["create", "detach -force /dev/disk77", "create"],
+        "what the refusal left is released before the second attempt"
+    );
+    assert!(image.exists(), "the image is there");
+    assert!(
+        !stand_in.directory.join("attached").exists(),
+        "and nothing is left attached"
+    );
+}
+
+/// A creation the tool refuses every time with `no mountable file systems` fails once its bound is
+/// spent, with the words it fails with for any refusal and the count of the attempts it made.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_creation_with_no_mountable_file_system_every_time_fails_after_its_bound() {
+    let root = kr_ipc::testing::PrivateTempDir::create();
+    let stand_in = StandIn::new(
+        root.path(),
+        &Behaviour {
+            create_refusals: u32::MAX,
+            create_said: NO_MOUNTABLE,
+            ..Behaviour::default()
+        },
+    );
+    let image = stand_in.directory.join("elsewhere.dmg");
+    let why = make_image_with(
+        &stand_in.tool,
+        &[NO_PAUSE; 7],
+        &image,
+        ["1m", "MS-DOS", "elsewhere"],
+    )
+    .expect_err("a tool that never makes the image fails");
+    assert_eq!(
+        why,
+        "this host's disk image tool would not create a MS-DOS image after 8 of 8 attempts (it said exit status: 1: hdiutil: create failed - no mountable file systems); what the refusal left was released, so this check cannot run here"
+    );
+    assert_eq!(
+        stand_in.calls(),
+        ["create"; 8],
+        "the tool was asked as often as the bound allows and no more"
+    );
+    assert!(!image.exists(), "and the half-made image is gone");
 }
 
 /// A refusal that is not a moment's one is not asked again.
