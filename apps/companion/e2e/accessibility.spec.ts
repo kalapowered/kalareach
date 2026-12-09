@@ -633,8 +633,17 @@ async function endedTerminal(page: Page, surface: 'ios' | 'android'): Promise<vo
   await openSession(page, surface)
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+  // The pane draws the last screen of the view it had before at once, so a line says nothing of the view
+  // just opened, and a view that has not yet published its screen publishes it over an end. The terminal
+  // says it is at rest when it is not busy, and then the one view that is open is the one the page shows.
+  await expect(page.getByTestId('mobile-terminal')).toHaveAttribute('aria-busy', 'false')
+  await expect
+    .poll(() => page.evaluate(() => window.krTestHost?.terminalViews.filter((view) => !view.closed).length ?? 0), {
+      message: 'one terminal view is open'
+    })
+    .toBe(1)
   await page.evaluate(() => {
-    window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
+    window.krTestHost?.terminalViews.find((view) => !view.closed)?.end('The session ended.')
   })
 }
 
