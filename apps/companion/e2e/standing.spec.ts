@@ -100,14 +100,14 @@ for (const size of SIZES) {
       page
     }, info) => {
       await openSession(page, size.ratio, shareOf())
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await page.getByLabel('Message this session').fill('one more thing')
 
       await say(page, { state: 'ended', reason: 'revoked' })
       const banner = page.getByTestId('standing-banner')
       await expect(banner).toBeVisible()
       await expect(banner).toContainText('This share ended')
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled()
       await expect(page.getByTestId('standing-status')).toContainText('This share ended')
 
@@ -165,7 +165,7 @@ for (const size of SIZES) {
         })
       }, SESSION)
       await banner.getByRole('button', { name: 'Try again' }).click()
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await expect(page.getByTestId('standing-banner')).toHaveCount(0)
       const opens = await page.evaluate(() => window.krTestHost?.standings.opens.length ?? 0)
       expect(opens).toBe(2)
@@ -175,7 +175,7 @@ for (const size of SIZES) {
       page
     }, info) => {
       await openSession(page, size.ratio, shareOf({ includes_live_screen: false }))
-      await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+      await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('no-live-screen')).toContainText(
         'This share does not include the live screen. Use the Output tab.'
@@ -211,7 +211,7 @@ test.describe('how the banner arrives', () => {
 
   test('fades in over 160 ms after a pointer press', async ({ page }) => {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.mouse.click(10, 10)
     await watchTransitions(page)
     await say(page, { state: 'closed' })
@@ -225,7 +225,7 @@ test.describe('how the banner arrives', () => {
   test('arrives at once under a request for less motion', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await watchTransitions(page)
     await say(page, { state: 'closed' })
     await expect(page.getByTestId('standing-banner')).toBeVisible()
@@ -235,7 +235,7 @@ test.describe('how the banner arrives', () => {
 
   test('arrives at once after a key', async ({ page }) => {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.getByLabel('Message this session').press('a')
     await watchTransitions(page)
     await say(page, { state: 'closed' })
@@ -287,7 +287,7 @@ test.describe('where the focus goes', () => {
     const retry = banner.getByRole('button', { name: 'Try again' })
     await retry.focus()
     await page.keyboard.press('Enter')
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await expect(page.locator('.m-pane')).toBeFocused()
   })
 
@@ -295,7 +295,7 @@ test.describe('where the focus goes', () => {
     page
   }) => {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByRole('switch', { name: 'Take control' })).toBeEnabled()
     await page.getByRole('switch', { name: 'Take control' }).click()
@@ -311,7 +311,7 @@ test.describe('where the focus goes', () => {
   /** Takes control of the program from the terminal pane and puts the focus on a terminal key. */
   async function typingWithAKey(page: Page): Promise<void> {
     await openSession(page, 1, shareOf())
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByRole('switch', { name: 'Take control' })).toBeEnabled()
     await page.getByRole('switch', { name: 'Take control' }).click()

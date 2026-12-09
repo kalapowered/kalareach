@@ -677,7 +677,7 @@ test.describe('sessions', () => {
 test.describe('the semantic view', () => {
   test('renders the document and keeps the draft across a change of view', async ({ page }) => {
     await openSession(page)
-    await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+    await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
 
     await page.getByTestId('composer-input').fill('half a thought')
     await page.getByRole('tab', { name: 'Terminal' }).click()

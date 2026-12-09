@@ -231,7 +231,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     await answer(held, 2)
     expect(screen.getByText('Claude Code started.')).toBeInTheDocument()
     await answer(held, 0)
-    expect(screen.queryByText('Find why the reconnect test is flaky.')).toBeNull()
+    expect(screen.queryByText('Looking into why the reconnect test is flaky.')).toBeNull()
     expect(screen.getByText('Claude Code started.')).toBeInTheDocument()
     held.release()
   })
@@ -253,7 +253,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     await made(held, 2)
     expect(screen.getByText('Reading the conversation…')).toBeInTheDocument()
     await answer(held, 1)
-    expect(screen.getByText('Find why the reconnect test is flaky.')).toBeInTheDocument()
+    expect(screen.getByText('Looking into why the reconnect test is flaky.')).toBeInTheDocument()
     expect(screen.queryByText('Reading the conversation…')).toBeNull()
   })
 
@@ -336,7 +336,7 @@ describe("the phone's session view keeps each read to its own session", () => {
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    expect(await screen.findByText('Find why the reconnect test is flaky.')).toBeInTheDocument()
+    expect(await screen.findByText('Looking into why the reconnect test is flaky.')).toBeInTheDocument()
   })
 })
 
@@ -484,7 +484,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'Keep the timer')
 
     // The agent moves to another conversation, and the view reads it again, as it does when the
@@ -523,7 +523,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'First')
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
@@ -575,7 +575,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     await made(held, 1)
     await person.type(screen.getByLabelText('Message this session'), 'Written early')
     held.release()
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
 
     controls.records.moveBinding(SESSION_MAIN)
     act(() => {
@@ -596,7 +596,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'go on')
     expect(await screen.findByText('The conversation changed outside this host.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
@@ -628,7 +628,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'go on')
     expect(
       await screen.findByText(`No package is bound to this agent. The host says ${TIE}.`)
@@ -658,7 +658,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'go on')
     expect(await screen.findByText('No package recognised this agent.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
@@ -2458,7 +2458,7 @@ describe("the phone's conversation names each kind of entry in words (KR-REQ-13.
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     expect(roles()).toEqual([
       'Conversation started',
       'Agent message',

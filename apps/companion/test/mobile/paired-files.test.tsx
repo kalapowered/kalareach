@@ -209,7 +209,7 @@ describe('a file picked on a phone paired with a host', () => {
   it('adds the file with the bind the application reads, which names the session and no application', async () => {
     const { controls, person } = await open()
     // The session's agent has been read, so the draft is written for one conversation.
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await pick(person)
     const key = await started(controls)
     act(() => {

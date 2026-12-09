@@ -101,7 +101,7 @@ function screenOn(
 }
 
 /** The text of the conversation's first entry, which says the screen read it. */
-const FIRST_ENTRY = 'Find why the reconnect test is flaky.'
+const FIRST_ENTRY = 'Looking into why the reconnect test is flaky.'
 
 describe('a session screen opens its session (KR-REQ-19.08)', () => {
   it('opens once under a token of its own, asks everything under it, and leaves with the screen', async () => {

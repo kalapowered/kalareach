@@ -155,7 +155,7 @@ describe('the semantic view', () => {
   it('renders the document union and shows an unknown node as unsupported', async () => {
     const { controls } = start({ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
     await screen.findByTestId('conversation')
-    expect(await screen.findByText('Find why the reconnect test is flaky.')).toBeInTheDocument()
+    expect(await screen.findByText('Looking into why the reconnect test is flaky.')).toBeInTheDocument()
 
     controls.appendNode({
       id: 'n-strange',

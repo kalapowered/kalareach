@@ -143,7 +143,7 @@ test.describe('the page follows the system text size', () => {
 
   test('grows a line of the conversation with it, from the first frame', async ({ page }) => {
     const line = (): ReturnType<Page['getByText']> =>
-      page.getByText('Find why the reconnect test is flaky.')
+      page.getByText('Looking into why the reconnect test is flaky.')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
     await page.getByRole('tab', { name: 'Conversation' }).click()

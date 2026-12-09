@@ -565,7 +565,7 @@ describe('a picked file is uploaded, not held in the screen (KR-REQ-13.17)', () 
     const { controls } = start('ios')
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await openRow(person)
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'Look at this')
 
     const group = await openAttach()
@@ -631,7 +631,7 @@ describe('one semantic interface on the desktop and the phones', () => {
       )
       // A phone opens the session on its terminal first; the document is the conversation's.
       if (surface !== 'desktop') await person.click(await screen.findByRole('tab', { name: 'Conversation' }))
-      expect(await screen.findByText('Find why the reconnect test is flaky.')).toBeInTheDocument()
+      expect(await screen.findByText('Looking into why the reconnect test is flaky.')).toBeInTheDocument()
       // The first paragraph of the Markdown node; its parent holds everything the renderer drew.
       const paragraph = await screen.findByText(/The test waits on a/)
       const rendered = paragraph.parentElement

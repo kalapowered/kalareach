@@ -295,7 +295,7 @@ export const ENDED_TABLET = idOf('d4d4d4d4', 6)
 /** What the main session's agent has said so far. */
 const MAIN_HISTORY: readonly (readonly [string, string])[] = [
   ['thread.started', 'Codex started a conversation in /Users/rs/work/kalareach.'],
-  ['message', 'Find why the reconnect test is flaky.'],
+  ['message', 'Looking into why the reconnect test is flaky.'],
   [
     'message',
     'The test waits on a **timer**, not on the subscription.\n\n- the deadline is 2 s\n- the host answers in 1.9 s under load\n\nSee [the reconnect notes](https://docs.example.org/reconnect).'

@@ -75,7 +75,7 @@ async function open(
       <Said />
     </AppProvider>
   )
-  await screen.findByText('Find why the reconnect test is flaky.')
+  await screen.findByText('Looking into why the reconnect test is flaky.')
   return host
 }
 

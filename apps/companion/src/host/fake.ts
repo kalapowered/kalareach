@@ -1187,6 +1187,8 @@ export interface FakeTerminalView {
   readonly grids: readonly TerminalGrid[]
   /** Whether the page has closed it. */
   readonly closed: boolean
+  /** Whether it has ended, as a view whose session or control ended does: it shows nothing more. */
+  readonly ended: boolean
   /** The summary it attached with. */
   readonly attachment: AttachmentSummary
   /** The place it was opened to restore, or null when it was opened with none. */
@@ -3114,9 +3116,12 @@ export function fakeHost(
           view.end(`This session could not be reached: ${lostBecause}`)
         }, 0)
       } else if (!holdingTerminalViews) {
+        // A view that ended before one of these turns shows nothing after it.
         setTimeout(() => {
+          if (view.ended) return
           view.attach()
           setTimeout(() => {
+            if (view.ended) return
             view.show()
           }, 0)
         }, 0)
@@ -5405,6 +5410,9 @@ function fakeTerminalView(
     listener(state)
   }
   const screenAt = () => ({ ...terminalScreen(sessionId, grids.at(-1) ?? grid, place), wheel: held.wheel })
+  // What the last screen a test had shown set apart from the host's own drawing: a later frame at a
+  // new size keeps it.
+  let shownApart: Partial<TerminalScreen> = {}
   // A change of control is told with the state the page was last sent, once native code's task has
   // taken the request: after the call that made it has answered, as the view's own channel carries it.
   const controlChanged = () => {
@@ -5432,6 +5440,9 @@ function fakeTerminalView(
     },
     get closed() {
       return closed
+    },
+    get ended() {
+      return ended
     },
     attachment,
     anchor,
@@ -5468,6 +5479,7 @@ function fakeTerminalView(
     },
     show(screen, settled, note) {
       resolve(note)
+      shownApart = screen ?? {}
       publish({
         state: 'showing',
         attachment,
@@ -5500,9 +5512,18 @@ function fakeTerminalView(
         const refusal = sizeRefusal(args.columns, args.rows)
         if (refusal !== null) return refused('INVALID_ARGUMENT', refusal)
         const size = { columns: args.columns, rows: args.rows }
+        const before = grids.at(-1) ?? grid
         grids.push(size)
         // The host holds the window inside what a window of the new size can reach.
         place = heldInside(sessionId, size, place)
+        // A view that shows draws its screen again at a size it is told that differs from the last,
+        // after the call has answered, as the view's own channel carries it.
+        if (size.columns !== before.columns || size.rows !== before.rows) {
+          setTimeout(() => {
+            if (last === null || last.state !== 'showing' || closed || ended) return
+            publish({ ...last, screen: { ...screenAt(), ...shownApart } })
+          }, 0)
+        }
         return Promise.resolve()
       },
       // The move the page's port sends, read as native code reads it: one it refuses is neither

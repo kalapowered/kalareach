@@ -96,7 +96,7 @@ async function open(
     </AppProvider>
   )
   const view = render(under(sessionId))
-  if (sessionId === SESSION_MAIN) await screen.findByText('Find why the reconnect test is flaky.')
+  if (sessionId === SESSION_MAIN) await screen.findByText('Looking into why the reconnect test is flaky.')
   else await screen.findByLabelText('Message this session')
   return {
     host,
@@ -1090,7 +1090,7 @@ describe("the phone's panels behind Send and Attach", () => {
     await waitFor(() => {
       expect(shows(SESSION_MAIN)).toBe(true)
     })
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.click(await screen.findByRole('button', MORE))
     expect(screen.queryAllByRole('dialog', MORE)).toHaveLength(1)
 
@@ -1118,7 +1118,7 @@ describe("the phone's panels behind Send and Attach", () => {
     await waitFor(() => {
       expect(shows(SESSION_MAIN)).toBe(true)
     })
-    await screen.findByText('Find why the reconnect test is flaky.')
+    await screen.findByText('Looking into why the reconnect test is flaky.')
     await person.type(screen.getByLabelText('Message this session'), 'ls')
     const send = screen.getByRole('button', { name: 'Send' })
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

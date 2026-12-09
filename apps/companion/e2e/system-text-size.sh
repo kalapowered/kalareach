@@ -38,7 +38,7 @@ import { extname, join, normalize } from 'node:path'
 const root = process.argv[2]
 const device = process.env.KR_IOS_DEVICE ?? 'iPhone 17 Pro'
 const shots = process.env.KR_TEXT_SIZE_SHOTS
-const LINE = 'Find why the reconnect test is flaky.'
+const LINE = 'Looking into why the reconnect test is flaky.'
 
 /**
  * The size of the system's body text at each Dynamic Type setting, in points. The page's root is

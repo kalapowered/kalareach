@@ -86,7 +86,7 @@ async function openSession(page: Page, phone: Phone): Promise<void> {
   await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
   // A session opened with no pane named shows its terminal first.
   await page.getByRole('tab', { name: 'Conversation' }).click()
-  await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
+  await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   await expect(page.getByLabel('Message this session')).toBeVisible()
 }
 
