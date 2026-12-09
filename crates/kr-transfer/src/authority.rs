@@ -517,28 +517,64 @@ enum Climb {
 #[cfg(unix)]
 struct StepFailed;
 
+/// What a climb does once a step has read the identity of the directory above the one it stands
+/// in.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Climbing {
+    /// The directory climbed from is the root of this process: nothing is above it.
+    Top,
+    /// What was read above is a directory the climb has not finished with: it climbs on from it.
+    GoOn,
+    /// The step cannot say whether it reached the top: the climb makes no chain.
+    Stopped,
+}
+
+/// Decides what a climb does after a step, from three identities: the directory it stands in
+/// (`here`), the directory its parent entry leads to (`above`) and the root of this process as the
+/// process sees it (`root`, read once before the climb).
+///
+/// The climb ends only at the root. A parent that has the identity of the directory below it is no
+/// sign of the top: a directory that is mounted onto one of its own children has its own identity
+/// at the mount and above it, and the climb goes on from the parent of the mount point. A
+/// directory that has the identity of the root and a parent of another identity is a second view
+/// of the root (a mount of the root elsewhere): that is not the top the process sees, and the
+/// climb makes no chain from it.
+#[cfg(unix)]
+fn climbing(here: ObjectIdentity, above: ObjectIdentity, root: ObjectIdentity) -> Climbing {
+    match (above == here, here == root) {
+        (true, true) => Climbing::Top,
+        (true, false) => Climbing::GoOn,
+        (false, true) => Climbing::Stopped,
+        (false, false) => Climbing::GoOn,
+    }
+}
+
 /// Reads the identity of a directory the caller holds and of every parent above it, nearest
-/// first, each parent opened from the handle of the directory below it. A rename above the
+/// first, each parent opened from the handle of the directory below it, up to the root of this
+/// process, whose identity is read once through a descriptor before the climb. A rename above the
 /// directory while this climbs can change the parents that are read after it: the handle names the
 /// folder it was opened on, and each step reads what is above the folder the step before it
-/// opened. No name is read for the climb: a step that fails stops it, and what is above the
-/// directory is not named.
+/// opened. No name is read for the climb except the root's own, once: a step that fails stops it,
+/// and what is above the directory is not named.
 ///
 /// # Errors
 ///
 /// Returns [`ChainStop::NothingOpens`] when the directory's own identity cannot be read, and
-/// [`ChainStop::ClimbStopped`] when a step above it fails or the climb makes [`MAX_CLIMB`] parents
+/// [`ChainStop::ClimbStopped`] when the root's identity cannot be read, a step above the directory
+/// fails, a step cannot say whether it reached the top, or the climb makes [`MAX_CLIMB`] parents
 /// and does not reach the top.
 #[cfg(unix)]
 pub fn identity_chain_from(start: Dir) -> Result<Vec<ObjectIdentity>, ChainStop> {
     let first = directory_identity(&start, Path::new("the start directory"))
         .map_err(|_| ChainStop::NothingOpens)?;
+    let root = root_identity().map_err(|_| ChainStop::ClimbStopped)?;
     let mut identities = vec![first];
     let mut here = start;
     let mut here_identity = first;
     // One pass more than the parents: the last of them is the one that finds the top above itself.
     for _step in 0..=MAX_CLIMB {
-        match climb_step(&here, here_identity) {
+        match climb_step(&here, here_identity, root) {
             Ok(Climb::Above(above, identity)) => {
                 identities.push(identity);
                 here = above;
@@ -552,13 +588,31 @@ pub fn identity_chain_from(start: Dir) -> Result<Vec<ObjectIdentity>, ChainStop>
     Err(ChainStop::ClimbStopped)
 }
 
+/// The identity of the root directory as this process sees it, read once through a descriptor that
+/// is opened for the one thing a climb does with a directory.
+#[cfg(unix)]
+fn root_identity() -> Result<ObjectIdentity, StepFailed> {
+    let held = rustix::fs::open(
+        "/",
+        search_only() | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(|_| StepFailed)?;
+    let root = Dir::from_std_file(std::fs::File::from(held));
+    directory_identity(&root, Path::new("/")).map_err(|_| StepFailed)
+}
+
 /// One step of a climb: opens the directory above `here` from `here`'s own handle, with the rights
 /// a start is opened with: the right to search it and no other, so a parent that may be searched
 /// and not read is climbed through. A parent that does not open from the handle below it says
 /// nothing of what is above it, and no name is tried instead: the step fails and the climb that
-/// made it places nothing.
+/// made it places nothing. What the step found is decided by [`climbing`].
 #[cfg(unix)]
-fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFailed> {
+fn climb_step(
+    here: &Dir,
+    here_identity: ObjectIdentity,
+    root: ObjectIdentity,
+) -> Result<Climb, StepFailed> {
     use std::os::fd::AsFd as _;
 
     let held = rustix::fs::openat(
@@ -570,10 +624,11 @@ fn climb_step(here: &Dir, here_identity: ObjectIdentity) -> Result<Climb, StepFa
     .map_err(|_| StepFailed)?;
     let above = Dir::from_std_file(std::fs::File::from(held));
     let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
-    if identity == here_identity {
-        return Ok(Climb::Top);
+    match climbing(here_identity, identity, root) {
+        Climbing::Top => Ok(Climb::Top),
+        Climbing::GoOn => Ok(Climb::Above(above, identity)),
+        Climbing::Stopped => Err(StepFailed),
     }
-    Ok(Climb::Above(above, identity))
 }
 
 /// What a start directory is held as: the descriptor the worker keeps for its change into the
@@ -4047,5 +4102,97 @@ mod tests {
                 std::io::ErrorKind::PermissionDenied
             );
         }
+    }
+
+    /// A step above the start that fails stops the climb, whatever it read before: a parent that
+    /// may not be searched says nothing of what is above it, and no chain is made. The case needs
+    /// a process that file modes hold; a process that searches any directory has nothing to prove
+    /// here and the case ends without an assertion.
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_that_may_not_be_entered_stops_the_climb_and_makes_no_chain() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let parent = std::fs::canonicalize(root.path())
+            .expect("the root's own name")
+            .join("one");
+        let start = parent.join("two");
+        std::fs::create_dir_all(&start).expect("the directories");
+        let held = open_start_directory(&start).expect("the directory opens");
+
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000))
+            .expect("takes every right away");
+        let held_by_modes = std::fs::read_dir(&parent).is_err();
+        let climbed =
+            identity_chain_from(dir_from_descriptor(&held).expect("a copy of the handle"));
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))
+            .expect("gives the owner its rights back");
+        if held_by_modes {
+            assert_eq!(
+                climbed.expect_err("the step above the parent cannot be made"),
+                ChainStop::ClimbStopped
+            );
+        }
+    }
+
+    /// Identities that stand in for directories, so that the decision of a climb is read without a
+    /// directory: nothing is opened and nothing is mounted.
+    #[cfg(unix)]
+    fn stand_in(number: u64) -> ObjectIdentity {
+        ObjectIdentity {
+            device: 7,
+            file_id: number,
+        }
+    }
+
+    /// The directory that is the root of the process and whose parent entry leads to itself is the
+    /// top.
+    #[cfg(unix)]
+    #[test]
+    fn a_climb_ends_at_the_root_whose_parent_is_itself() {
+        let root = stand_in(2);
+        assert_eq!(climbing(root, root, root), Climbing::Top);
+    }
+
+    /// A parent of another identity is not the top, and neither is the root when it is above: the
+    /// climb goes on and ends one step later.
+    #[cfg(unix)]
+    #[test]
+    fn a_climb_goes_on_from_a_parent_of_another_identity() {
+        let (start, parent, root) = (stand_in(10), stand_in(11), stand_in(2));
+        assert_eq!(climbing(start, parent, root), Climbing::GoOn);
+        assert_eq!(climbing(parent, root, root), Climbing::GoOn);
+    }
+
+    /// A directory that is mounted onto one of its own children has its own identity at the mount
+    /// and at its parent entry, and is no top: the climb goes on from there to the parent of the
+    /// mount point and ends only at the root. The whole climb is read here over stand-in
+    /// identities; no case mounts anything.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_mounted_onto_its_own_child_does_not_end_the_climb() {
+        let (shown, root) = (stand_in(10), stand_in(2));
+        // The parent entry of each directory the climb stands in, in the order it stands in them:
+        // the mount root, the directory it shows, the root.
+        let entries = [(shown, shown), (shown, root), (root, root)];
+        let answers: Vec<Climbing> = entries
+            .iter()
+            .map(|&(here, above)| climbing(here, above, root))
+            .collect();
+        assert_eq!(
+            answers,
+            [Climbing::GoOn, Climbing::GoOn, Climbing::Top],
+            "a short chain is not read as a whole one"
+        );
+    }
+
+    /// A directory with the identity of the root and a parent of another identity is a second view
+    /// of the root: the climb cannot say that it reached the top and makes no chain.
+    #[cfg(unix)]
+    #[test]
+    fn a_second_view_of_the_root_stops_the_climb() {
+        let (root, elsewhere) = (stand_in(2), stand_in(11));
+        assert_eq!(climbing(root, elsewhere, root), Climbing::Stopped);
     }
 }
