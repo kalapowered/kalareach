@@ -885,6 +885,38 @@ mod tests {
         assert!(shown.contains("text_bytes: 21"), "{shown}");
     }
 
+    /// The lane that a log holds queues the frames of the route, and a frame holds its bytes: the
+    /// log, and the lane on its own, format none of them, as text or as numbers.
+    #[test]
+    fn the_debug_of_a_log_whose_lane_holds_a_words_frame_prints_none_of_its_bytes() {
+        let (log, lane) = log();
+        lane.set_wanted(true, false);
+        let frame =
+            br#"{"method":"item/completed","params":{"item":{"text":"Words of the agent."}}}"#;
+        assert!(
+            lane.push_native(
+                crate::broker::observation::NativeFrame {
+                    instance: instance(),
+                    package: package(),
+                    handle: None,
+                    request_id: None,
+                    recorded: None,
+                    bytes: Arc::from(&frame[..]),
+                },
+                1,
+            )
+            .is_some(),
+            "the lane takes the frame"
+        );
+        for shown in [format!("{log:?}"), format!("{lane:?}")] {
+            assert!(!shown.contains("Words of the agent"), "{shown}");
+            assert!(!shown.contains("item/completed"), "{shown}");
+            // The first bytes of the frame, as a formatted byte slice prints them.
+            assert!(!shown.contains("123, 34, 109"), "{shown}");
+            assert!(shown.contains("ObservationLane"), "{shown}");
+        }
+    }
+
     #[test]
     fn the_debug_of_words_leaves_the_text_out() {
         let held = instance();

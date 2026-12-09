@@ -387,8 +387,9 @@ pub struct Discarded {
 /// given twice and a reader that holds an earlier one is told there is a gap, which is the
 /// answer to history that is not there.
 ///
-/// Its `Debug` leaves the text of every entry out, so that a formatted state of an instance or of
-/// the broker never prints what an agent said or what a person was shown.
+/// Its `Debug` leaves the text of every entry out, and the lane it holds formats as flags and a
+/// count, never as the entries it queues (they hold the bytes of frames), so that a formatted state
+/// of an instance or of the broker never prints what an agent said or what a person was shown.
 pub struct SemanticLog {
     entries: VecDeque<(StreamCursor, AgentSnapshotEntry)>,
     first_retained: StreamCursor,
