@@ -1086,9 +1086,12 @@ mod tests {
         );
     }
 
-    /// Nothing is captured while privacy mode is on, the fence clears what a line had, and the end
-    /// of a line that began before the fence is described with no program: nothing a person ran
-    /// before the fence comes back.
+    /// What the store does with what it is handed: nothing is captured while privacy mode is on,
+    /// the fence clears what a line had, and the end of a line that began before the fence, where
+    /// it is handed over, is described with no program: nothing a person ran before the fence
+    /// comes back. Whether it is handed over is the session's decision: the session hands the
+    /// facts nothing of a command its command records leave out, so the end of such a line does
+    /// not reach them (the session's own case in `tests/privacy.rs` holds that).
     #[test]
     fn a_program_resolved_before_privacy_mode_is_not_brought_back_by_the_end_of_its_line() {
         let facts = facts();
