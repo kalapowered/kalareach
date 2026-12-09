@@ -593,6 +593,39 @@ fn an_address_that_breaks_the_form_is_refused_without_being_repeated() {
     assert_eq!(held(&questions), 0);
 }
 
+/// An item made with a file is refused in the words of a host that cannot offer files, repeats no
+/// part of the path, and raises nothing.
+#[test]
+fn an_item_made_with_a_file_is_refused_in_the_words_of_a_host_that_cannot_offer_files() {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let questions = open(&directory.path().join("journal.sqlite"));
+    let refused = questions
+        .create_item(
+            &source(1),
+            &ItemCreateParams {
+                session_id: session(),
+                request_id: "file-1".to_owned(),
+                agent_name: Nullable::null(),
+                item: ItemInput::File {
+                    path: "/home/private-dir-3c9e/hush-3c9e.txt".to_owned(),
+                },
+            },
+            now(1_000),
+            kr_worker::testing::order_stamp(0),
+        )
+        .expect_err("a file is refused");
+    assert_eq!(refused.code(), ErrorCode::InvalidArgument);
+    assert!(
+        refused
+            .to_string()
+            .contains(kr_protocol::offer::HOST_CANNOT_OFFER_FILES),
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains("3c9e"), "{refused}");
+    assert!(listed(&questions, 1_100).is_empty());
+    assert_eq!(held(&questions), 0);
+}
+
 /// Privacy mode lets go of every address when it fences, before anything else is done, and ends
 /// every open item when it removes what is retained; a step that is taken again ends nothing more.
 #[test]
