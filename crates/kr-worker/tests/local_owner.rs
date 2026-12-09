@@ -854,9 +854,13 @@ impl Wired {
     }
 
     /// Asks, as a managed root shell's hooks do before they run a line accepted at prompt
-    /// generation 2, what to run `executable` as, and returns once the worker has answered.
+    /// generation 2, what to run `executable` as, and returns once the worker has answered, with
+    /// the bypass it answered with.
     #[cfg(unix)]
-    async fn resolve_command(&mut self, executable: &str) {
+    async fn resolve_command(
+        &mut self,
+        executable: &str,
+    ) -> Option<kr_protocol::root::CommandBypassReason> {
         let session_id = self.session_id;
         let (bridge, _) = self.bridge.as_mut().expect("a managed session");
         within(
@@ -879,13 +883,13 @@ impl Wired {
             loop {
                 if let ToBridge::EventResult { result, .. } =
                     bridge.recv().await.expect("the worker answers")
-                    && let EventOutcome::CommandResolved(_) = *result
+                    && let EventOutcome::CommandResolved(answer) = *result
                 {
-                    return;
+                    return answer.bypass.0;
                 }
             }
         })
-        .await;
+        .await
     }
 
     /// A read of the session's metadata and current state.
@@ -1855,18 +1859,28 @@ async fn the_foreground_line_names_the_answers_of_the_running_line_under_privacy
         .session()
         .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
         .expect("privacy mode turns on");
-    wired.resolve_command("/bin/ls").await;
+    let bypass = wired.resolve_command("/bin/ls").await;
     wired.report_command("ls", kr_ipc::now_ms().get()).await;
-    let named = wired
-        .runtime
-        .session()
-        .foreground()
-        .expect("the foreground is read")
-        .answered;
+    let (foreground, kept) = {
+        let session = wired.runtime.session();
+        (
+            session.foreground().expect("the foreground is read"),
+            session.last_command_block(),
+        )
+    };
     wired.close();
+    assert_eq!(
+        foreground.answered,
+        [("/bin/ls".to_owned(), bypass)],
+        "the foreground line names the executable and the bypass the shell was answered with"
+    );
     assert!(
-        !named.is_empty(),
-        "the foreground line names the answers of the line the shell runs: {named:?}"
+        foreground.private,
+        "and says that its answers name no program"
+    );
+    assert!(
+        kept.is_none(),
+        "while no record of the line, text or folder, is kept: {kept:?}"
     );
 }
 
