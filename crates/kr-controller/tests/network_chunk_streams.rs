@@ -232,14 +232,19 @@ async fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> Poll<F::Ou
         .await
 }
 
-/// Writes `frame` to a stream the future owns, and gives the stream back with the result, so that a
-/// write that is pending holds the stream and the case can ask again.
-async fn write_owned(
+/// Writes `frames` one after the other to a stream the future owns, and gives the stream back with
+/// the first failure or `Ok`, so that a write that is pending holds the stream and the case can ask
+/// again.
+async fn write_all_owned(
     mut stream: DataStream,
-    frame: ControlFrame,
+    frames: Vec<ControlFrame>,
 ) -> (DataStream, kr_transport::Result<()>) {
-    let written = stream.write_message(&frame).await;
-    (stream, written)
+    for frame in &frames {
+        if let Err(error) = stream.write_message(frame).await {
+            return (stream, Err(error));
+        }
+    }
+    (stream, Ok(()))
 }
 
 /// KR-REQ-23.21: a paired device that holds no right at all is told which streams the host takes,
@@ -1161,10 +1166,10 @@ async fn a_connection_the_authority_feed_refuses_is_given_no_stream() {
 }
 
 /// KR-REQ-23.21 and KR-PERF-005: a data stream whose peer writes past the credit the host gave it
-/// stalls on its own and holds nothing else. A raw stream is written until a write is pending, by the
-/// sizes, with the first chunk held at the service's pause; then a read, a mutation with its receipt
-/// and the status read are answered on the control stream while the write is still pending. The
-/// control is the same calls with nothing held.
+/// stalls on its own and holds nothing else. A raw stream's first chunk is held at the service's
+/// pause and the rest of the attachment is written as one write past the credit, which is pending;
+/// then a read, a mutation with its receipt and the status read are answered on the control stream
+/// while the write is still pending. The control is the same calls with nothing held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stalled_chunk_stream_holds_nothing_on_the_control_stream() {
     let owner = DeviceKeys::generate().expect("owner keys");
@@ -1231,24 +1236,19 @@ async fn a_stalled_chunk_stream_holds_nothing_on_the_control_stream() {
         .expect("the first chunk is written");
     arrived(held).await;
 
-    // Further frames of the attachment bound until a write is pending, by the sizes.
-    let mut idle = Some(stream);
-    let mut stalled = None;
-    for index in 1..4 {
-        let frame = chunk_numbered(&host, &device.raw, transfer, index, &big);
-        let mut write = Box::pin(write_owned(idle.take().expect("the stream"), frame));
-        match poll_once(&mut write).await {
-            Poll::Ready((stream, written)) => {
-                written.expect("a frame that fits the credit is written");
-                idle = Some(stream);
-            }
-            Poll::Pending => {
-                stalled = Some(write);
-                break;
-            }
-        }
-    }
-    let mut stalled = stalled.expect("a write is pending once the credit is spent");
+    // The held chunk is the first frame, and the host reads nothing more from the stream while it is
+    // held, so the credit the stream is given ends one window past that frame, whenever the
+    // host's updates arrive. The other three frames of the attachment bound are one write: it
+    // carries more than that credit, so it cannot finish while the chunk is held, and it is
+    // pending at every poll.
+    let rest = (1..4)
+        .map(|index| chunk_numbered(&host, &device.raw, transfer, index, &big))
+        .collect();
+    let mut stalled = Box::pin(write_all_owned(stream, rest));
+    assert!(
+        matches!(poll_once(&mut stalled).await, Poll::Pending),
+        "a write past the credit is pending"
+    );
     control_calls("held").await;
     // The write is polled again once the control calls were answered, and is still pending: the
     // calls neither waited behind it nor gave it the credit it waits for.
