@@ -1960,6 +1960,17 @@ async fn a_host_whose_index_cannot_be_read_asks_each_worker_until_the_whole_set_
     })
     .await;
 
+    // A list refresh of the two members computes the admissions once, for both rounds and for its
+    // own answer.
+    let computed_before = controller.catalogue().policies_carried().len();
+    let _ = hosted.summary().await;
+    let computed_by_the_refresh = controller.catalogue().policies_carried().len() - computed_before;
+    assert!(
+        computed_by_the_refresh <= 1,
+        "{computed_by_the_refresh} computations for a refresh of two members"
+    );
+    until("no round is out", ended).await;
+
     // The index reads again, with no new revision: the whole set is sent, and then nothing is owed.
     repair(&documents);
     passes(&hosted, 3).await;

@@ -359,7 +359,11 @@ impl Controller {
     /// Asks every recorded member for a report now, and counts what the reports used after the
     /// read began say: every member answers within one bounded exchange, or the counts are
     /// unknown. A member with a round already out is not sent a second one; its answer counts.
-    pub(crate) async fn refreshed_view(&self) -> LiveView {
+    ///
+    /// The admissions are computed once for the whole read, as a pass computes them once: each
+    /// member's round starts from that snapshot, and a read that answers from it (`for_answer`)
+    /// is given it too.
+    pub(crate) async fn refreshed_view(&self, for_answer: bool) -> LiveView {
         // One bound from entry covers the whole read: the wait for the catalogue, the rounds and
         // the wait for rounds already out.
         let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
@@ -378,7 +382,13 @@ impl Controller {
             .into_iter()
             .filter(|session_id| !self.plugin_bridge.in_flight(*session_id))
             .collect();
-        self.rounds_to(asked, Some(deadline), None).await;
+        let snapshot = if for_answer || !asked.is_empty() {
+            self.current_snapshot(tokio::time::Instant::now()).await
+        } else {
+            None
+        };
+        self.rounds_to(asked, Some(deadline), snapshot.clone())
+            .await;
         while !self.plugin_bridge.answered_since(mark) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -386,7 +396,7 @@ impl Controller {
             revision,
             live: self.plugin_bridge.live(),
             counts: self.plugin_bridge.counts_since(mark, revision),
-            admissions: None,
+            admissions: if for_answer { snapshot } else { None },
         }
     }
 
@@ -594,7 +604,7 @@ impl Controller {
     /// goes away does.
     #[cfg(feature = "testing")]
     pub async fn refresh_admissions(&self) -> bool {
-        self.refreshed_view().await.counts.is_some()
+        self.refreshed_view(false).await.counts.is_some()
     }
 
     /// The warnings the doctor's catalogue check carries now, with their words, which the check
@@ -685,8 +695,7 @@ impl Controller {
         request: &kr_protocol::envelope::Request,
     ) -> kr_protocol::envelope::ControlFrame {
         if request.method.method() == Some(kr_protocol::method::Method::PluginList) {
-            let mut view = self.refreshed_view().await;
-            view.admissions = self.current_snapshot(tokio::time::Instant::now()).await;
+            let view = self.refreshed_view(true).await;
             return self
                 .catalogue
                 .read_frame(ingress, request, Some(&view))
@@ -711,7 +720,7 @@ impl Controller {
         let before = self.catalogue.admission_revision().await.ok();
         let removal = if method == kr_protocol::method::Method::PluginRemove {
             let plugin = crate::catalogue::plugin_named(method, &mutation.params);
-            let view = self.refreshed_view().await;
+            let view = self.refreshed_view(false).await;
             match (plugin, view.counts) {
                 (Some(plugin), Some(counts)) => Some((
                     view.revision,
