@@ -61,6 +61,15 @@ use crate::broker::reading::WordsRoute;
 use crate::broker::semantic::{AgentWords, NotWords, WordsRefused};
 use crate::broker::{Broker, BrokerState, PackageIdentity};
 
+/// What a call of the one decoder or of the one writer of an agent's words must show.
+///
+/// The field is private to this module, so the one place that makes a value is
+/// `Broker::write_agent_words`: a call of either from any other module of the broker does not
+/// compile. Inside this module the compiler holds nothing back (a second making, or a second call,
+/// would compile), and a case that reads the sources of the worker counts the makings and the two
+/// calls here: one of each.
+pub(in crate::broker) struct WordsEntry(());
+
 /// Why a frame of the words' route gave no line. The reasons are fixed and carry no text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoLine {
@@ -230,6 +239,7 @@ impl BrokerState {
     /// instance is bound to, the revision, the turn and its privacy mark are those of this moment.
     fn write_words(
         &mut self,
+        entry: &WordsEntry,
         connection: GatewayConnectionId,
         words: AgentWords,
         now: TimestampMs,
@@ -262,7 +272,15 @@ impl BrokerState {
         let thread = instance.thread_id.clone();
         let written = instance
             .semantic
-            .append_agent_words(words, instance_id, thread.as_ref(), now, under, admitted)
+            .append_agent_words(
+                entry,
+                words,
+                instance_id,
+                thread.as_ref(),
+                now,
+                under,
+                admitted,
+            )
             .map(|_| ())
             .map_err(NoLine::from);
         // A line written is service proven at this moment.
@@ -366,7 +384,9 @@ impl Broker {
         if !start.route.picks(&body) {
             return Err(NoLine::NotTheAgentsMessage);
         }
+        let entry = WordsEntry(());
         let words = AgentWords::decode(
+            &entry,
             &start.route.places,
             &body,
             start.instance,
@@ -376,7 +396,7 @@ impl Broker {
         .map_err(NoLine::from)?;
         #[cfg(feature = "testing")]
         self.at_words_pause();
-        self.state().write_words(connection, words, now)
+        self.state().write_words(&entry, connection, words, now)
     }
 
     /// Returns how many frames of the words' route gave no line for one reason.
@@ -395,5 +415,16 @@ impl Broker {
     #[must_use]
     pub fn words_given_no_line_by_reason(&self) -> BTreeMap<NoLine, u64> {
         self.state().words_no_line.clone()
+    }
+}
+
+/// What the cases of the decoder and of the writer, which stand in the module of the log, call
+/// them with. It exists in a test build alone, and no source of the product reads it.
+#[cfg(test)]
+pub(in crate::broker) mod tests {
+    use super::WordsEntry;
+
+    pub(in crate::broker) const fn an_entry() -> WordsEntry {
+        WordsEntry(())
     }
 }
