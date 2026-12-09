@@ -87,17 +87,35 @@ On Windows the host reads no volume identity, so an entry there has none and a c
 "cannot check". The one exception holds on every platform: an entry for a session bound to a desktop,
 on a host with no desktop, answers "not there yet" before any look is made.
 
-"The same" never rests on weak evidence. An identity of all zeros reads as no identity. An identity
-that two mounted volumes show (a disk that was cloned) answers "cannot check" while both are
-mounted, and so does a table of mounts that was cut at its limit or read in part, which never
-proves that a volume is absent. A table is read in part where a line of it could not be read, and
+"The same" never rests on weak evidence. An identity of all zeros reads as no identity, in a saved
+entry too: the entry stays on the list with no volume. Where the platform reads the identity of each
+mounted volume itself (macOS), an identity that two mounted volumes show (a disk that was cloned)
+answers "cannot check" while both are mounted. A table of mounts that was cut at its limit or read
+in part also answers "cannot check" where no mount shows the identity, since it never proves that a
+volume is absent. A table is read in part where a line of it could not be read, and
 where the read of a mount's identity failed. A mount that has no identity to give (a memory file
 system, a network share, a device with no UUID, a volume that offers none, a device or a mount that
 is gone) leaves nothing out of the table. From a table read in part a check takes a volume only
 where one mount shows it; where none shows it, the answer is "cannot check", never "not there yet".
-A check only answers: it changes no entry. Two limits stay that no code can close: a cloned disk
-that is mounted alone has the identity of the original, and a file system can give a folder's
-number again to another folder at the same path.
+A check only answers: it changes no entry. These limits stay, each as a person meets it:
+
+- A cloned disk that is mounted alone has the identity of the original, so its folder reads "the
+  same".
+- A file system can give a folder's number again to another folder at the same path, so the other
+  folder reads "the same".
+- On Linux the system names one device for each file system identity, so a clone that is mounted
+  beside its original reads "the same" on the device that the system's link names and "cannot check"
+  on the other.
+- Another btrfs subvolume at a saved path reads "the same", because the subvolumes share the file
+  system's identity and the number of their roots.
+- The folder's identity is read by separate calls, so a folder that is replaced between them can
+  give one folder's number with another folder's volume.
+- A table of mounts that was not read whole answers "the same" where exactly one mount shows the
+  identity, though a mount that the table did not show may hold a clone. The other way would make
+  every check "cannot check" after one failed read.
+- A check can end late by the length of a suspension of the machine, because its wait runs on the
+  runtime's clock. An answer that returned after the limit by the boot's clock is still refused.
+- While every place for a look is taken, an entry answers "cannot check" with no look of its own.
 
 A set of checks runs under one time limit. A folder on a mount that has stopped answering holds one
 thread until the mount answers, so the number of threads that looks at folders may hold is bounded.
@@ -106,9 +124,10 @@ when its look returns: an entry is looked at whenever a thread is free to take i
 entries there are. The limit is read when a look is given out and again when an answer returns. No
 look is given out after the limit, and an answer that returned after it is not taken. An entry that
 has no answer by the limit answers "cannot check", and so does every entry of a set that found no
-free thread, because every one is held by a look that has not returned. A session whose folder could
-not be read at its creation for want of a free thread is left without a folder, and the host's notice
-says so while its entry stands.
+free thread, because every one is held by a look that has not returned. No thread is started once
+every entry is taken or the limit has passed. A session whose folder could not be read at its
+creation for want of a free thread keeps the path that was asked for, with no volume and no number,
+and the host's notice says so while its entry stands.
 
 On macOS the host reads the identities of local volumes only. A network share or a user-space file
 system can hold the call for as long as its server stays silent. The host asks again with more room
@@ -128,10 +147,18 @@ The reason a file was refused is kept apart from the error of a write. It stays 
 the host stops, whatever the first write after the start does to the file, and the host's log says
 it once, at the start.
 
-A file with a version or a member that this release does not know may come from a newer release. The
-host leaves such a file as it is: the list stays empty in memory, nothing is written while that file
-stands, a restore is offered nothing, and the reason is given as the notice. Bytes that are no list
-at all are replaced by the first write.
+A file with a version or a member that this release does not know may come from a newer release, and
+it is the one refusal that keeps the file. The host leaves such a file as it is: it takes nothing from
+it, writes nothing while it stands, offers a restore nothing, and gives the reason as the notice. A
+session made meanwhile is listed in memory only. Every other file that cannot be used (a read that
+fails, a size over the limit, a list of this version that fails a limit, bytes that are no list) is
+replaced by the first write of the start. A person then loses the offer of the sessions of the boot
+before, once. The list is written whole through the shared writer's temporary name, so a stop in the
+middle of a write leaves the old list or the new one, and a list that still cannot be read is damage
+from outside that the next write mends. A release that raises a limit of the list raises its
+version, so that an older release keeps the newer file. The shared writer makes that temporary name
+with an exclusive create, so nothing planted at the name is written through; that guard is the
+writer's own, and the list's tests do not plant anything there.
 
 No change to the list waits for the disk. The host changes the list in memory, and one writer thread
 writes the newest state to the file with no lock held; a state that a newer one overtakes before the

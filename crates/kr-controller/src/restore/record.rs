@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// The version of the file's layout.
 pub const VERSION: u32 = 1;
 
+// The limits below belong to the list's layout: a release that raises one of them raises the list's
+// version, so that an older release keeps the newer file instead of replacing it.
+
 /// How many entries the list holds: four times the sessions an environment may have at once, so
 /// that the sessions of earlier boots still waiting to be restored have room beside the live ones.
 pub const MAX_ENTRIES: usize = 4 * kr_protocol::limits::DEFAULT_MAX_SESSIONS_PER_ENVIRONMENT;

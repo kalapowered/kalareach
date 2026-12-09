@@ -28,7 +28,8 @@
 //!   A second start in the same boot freezes nothing. An offered entry stays until it is marked
 //!   restored or dismissed, and goes after seven days either way.
 //!
-//! An entry holds the session's identity, its order, its folder and its state, and nothing else.
+//! An entry holds the session's identity, its order, its folder, its state, and the time of its
+//! close and the time of its offer where it has them, and nothing else.
 //! How the session was launched is read from the registry's record of its create when a restore
 //! needs it, so that a forged list cannot widen it. This module starts no process and answers no
 //! request: the later parts of a restore read the offer, check entries and mark them through the
@@ -37,10 +38,14 @@
 //! A host that runs as the superuser writes no list. The file is read with the owner-checked
 //! reader, with every field named, and written by a durable replacement. A file that fails the
 //! reader or the layout is not used: the daemon starts with an empty list and keeps the reason in
-//! [`Restore::notice`]. Where the file's version or a member is unknown to this release (a newer
-//! release wrote it) the file stays as it is: nothing is written while it stands, the list is empty
-//! in memory, a restore is offered nothing, and the notice says why. Bytes that are no list at all
-//! are replaced by the first write.
+//! [`Restore::notice`]. One refusal keeps the file: where its version or a member is unknown to
+//! this release (a newer release wrote it) the file stays as it is. Nothing is written while it
+//! stands, the list takes nothing from it, a session made meanwhile is listed in memory only, a
+//! restore is offered nothing, and the notice says why. Every other file that cannot be used (a read
+//! that fails, a size over the limit, a list of this version that fails a limit, bytes that are no
+//! list) is replaced by the first write of the start. A person then loses the offer of the sessions
+//! of the boot before, once. The list is written whole through the shared writer's temporary name,
+//! so a stop in the middle of a write leaves the old list or the new one.
 //!
 //! **No call that changes the list waits for the disk.** A change is made in memory, and a snapshot
 //! of the whole list goes to one writer thread that the list owns (see the outbox): the snapshot is
