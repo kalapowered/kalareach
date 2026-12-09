@@ -60,17 +60,20 @@ function optionsFor(record: Recorder, latching: boolean): ProgramKeyboardOptions
 function Harness({
   record,
   latching = false,
-  alone = false
+  alone = false,
+  dropping = false
 }: {
   readonly record: Recorder
   /** Whether the phone's terminal keys hold modifiers for it. */
   readonly latching?: boolean
   /** Whether it is the only control a keyboard reaches, and so the first and the last. */
   readonly alone?: boolean
+  /** Whether a composition that is left is dropped, as the phone asks. */
+  readonly dropping?: boolean
 }): ReactNode {
   const [shown, setShown] = useState(true)
-  const [options] = useState(() => optionsFor(record, latching))
-  const { attach, composing } = useProgramKeyboard(options)
+  const [options] = useState(() => ({ ...optionsFor(record, latching), dropLeftComposition: dropping }))
+  const { attach, composing, drop } = useProgramKeyboard(options)
   return (
     <div>
       {alone ? null : (
@@ -90,6 +93,9 @@ function Harness({
         />
       ) : null}
       <span data-testid="composing">{composing ?? 'none'}</span>
+      <button type="button" data-testid="leave" onClick={drop}>
+        Leave
+      </button>
       {alone ? null : (
         <>
           <button
@@ -509,5 +515,92 @@ describe('a paste goes as a paste (KR-REQ-08.59)', () => {
     expect(paste('').defaultPrevented).toBe(true)
     expect(record.sent).toEqual([{ kind: 'paste', text: 'é'.repeat(MAX_PASTE_BYTES / 2) }])
     expect(record.refused).toEqual(['That paste did not reach the program: it is longer than one input can carry.'])
+  })
+})
+
+/** One task of the page: the events that come with the end of a composition are delivered within it. */
+const aTask = (): Promise<void> =>
+  new Promise((done) => {
+    setTimeout(done, 0)
+  })
+
+describe('a composition that is left sends nothing, where the screen asks for it', () => {
+  it('sends what ends in the focused field under the control it began with, one task after the end', async () => {
+    const record = recorder()
+    render(<Harness record={record} dropping />)
+    act(() => {
+      field().focus()
+    })
+    expect(document.activeElement).toBe(field())
+    composition('compositionstart', '')
+    composition('compositionend', '日本')
+    expect(record.sent, 'nothing goes in the task of the end').toEqual([])
+    await aTask()
+    expect(record.sent).toEqual([{ kind: 'text', text: '日本' }])
+  })
+
+  it('sends nothing where the field loses the focus in the task of the end, in either order', async () => {
+    const record = recorder()
+    render(<Harness record={record} dropping />)
+    // The end, then the blur, in one task.
+    act(() => {
+      field().focus()
+    })
+    composition('compositionstart', '')
+    composition('compositionend', 'a')
+    act(() => {
+      field().blur()
+    })
+    await aTask()
+    // The blur, then the end.
+    act(() => {
+      field().focus()
+    })
+    composition('compositionstart', '')
+    act(() => {
+      field().blur()
+    })
+    composition('compositionend', 'b')
+    await aTask()
+    expect(record.sent).toEqual([])
+  })
+
+  it('sends nothing after a way out that the screen marks, the page hidden, or control lost and taken again', async () => {
+    const record = recorder()
+    render(<Harness record={record} dropping />)
+    act(() => {
+      field().focus()
+    })
+    // A way out the screen makes: its own mark.
+    composition('compositionstart', '')
+    fireEvent.click(screen.getByTestId('leave'))
+    act(() => {
+      field().focus()
+    })
+    composition('compositionend', 'c')
+    await aTask()
+    // The page hidden.
+    composition('compositionstart', '')
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    composition('compositionend', 'd')
+    await aTask()
+    // Control lost and taken again: another take.
+    composition('compositionstart', '')
+    record.take = 2
+    composition('compositionend', 'e')
+    await aTask()
+    expect(record.sent).toEqual([])
+  })
+
+  it('still sends a composition at its end where the screen does not ask, as the desktop does', () => {
+    const record = recorder()
+    render(<Harness record={record} />)
+    composition('compositionstart', '')
+    composition('compositionend', 'f')
+    expect(record.sent).toEqual([{ kind: 'text', text: 'f' }])
   })
 })

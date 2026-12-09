@@ -69,7 +69,7 @@ function read(page: Page): Promise<Figures> {
         whole: whole.length,
         width: Math.round((keys[0]?.getBoundingClientRect().width ?? 0) * 10) / 10
       },
-      control: box(document.querySelector('.ms-control .switch-control')),
+      control: box(document.querySelector('.ms-take-switch')),
       bar: document.querySelector<HTMLElement>('.m-topbar')?.offsetHeight ?? null,
       told: told === null ? null : { columns: told.columns, rows: told.rows },
       drawn: document.querySelectorAll('[data-testid="mobile-terminal-line"]').length,

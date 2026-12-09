@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { compositionSends } from '../../src/mobile/model/composition'
+import { compositionSends } from '../../src/terminal/composition'
 import { dismissByDrag, dragOffset, ignoresPointer, speedOf } from '../../src/mobile/model/tray-drag'
 import { statusLineOf, lostWords, type StatusFacts } from '../../src/mobile/model/terminal-status'
 import { bodyRoom, endRest, keysInView, rowsThatFit, toldFits } from '../../src/mobile/model/terminal-room'
