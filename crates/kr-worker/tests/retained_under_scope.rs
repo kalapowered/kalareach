@@ -1656,6 +1656,70 @@ async fn an_item_is_seen_by_a_reader_that_may_see_items_and_answers_as_an_unknow
     .expect("the call reaches the worker")
     .expect_err("a named item is not read");
     answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+
+    // Nor does it answer or cancel one: both meet what a question the session does not hold meets.
+    let attempted = within(
+        "the owner's cancellation of the item",
+        local.mutate(
+            Method::QuestionCancel,
+            action(),
+            host.target(),
+            &QuestionCancelParams {
+                question_id: item.question_id,
+                ..cancel.clone()
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker");
+    assert!(
+        attempted.is_err(),
+        "the owner at this machine cancelled an item"
+    );
+    let refused = attempted.expect_err("an item is not cancelled by the owner");
+    let nothing = within(
+        "the owner's cancellation of a question the session does not hold",
+        local.mutate(
+            Method::QuestionCancel,
+            action(),
+            host.target(),
+            &QuestionCancelParams {
+                question_id: unnamed,
+                ..cancel.clone()
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+    let attempted = within(
+        "the owner's answer to the item",
+        local.mutate(Method::QuestionAnswer, action(), host.target(), &answer),
+    )
+    .await
+    .expect("the call reaches the worker");
+    assert!(
+        attempted.is_err(),
+        "the owner at this machine answered an item"
+    );
+    let refused = attempted.expect_err("an item is not answered by the owner");
+    let nothing = within(
+        "the owner's answer to a question the session does not hold",
+        local.mutate(
+            Method::QuestionAnswer,
+            action(),
+            host.target(),
+            &QuestionAnswerParams {
+                question_id: unnamed,
+                ..answer.clone()
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
     assert_eq!(held(&host, item.question_id).state, QuestionState::Pending);
 
     // The reader that may see items is told what an item takes: no answer, and a cancellation.
@@ -1776,7 +1840,9 @@ async fn no_read_shows_an_item_while_privacy_mode_is_on() {
         "the address is still held"
     );
 
-    let list: QuestionReadResult = forward_read_as(
+    // The list is answered, and holds no item: the guard on the read, not the check at the send,
+    // is what keeps the address out of the answer, so the answer is not a refusal.
+    let listed = forward_read_as(
         &mut daemon,
         &phone,
         &wide,
@@ -1784,10 +1850,12 @@ async fn no_read_shows_an_item_while_privacy_mode_is_on() {
         &every_question_of(&host),
         true,
     )
-    .await
-    .expect("the list reads")
-    .to_typed()
-    .expect("decodes");
+    .await;
+    assert!(
+        listed.is_ok(),
+        "the list is answered while privacy mode is on, with no item in it"
+    );
+    let list: QuestionReadResult = listed.expect("the list reads").to_typed().expect("decodes");
     assert!(list.questions.is_empty(), "{list:?}");
     let refused = forward_read_as(
         &mut daemon,
@@ -1822,18 +1890,27 @@ async fn an_answer_made_before_privacy_mode_turned_on_does_not_leave_with_an_add
         &params,
         true,
     );
-    let turning_on = async {
-        within("the answer reaching its send", arrived)
-            .await
-            .expect("the answer arrives at the stop");
-        host.service
-            .runtime()
-            .session()
-            .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
-            .expect("privacy mode is turned on");
-        release.send(()).expect("the answer is let go");
+    tokio::pin!(read);
+    // The answer stops at its send, where the check stands. An answer that leaves before it has
+    // reached the stop was sent without the check.
+    let reached = tokio::select! {
+        biased;
+        reached = within("the answer reaching its send", arrived) => reached,
+        outcome = &mut read => {
+            panic!(
+                "the answer left without stopping at its send (answered: {})",
+                outcome.is_ok()
+            );
+        }
     };
-    let (outcome, ()) = tokio::join!(read, turning_on);
+    reached.expect("the answer arrives at the stop");
+    host.service
+        .runtime()
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode is turned on");
+    release.send(()).expect("the answer is let go");
+    let outcome = read.await;
     let refused = outcome.expect_err("the answer that carries an address is refused");
     assert_eq!(refused.code, ErrorCode::PermissionDenied, "{refused}");
     assert!(!words(&refused).contains(ITEM_ADDRESS), "{refused}");
