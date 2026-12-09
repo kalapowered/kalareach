@@ -4560,6 +4560,95 @@
       "effect": "read",
       "freshness": "current_authority",
       "group": "drafts_and_media",
+      "history_filter": "not_applicable",
+      "idempotency": {
+        "keyed": {
+          "key": "offer_id"
+        }
+      },
+      "ingress": [
+        "paired_device"
+      ],
+      "method": "offer.begin",
+      "name": "offer.begin",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "session.view"
+            }
+          },
+          "when": "always"
+        },
+        {
+          "authority": {
+            "right": {
+              "right": "files.read"
+            }
+          },
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "environment",
+        "session"
+      ],
+      "summary": "Stage the copy of one file a program in the session offered the owner's phone, and describe its chunks. The owner's phone alone may ask, and only while the offer is open and privacy mode is off.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
+      "effect": "write",
+      "freshness": "action_window",
+      "group": "drafts_and_media",
+      "history_filter": "not_applicable",
+      "idempotency": {
+        "keyed": {
+          "key": "transfer_id"
+        }
+      },
+      "ingress": [
+        "paired_device"
+      ],
+      "method": "offer.acknowledge",
+      "name": "offer.acknowledge",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "session.view"
+            }
+          },
+          "when": "always"
+        },
+        {
+          "authority": {
+            "right": {
+              "right": "files.read"
+            }
+          },
+          "when": "always"
+        },
+        {
+          "authority": "resource_owner",
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "environment",
+        "session",
+        "transfer"
+      ],
+      "summary": "Say the phone has the whole file: release the caller's own copy and end the offer as answered. A repeat answers as the first did.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
+      "effect": "read",
+      "freshness": "current_authority",
+      "group": "drafts_and_media",
       "history_filter": "grant_lower_bound",
       "idempotency": "idempotent_read",
       "ingress": [

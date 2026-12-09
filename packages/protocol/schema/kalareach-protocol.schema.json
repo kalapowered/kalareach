@@ -4513,6 +4513,17 @@
       "additionalProperties": false,
       "description": "One question transition, as the attention store reads it.",
       "properties": {
+        "item_form": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemForm"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The form of the quiet item, which decides who the inbox shows its entry to and in what\nwords.\n\nPresent only on the record of a quiet item, and only on a page that answers a request that\nasked for it ([`AttentionSourcesRequest::item_forms`]). A reader that finds an item record\nwithout it reads a link, as a worker built before files were offered writes it."
+        },
         "kind": {
           "$ref": "#/$defs/QuestionEventKind",
           "description": "What happened."
@@ -5149,6 +5160,10 @@
         "host_events_after": {
           "$ref": "#/$defs/U64",
           "description": "The last host event the store has read, or nought for none."
+        },
+        "item_forms": {
+          "description": "Whether the control daemon reads the form of a quiet item in each question record\n([`AttentionQuestionRecord::item_form`]).\n\nAbsent from the wire unless it is true, and the daemon sends it only to a worker that\nstates [`crate::local::FORWARDED_OFFER`]: a worker built before files were offered denies a\nmember it does not know, and never names a form, so every item it holds reads as a link.",
+          "type": "boolean"
         },
         "max_records": {
           "$ref": "#/$defs/U64",
@@ -12374,6 +12389,84 @@
             "input_lane_ready"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The control daemon's question where an offered file is, on its offer connection to the\nworker.",
+          "properties": {
+            "offer_source": {
+              "$ref": "#/$defs/OfferSourceRequest"
+            }
+          },
+          "required": [
+            "offer_source"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The worker's answer: the file as the program offered it.",
+          "properties": {
+            "offer_source_answer": {
+              "$ref": "#/$defs/OfferSourceAnswer"
+            }
+          },
+          "required": [
+            "offer_source_answer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The control daemon's question whether an offer is still open, on its offer connection.",
+          "properties": {
+            "offer_confirm": {
+              "$ref": "#/$defs/OfferConfirmRequest"
+            }
+          },
+          "required": [
+            "offer_confirm"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The worker's answer.",
+          "properties": {
+            "offer_confirm_answer": {
+              "$ref": "#/$defs/OfferConfirmAnswer"
+            }
+          },
+          "required": [
+            "offer_confirm_answer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The control daemon's statement that an offer is over, on its offer connection.",
+          "properties": {
+            "offer_close": {
+              "$ref": "#/$defs/OfferCloseRequest"
+            }
+          },
+          "required": [
+            "offer_close"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The worker's answer.",
+          "properties": {
+            "offer_close_answer": {
+              "$ref": "#/$defs/OfferCloseAnswer"
+            }
+          },
+          "required": [
+            "offer_close_answer"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -12408,6 +12501,11 @@
         {
           "const": "proxy_input",
           "description": "The connection the daemon carries one attachment's typing to the worker over.\n\nIt is a second link for an attachment that a `Proxy` connection owns, and it borrows that\nconnection's binding: it holds no attachment of its own, so closing it detaches nothing. It\ncarries `input.write` for that attachment and nothing else, so a key never waits behind the\nrequests of the proxy connection. The worker answers each write, and writes the lane's own\nframes ([`InputLaneReady`] and the events [`LaneWindow`], [`LaneCredit`] and\n[`LaneLaunch`]). A replacement generation fences it along with the authority itself. A\nworker serves the role only once it binds input lanes and refuses it until then. The daemon\ndeclares it only to a worker that states the input lane.",
+          "type": "string"
+        },
+        {
+          "const": "offer",
+          "description": "The connection the daemon asks a worker about the files offered in its session over.\n\nIt carries the three offer calls ([`crate::offer::OfferSourceRequest`],\n[`crate::offer::OfferConfirmRequest`] and [`crate::offer::OfferCloseRequest`]) and nothing\nelse. A connection of its own keeps the authority connection free: an exchange that is given\nup, as a call that outlasts its deadline is, closes the link it was made on, and a lost\nauthority link stops the worker's lease and with it every mutation of a paired device. A\ntime-out here closes this link alone. A newer one replaces it, and a replacement generation\nfences it along with the authority itself. The daemon declares it only to a worker that\nstates [`FORWARDED_OFFER`].",
           "type": "string"
         }
       ]
@@ -18992,6 +19090,10 @@
           "$ref": "#/$defs/ActorEnvelope",
           "description": "The actor the host verified, with the ingress it arrived on."
         },
+        "file_items_readable": {
+          "description": "Whether the caller may be shown a file item: an owner device whose hello offered the\ncapability of the file form, which a device that offered only the link form never does.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built\nbefore the file form reads. A worker that states it reads an absent member as false, and\nshows no file item on a frame that does not say so.",
+          "type": "boolean"
+        },
         "grant_rights": {
           "description": "The rights the grant named in the envelope carries, as the host resolved them.\n\nSection 8 makes an attachment's granted capabilities the requested ones intersected with\nthe actor's rights, and the worker is where an attachment is admitted. It holds no grants,\nso the rights travel with the mutation that needs them rather than being asked for again.\n\nEmpty when the envelope names no grant, which is what a locally authenticated caller's\noperating-system identity is. The worker narrows nothing for such a caller: there is no\ngrant to narrow by, and its peer credentials already proved it is this user.",
           "items": {
@@ -19079,6 +19181,10 @@
             }
           ],
           "description": "When the authority behind this request runs out, on the machine's own continuous clock.\n\nA read is not a mutation and carries no accepted deadline, but the authority behind it\nstill ends: a grant expires while the request is in the worker's queue, and raw input is a\nrequest. The worker compares this inside the boundary that decides what reaches the\napplication, so bytes admitted a moment before an expiry are not written after it. Null\nwhen the caller's authority is not something that expires, which is what a locally\nauthenticated caller's operating-system identity is."
+        },
+        "file_items_readable": {
+          "description": "Whether the caller may be shown a file item, as\n[`ForwardedMutation::file_items_readable`] says of a mutation.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_OFFER`].",
+          "type": "boolean"
         },
         "history": {
           "anyOf": [
@@ -22824,8 +22930,23 @@
       ],
       "type": "object"
     },
+    "ItemForm": {
+      "description": "The form of a quiet item, as the attention feed names it.\n\nThe form decides which devices are shown the item and which words its inbox entry carries: a\nlink is shown to an owner device that declared [`QUESTION_ITEMS_CAPABILITY`], a file only to one\nthat declared [`QUESTION_ITEMS_FILE_CAPABILITY`].",
+      "oneOf": [
+        {
+          "const": "link",
+          "description": "A web address.",
+          "type": "string"
+        },
+        {
+          "const": "file",
+          "description": "A file offered to the owner's phone.",
+          "type": "string"
+        }
+      ]
+    },
     "ItemInput": {
-      "description": "What a source asks `item.create` to raise.\n\n`Debug` prints no address.",
+      "description": "What a source asks `item.create` to raise.\n\n`Debug` prints no address and no path.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -22843,6 +22964,25 @@
           "required": [
             "form",
             "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A file of this computer, by the path the command made absolute.",
+          "properties": {
+            "form": {
+              "const": "file",
+              "type": "string"
+            },
+            "path": {
+              "description": "The path. The worker's own half opens it; no other part of the host does.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "form",
+            "path"
           ],
           "type": "object"
         }
@@ -25617,6 +25757,16 @@
           "type": "string"
         },
         {
+          "const": "offer.begin",
+          "description": "Stage the copy of one file a program in the session offered the owner's phone, and describe its chunks. The owner's phone alone may ask, and only while the offer is open and privacy mode is off.",
+          "type": "string"
+        },
+        {
+          "const": "offer.acknowledge",
+          "description": "Say the phone has the whole file: release the caller's own copy and end the offer as answered. A repeat answers as the first did.",
+          "type": "string"
+        },
+        {
           "const": "session.images",
           "description": "List the images a session's prompts carried, newest first, one page at a time. An image is an attachment that a recorded prompt carried to the session, with its host-made thumbnail and the moment of the first prompt marker the host stored for it. Each page is decided again for the named session under the acting grant, whose history bound withholds an image from before it; the originals are not served.",
           "type": "string"
@@ -27309,6 +27459,156 @@
         }
       ]
     },
+    "OfferAcknowledgeParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `offer.acknowledge`: the phone has the whole file.\n\nIt has no offer member. The host reads the offer and the session from the copy the caller's own\ntransfer names, and refuses a session that differs from the copy's before anything changes.",
+      "properties": {
+        "environment_id": {
+          "$ref": "#/$defs/EnvironmentId",
+          "description": "The environment that owns the session."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session whose program offered the file."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The transfer `offer.begin` answered with."
+        }
+      },
+      "required": [
+        "environment_id",
+        "session_id",
+        "transfer_id"
+      ],
+      "type": "object"
+    },
+    "OfferAcknowledgeResult": {
+      "additionalProperties": false,
+      "description": "The result of `offer.acknowledge`. It says nothing: a repeat of an acknowledgement answers as\nthe first did.",
+      "type": "object"
+    },
+    "OfferBeginParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `offer.begin`: the owner's phone asks for the copy of one offered file.\n\nIt names the offer and the session whose program raised it, and nothing else: a path, a folder,\na scope or a nested member is refused when the parameters are read.",
+      "properties": {
+        "environment_id": {
+          "$ref": "#/$defs/EnvironmentId",
+          "description": "The environment that owns the session."
+        },
+        "offer_id": {
+          "$ref": "#/$defs/OfferId",
+          "description": "The offer."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session whose program offered the file."
+        }
+      },
+      "required": [
+        "environment_id",
+        "session_id",
+        "offer_id"
+      ],
+      "type": "object"
+    },
+    "OfferCloseAnswer": {
+      "additionalProperties": false,
+      "description": "A worker's answer to an [`OfferCloseRequest`]. An offer the worker no longer holds is answered\nas an open one is.",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "The request this answers."
+        }
+      },
+      "required": [
+        "request_id"
+      ],
+      "type": "object"
+    },
+    "OfferCloseReason": {
+      "description": "Why the daemon tells a worker an offer is over.",
+      "oneOf": [
+        {
+          "const": "acknowledged",
+          "description": "A phone has the whole file: the item resolves as answered.",
+          "type": "string"
+        },
+        {
+          "const": "changed",
+          "description": "The file changed between the offer and a begin: the item resolves as cancelled.",
+          "type": "string"
+        }
+      ]
+    },
+    "OfferCloseRequest": {
+      "additionalProperties": false,
+      "description": "The daemon's statement to a worker that an offer is over.",
+      "properties": {
+        "offer_id": {
+          "$ref": "#/$defs/OfferId",
+          "description": "The offer."
+        },
+        "reason": {
+          "$ref": "#/$defs/OfferCloseReason",
+          "description": "Why it is over."
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "Correlates the answer with this request."
+        }
+      },
+      "required": [
+        "request_id",
+        "offer_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "OfferConfirmAnswer": {
+      "additionalProperties": false,
+      "description": "A worker's answer to an [`OfferConfirmRequest`].",
+      "properties": {
+        "request_id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "The request this answers."
+        },
+        "standing": {
+          "$ref": "#/$defs/OfferStanding",
+          "description": "Where the offer stands."
+        }
+      },
+      "required": [
+        "request_id",
+        "standing"
+      ],
+      "type": "object"
+    },
+    "OfferConfirmRequest": {
+      "additionalProperties": false,
+      "description": "The daemon's question to a worker: is this offer still open, as the daemon is about to stage\nits copy?",
+      "properties": {
+        "offer_id": {
+          "$ref": "#/$defs/OfferId",
+          "description": "The offer."
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "Correlates the answer with this request."
+        }
+      },
+      "required": [
+        "request_id",
+        "offer_id"
+      ],
+      "type": "object"
+    },
+    "OfferId": {
+      "description": "One file offered to the owner's phone.",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "OfferKey": {
       "additionalProperties": false,
       "description": "Where a page of `grant.held` offers resumes: the key of the last offer already read.\n\nOffers are ordered by this key, so a page ends at one and the next begins after it, and an\noffer that is redeemed or withdrawn between two pages moves nothing the reader has not seen.",
@@ -27327,6 +27627,101 @@
         "invitation_id"
       ],
       "type": "object"
+    },
+    "OfferSourceAnswer": {
+      "additionalProperties": false,
+      "description": "A worker's answer to an [`OfferSourceRequest`]: the file as the program offered it.\n\nThe paths and the name are the program's own words and are never logged, journalled or kept in\na retained result; `Debug` prints none of it.",
+      "properties": {
+        "byte_len": {
+          "$ref": "#/$defs/U64",
+          "description": "The file's size when it was offered."
+        },
+        "device": {
+          "$ref": "#/$defs/U64",
+          "description": "The device the file lived on when it was offered."
+        },
+        "file_id": {
+          "$ref": "#/$defs/U64",
+          "description": "The file's identity on that device."
+        },
+        "modified_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimestampMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The file's modification time when it was offered, or null where it has none."
+        },
+        "name": {
+          "description": "The file's own name in that directory.",
+          "type": "string"
+        },
+        "parent_path": {
+          "description": "The directory that holds the file, as an absolute path.",
+          "type": "string"
+        },
+        "question_id": {
+          "$ref": "#/$defs/QuestionId",
+          "description": "The question the offer's item is."
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "The request this answers."
+        }
+      },
+      "required": [
+        "request_id",
+        "question_id",
+        "parent_path",
+        "name",
+        "device",
+        "file_id",
+        "byte_len",
+        "modified_ms"
+      ],
+      "type": "object"
+    },
+    "OfferSourceRequest": {
+      "additionalProperties": false,
+      "description": "The daemon's question to a worker: where is this offer's file?\n\nServed only on the offer connection of a worker that states\n[`crate::local::FORWARDED_OFFER`], and only while the offer's item is open.",
+      "properties": {
+        "offer_id": {
+          "$ref": "#/$defs/OfferId",
+          "description": "The offer."
+        },
+        "request_id": {
+          "$ref": "#/$defs/RequestId",
+          "description": "Correlates the answer with this request."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session the daemon was asked about."
+        }
+      },
+      "required": [
+        "request_id",
+        "offer_id",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "OfferStanding": {
+      "description": "What a worker says of an offer it was asked to confirm.",
+      "oneOf": [
+        {
+          "const": "still_open",
+          "description": "The offer's item is open. The first such answer marks the offer begun.",
+          "type": "string"
+        },
+        {
+          "const": "gone",
+          "description": "The offer's item has ended, or is none this worker holds.",
+          "type": "string"
+        }
+      ]
     },
     "OfferedDecision": {
       "additionalProperties": false,
@@ -36197,7 +36592,7 @@
       "type": "object"
     },
     "QuietItem": {
-      "description": "What a quiet item carries, as a reader is shown it.\n\nThe item is tagged by its `form`, and `link` is the one form there is. The address is null in\nevery stored, journaled or retained form: the worker holds it in memory alone, and only the read\nof an owner device that declared [`QUESTION_ITEMS_CAPABILITY`] fills it, for as long as the\nitem lives. `Debug` prints no address.",
+      "description": "What a quiet item carries, as a reader is shown it.\n\nThe item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file\nare null in every stored, journaled or retained form: the worker holds them in memory alone,\nand only the read of an owner device that declared the capability of the form\n([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills\nthem, for as long as the item lives. A device that declared the first alone is shown no file\nitem at all. `Debug` prints no address and no name.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -36222,6 +36617,42 @@
           "required": [
             "form",
             "address"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A file of this computer that a program in the session offers the owner's phone.",
+          "properties": {
+            "byte_len": {
+              "$ref": "#/$defs/U64",
+              "description": "The file's size when it was offered."
+            },
+            "form": {
+              "const": "file",
+              "type": "string"
+            },
+            "name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The file's cleaned name ([`crate::offer::cleaned_name`]), or null where the item no\nlonger holds it."
+            },
+            "offer_id": {
+              "$ref": "#/$defs/OfferId",
+              "description": "The offer. The phone begins the download with it."
+            }
+          },
+          "required": [
+            "form",
+            "offer_id",
+            "name",
+            "byte_len"
           ],
           "type": "object"
         }
@@ -43119,6 +43550,11 @@
         {
           "const": "attachment_chunks",
           "description": "Attachment chunks.",
+          "type": "string"
+        },
+        {
+          "const": "download_chunks",
+          "description": "The chunks of a download: the copy of an offered file, read one chunk at a time.\n\nA host lists it only to a connection that selected the capability of the file form\n([`crate::question::QUESTION_ITEMS_FILE_CAPABILITY`]), so a client built before it decodes\nthe list it always did. It has the attachment bound and is scheduled as bulk.",
           "type": "string"
         }
       ]
@@ -50672,6 +51108,9 @@
         "notification_id": {
           "$ref": "#/$defs/NotificationId"
         },
+        "offer_id": {
+          "$ref": "#/$defs/OfferId"
+        },
         "organisation_id": {
           "$ref": "#/$defs/OrganisationId"
         },
@@ -50870,6 +51309,9 @@
     "item_create_result": {
       "$ref": "#/$defs/ItemCreateResult"
     },
+    "item_form": {
+      "$ref": "#/$defs/ItemForm"
+    },
     "item_input": {
       "$ref": "#/$defs/ItemInput"
     },
@@ -50969,8 +51411,41 @@
     "observed_path": {
       "$ref": "#/$defs/ObservedPath"
     },
+    "offer_acknowledge_params": {
+      "$ref": "#/$defs/OfferAcknowledgeParams"
+    },
+    "offer_acknowledge_result": {
+      "$ref": "#/$defs/OfferAcknowledgeResult"
+    },
+    "offer_begin_params": {
+      "$ref": "#/$defs/OfferBeginParams"
+    },
+    "offer_close_answer": {
+      "$ref": "#/$defs/OfferCloseAnswer"
+    },
+    "offer_close_reason": {
+      "$ref": "#/$defs/OfferCloseReason"
+    },
+    "offer_close_request": {
+      "$ref": "#/$defs/OfferCloseRequest"
+    },
+    "offer_confirm_answer": {
+      "$ref": "#/$defs/OfferConfirmAnswer"
+    },
+    "offer_confirm_request": {
+      "$ref": "#/$defs/OfferConfirmRequest"
+    },
     "offer_key": {
       "$ref": "#/$defs/OfferKey"
+    },
+    "offer_source_answer": {
+      "$ref": "#/$defs/OfferSourceAnswer"
+    },
+    "offer_source_request": {
+      "$ref": "#/$defs/OfferSourceRequest"
+    },
+    "offer_standing": {
+      "$ref": "#/$defs/OfferStanding"
     },
     "offline_validity_policy": {
       "$ref": "#/$defs/OfflineValidityPolicy"

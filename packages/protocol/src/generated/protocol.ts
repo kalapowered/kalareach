@@ -433,6 +433,14 @@ export type SessionEventNotice =
       agent_signal: AgentSignalNotice
     }
 /**
+ * The form of a quiet item, as the attention feed names it.
+ *
+ * The form decides which devices are shown the item and which words its inbox entry carries: a
+ * link is shown to an owner device that declared [`QUESTION_ITEMS_CAPABILITY`], a file only to one
+ * that declared [`QUESTION_ITEMS_FILE_CAPABILITY`].
+ */
+export type ItemForm = 'link' | 'file'
+/**
  * A method name. A name that is not in the registry is denied.
  */
 export type MethodName = string
@@ -1106,6 +1114,24 @@ export type ControlFrame =
   | {
       input_lane_ready: InputLaneReady
     }
+  | {
+      offer_source: OfferSourceRequest
+    }
+  | {
+      offer_source_answer: OfferSourceAnswer
+    }
+  | {
+      offer_confirm: OfferConfirmRequest
+    }
+  | {
+      offer_confirm_answer: OfferConfirmAnswer
+    }
+  | {
+      offer_close: OfferCloseRequest
+    }
+  | {
+      offer_close_answer: OfferCloseAnswer
+    }
 /**
  * A versioned capability name. Capabilities describe feasibility, never authority.
  */
@@ -1196,7 +1222,7 @@ export type SessionRoot = 'command'
  * speaks for, and only the holder of the environment's signing key can produce that proof.
  */
 export type ControllerConnectionRole =
-  'authority' | 'proxy' | 'attention' | 'descriptions' | 'checks' | 'proxy_input'
+  'authority' | 'proxy' | 'attention' | 'descriptions' | 'checks' | 'proxy_input' | 'offer'
 /**
  * The control daemon's answer to a [`PluginRuntimeWanted`].
  */
@@ -1717,6 +1743,10 @@ export type MethodTableVersion = string
  */
 export type NotificationId = string
 /**
+ * One file offered to the owner's phone.
+ */
+export type OfferId = string
+/**
  * The position of one completed pairing in the host's retained security outbox.
  */
 export type PairingEventSequence = string
@@ -1892,31 +1922,58 @@ export type ActionProvenance =
 /**
  * What a quiet item carries, as a reader is shown it.
  *
- * The item is tagged by its `form`, and `link` is the one form there is. The address is null in
- * every stored, journaled or retained form: the worker holds it in memory alone, and only the read
- * of an owner device that declared [`QUESTION_ITEMS_CAPABILITY`] fills it, for as long as the
- * item lives. `Debug` prints no address.
+ * The item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file
+ * are null in every stored, journaled or retained form: the worker holds them in memory alone,
+ * and only the read of an owner device that declared the capability of the form
+ * ([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills
+ * them, for as long as the item lives. A device that declared the first alone is shown no file
+ * item at all. `Debug` prints no address and no name.
  */
-export type QuietItem = {
-  /**
-   * The address, or null where the item no longer holds it.
-   */
-  address: string | null
-  form: 'link'
-}
+export type QuietItem =
+  | {
+      /**
+       * The address, or null where the item no longer holds it.
+       */
+      address: string | null
+      form: 'link'
+    }
+  | {
+      /**
+       * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+       */
+      byte_len: string
+      form: 'file'
+      /**
+       * The file's cleaned name ([`crate::offer::cleaned_name`]), or null where the item no
+       * longer holds it.
+       */
+      name: string | null
+      /**
+       * The offer. The phone begins the download with it.
+       */
+      offer_id: string
+    }
 /**
  * What a source asks `item.create` to raise.
  *
- * `Debug` prints no address.
+ * `Debug` prints no address and no path.
  */
-export type ItemInput = {
-  /**
-   * The address: `https`, printable ASCII, no credentials, at most
-   * [`MAX_ITEM_ADDRESS_BYTES`] bytes.
-   */
-  address: string
-  form: 'link'
-}
+export type ItemInput =
+  | {
+      /**
+       * The address: `https`, printable ASCII, no credentials, at most
+       * [`MAX_ITEM_ADDRESS_BYTES`] bytes.
+       */
+      address: string
+      form: 'link'
+    }
+  | {
+      form: 'file'
+      /**
+       * The path. The worker's own half opens it; no other part of the host does.
+       */
+      path: string
+    }
 /**
  * What wrote an environment's current group record.
  */
@@ -2044,6 +2101,14 @@ export type NodeOutput =
  */
 export type NodeStatus =
   'pending' | 'running' | 'success' | 'failed' | 'unknown' | 'paused' | 'cancelled'
+/**
+ * Why the daemon tells a worker an offer is over.
+ */
+export type OfferCloseReason = 'acknowledged' | 'changed'
+/**
+ * What a worker says of an offer it was asked to confirm.
+ */
+export type OfferStanding = 'still_open' | 'gone'
 /**
  * The revision of one organisation's signed policy, advanced on every policy change.
  */
@@ -2848,7 +2913,12 @@ export type SyncRevisionId = string
  * transfers.
  */
 export type StreamKind =
-  'control' | 'terminal_output' | 'terminal_input' | 'semantic_updates' | 'attachment_chunks'
+  | 'control'
+  | 'terminal_output'
+  | 'terminal_input'
+  | 'semantic_updates'
+  | 'attachment_chunks'
+  | 'download_chunks'
 /**
  * A class of content the default context excludes and a person may select.
  *
@@ -3853,6 +3923,7 @@ export interface KalaReachProtocol {
     materialisation_id?: MaterialisationId
     method_table_version?: MethodTableVersion
     notification_id?: NotificationId
+    offer_id?: OfferId
     organisation_id?: OrganisationId
     pairing_event_sequence?: PairingEventSequence
     pairing_sequence?: PairingSequence
@@ -3919,6 +3990,7 @@ export interface KalaReachProtocol {
   invitation_preview?: InvitationPreview1
   item_create_params?: ItemCreateParams
   item_create_result?: ItemCreateResult
+  item_form?: ItemForm
   item_input?: ItemInput
   launch_profile?: LaunchProfile2
   live_screen_preview?: LiveScreenPreview
@@ -3952,7 +4024,18 @@ export interface KalaReachProtocol {
   node_status?: NodeStatus
   notification?: Notification
   observed_path?: ObservedPath
+  offer_acknowledge_params?: OfferAcknowledgeParams
+  offer_acknowledge_result?: OfferAcknowledgeResult
+  offer_begin_params?: OfferBeginParams
+  offer_close_answer?: OfferCloseAnswer
+  offer_close_reason?: OfferCloseReason
+  offer_close_request?: OfferCloseRequest
+  offer_confirm_answer?: OfferConfirmAnswer
+  offer_confirm_request?: OfferConfirmRequest
   offer_key?: OfferKey
+  offer_source_answer?: OfferSourceAnswer
+  offer_source_request?: OfferSourceRequest
+  offer_standing?: OfferStanding
   offline_validity_policy?: OfflineValidityPolicy
   operation_record?: OperationRecord
   organisation_enrol_params?: OrganisationEnrolParams
@@ -7864,6 +7947,15 @@ export interface AttentionNoticeParams {
  */
 export interface AttentionQuestionRecord {
   /**
+   * The form of the quiet item, which decides who the inbox shows its entry to and in what
+   * words.
+   *
+   * Present only on the record of a quiet item, and only on a page that answers a request that
+   * asked for it ([`AttentionSourcesRequest::item_forms`]). A reader that finds an item record
+   * without it reads a link, as a worker built before files were offered writes it.
+   */
+  item_form?: ItemForm | null
+  /**
    * What happened.
    */
   kind: 'created' | 'answered' | 'cancelled' | 'expired'
@@ -8265,6 +8357,15 @@ export interface AttentionSourcesRequest {
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
   host_events_after: string
+  /**
+   * Whether the control daemon reads the form of a quiet item in each question record
+   * ([`AttentionQuestionRecord::item_form`]).
+   *
+   * Absent from the wire unless it is true, and the daemon sends it only to a worker that
+   * states [`crate::local::FORWARDED_OFFER`]: a worker built before files were offered denies a
+   * member it does not know, and never names a form, so every item it holds reads as a link.
+   */
+  item_forms?: boolean
   /**
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
@@ -11586,6 +11687,16 @@ export interface ForwardedMutation {
   accepted_deadline_boot_ms: string
   actor: ActorEnvelope1
   /**
+   * Whether the caller may be shown a file item: an owner device whose hello offered the
+   * capability of the file form, which a device that offered only the link form never does.
+   *
+   * It is absent from the wire when it is false, and the daemon sends it only to a worker that
+   * states [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built
+   * before the file form reads. A worker that states it reads an absent member as false, and
+   * shows no file item on a frame that does not say so.
+   */
+  file_items_readable?: boolean
+  /**
    * The rights the grant named in the envelope carries, as the host resolved them.
    *
    * Section 8 makes an attachment's granted capabilities the requested ones intersected with
@@ -11845,6 +11956,14 @@ export interface ForwardedRequest {
    * authenticated caller's operating-system identity is.
    */
   authority_deadline_boot_ms: U64 | null
+  /**
+   * Whether the caller may be shown a file item, as
+   * [`ForwardedMutation::file_items_readable`] says of a mutation.
+   *
+   * It is absent from the wire when it is false, and the daemon sends it only to a worker that
+   * states [`FORWARDED_OFFER`].
+   */
+  file_items_readable?: boolean
   /**
    * The history scope of the grant the host decided this read under.
    *
@@ -12335,6 +12454,120 @@ export interface InputLaneReady {
    * True when the lane's attachment holds the lease at `epoch`, so the lane has a window.
    */
   holder: boolean
+}
+/**
+ * The daemon's question to a worker: where is this offer's file?
+ *
+ * Served only on the offer connection of a worker that states
+ * [`crate::local::FORWARDED_OFFER`], and only while the offer's item is open.
+ */
+export interface OfferSourceRequest {
+  /**
+   * The offer.
+   */
+  offer_id: string
+  /**
+   * Correlates the answer with this request.
+   */
+  request_id: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * A worker's answer to an [`OfferSourceRequest`]: the file as the program offered it.
+ *
+ * The paths and the name are the program's own words and are never logged, journalled or kept in
+ * a retained result; `Debug` prints none of it.
+ */
+export interface OfferSourceAnswer {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  byte_len: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  device: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  file_id: string
+  /**
+   * The file's modification time when it was offered, or null where it has none.
+   */
+  modified_ms: TimestampMs | null
+  /**
+   * The file's own name in that directory.
+   */
+  name: string
+  /**
+   * The directory that holds the file, as an absolute path.
+   */
+  parent_path: string
+  /**
+   * One agent-to-user question.
+   */
+  question_id: string
+  /**
+   * The request this answers.
+   */
+  request_id: string
+}
+/**
+ * The daemon's question to a worker: is this offer still open, as the daemon is about to stage
+ * its copy?
+ */
+export interface OfferConfirmRequest {
+  /**
+   * The offer.
+   */
+  offer_id: string
+  /**
+   * Correlates the answer with this request.
+   */
+  request_id: string
+}
+/**
+ * A worker's answer to an [`OfferConfirmRequest`].
+ */
+export interface OfferConfirmAnswer {
+  /**
+   * The request this answers.
+   */
+  request_id: string
+  /**
+   * Where the offer stands.
+   */
+  standing: 'still_open' | 'gone'
+}
+/**
+ * The daemon's statement to a worker that an offer is over.
+ */
+export interface OfferCloseRequest {
+  /**
+   * The offer.
+   */
+  offer_id: string
+  /**
+   * Why it is over.
+   */
+  reason: 'acknowledged' | 'changed'
+  /**
+   * Correlates the answer with this request.
+   */
+  request_id: string
+}
+/**
+ * A worker's answer to an [`OfferCloseRequest`]. An offer the worker no longer holds is answered
+ * as an open one is.
+ */
+export interface OfferCloseAnswer {
+  /**
+   * The request this answers.
+   */
+  request_id: string
 }
 /**
  * Where the disclosed checks stand on this host.
@@ -21678,14 +21911,22 @@ export interface ItemCreateParams {
   /**
    * What to raise.
    */
-  item: {
-    /**
-     * The address: `https`, printable ASCII, no credentials, at most
-     * [`MAX_ITEM_ADDRESS_BYTES`] bytes.
-     */
-    address: string
-    form: 'link'
-  }
+  item:
+    | {
+        /**
+         * The address: `https`, printable ASCII, no credentials, at most
+         * [`MAX_ITEM_ADDRESS_BYTES`] bytes.
+         */
+        address: string
+        form: 'link'
+      }
+    | {
+        form: 'file'
+        /**
+         * The path. The worker's own half opens it; no other part of the host does.
+         */
+        path: string
+      }
   /**
    * The caller's own unpredictable identifier for this request.
    *
@@ -22531,6 +22772,8 @@ export interface MethodEntry {
     | 'download.begin'
     | 'download.chunk'
     | 'transfer.streams'
+    | 'offer.begin'
+    | 'offer.acknowledge'
     | 'session.images'
     | 'project.list'
     | 'project.read'
@@ -22897,6 +23140,51 @@ export interface NodeReceiptSummary {
    * Node execution status.
    */
   status: 'pending' | 'running' | 'success' | 'failed' | 'unknown' | 'paused' | 'cancelled'
+}
+/**
+ * Parameters of `offer.acknowledge`: the phone has the whole file.
+ *
+ * It has no offer member. The host reads the offer and the session from the copy the caller's own
+ * transfer names, and refuses a session that differs from the copy's before anything changes.
+ */
+export interface OfferAcknowledgeParams {
+  /**
+   * One installed OS, distribution or container environment and OS user.
+   */
+  environment_id: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
+ * The result of `offer.acknowledge`. It says nothing: a repeat of an acknowledgement answers as
+ * the first did.
+ */
+export interface OfferAcknowledgeResult {}
+/**
+ * Parameters of `offer.begin`: the owner's phone asks for the copy of one offered file.
+ *
+ * It names the offer and the session whose program raised it, and nothing else: a path, a folder,
+ * a scope or a nested member is refused when the parameters are read.
+ */
+export interface OfferBeginParams {
+  /**
+   * One installed OS, distribution or container environment and OS user.
+   */
+  environment_id: string
+  /**
+   * The offer.
+   */
+  offer_id: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
 }
 /**
  * A host owner's bounded offline-validity policy for personal remote access.
@@ -32251,6 +32539,8 @@ export interface ServiceRequestPayload {
     | 'download.begin'
     | 'download.chunk'
     | 'transfer.streams'
+    | 'offer.begin'
+    | 'offer.acknowledge'
     | 'session.images'
     | 'project.list'
     | 'project.read'
@@ -34517,7 +34807,13 @@ export interface StreamHeader {
   /**
    * What this stream carries.
    */
-  kind: 'control' | 'terminal_output' | 'terminal_input' | 'semantic_updates' | 'attachment_chunks'
+  kind:
+    | 'control'
+    | 'terminal_output'
+    | 'terminal_input'
+    | 'semantic_updates'
+    | 'attachment_chunks'
+    | 'download_chunks'
   resource: StreamResource
   /**
    * The event stream this data stream corresponds to, where one applies.
