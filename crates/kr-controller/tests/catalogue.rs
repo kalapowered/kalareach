@@ -5861,6 +5861,57 @@ mod native_bridges {
         );
     }
 
+    /// The start goes on after a failed settle only over a store that holds no tester mark. Over a
+    /// store at the marked format, in a build with no tester set, the same setting that does not
+    /// parse stops the start with the catalogue's own words, so that no daemon serves with the
+    /// standing of its releases unsettled. The control is the case above, on a store at the
+    /// format before the mark.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_over_a_marked_store_stops_where_a_seed_setting_does_not_parse() {
+        let site = Site::new();
+        let host = host(&site);
+        let store = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join(kr_plugin_catalogue::db::DATABASE_FILE);
+        let connection = rusqlite::Connection::open(&store).expect("the records open");
+        connection
+            .busy_timeout(std::time::Duration::from_secs(30))
+            .expect("a bound on the wait for the records");
+        connection
+            .execute(
+                "INSERT INTO settings (name, value) VALUES ('seeded:not a key', 'development')",
+                [],
+            )
+            .expect("a setting this build cannot parse");
+        connection
+            .pragma_update(
+                None,
+                "user_version",
+                kr_plugin_catalogue::db::MARKED_SCHEMA_VERSION,
+            )
+            .expect("the marked format");
+        drop(connection);
+
+        let started = reopened(&host, &site);
+        assert!(
+            started.is_err(),
+            "the start stops over a marked store whose seed setting does not parse"
+        );
+        let words = started
+            .as_ref()
+            .err()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        assert!(
+            words.contains("is not an enrolment key this host records"),
+            "the catalogue's own words: {words}"
+        );
+    }
+
     /// Overwrites every index document of every repository the host's catalogue holds, as a store
     /// whose documents were damaged, and returns how many it changed.
     #[cfg(unix)]
