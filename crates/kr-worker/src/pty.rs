@@ -530,7 +530,8 @@ pub struct RootShell {
     identity: ProcessStartIdentity,
     process_group: Option<i32>,
     /// The identities of the directory the shell started in and of every directory above it,
-    /// nearest first, when the start was held to a chain and read it from what it opened.
+    /// nearest first, as the worker read them from the directory it opened before the shell's
+    /// process existed, when the start was held to a chain.
     start_chain: Option<Vec<kr_transfer::ObjectIdentity>>,
     /// Where each moment this shell is known to still hold its process number is left, when the
     /// session's record asked for them: the clock's reading before every call that can collect the
@@ -561,7 +562,8 @@ impl std::fmt::Debug for RootShell {
 
 impl RootShell {
     /// Returns the identities of the directory the shell started in and of every directory above
-    /// it, nearest first, when its start was held to a chain.
+    /// it, nearest first, as the worker read them from the directory it opened before the shell's
+    /// process existed, when its start was held to a chain.
     #[must_use]
     pub fn start_chain(&self) -> Option<&[kr_transfer::ObjectIdentity]> {
         self.start_chain.as_deref()

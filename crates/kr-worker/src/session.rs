@@ -2001,7 +2001,8 @@ impl Session {
     }
 
     /// Returns the identities of the directory the root shell started in and of every directory
-    /// above it, nearest first, when its start was held to a chain.
+    /// above it, nearest first, as the worker read them from the directory it opened before the
+    /// root shell's process existed, when its start was held to a chain.
     #[must_use]
     pub fn start_chain(&self) -> Option<&[kr_transfer::ObjectIdentity]> {
         self.shell.as_ref().and_then(RootShell::start_chain)

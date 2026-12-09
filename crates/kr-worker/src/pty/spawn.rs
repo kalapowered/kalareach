@@ -55,8 +55,10 @@ impl Reads {
     /// chain of what was opened. No other directory takes the place of the named one: one that
     /// does not open is kept with the words that say why, for the start to be refused with them.
     /// What is above the directory is read from the descriptor that was opened and never from the
-    /// name, so a name that is changed after the open changes neither the chain nor the directory
-    /// the shell starts in.
+    /// name, once, before the admission and the start lock, so a name that is changed after the open
+    /// changes neither the chain nor the directory the shell starts in. A move of a directory above
+    /// the start after that reading is not seen: the shell starts in the directory that was opened,
+    /// wherever its parents now stand.
     pub(super) fn read_held(command: &ShellCommand) -> Self {
         let named = std::path::Path::new(&command.cwd);
         let opened = kr_transfer::open_start_directory(named).map_err(why_it_does_not_open);
