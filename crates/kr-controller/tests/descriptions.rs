@@ -289,13 +289,14 @@ impl Worker {
         self.report_at(1, command, cwd, status);
     }
 
-    /// [`Self::report`] for the line accepted at prompt generation `generation`.
+    /// [`Self::report`] for the line accepted at prompt generation `generation`, stamped with the
+    /// clock's reading, as the shell's hook stamps the start of the line its editor accepts.
     fn report_at(&self, generation: u64, command: &str, cwd: &str, status: Option<u64>) {
         let block = RootCommandBlockParams {
             session_id: self.session_id,
             prompt_generation: PromptGeneration::new(generation),
             command: command.to_owned(),
-            started_at_ms: TimestampMs::new(1),
+            started_at_ms: now(),
             duration_ms: Nullable(status.map(|_| DurationMs::new(1))),
             exit_status: Nullable(status.map(U64::new)),
             cwd: cwd.to_owned(),
@@ -308,6 +309,18 @@ impl Worker {
             )],
             ..Effects::default()
         });
+    }
+
+    /// Waits until the clock has passed the moment this session resumed keeping command records
+    /// at its last turn-off, so that a command reported next is stamped after it, as the start of
+    /// a line a person types after the turn-off is.
+    async fn until_the_clock_passes_the_turn_off(&self) {
+        let moment = self
+            .runtime
+            .session()
+            .command_records_resumed_at()
+            .expect("the session noted the moment it resumed keeping command records");
+        until("the clock passes the turn-off", || now() > moment).await;
     }
 
     /// Types into the terminal as the view holding the lease does.
@@ -1664,6 +1677,11 @@ async fn privacy_mode_removes_the_description_and_describes_nothing_captured_whi
     // private never is.
     environment.privacy(false).await;
     environment.until_privacy_settled().await;
+    // The next line is one a person types after the turn-off: its start is after the moment the
+    // session resumed keeping records, which is what keeps it.
+    environment.workers[0]
+        .until_the_clock_passes_the_turn_off()
+        .await;
     environment.workers[0].report("make", "/home/a/after", None);
     let after = environment
         .describe_until(
