@@ -956,6 +956,7 @@ impl BrokerState {
             return;
         };
         let plugin_id = binding.plugin_id.clone();
+        let instance = binding.application_instance_id;
         let version = binding
             .release
             .as_ref()
@@ -975,6 +976,11 @@ impl BrokerState {
             "{plugin_id} {version} was revoked by its repository ({}): {}",
             revocation.reason, revocation.statement
         );
+        // A release that served its instance until now leaves that moment behind it; under the
+        // policy that only warns it keeps serving, and nothing ends.
+        if !matches!(policy, RevocationPolicy::WarnOnly) {
+            self.mark_words_served_where_qualified(instance, kr_ipc::now_ms());
+        }
         match policy {
             // Under the policy that only warns the binding keeps serving, whatever an earlier
             // policy did to it.
@@ -1024,6 +1030,14 @@ impl BrokerState {
     /// Marks one binding to end at its next admission boundary: it admits nothing more from here,
     /// and it is reported ending until it closes.
     fn end_at_next_boundary(&mut self, binding_id: BrokerBindingId, why: &str) {
+        // An instance served until now keeps that moment, before the binding stops qualifying.
+        if let Some(instance) = self
+            .bindings
+            .get(&binding_id)
+            .map(|binding| binding.application_instance_id)
+        {
+            self.mark_words_served_where_qualified(instance, kr_ipc::now_ms());
+        }
         if let Some(binding) = self.bindings.get_mut(&binding_id) {
             binding.ending = true;
             if binding.rich_disabled.is_none() || binding.revocation_disabled {
@@ -1122,6 +1136,14 @@ impl BrokerState {
     /// Forgets bindings: they go from memory at once, and their rows go now, or are owed.
     pub(super) fn forget(&mut self, bindings: Vec<BrokerBindingId>, now: TimestampMs) {
         for binding_id in bindings {
+            // A binding that served its instance until now leaves that moment behind.
+            if let Some(instance) = self
+                .bindings
+                .get(&binding_id)
+                .map(|binding| binding.application_instance_id)
+            {
+                self.mark_words_served_where_qualified(instance, now);
+            }
             if let Some(binding) = self.bindings.remove(&binding_id) {
                 #[cfg(feature = "testing")]
                 crate::plugin_link_trace::forgot(binding_id, binding.application_instance_id);

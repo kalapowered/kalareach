@@ -9499,10 +9499,11 @@ table that declares this member and a binding of exactly that connection's packa
 instance, neither ending nor revoked, and a component's fault changes neither: a table says what its
 package claims, and a package that is not bound has no standing to say where the agent's words are.
 A release that stands revoked has none, before a fault or after it, until the revocation is lifted.
-The worker keeps the newest moment of such service in memory, renews it when an instance ends, and
-answers `served` after the end to a caller whose history reaches that moment. No table that ships
-with the host declares the member, so a session answers `absent` until a package that declares it is
-bound.
+The worker keeps the newest moment of such service in memory. It moves that moment forward where
+service is shown (a line is written) and before each change that ends it (the connection closes, the
+binding ends or is revoked, the instance ends), and answers `served` after the end to a caller whose
+history reaches that moment. No table that ships with the host declares the member, so a session
+answers `absent` until a package that declares it is bound.
 
 Where a connection's table declares the member, the worker reads each frame of that notification
 that the upstream sends, after the frame was recorded and forwarded. The method is tested and the
