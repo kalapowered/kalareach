@@ -1263,6 +1263,16 @@ fn words_refused(table: &ConnectorManifest, says: &str) {
     );
 }
 
+/// Whether a table in a package of the right range is refused with a finding that says `says`, for
+/// a case that asserts it in its own body.
+fn words_are_refused(table: &ConnectorManifest, says: &str) -> bool {
+    includes(
+        &validated_in(table, READS_WORDS, None),
+        FindingCode::ConnectorTableInvalid,
+        says,
+    )
+}
+
 #[test]
 fn a_table_that_routes_the_agents_words_validates_and_reads_back_as_written() {
     let report = validated_in(&speaking_table(), READS_WORDS, None);
@@ -1291,9 +1301,12 @@ fn the_route_of_the_agents_words_is_an_inbound_observation_with_places_that_hold
             .find(|route| route.method == method("item.completed"))
             .expect("the method is routed")
             .direction = direction;
-        words_refused(
-            &table,
-            "as an agent's message, and the table routes it the other way",
+        assert!(
+            words_are_refused(
+                &table,
+                "as an agent's message, and the table routes it the other way",
+            ),
+            "a route that goes {direction:?} is refused for the agent's message"
         );
     }
     for class in [
@@ -1308,13 +1321,19 @@ fn the_route_of_the_agents_words_is_an_inbound_observation_with_places_that_hold
             .find(|entry| entry.method == method("item.completed"))
             .expect("the method is classified")
             .class = class;
-        words_refused(&table, "does not classify it as an observation");
+        assert!(
+            words_are_refused(&table, "does not classify it as an observation"),
+            "a method of the class {class:?} is refused for the agent's message"
+        );
     }
     let mut unclassified = speaking_table();
     unclassified
         .methods
         .retain(|entry| entry.method != method("item.completed"));
-    words_refused(&unclassified, "does not classify it as an observation");
+    assert!(
+        words_are_refused(&unclassified, "does not classify it as an observation"),
+        "a method the table does not classify is refused for the agent's message"
+    );
 
     let mut unrouted = speaking_table();
     speaking(&mut unrouted).method = method("item.elsewhere");

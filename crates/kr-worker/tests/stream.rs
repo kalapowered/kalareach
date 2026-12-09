@@ -4508,6 +4508,65 @@ async fn a_binding_of_another_package_gives_no_standing_to_the_agents_words() {
     );
 }
 
+/// A binding of another instance than the one whose connection reads the table gives no standing:
+/// the instance has no binding of its own, whatever else in the session is bound to the package.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_of_another_instance_gives_no_standing_to_the_agents_words() {
+    use kr_protocol::agent::ConversationService::Absent;
+    let world = World::routing_words_unbound(1 << 20);
+    assert_eq!(conversation_of(&world, &owner_view()), Absent);
+    world.bind_second_instance();
+    assert!(
+        world.broker.live_bindings().iter().any(|live| {
+            live.application_instance_id == second_instance()
+                && live.release.package_digest == world.source.package_digest
+        }),
+        "the second instance is bound to the package whose table the connection reads"
+    );
+    assert_eq!(
+        conversation_of(&world, &owner_view()),
+        Absent,
+        "the connection's own instance has no binding, and another instance's gives it none"
+    );
+}
+
+/// A binding that is told to end stays while work it admitted is open, and gives no standing to the
+/// agent's words while it ends: the closing of an ending binding is no part of this.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_binding_that_is_ending_with_work_open_gives_no_standing_to_the_agents_words() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let world = World::routing_words(1 << 20);
+    let after_every_moment = history_from(AFTER_EVERY_MOMENT);
+    assert_eq!(conversation_of(&world, &after_every_moment), Served);
+    // An approval that the binding's decoder interpreted is work the binding admitted and nobody
+    // has settled.
+    world.server_says(ASK).await;
+    assert_eq!(world.broker.pending_resources().len(), 1);
+    let package = testing::admitted(&world.source);
+    let ending = kr_protocol::admission::ReleaseState {
+        ends_at_next_boundary: true,
+        ..testing::release_of(&package)
+    };
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            releases: vec![ending],
+            ..testing::Snapshot::admitting(2, vec![package])
+        },
+    );
+    assert!(
+        world.broker.binding_record(binding_id()).is_some(),
+        "the binding stays while its approval is open"
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Absent,
+        "a binding that is ending has no standing, though it stays"
+    );
+}
+
 /// A session stays served after its agent ends, for a caller whose history reaches a moment of
 /// service, and is not shown as served to a caller whose history begins after the last one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4639,10 +4698,9 @@ impl SecondAgent {
 }
 
 impl World {
-    /// Registers a second instance in the world's broker, binds the same package to it and opens
-    /// its connection, as the world's own is opened.
-    fn second_agent(&self) -> SecondAgent {
-        let connector = InstalledConnector::read(self.source.clone()).expect("the package is read");
+    /// Registers a second instance in the world's broker and binds the world's package to it, with
+    /// no connection of its own.
+    fn bind_second_instance(&self) {
         let held = second_instance();
         self.broker
             .register_instance(
@@ -4676,6 +4734,14 @@ impl World {
                 NOW,
             )
             .expect("the package is bound to the second instance");
+    }
+
+    /// Registers a second instance in the world's broker, binds the same package to it and opens
+    /// its connection, as the world's own is opened.
+    fn second_agent(&self) -> SecondAgent {
+        let connector = InstalledConnector::read(self.source.clone()).expect("the package is read");
+        let held = second_instance();
+        self.bind_second_instance();
         self.broker
             .withhold_thread(held)
             .expect("the second instance withholds its thread");
