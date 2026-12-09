@@ -386,7 +386,9 @@ pub struct Discarded {
 /// removes what was kept ([`SemanticLog::discard`]). The numbers are still spent, so no cursor is
 /// given twice and a reader that holds an earlier one is told there is a gap, which is the
 /// answer to history that is not there.
-#[derive(Debug)]
+///
+/// Its `Debug` leaves the text of every entry out, so that a formatted state of an instance or of
+/// the broker never prints what an agent said or what a person was shown.
 pub struct SemanticLog {
     entries: VecDeque<(StreamCursor, AgentSnapshotEntry)>,
     first_retained: StreamCursor,
@@ -402,6 +404,40 @@ pub struct SemanticLog {
     routed_by: VecDeque<(StreamCursor, crate::broker::PackageIdentity)>,
     /// The lane that knows whether privacy mode is on.
     lane: Arc<ObservationLane>,
+}
+
+/// What a formatted log says of one entry: its kind and the length of its text, never the text.
+struct Kept<'a>(&'a AgentSnapshotEntry);
+
+impl std::fmt::Debug for Kept<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Kept")
+            .field("kind", &self.0.kind)
+            .field("text_bytes", &self.0.text.len())
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for SemanticLog {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SemanticLog")
+            .field(
+                "entries",
+                &self
+                    .entries
+                    .iter()
+                    .map(|(cursor, entry)| (cursor.get(), Kept(entry)))
+                    .collect::<Vec<_>>(),
+            )
+            .field("first_retained", &self.first_retained)
+            .field("next", &self.next)
+            .field("words_seen", &self.words_seen.len())
+            .field("routed_by", &self.routed_by.len())
+            .field("lane", &self.lane)
+            .finish()
+    }
 }
 
 impl SemanticLog {
