@@ -18,7 +18,7 @@ import type { Submission } from '../src/model/receipts'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
-import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
+import { bringAboveKeyboard, keyboard } from './keyboard'
 import { overrunning, stopWrapping } from './layout'
 
 /** Opens the phone's retained output where the live screen stands: from the terminal, by the tray's item. */
@@ -1805,10 +1805,10 @@ test.describe("the program's keyboard", () => {
         key('c', 'release', { control: true })
       ])
       await page.screenshot({ path: shot(`terminal-field-${surface}-13.17`), fullPage: true })
-      // Control-Shift-Tab moves back to the last control of the row, sending nothing.
+      // Control-Shift-Tab moves back to the last control of the row, the switch, sending nothing.
       await page.keyboard.press('Control+Shift+Tab')
-      await expect(page.getByRole('button', { name: 'More keys and options' })).toBeFocused()
-      expect(await focused(page)).toBe('More keys and options')
+      await expect(page.getByRole('switch', { name: 'Take control' })).toBeFocused()
+      expect(await focused(page)).toBe('Take control')
       // Control ends: the draft is on the conversation as it was.
       await page.getByRole('switch', { name: 'Take control' }).click()
       await expect(page.getByLabel('Type to the program')).toHaveCount(0)
@@ -2648,11 +2648,12 @@ test.describe('how the host presents a raw view', () => {
       expect(await link.count(), 'the link in the page with the keyboard up').toBe(1)
       await named.waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined)
       expect(await named.count(), 'the link in the accessibility tree with the keyboard up').toBe(1)
-      // The line of the field that holds the caret is read where the page leaves the field with the keyboard up,
-      // before this case moves the page: a scroll that brings the link to the middle of the room above the keyboard
-      // carries the field away from it, and at the smallest size the rows between the two are taller than that room.
-      await expectCaretInView(field, covered)
+      // The program's field is a place of one pixel that shows nothing, so no line of it holds a caret to see: its place
+      // is read where the page leaves it with the keyboard up, before this case moves the page (a scroll that brings
+      // the link to the middle of the room above the keyboard carries the field away from it), and it rests on the
+      // keyboard's top edge.
       const placed = await field.boundingBox()
+      expect(Math.abs((placed === null ? 0 : placed.y + placed.height) - (height - covered)), "the program's field rests on the keyboard's top edge").toBeLessThanOrEqual(1)
       const seen = await bringAboveKeyboard(link, covered)
       const moved = await field.boundingBox()
       console.log(
@@ -2894,9 +2895,9 @@ test.describe("the phone's room for its terminal", () => {
             await expect(field).toBeInViewport({ ratio: 1 })
             const box = await field.boundingBox()
             expect(Math.abs((box === null ? 0 : box.y + box.height) - edge)).toBeLessThanOrEqual(1)
-            // The composer scrolls, and cuts what is drawn outside it: the field's focus ring is whole.
+            // The field shows nothing, so the focus ring is the screen's that it types into: whole in view.
             await field.focus()
-            expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
+            expect(await ringHidden(page.locator('.m-terminal')), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
           }
           const keys = page.getByRole('group', { name: 'Terminal keys' })
           await expect(keys).toBeInViewport({ ratio: 1 })
