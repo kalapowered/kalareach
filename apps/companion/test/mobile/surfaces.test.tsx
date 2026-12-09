@@ -1266,8 +1266,9 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     await waitFor(() => {
       expect(held.count).toBe(1)
     })
-    await userEvent.click(await screen.findByRole('tab', { name: 'Chat' }))
-    await screen.findByLabelText('Message this session')
+    // The session is on screen with its own bar; whether the host serves a conversation, and so whether
+    // there is a Chat to go to, is not what this case is about.
+    await screen.findByRole('button', { name: /^Back to/ })
 
     // A session's bar has no line about the connection: the screen says it, once, in its own notice.
     expect(topBar()).toBe('')
