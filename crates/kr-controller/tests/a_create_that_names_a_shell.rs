@@ -1,11 +1,12 @@
 //! What a paired device that may create sessions and may not type in terminals can make the host
 //! start.
 //!
-//! A create that names a shell names the program its session runs, so the network door refuses it
-//! to a device that may not type in terminals in every session, in either shell mode, before it
-//! claims the action identifier, reserves a session or records the request. A create that names
-//! none, a create from a device that may type in every session and a create at the owner's local
-//! door are taken as they always were.
+//! A create that names a shell names the program its session runs, so the network door refuses a
+//! create that parses and names one to a device that may not type in terminals in every session,
+//! in either shell mode, before it claims the action identifier, reserves a session or records the
+//! request. A create that names none, a create from a device that may type in every session and a
+//! create at the owner's local door are taken as they always were. A create that does not parse is
+//! let through by that check, and spends its identifier as it always did.
 //!
 //! One real daemon on the loopback network and one real paired device over the transport. The
 //! directory the sessions' directories lie in is a file, so a create that gets past the door is
@@ -38,7 +39,11 @@ use net_support::{Device, Host, RawDevice, on_the_host, pair_with, proposal, ref
 /// What a person needs from the refusal: the right the device lacks.
 const THE_MISSING_RIGHT: &str = "right to type in terminals";
 
-/// How long a step of a case may take before the case fails: no wait in this file is without it.
+/// How long a step of a case may take before the case fails. The waits that this file adds are
+/// bound by it: a create's whole call where a case sends one itself, the host's close of a
+/// connection, and the change of the ceiling. The other waits of a case, such as the start of the
+/// world, `World::create`'s send, the reconnect, the local door's call and the stop, are bound by
+/// the helpers' own request life.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A device that may create sessions and view them, and may not type.
@@ -459,10 +464,12 @@ async fn a_device_whose_ceiling_takes_typing_away_cannot_name_the_program_a_stoc
 /// refused. The first request, made while the device could type, went on to its reservation.
 ///
 /// What holds the claim that the old connection is served no create: the host's own close of it,
-/// which the case waits for, within a bound, before anything else; a request sent on it afterwards
-/// is answered with nothing, or with a refusal that is not the one that follows a reservation; and
-/// the reservations the registry holds, which are the last assertion, are still the first
-/// request's only.
+/// which the case waits for, within a bound, before anything else; the create of the device that
+/// connects again, which the guard refuses under the narrower ceiling; and the reservations the
+/// registry holds, which are the last assertion, still the first request's only. The line for the
+/// second request on the old connection only guards against a SERVED answer: once the host has
+/// closed the connection, a request on it can give no answer for any product, so that line carries
+/// no part of the claim.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() {
     let mut world = World::start(WITH_TYPING).await;
@@ -479,6 +486,7 @@ async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() 
         ),
         "the host withdrew the connection admitted before the narrowing: {closed:?}"
     );
+    // Guards against a served answer only: after the host's close no product answers here.
     let second = world.try_create(a_new_action(), &named).await;
     assert!(
         second.as_ref().is_none_or(|answer| answer
@@ -500,11 +508,12 @@ async fn a_narrowing_between_two_creates_that_name_a_shell_refuses_the_second() 
     world.stop().await;
 }
 
-/// A create that does not parse is refused as it always was, for its shape, whether or not the
-/// device may type: the guard lets it through, so it names no missing right. The door then claims
-/// the route, so this create spends its action identifier, as it did before the guard; the create
-/// service refuses the parameters, and reserves and starts nothing. The case shows both: the
-/// refusal is for the shape, and the same identifier is no longer free for another request.
+/// A create that does not parse is refused as it always was, for its shape: the guard lets it
+/// through before it asks for any right, so it names no missing right. The case runs a device that
+/// may not type. The door then claims the route, so this create spends its action identifier, as it
+/// did before the guard; the create service refuses the parameters, and reserves and starts
+/// nothing. The case shows both: the refusal is for the shape, and the same identifier is no longer
+/// free for another request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_create_that_does_not_parse_is_refused_for_its_shape_and_not_for_its_shell() {
     let world = World::start(WITHOUT_TYPING).await;
