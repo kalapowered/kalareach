@@ -341,7 +341,9 @@ impl UserManager {
             ));
         }
         let units = home.join(".config/systemd/user");
-        std::fs::create_dir_all(&units).expect("a directory for the manager's units");
+        // The product refuses a group-writable unit folder; the run's file mode mask is not the case's.
+        kr_ipc::paths::create_dir_all_owner_only(&units)
+            .expect("a directory for the manager's units");
         std::fs::write(
             units.join("kr-test-idle.target"),
             "[Unit]\nDescription=Nothing, so that this manager starts only what a test asks for\n\
