@@ -617,8 +617,8 @@ impl TransferModule {
         // Opening the store migrates it, and recovery reads whole payloads back. Both are storage
         // work, so they run on a blocking task rather than on the daemon's reactor.
         let paths = paths.clone();
+        let clock = DaemonWall::new(wall, boot, boot_state);
         let service = tokio::task::spawn_blocking(move || {
-            let clock = DaemonWall::new(wall, boot, boot_state);
             let service = TransferService::with_clock(&paths, Arc::new(clock))?;
             // A publication interrupted between its two commits is resolved before anything is
             // served, so a handle never names a file this daemon has not found.
