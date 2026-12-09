@@ -349,6 +349,61 @@ kr_shell_quote_argument(const char *argument)
     return copy;
 }
 
+/* The text as the shell's tables key it: a copy in the shell's own metafied form, which the caller
+ * frees. */
+static char *
+kr_table_key(const char *text)
+{
+    size_t len = strlen(text);
+    char *key = (char *)zalloc(len + 1);
+
+    memcpy(key, text, len + 1);
+    return metafy(key, (int)len, META_REALLOC);
+}
+
+kr_word_table
+kr_shell_word_table(const char *word, int first)
+{
+    kr_word_table table = KR_WORD_FREE;
+    char *quoted;
+    char *key;
+    Alias alias;
+
+    /*
+     * The lexer looks an alias up by the text of the word with its quotes still on it, so the key
+     * is the word as the line writes it. A global alias applies to a word in any place and a
+     * regular one in command position only, which is the first word of the line.
+     */
+    quoted = kr_shell_quote_argument(word);
+    if (quoted == NULL) {
+        return KR_WORD_UNASKED;
+    }
+    key = kr_table_key(quoted);
+    free(quoted);
+    alias = (Alias)aliastab->getnode(aliastab, key);
+    free(key);
+    if (alias != NULL && (alias->node.flags & ALIAS_GLOBAL)) {
+        return KR_WORD_GLOBAL_ALIAS;
+    }
+    if (alias != NULL && first) {
+        return KR_WORD_ALIAS;
+    }
+
+    /*
+     * A function is found before a builtin unless a `builtin` or `command` prefix was read before
+     * it, and nothing comes before the first word, so a function of its name stands in the
+     * program's place. The word is quoted, so it reaches the table as written, not as an expansion.
+     */
+    if (first) {
+        key = kr_table_key(word);
+        if (shfunctab->getnode(shfunctab, key) != NULL) {
+            table = KR_WORD_FUNCTION;
+        }
+        free(key);
+    }
+    return table;
+}
+
 void
 kr_shell_print_hint(const char *line)
 {

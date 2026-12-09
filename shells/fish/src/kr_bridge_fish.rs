@@ -654,6 +654,21 @@ pub unsafe extern "C" fn kr_shell_quote_argument(argument: *const c_char) -> *mu
     destination.cast::<c_char>()
 }
 
+/// Says that no table of this shell changes a word of a launch line: the core's `KR_WORD_FREE`.
+///
+/// No function can take the name `command`, which the manual lists among the reserved words, and
+/// the reader writes every word quoted. A quoted word is no keyword, and an abbreviation is read
+/// from the word as typed, so none changes a quoted word in the first place or in a later one.
+///
+/// # Safety
+///
+/// `word` is a null-terminated string the core owns for the whole of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kr_shell_word_table(_word: *const c_char, _first: c_int) -> c_int {
+    // `KR_WORD_FREE` is the first member of the core's enumeration.
+    0
+}
+
 /// Prints one line above the prompt and redraws it.
 ///
 /// # Safety

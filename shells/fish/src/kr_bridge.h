@@ -126,6 +126,26 @@ void kr_shell_cancel_key_wait(kr_cancellation *out);
 /* Returns `argument` quoted for this shell, in memory the caller frees, or NULL. */
 char *kr_shell_quote_argument(const char *argument);
 
+/* The table of the shell's own that would change a word of a launch line. */
+typedef enum {
+    /* Nothing the shell holds changes the word. */
+    KR_WORD_FREE,
+    /* A function of the word's name would run in the program's place. */
+    KR_WORD_FUNCTION,
+    /* An alias of the word as the line writes it would be replaced. */
+    KR_WORD_ALIAS,
+    /* A global alias of the word as the line writes it would be replaced. */
+    KR_WORD_GLOBAL_ALIAS,
+    /* The shell could not be asked, so nothing is known about the word. */
+    KR_WORD_UNASKED
+} kr_word_table;
+
+/* Asks the shell's own tables whether `word`, written into a launch line in the quoted form that
+ * `kr_shell_quote_argument` gives, would be changed when the shell reads the line. `first` is
+ * non-zero for the line's first word, the one in command position. A word the tables do not
+ * change is KR_WORD_FREE. Runs on the reader's own thread. */
+kr_word_table kr_shell_word_table(const char *word, int first);
+
 /* Prints one line above the prompt and redraws it. */
 void kr_shell_print_hint(const char *line);
 

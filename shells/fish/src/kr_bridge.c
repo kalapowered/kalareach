@@ -1846,6 +1846,81 @@ kr_launch_text(const kr_cbor_doc *doc, int command, size_t *length)
 }
 
 /*
+ * The reasons a launch is refused for what the shell's own tables hold, by table.
+ *
+ * One table, so the closed list of reasons the worker reads stands in one place.
+ */
+static const char *const kr_table_reasons[] = {
+    /* KR_WORD_FREE: nothing refuses it. */
+    NULL,
+    /* KR_WORD_FUNCTION */
+    "buffer_not_empty",
+    /* KR_WORD_ALIAS */
+    "buffer_not_empty",
+    /* KR_WORD_GLOBAL_ALIAS */
+    "buffer_not_empty",
+};
+
+/*
+ * Asks the shell's own tables about each word of a `command` line, in the form the line writes it,
+ * and gives the first table that would change one. `command` as the first word is the caller's
+ * way to say "run the program of this name", so a function or an alias that stands in its place is
+ * refused. The words are asked in order, so the first is asked as the word in command position.
+ * Any other line is not asked about: a person's own function named like their own program is their
+ * choice, and a command the caller quoted itself is the caller's text. Returns 0 when a word could
+ * not be asked, which refuses the launch like a line that could not be built.
+ */
+static int
+kr_launch_table(const kr_cbor_doc *doc, int command, kr_word_table *table)
+{
+    const char *name;
+    size_t name_len;
+    int payload = kr_cbor_variant_of(doc, command, &name, &name_len);
+    int first = 1;
+    int item;
+
+    *table = KR_WORD_FREE;
+    if (payload < 0) {
+        return 0;
+    }
+    if (!(name_len == 9 && memcmp(name, "arguments", 9) == 0) ||
+        doc->values[payload].kind != KR_CBOR_ARRAY) {
+        return 1;
+    }
+    for (item = kr_cbor_first(doc, payload); item >= 0; item = kr_cbor_next(doc, item)) {
+        kr_word_table held;
+        char *raw;
+
+        if (doc->values[item].kind != KR_CBOR_TSTR) {
+            return 0;
+        }
+        raw = (char *)malloc(doc->values[item].payload_len + 1);
+        if (raw == NULL) {
+            return 0;
+        }
+        memcpy(raw, doc->values[item].payload, doc->values[item].payload_len);
+        raw[doc->values[item].payload_len] = '\0';
+        if (first && strcmp(raw, "command") != 0) {
+            /* Only the form that says "run the program of this name" is asked about: any other
+             * launch is installed as it always was. */
+            free(raw);
+            return 1;
+        }
+        held = kr_shell_word_table(raw, first);
+        free(raw);
+        if (held == KR_WORD_UNASKED) {
+            return 0;
+        }
+        if (held != KR_WORD_FREE) {
+            *table = held;
+            return 1;
+        }
+        first = 0;
+    }
+    return 1;
+}
+
+/*
  * The launch check, on the reader's own thread, in the order the reasons matter.
  *
  * The revocation check is in this same step: the endpoint delivers frames in order, so a
@@ -1866,6 +1941,7 @@ kr_answer_launch(unsigned long long id, const kr_cbor_doc *doc, int request, int
     unsigned long long deadline_ms;
     unsigned long long waited_ms;
     int command;
+    kr_word_table table;
     char *text;
     size_t text_len = 0;
 
@@ -1923,6 +1999,18 @@ kr_answer_launch(unsigned long long id, const kr_cbor_doc *doc, int request, int
     }
     if (state.buffer_revision != expected_buffer) {
         kr_reject_launch(id, transaction, fence_id, "buffer_revision_mismatch", &state);
+        return;
+    }
+
+    /* The shell's own tables are asked before anything is built or installed: a function or an
+     * alias that would change a word of the line refuses the launch, with the editor and the
+     * reader's state as they were. */
+    if (!kr_launch_table(doc, command, &table)) {
+        kr_reject_launch(id, transaction, fence_id, "buffer_not_empty", &state);
+        return;
+    }
+    if (table != KR_WORD_FREE) {
+        kr_reject_launch(id, transaction, fence_id, kr_table_reasons[table], &state);
         return;
     }
 

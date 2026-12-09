@@ -87,6 +87,23 @@ kr_shell_export (name, value)
     set_auto_export (var);
 }
 
+kr_word_table
+kr_shell_word_table (word, first)
+     const char *word;
+     int first;
+{
+  /*
+   * A function is found before a builtin, and a quoted word at the start of a line is still looked
+   * up as a command, so a function named like the first word would run in the program's place. A
+   * later word is an argument and no table changes it. No alias can hold a word the line writes
+   * quoted: only an unquoted word is checked against the alias names, and no quoting character may
+   * stand in one.
+   */
+  if (first && find_function ((char *) word))
+    return KR_WORD_FUNCTION;
+  return KR_WORD_FREE;
+}
+
 /* What the command being started now runs as, held until the next command asks. */
 static kr_resolution kr_resolution_now;
 
