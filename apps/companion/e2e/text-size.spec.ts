@@ -1202,7 +1202,8 @@ test.describe('a passing message', () => {
     //
     // A held message counts no time and its stay starts afresh when it is let go, so this long message has
     // the whole of `TOAST_CEILING_MS` left then, and the length of the arrangement takes nothing of it.
-    // The arrangement needs only the page's own timers: the clock runs in real time from its install.
+    // The arrangement needs only the page's own timers and frames: the clock runs in real time from its
+    // install, and the case stops it after the measure, so that from then on only the case moves it.
     test(`takes a long passing message away by itself, its words overflowing, on ${surface}`, async ({ page }) => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
@@ -1225,16 +1226,17 @@ test.describe('a passing message', () => {
       await expect(rows, 'the file is taken off the draft').toHaveCount(0)
       await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
       // The pointer that pressed Files and then Remove holds or lets go of a message as it lies: it is
-      // moved off the page's content, so that the only hold left is the case's own.
+      // moved to the top corner, away from the card, so that the only hold left is the case's own.
       await page.mouse.move(1, 1)
       await composerAtRest(page)
       await hold()
 
       const layout = await settledToast(page)
       expect(layout?.scrolls, 'the words overflow their box').toBe(true)
-      // Held, a message goes at no time: the clock is taken past the longest a message stays.
-      await page.clock.fastForward(TOAST_CEILING_MS)
+      // A held message does not go: the clock is taken past the longest a message stays, and stopped there.
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + TOAST_CEILING_MS)
       await expect(toast, 'a held message is still there once the longest stay has gone by').toBeVisible()
+      await expect(toast, 'and it is not on its way out').not.toHaveAttribute('data-leaving', 'true')
 
       await letGo()
       await page.clock.runFor(1_000)
