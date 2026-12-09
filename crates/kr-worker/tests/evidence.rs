@@ -546,7 +546,7 @@ fn a_stamp_is_built_only_in_its_own_module_and_six_sites_take_one() {
         (
             "src/broker/stream.rs",
             "read_upstream_frame",
-            "instance.note(\"turn.ended\"",
+            "instance.note(HistoryKind::TurnEnded",
         ),
         ("src/session.rs", "command_failed", "CommandCompleted"),
     ] {
