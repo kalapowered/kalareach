@@ -14,6 +14,7 @@ import { platform } from 'node:os'
 
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
+import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, expectCaretInView, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
@@ -265,6 +266,9 @@ const SHEET_MS = 3_000
 async function sheetAtRest(page: Page, name: string): Promise<void> {
   const sheet = page.getByRole('dialog', { name })
   await expect(sheet).toBeVisible()
+  // A sheet has no offset before its spring's first frame, so a read of the offset can pass while it is still to travel:
+  // the sheet's own mark says that it has arrived.
+  await expect(sheet).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
   await expect
     .poll(
       () =>
