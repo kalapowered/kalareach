@@ -42,6 +42,110 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
   )
 }
 
+/** The same, for a route that names no pane. */
+function OnFirstPane({ sessionId }: { readonly sessionId: string }): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession
+      sessionId={sessionId}
+      surface="ios"
+      lifecycle={lifecycle}
+      connected={true}
+      onBack={() => undefined}
+    />
+  )
+}
+
+/**
+ * A stand-in for the browser's ResizeObserver: it records what each observer watches, and a case says
+ * that an element changed size to the observers that watch it.
+ */
+class SurfaceWatch {
+  static all: SurfaceWatch[] = []
+  readonly watched = new Set<Element>()
+
+  constructor(private readonly callback: ResizeObserverCallback) {
+    SurfaceWatch.all.push(this)
+  }
+
+  observe(element: Element): void {
+    this.watched.add(element)
+  }
+
+  unobserve(element: Element): void {
+    this.watched.delete(element)
+  }
+
+  disconnect(): void {
+    this.watched.clear()
+  }
+
+  /** The observers that watch `element` now. */
+  static watching(element: Element): SurfaceWatch[] {
+    return SurfaceWatch.all.filter((each) => each.watched.has(element))
+  }
+
+  /** Says that `element` changed size, to every observer that watches it. */
+  static say(element: Element): void {
+    for (const each of SurfaceWatch.watching(element)) each.callback([], each)
+  }
+}
+
+/** Puts the stand-in observer in the browser's place. Returns what puts the browser's back. */
+function watchSurfaces(): () => void {
+  SurfaceWatch.all = []
+  vi.stubGlobal('ResizeObserver', SurfaceWatch)
+  return () => {
+    vi.unstubAllGlobals()
+  }
+}
+
+/**
+ * Gives the phone's view what jsdom does not measure: cells of 8 by 16 pixels, 8 pixels of padding round
+ * the grid, and a terminal surface of the size `surface` holds at each measure, which a case may change.
+ * Returns what puts jsdom's own answers back.
+ */
+function measuredSurface(surface: { width: number; height: number }): () => void {
+  const ownStyle = window.getComputedStyle.bind(window)
+  const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: Element
+  ) {
+    const text = this.textContent ?? ''
+    if (this.getAttribute('aria-hidden') !== 'true' || !/^M+$/.test(text)) return new DOMRect()
+    return DOMRect.fromRect({ x: 0, y: 0, width: text.length * 8, height: 16 })
+  })
+  const widths = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute('data-testid') === 'mobile-terminal' ? surface.width : 0
+  })
+  const heights = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (
+    this: Element
+  ) {
+    return this.getAttribute('data-testid') === 'mobile-terminal' ? surface.height : 0
+  })
+  const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) =>
+    element.classList.contains('m-terminal-grid')
+      ? ({
+          paddingLeft: '8px',
+          paddingRight: '8px',
+          paddingTop: '8px',
+          paddingBottom: '8px',
+          borderLeftWidth: '0px',
+          borderTopWidth: '0px',
+          lineHeight: '16px',
+          fontSize: '12px'
+        } as CSSStyleDeclaration)
+      : ownStyle(element, pseudo)
+  )
+  return () => {
+    rects.mockRestore()
+    widths.mockRestore()
+    heights.mockRestore()
+    styles.mockRestore()
+  }
+}
+
 /** Answers the held read at `index`, and lets everything that answer sets off run. */
 async function answer(held: HeldReads, index: number): Promise<void> {
   await act(async () => {
@@ -925,6 +1029,134 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       widths.mockRestore()
       heights.mockRestore()
       styles.mockRestore()
+    }
+  })
+
+  // The grid the host is told is the one the surface measures, and a surface that changes size is
+  // watched, whatever drew the surface: a terminal that is the first pane, one that comes back after
+  // its opening was replaced, one that the person asks for from the conversation. The surface is 336
+  // by 420 pixels at first, in cells of 8 by 16 with 8 pixels of padding: 40 columns and 25 rows; and
+  // 260 high after it shrinks, as a keyboard or a banner shrinks it: 15 rows.
+  it('tells the host the grid of a terminal that is the first pane, and tells it again as the surface changes', async () => {
+    const surface = { width: 336, height: 420 }
+    const restoreLayout = measuredSurface(surface)
+    const restoreObserver = watchSurfaces()
+    try {
+      const { port, controls } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <OnFirstPane sessionId={SESSION_MAIN} />
+        </AppProvider>
+      )
+      const drawn = await screen.findByTestId('mobile-terminal', {}, { timeout: 8000 })
+      expect(document.querySelector('[data-pane]')).toHaveAttribute('data-pane', 'terminal')
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(1)
+      })
+      // The grid the surface measures, not the one a view opens at when it measures nothing (80 by 24).
+      expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 40, rows: 25 })
+      expect(SurfaceWatch.watching(drawn).length).toBeGreaterThan(0)
+
+      surface.height = 260
+      act(() => {
+        SurfaceWatch.say(drawn)
+      })
+      await waitFor(() => {
+        expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 40, rows: 15 })
+      })
+    } finally {
+      restoreObserver()
+      restoreLayout()
+    }
+  })
+
+  it('watches a terminal again, and tells the host its grid again, when its surface comes back after an opening was replaced', async () => {
+    const person = userEvent.setup()
+    const surface = { width: 336, height: 420 }
+    const restoreLayout = measuredSurface(surface)
+    const restoreObserver = watchSurfaces()
+    try {
+      const { port, controls } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <OnFirstPane sessionId={SESSION_MAIN} />
+        </AppProvider>
+      )
+      const first = await screen.findByTestId('mobile-terminal', {}, { timeout: 8000 })
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(1)
+      })
+      expect(SurfaceWatch.watching(first).length).toBeGreaterThan(0)
+
+      // The host refuses the opening: the surface goes, the pane stays, and nothing watches the surface that went.
+      act(() => {
+        controls.standings.say(SESSION_MAIN, {
+          state: 'refused',
+          code: 'PERMISSION_DENIED',
+          message: 'This device holds no share of that session.'
+        })
+      })
+      await waitFor(() => {
+        expect(screen.queryByTestId('mobile-terminal')).toBeNull()
+      })
+      expect(document.querySelector('[data-pane]')).toHaveAttribute('data-pane', 'terminal')
+      expect(SurfaceWatch.watching(first)).toHaveLength(0)
+
+      // A new opening: the surface is drawn again, at another size, and the host is told that grid.
+      surface.height = 340
+      const banner = await screen.findByTestId('standing-banner')
+      await person.click(within(banner).getByRole('button', { name: 'Try again' }))
+      const second = await screen.findByTestId('mobile-terminal', {}, { timeout: 8000 })
+      expect(second).not.toBe(first)
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(2)
+      })
+      expect(controls.terminalViews[1]?.grids.at(-1)).toEqual({ columns: 40, rows: 20 })
+      expect(SurfaceWatch.watching(second).length).toBeGreaterThan(0)
+
+      surface.height = 260
+      act(() => {
+        SurfaceWatch.say(second)
+      })
+      await waitFor(() => {
+        expect(controls.terminalViews[1]?.grids.at(-1)).toEqual({ columns: 40, rows: 15 })
+      })
+    } finally {
+      restoreObserver()
+      restoreLayout()
+    }
+  })
+
+  it('tells the host the grid, and watches the surface, of a terminal that the person asks for from the conversation', async () => {
+    const person = userEvent.setup()
+    const surface = { width: 336, height: 420 }
+    const restoreLayout = measuredSurface(surface)
+    const restoreObserver = watchSurfaces()
+    try {
+      const { port, controls } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <OnSession sessionId={SESSION_MAIN} />
+        </AppProvider>
+      )
+      await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+      const drawn = await screen.findByTestId('mobile-terminal', {}, { timeout: 8000 })
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(1)
+      })
+      expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 40, rows: 25 })
+      expect(SurfaceWatch.watching(drawn).length).toBeGreaterThan(0)
+
+      surface.height = 260
+      act(() => {
+        SurfaceWatch.say(drawn)
+      })
+      await waitFor(() => {
+        expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 40, rows: 15 })
+      })
+    } finally {
+      restoreObserver()
+      restoreLayout()
     }
   })
 

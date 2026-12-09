@@ -137,6 +137,52 @@ for (const scheme of ['light', 'dark'] as const) {
     ).toBeVisible()
     await page.screenshot({ path: shot('session-conversation', scheme) })
   })
+
+  // A terminal that is the first pane is laid out for the room it has, and the tab bar stays free to
+  // leave it: on a short window too, where a grid told more rows than fit would lie over the tab bar.
+  for (const [width, height] of [
+    [320, 480],
+    [320, 568],
+    [390, 844]
+  ] as const) {
+    test(`opens a session on its terminal inside its room and leaves the tab bar free, ${String(width)} by ${String(height)}, ${scheme}`, async ({
+      page
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.setViewportSize({ width, height })
+      await page.goto('/harness.html?surface=ios&session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+      await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+      // Every tab is what a touch at its centre reaches.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() =>
+              Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
+                const box = tab.getBoundingClientRect()
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+                return hit !== null && tab.contains(hit)
+              })
+            ),
+          { message: 'a touch at the centre of each tab reaches that tab' }
+        )
+        .toEqual([true, true, true])
+      // The grid lies inside the pane that holds it.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const grid = document.querySelector('.m-terminal-grid')?.getBoundingClientRect()
+              const pane = document.querySelector('.m-pane')?.getBoundingClientRect()
+              if (grid === undefined || pane === undefined) return 'nothing drawn'
+              return grid.bottom <= pane.bottom + 1 && grid.top >= pane.top - 1 ? 'inside' : 'outside'
+            }),
+          { message: 'the terminal’s grid lies inside its pane' }
+        )
+        .toBe('inside')
+      await page.screenshot({ path: shot(`terminal-first-${String(width)}x${String(height)}`, scheme) })
+    })
+  }
 }
 
 // The largest text size on the narrowest screen: two computers, a card's open details and the

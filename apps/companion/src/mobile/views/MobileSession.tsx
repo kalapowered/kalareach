@@ -717,8 +717,11 @@ export function MobileSession({
       : FALLBACK_GRID
   }, [])
 
-  // The terminal's view is open while the terminal is shown, and closed when the person goes back
-  // to the conversation or the session changes.
+  // The terminal's surface is drawn, and its view is open, while the pane is the terminal and the
+  // opening includes the live screen: this is the one condition for both, and for the watch on the
+  // surface below. The view closes when the person goes back to the conversation, when the opening
+  // ends or is replaced, or when the session changes.
+  const terminalShown = pane === 'terminal' && showsLiveScreen
   const {
     state: terminal,
     frame,
@@ -744,7 +747,7 @@ export function MobileSession({
     port,
     sessionId,
     measure,
-    pane === 'terminal' && showsLiveScreen,
+    terminalShown,
     token,
     canControl,
     useKeptPlace(sessionId)
@@ -798,10 +801,12 @@ export function MobileSession({
         ? null
         : placeOf(frame)
 
-  // The grid goes to the host when the terminal is shown, when the zoom changes, and as its surface
-  // is resized: by the screen, the keyboard, or the composer beneath it.
+  // The grid goes to the host whenever the terminal's surface comes to be drawn, by whatever cause (a
+  // tap on the tab, a first drawing on the terminal, an opening that answers or is replaced), when
+  // the zoom changes, and as the surface is resized: by the screen, the keyboard, or the composer
+  // beneath it. The watch on the surface goes when the surface does.
   useEffect(() => {
-    if (pane !== 'terminal') return
+    if (!terminalShown) return
     resize(measure())
     const element = terminalSurface.current
     if (!element || typeof ResizeObserver === 'undefined') return
@@ -812,7 +817,7 @@ export function MobileSession({
     return () => {
       observer.disconnect()
     }
-  }, [pane, zoom, resize, measure])
+  }, [terminalShown, zoom, resize, measure])
 
   // The document measures how much of the screen a software keyboard covers (`--keyboard`). Under
   // the session there is already the shell's padding and its tab bar, which keeps clear of the
