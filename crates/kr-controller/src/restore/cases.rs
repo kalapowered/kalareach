@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use kr_protocol::identity::{BootIdentity, BootIdentitySource};
@@ -1359,6 +1359,96 @@ async fn an_answer_that_returns_after_the_deadline_is_refused_and_no_look_is_giv
         probe.looks_begun(),
         begun + 2,
         "no look is given out after the deadline"
+    );
+}
+
+/// The boot's clock of a case, which counts the threads of the folder looks that read it: every
+/// thread that a check starts reads the clock first of all. Where it is made to pass, each reading
+/// by another thread moves it on by a millisecond, so that the deadline of a check of no time has
+/// passed by the check's second reading.
+struct WatchedClock {
+    inner: Arc<TestClock>,
+    passing: AtomicBool,
+    looks: Mutex<std::collections::HashSet<std::thread::ThreadId>>,
+}
+
+impl WatchedClock {
+    fn on(inner: &Arc<TestClock>) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::clone(inner),
+            passing: AtomicBool::new(false),
+            looks: Mutex::new(std::collections::HashSet::new()),
+        })
+    }
+
+    /// How many threads of folder looks have read the clock since the count was last cleared.
+    fn threads_started(&self) -> usize {
+        self.looks.lock().expect("the readers").len()
+    }
+
+    fn clear(&self) {
+        self.looks.lock().expect("the readers").clear();
+    }
+}
+
+impl Clock for WatchedClock {
+    fn now_ms(&self) -> u64 {
+        self.inner.now_ms()
+    }
+
+    fn boot_ms(&self) -> u64 {
+        let thread = std::thread::current();
+        if thread.name() == Some("kr-restore-check") {
+            self.looks.lock().expect("the readers").insert(thread.id());
+        } else if self.passing.load(Ordering::SeqCst) {
+            self.inner.advance(1);
+        }
+        self.inner.boot_ms()
+    }
+}
+
+#[tokio::test]
+async fn no_thread_is_started_for_a_set_whose_deadline_has_passed() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let watched = WatchedClock::on(&clock);
+    let directory = tempfile::tempdir().expect("a directory");
+    let restore = Restore::open(
+        directory.path().join(RESTORE_FILE),
+        Seams {
+            clock: Arc::clone(&watched) as Arc<dyn Clock>,
+            ..seams(&probe, &clock)
+        },
+    );
+    let many = folders_held(&probe, 5);
+
+    // Control: with time to spare the check starts threads to look, and every entry answers.
+    let control = restore.check(&many, true, Duration::from_secs(5)).await;
+    settled(&restore);
+    assert!(
+        control.iter().all(|(_, answer)| *answer == Answer::Same),
+        "control: every entry answers while there is time"
+    );
+    assert!(
+        watched.threads_started() >= 1,
+        "control: the count sees the threads that a check starts"
+    );
+
+    // A check of no time: its deadline has passed when the check next reads the clock, and the
+    // entries are all still to be taken.
+    watched.clear();
+    watched.passing.store(true, Ordering::SeqCst);
+    let answers = restore.check(&many, true, Duration::ZERO).await;
+    settled(&restore);
+    assert_eq!(
+        watched.threads_started(),
+        0,
+        "no thread is started for work that its deadline has passed"
+    );
+    assert!(
+        answers
+            .iter()
+            .all(|(_, answer)| *answer == Answer::CannotCheck),
+        "an entry that no look reached is cannot-check"
     );
 }
 

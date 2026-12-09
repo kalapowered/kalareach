@@ -276,10 +276,12 @@ type Arrival = (usize, Answer, u64);
 /// entry on a volume that is not mounted does. The rest are looked at by at most as many threads as
 /// there are places among the bound on threads, and each thread takes the next entry when its look
 /// returns. The limit is read when a look is given out and again at the time an answer returned: a
-/// look is not given out after it, and an answer that returned after it is not taken. An entry
-/// that has no answer by the end of `budget`, one whose folder is not fully known, and every entry
-/// where no thread could be started (each place is held by a look that has not returned) answer
-/// "cannot check".
+/// look is not given out after it, and an answer that returned after it is not taken. No thread is
+/// started once every entry is taken or the limit has passed. The wait for answers runs on the
+/// runtime's clock, which may not count the time a machine is suspended, so a check can end late by
+/// that time; an answer that returned after the limit is still refused. An entry that has no answer
+/// by the end of `budget`, one whose folder is not fully known, and every entry where no thread
+/// could be started (each place is held by a look that has not returned) answer "cannot check".
 pub async fn check_within(
     probe: &Arc<dyn Probe>,
     threads: &Threads,
@@ -309,8 +311,14 @@ pub async fn check_within(
         next: AtomicUsize::new(0),
     });
     let (answers, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<Arrival>();
-    // No more threads than entries, and no more than the places that are free.
+    // No more threads than entries, and no more than the places that are free. No thread is started
+    // once the entries are all taken or the boot's clock has passed the deadline: it could find
+    // nothing to look at.
     for _ in 0..work.entries.len() {
+        if work.next.load(Ordering::Acquire) >= work.entries.len() || clock.boot_ms() > deadline_ms
+        {
+            break;
+        }
         let Some(place) = threads.take() else {
             break;
         };
