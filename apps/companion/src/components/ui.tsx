@@ -683,8 +683,8 @@ export function Banner({
   return (
     <div className={`banner ${tone}`}>
       <div className="spacer">
-        <strong>{title}</strong>
-        {detail}
+        {/* The space is the line's own: where the title stands in a block of its own it is not drawn. */}
+        <strong>{title}</strong> {detail}
       </div>
       {action}
     </div>

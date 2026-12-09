@@ -134,3 +134,21 @@ describe("the stack's one live region", () => {
     expect(document.querySelector('.ms-banners [data-announcements]')?.getAttribute('aria-live')).toBe('polite')
   })
 })
+
+describe("a notice's title and its detail are two words apart", () => {
+  const DETAIL = '1 action with no confirmed outcome. Nothing was sent again.'
+
+  it('keeps a space between them in the text of the one-line form, and says them once', async () => {
+    render(
+      <BannerStack>
+        <Banner tone="warning" title="Started" detail={DETAIL} />
+      </BannerStack>
+    )
+    const words = document.querySelector('.ms-banners-list > .banner > .spacer')
+    expect(words?.textContent).toBe(`Started ${DETAIL}`)
+    expect(words?.querySelector('strong')?.textContent).toBe('Started')
+    await waitFor(() => {
+      expect(said()).toEqual([`Started. ${DETAIL}`])
+    })
+  })
+})
