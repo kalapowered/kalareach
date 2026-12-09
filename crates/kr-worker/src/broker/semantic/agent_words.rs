@@ -831,6 +831,35 @@ mod tests {
     }
 
     #[test]
+    fn the_debug_of_the_log_says_the_kind_and_the_length_of_each_entry_and_never_the_text() {
+        let (mut log, lane) = log();
+        let held = instance();
+        log.append_agent_words(
+            words(held, "a private sentence"),
+            held,
+            Some(&thread()),
+            TimestampMs::new(1),
+            under(1),
+            lane.privacy_mark(),
+        )
+        .expect("written");
+        log.append(
+            HistoryKind::Notification,
+            "a hook's private text",
+            TimestampMs::new(2),
+            under(1),
+        )
+        .expect("appended");
+        let shown = format!("{log:?}");
+        assert!(!shown.contains("a private sentence"), "{shown}");
+        assert!(!shown.contains("sentence"), "{shown}");
+        assert!(!shown.contains("hook's"), "{shown}");
+        assert!(shown.contains("kind: \"message\""), "{shown}");
+        assert!(shown.contains("text_bytes: 18"), "{shown}");
+        assert!(shown.contains("text_bytes: 21"), "{shown}");
+    }
+
+    #[test]
     fn the_debug_of_words_leaves_the_text_out() {
         let held = instance();
         let shown = format!("{:?}", words(held, "a private sentence"));
