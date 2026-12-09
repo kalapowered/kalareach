@@ -129,6 +129,14 @@ function inputs(page: Page): Promise<string[]> {
   return page.evaluate(() => (window.krTestHost?.terminalViews.at(-1)?.inputs ?? []).slice(0, 200).map((input) => input.kind))
 }
 
+/**
+ * What the program has been sent: the host's log also holds the requests for control and for its return, which
+ * are not the program's input and which a view in the states asking, refused and revoked has made.
+ */
+async function programInputs(page: Page): Promise<string[]> {
+  return (await inputs(page)).filter((kind) => kind !== 'take' && kind !== 'release')
+}
+
 /** Lets the page run the tasks that follow an event: a send one task later is in the host's log by then. */
 function afterTasks(page: Page): Promise<void> {
   return page.evaluate(
@@ -201,8 +209,8 @@ test.describe('what reaches the program', () => {
         })
         await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
       }
-      const before = await inputs(page)
-      expect(before.length, 'what the host had been sent before any press').toBe(0)
+      const before = await programInputs(page)
+      expect(before.length, 'what the program had been sent before any press').toBe(0)
       if (state !== 'ended') await page.getByRole('button', { name: 'More keys and options' }).click()
       const keys = page.locator('.ms-key:not(.ms-key-more)')
       const count = Math.min(await keys.count(), 30)
@@ -213,7 +221,7 @@ test.describe('what reaches the program', () => {
         await key.dispatchEvent('click')
       }
       await afterTasks(page)
-      expect((await inputs(page)).length, 'what the host was sent by the keys').toBe(0)
+      expect((await programInputs(page)).length, 'what the program was sent by the keys').toBe(0)
     })
   }
 
@@ -430,11 +438,17 @@ test.describe('the keys and the switch of the foot', () => {
         const overlapping = boxes.filter((box, index) => index > 0 && box.left < (boxes[index - 1]?.right ?? 0) - 0.5).length
         const caption = document.querySelector<HTMLElement>('.ms-take-label')
         const cell = document.querySelector<HTMLElement>('.ms-take')?.getBoundingClientRect()
+        const words = caption?.getBoundingClientRect()
         return {
           keys: keys.length,
           cut,
           overlapping,
           caption: caption === null ? null : getComputedStyle(caption).fontSize,
+          // The caption's words lie inside the cell, which is as wide as they need.
+          captionInside:
+            cell === undefined || words === undefined || words.width === 0
+              ? true
+              : words.left >= cell.left - 0.5 && words.right <= cell.right + 0.5,
           cell: cell === undefined ? null : { width: cell.width, right: cell.right }
         }
       })
@@ -442,7 +456,10 @@ test.describe('the keys and the switch of the foot', () => {
       expect(read.cut, 'a label that is wider than its key').toEqual([])
       expect(read.overlapping, 'keys that meet').toBe(0)
       expect(read.caption, "the switch's caption: 12 px, and none at the largest text").toBe(ratio === 1 ? '12px' : '0px')
-      expect(read.cell?.width ?? 0, "the switch's cell").toBeCloseTo(ratio === 1 ? 64 : 52, 0)
+      // The cell has a least width (64 px, 52 px at the largest text) and takes the caption's words whole where they need more.
+      if (ratio === 1) expect(read.cell?.width ?? 0, "the switch's cell").toBeGreaterThanOrEqual(64)
+      else expect(read.cell?.width ?? 0, "the switch's cell").toBeCloseTo(52, 0)
+      expect(read.captionInside, "the caption's words lie inside the switch's cell").toBe(true)
       expect(read.cell?.right ?? 1000, 'the cell lies inside the window').toBeLessThanOrEqual(320)
       await expect(page.getByRole('switch', { name: 'Take control' })).toBeVisible()
     })
