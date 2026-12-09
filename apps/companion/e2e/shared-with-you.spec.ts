@@ -1168,7 +1168,10 @@ test.describe('the pill for a new invitation', () => {
         console.log(
           `PILL-SCROLL ${test.info().project.name}, ${where}, ${size.name}: before ${JSON.stringify(first)}, after ${JSON.stringify(second)}`
         )
-        expect(second.scrollTop, 'where the inbox is scrolled to').toBe(first.scrollTop)
+        // The layout holds fractions of a pixel (the inbox's box and the end of its content, printed above) and the
+        // scroll's place is read in whole pixels, which round them: two readings of the same place can differ by one.
+        // A move of one pixel or less is no move; any more is.
+        expect(Math.abs(second.scrollTop - first.scrollTop), 'how far the inbox moved, in pixels').toBeLessThanOrEqual(1)
       })
     }
   }
