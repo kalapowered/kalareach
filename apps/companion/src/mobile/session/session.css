@@ -17,6 +17,34 @@
   flex-wrap: wrap;
   align-items: flex-start;
   column-gap: var(--gap-2);
+  position: relative;
+}
+
+/*
+ * The stack leaves the pane to the person. It takes at most 26 per cent of the screen's height, which
+ * is a third of the pane: the head above the pane is about a sixth of the screen on the smallest phone,
+ * and a third of the rest stays with the conversation and the composer at every text size. What does not
+ * fit scrolls inside the stack, which rests at its top (the title of the first notice is in view). A
+ * finger on it scrolls it and does not pass the scroll on to the page at its end; no bar is drawn over
+ * the notices, as in the conversation's pane. At the ordinary text size the notices are shorter than
+ * the bound, and nothing here shows.
+ */
+.ms-banners {
+  max-block-size: 26dvh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+}
+
+.ms-banners::-webkit-scrollbar {
+  display: none;
+}
+
+.ms-banners:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-control, 12px);
 }
 
 .ms-banners-lead {

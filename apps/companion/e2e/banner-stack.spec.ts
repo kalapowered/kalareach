@@ -8,10 +8,13 @@
  * Dismiss control, stands in the list under it.
  */
 
+import { env } from 'node:process'
+
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
+import { screenshotPath } from './evidence'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -162,5 +165,167 @@ for (const phone of PHONES) {
         expect(read.outside, 'how far its box lies outside its notice').toBeLessThanOrEqual(0.5)
       })
     }
+  }
+}
+
+const SMALL = PHONES[1]
+const LARGE = PHONES[0]
+
+/** The stack, the first notice's title, and what the stack's box is, read from what is drawn. */
+async function stackOf(page: Page) {
+  return page.locator('.ms-banners').evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    const title = node.querySelector<HTMLElement>('.ms-banners-lead strong')
+    const head = title?.getBoundingClientRect() ?? null
+    const pane = document.querySelector('.m-session')?.getBoundingClientRect()
+    return {
+      height: box.height,
+      pane: pane?.height ?? 0,
+      top: node.scrollTop,
+      more: node.scrollHeight - node.clientHeight,
+      role: node.getAttribute('role'),
+      name: node.getAttribute('aria-label'),
+      tabindex: node.getAttribute('tabindex'),
+      overscroll: getComputedStyle(node).overscrollBehaviorY,
+      title: title?.textContent ?? null,
+      // How far the first line of the title lies inside the stack's box: its top and its first line's end.
+      titleStarts: head === null ? null : head.top - box.top,
+      titleLineEnds: head === null || title === null ? null : head.top + parseFloat(getComputedStyle(title).lineHeight) - box.bottom,
+      titleEnds: head === null ? null : head.bottom - box.bottom
+    }
+  })
+}
+
+// At the largest text on the smallest phone the first notice fills the pane unless the stack is bound:
+// the stack keeps to a third of the pane, its text scrolls to the end under a finger and a control at
+// the end takes a tap, and the composer's field is reached and takes a tap.
+test('at the largest text on 320 by 568 the stack keeps to a third of the pane, scrolls to its end, and leaves the composer to the person', async ({
+  page
+}) => {
+  await openWithNotices(page, SMALL, '312%')
+  const rest = await stackOf(page)
+  expect(rest.height, 'the height of the stack').toBeGreaterThan(0)
+  expect(rest.height, "the stack's height against a third of the pane").toBeLessThanOrEqual(rest.pane / 3 + 1)
+  expect(rest.more, 'the text that the stack holds beyond its box').toBeGreaterThan(1)
+  expect(rest.overscroll, 'a scroll that reaches its end stays in the stack').toBe('contain')
+
+  // The composer: its field is reached by the page's own scroll, lies inside the window, is what a hit test
+  // at its middle finds, and takes a tap.
+  const field = page.getByLabel('Message this session')
+  await field.scrollIntoViewIfNeeded()
+  const reached = await field.evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return { top: box.top, bottom: box.bottom, window: innerHeight, found: hit === node }
+  })
+  expect(reached.top, 'the top of the field against the window').toBeGreaterThanOrEqual(0)
+  expect(reached.bottom, 'the end of the field against the window').toBeLessThanOrEqual(reached.window)
+  expect(reached.found, 'a hit test at the middle of the field finds it').toBe(true)
+  await field.click()
+  await expect(field).toBeFocused()
+
+  // The stack's text, by a finger's own scroll (a wheel turn over the stack), to its end.
+  const stack = page.locator('.ms-banners')
+  await stack.scrollIntoViewIfNeeded()
+  const box = await stack.boundingBox()
+  expect(box, 'the stack is drawn').not.toBeNull()
+  await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2)
+  await page.mouse.wheel(0, 5000)
+  await expect
+    .poll(() => stack.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop), {
+      message: 'the text left under the stack after a scroll to its end'
+    })
+    .toBeLessThanOrEqual(1)
+  // At the end the control of the last notice takes a tap: it is in the stack's box, and pressing it
+  // does what it says.
+  await restartNotice(page).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(restartNotice(page)).toHaveCount(0)
+})
+
+// At the ordinary text size on the larger phone the notices are shorter than the bound: the open form
+// is as tall as its words, and the stack neither scrolls nor takes the focus.
+test('at the ordinary text size on 390 by 844 the open stack is as tall as its words', async ({ page }) => {
+  await openWithNotices(page, LARGE, '100%')
+  await openStack(page)
+  const open = await stackOf(page)
+  expect(open.more, 'the text that the stack holds beyond its box').toBeLessThanOrEqual(1)
+  expect(open.height, "the stack's height against a third of the pane").toBeLessThan(open.pane / 3)
+  expect(open.role, 'the stack is no region of its own').toBeNull()
+  expect(open.tabindex, 'the stack takes no focus').toBeNull()
+})
+
+// A box that scrolls has a name and takes the focus while it scrolls, and says its notices once.
+test('the stack that scrolls has a name and takes the focus, and says its notices once', async ({ page }) => {
+  await openWithNotices(page, SMALL, '312%')
+  const scrolling = await stackOf(page)
+  expect(scrolling.more, 'the text that the stack holds beyond its box').toBeGreaterThan(1)
+  expect(scrolling.role).toBe('region')
+  expect(scrolling.name).toBe('Notices')
+  const region = page.getByRole('region', { name: 'Notices' })
+  await region.focus()
+  await expect(region).toBeFocused()
+  const said = await page.locator('.ms-banners [data-announcements] p').allTextContents()
+  await expect(page.locator('.ms-banners [data-announcements]'), 'the one live region').toHaveCount(1)
+  expect(new Set(said).size, 'each notice said once').toBe(said.length)
+})
+
+// The stack rests at its top, so the first notice's title is in view; after a scroll, a notice that comes
+// or changes puts the title back in view.
+test("the first notice's title is in view at rest, and a changed notice puts it back after a scroll", async ({ page }) => {
+  await openWithNotices(page, SMALL, '312%')
+  const rest = await stackOf(page)
+  expect(rest.title).toBe('Connected again')
+  expect(rest.top, 'the stack rests at its top').toBe(0)
+  expect(rest.titleStarts ?? -99, 'where the title starts in the stack').toBeGreaterThanOrEqual(-1)
+  expect(rest.titleEnds ?? 99, 'where the title ends against the end of the stack').toBeLessThanOrEqual(1)
+
+  await page.locator('.ms-banners').evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+  })
+  expect((await stackOf(page)).top, 'the stack after a scroll').toBeGreaterThan(0)
+  await page.evaluate(() => {
+    window.krTestHost?.setConnected(false)
+  })
+  await expect.poll(async () => (await stackOf(page)).title, { message: 'the first notice after contact is lost' }).toBe(
+    'Not in contact with this host'
+  )
+  await expect.poll(async () => (await stackOf(page)).top, { message: 'where the stack stands after the change' }).toBe(0)
+  const changed = await stackOf(page)
+  expect(changed.titleStarts ?? -99, 'where the new title starts in the stack').toBeGreaterThanOrEqual(-1)
+  expect(changed.titleLineEnds ?? 99, "where the new title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
+})
+
+/**
+ * Keeps a picture of the page in the evidence folder. Where `KR_BANNER_PICTURES` is 1 it prints the
+ * picture into the run's output too, as a `PNG-BEGIN` line, the picture in base64 text, and a `PNG-END`
+ * line, so that a run on another machine hands the pictures back in its log.
+ */
+async function picture(page: Page, name: string): Promise<void> {
+  const file = `banner-stack-${name}-${test.info().project.name}`
+  await page.evaluate(() => Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined))))
+  const png: unknown = await page.screenshot({ path: screenshotPath(file) })
+  if (!(png instanceof Uint8Array)) throw new Error('the screenshot is not a picture')
+  if (env.KR_BANNER_PICTURES !== '1') return
+  let binary = ''
+  for (let at = 0; at < png.length; at += 0x8000) binary += String.fromCharCode(...png.subarray(at, at + 0x8000))
+  const text = btoa(binary)
+  const lines: string[] = []
+  for (let at = 0; at < text.length; at += 120) lines.push(text.slice(at, at + 120))
+  console.log([`PNG-BEGIN ${file}.png`, ...lines, 'PNG-END'].join('\n'))
+}
+
+// The three forms of the stack, at both phones and at the ordinary and the largest text: the one-line
+// form, the notice with its Dismiss control in view, and the open form.
+for (const phone of PHONES) {
+  for (const [sizeName, size] of [SIZES[0], SIZES[2]]) {
+    test(`pictures of the stack's three forms on ${phone.label} at ${sizeName}`, async ({ page }) => {
+      const key = `${String(phone.width)}x${String(phone.height)}-${size === '100%' ? 'ordinary' : 'largest'}`
+      await openWithNotices(page, phone, size)
+      await picture(page, `${key}-one-line`)
+      await restartNotice(page).getByRole('button', { name: 'Dismiss' }).scrollIntoViewIfNeeded()
+      await picture(page, `${key}-dismiss`)
+      await openStack(page)
+      await picture(page, `${key}-open`)
+    })
   }
 }

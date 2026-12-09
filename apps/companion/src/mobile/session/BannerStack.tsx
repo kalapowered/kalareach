@@ -9,6 +9,10 @@
  * notice that is not shown is out of sight and not removed. The stack keeps one live region, in the
  * page whatever it shows, that says each notice once as it arrives, the ones the fold hides too, and
  * its actions are there as soon as the stack is opened.
+ *
+ * The stack never takes more than about a third of the pane: what does not fit scrolls inside it. It
+ * rests at its top, so the title of the notice that stands first is in view, and it goes back to its
+ * top when a notice comes or changes. While it scrolls it takes the focus and has a name.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -29,16 +33,21 @@ export function BannerStack({
   readonly lead?: ReactNode
   readonly children: ReactNode
 }): ReactNode {
+  const box = useRef<HTMLDivElement | null>(null)
   const list = useRef<HTMLDivElement | null>(null)
   const [count, setCount] = useState(0)
   const [open, setOpen] = useState(false)
+  const [scrolls, setScrolls] = useState(false)
   const standing = lead !== undefined && lead !== null && lead !== false
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
-  // marks what is in the page after each commit and as the page changes under it.
+  // marks what is in the page after each commit and as the page changes under it. It also reads whether
+  // its notices are more than it shows, and puts itself back at its top when a notice comes or changes.
   useEffect(() => {
+    const outer = box.current
     const element = list.current
-    if (element === null) return undefined
+    if (outer === null || element === null) return undefined
+    let shown = ''
     const mark = () => {
       let found = 0
       for (const child of Array.from(element.children)) {
@@ -47,12 +56,25 @@ export function BannerStack({
         child.toggleAttribute('data-rest', something && found > 1)
       }
       setCount(found)
+      const now = [
+        outer.querySelector('.ms-banners-lead')?.textContent ?? '',
+        ...Array.from(element.children).map((child) => child.textContent ?? '')
+      ].join('\n')
+      if (now !== shown) {
+        shown = now
+        outer.scrollTop = 0
+      }
+      setScrolls(outer.scrollHeight - outer.clientHeight > 1)
     }
     mark()
     const watching = new MutationObserver(mark)
-    watching.observe(element, { childList: true, subtree: true, characterData: true })
+    watching.observe(outer, { childList: true, subtree: true, characterData: true })
+    const sizing = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(mark)
+    sizing?.observe(outer)
+    sizing?.observe(element)
     return () => {
       watching.disconnect()
+      sizing?.disconnect()
     }
   }, [])
 
@@ -60,9 +82,12 @@ export function BannerStack({
   return (
     <div
       className="ms-banners"
+      ref={box}
       data-open={open ? '' : undefined}
       data-count={count + (standing ? 1 : 0)}
       data-listed={count > 0 ? '' : undefined}
+      // A box that scrolls is reached by the keyboard and has a name; a box that holds all its notices is neither.
+      {...(scrolls ? { role: 'region', 'aria-label': 'Notices', tabIndex: 0 } : {})}
     >
       <AnnouncementScope>
         {standing ? <div className="ms-banners-lead">{lead}</div> : null}
