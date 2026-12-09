@@ -106,9 +106,9 @@ pub enum WordsRefused {
 /// The text, the message's identity (the instance, the thread and the connector's own identifier
 /// for the message), the binding revision it was read under, and the publisher and the digest of
 /// the package whose table named the places, are the frame's and the connection's own and this
-/// module's alone to set. The package is kept so that words from a release that is later revoked
-/// can be found. It carries no `Default`, `Deserialize` or `From`, and its `Debug` leaves the text
-/// out.
+/// module's alone to set. The package goes with the entry the words become, in memory only, so
+/// that words from a release that is later revoked can be found. It carries no `Default`,
+/// `Deserialize` or `From`, and its `Debug` leaves the text out.
 pub struct AgentWords {
     upstream_message: String,
     instance: ApplicationInstanceId,
@@ -256,15 +256,28 @@ impl SemanticLog {
         let cursor = self
             .push(MESSAGE_KIND, words.text, at, under)
             .map_err(|Exhausted| WordsRefused::Exhausted)?;
-        // What was not kept leaves no identity behind: a log in privacy mode holds nothing.
+        // What was not kept leaves no identity and no package behind: a log in privacy mode holds
+        // nothing.
         if self.entries.back().is_some_and(|(held, _)| *held == cursor) {
             self.words_seen.push_back(identity);
             while self.words_seen.len() > MAX_MESSAGE_ENTRIES {
                 self.words_seen.pop_front();
             }
+            self.routed_by.push_back((cursor, words.package));
         }
         self.keep_to_the_message_budget();
         Ok(cursor)
+    }
+
+    /// The package whose table routed the entry at `cursor`, where the log still holds that entry
+    /// and it is the agent's own words. It is for this module's own cases: nothing a caller or a
+    /// reader reaches names it.
+    #[cfg(test)]
+    fn routing_package_of(&self, cursor: StreamCursor) -> Option<&PackageIdentity> {
+        self.routed_by
+            .iter()
+            .find(|(held, _)| *held == cursor)
+            .map(|(_, package)| package)
     }
 
     /// Drops the oldest entries of the log, whatever their kind, until the words it holds are
@@ -288,6 +301,7 @@ impl SemanticLog {
             }
             self.first_retained = StreamCursor::new(evicted.get().saturating_add(1));
         }
+        self.drop_routes_of_evicted();
     }
 }
 
@@ -590,6 +604,77 @@ mod tests {
         let first = first.expect("a first cursor");
         assert_eq!(log.entries.len(), fits);
         assert_eq!(log.first_retained.get(), first.get() + 1);
+    }
+
+    #[test]
+    fn each_kept_line_keeps_the_package_that_routed_it_and_an_eviction_takes_it_along() {
+        let (mut log, lane) = log();
+        let held = instance();
+        let other = PackageIdentity {
+            package_digest: Digest256::from_bytes([6; 32]),
+            ..package()
+        };
+        let write = |log: &mut SemanticLog, item: &str, routed_by: &PackageIdentity| {
+            let words = AgentWords::decode(
+                &places(),
+                &frame_of(item, "said"),
+                held,
+                revision(1),
+                routed_by,
+            )
+            .expect("words");
+            log.append_agent_words(
+                words,
+                held,
+                Some(&thread()),
+                TimestampMs::new(1),
+                under(1),
+                lane.privacy_mark(),
+            )
+        };
+        let first = write(&mut log, "m-first", &package()).expect("written");
+        let second = write(&mut log, "m-second", &other).expect("written");
+        assert_eq!(log.routing_package_of(first), Some(&package()));
+        assert_eq!(
+            log.routing_package_of(second),
+            Some(&other),
+            "each line keeps the package that routed it, not the newest one"
+        );
+
+        // A refused item keeps nothing.
+        assert_eq!(
+            write(&mut log, "m-first", &other),
+            Err(WordsRefused::Repeated)
+        );
+        assert_eq!(log.routed_by.len(), log.entries.len());
+
+        // The oldest line goes past the count budget, and its package goes with it.
+        for number in 0..MAX_MESSAGE_ENTRIES - 1 {
+            write(&mut log, &format!("m-{number}"), &package()).expect("written");
+        }
+        assert_eq!(log.entries.len(), MAX_MESSAGE_ENTRIES);
+        assert_eq!(
+            log.routing_package_of(first),
+            None,
+            "an evicted line has no package"
+        );
+        assert_eq!(log.routing_package_of(second), Some(&other));
+        assert_eq!(
+            log.routed_by.len(),
+            log.entries.len(),
+            "no package outlives its entry"
+        );
+
+        // Privacy mode keeps nothing, and the packages go with the entries it removes.
+        lane.set_private(true);
+        write(&mut log, "m-private", &package()).expect("takes its number");
+        assert!(log.entries.is_empty());
+        assert!(log.routed_by.is_empty());
+        lane.set_private(false);
+        write(&mut log, "m-after", &package()).expect("written");
+        assert_eq!(log.routed_by.len(), 1);
+        log.discard();
+        assert!(log.routed_by.is_empty(), "a discard clears them");
     }
 
     #[test]
