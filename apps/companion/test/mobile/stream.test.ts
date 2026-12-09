@@ -1,0 +1,330 @@
+/**
+ * The conversation's rows, the window that is drawn, the phases of a send, and the place a reader keeps.
+ */
+
+import type { AgentSnapshotEntry } from '@kalareach/protocol'
+import { describe, expect, it } from 'vitest'
+
+import { agentEntry } from '../../src/model/agent'
+import type { ConversationItem } from '../../src/model/conversation'
+import type { InputState } from '../../src/model/receipts'
+import {
+  FIRST_VIEW,
+  MOST_PAGES,
+  PAGE,
+  anchorOf,
+  atEnd,
+  buildStream,
+  earlierOf,
+  hostRowOf,
+  phaseOf,
+  phaseWords,
+  pin,
+  readsAsDone,
+  scrollFor,
+  showEarlier,
+  startOf,
+  unpin,
+  type OwnSend,
+  type Phase,
+  type Placed,
+  type Row,
+  type View
+} from '../../src/mobile/model/stream'
+
+function entry(node: number, kind = 'message', text = `row ${String(node)}`, omitted = 0): ConversationItem {
+  const body: AgentSnapshotEntry = {
+    binding_revision: '1',
+    kind,
+    node: String(node),
+    observed_at: '0',
+    omitted_text_bytes: String(omitted),
+    text,
+    turn_id: null
+  }
+  return { source: 'entry', ...agentEntry('instance', body) }
+}
+
+function log(count: number): ConversationItem[] {
+  return Array.from({ length: count }, (_, index) => entry(index))
+}
+
+function send(
+  localId: string,
+  state: InputState,
+  options: { text?: string; after?: string | null; files?: boolean; queued?: boolean; shown?: false } = {}
+): OwnSend {
+  const text = options.text ?? `text of ${localId}`
+  const base: OwnSend = { localId, text, state, error: null }
+  if (options.shown === false) return base
+  return { ...base, shown: { after: options.after ?? null, files: options.files === true, queued: options.queued === true } }
+}
+
+function idsOf(rows: readonly Row[]): string[] {
+  return rows.map((row) => row.id)
+}
+
+describe('the host’s entries as rows', () => {
+  it('makes each kind its own row, by the kind and never by the words', () => {
+    expect(hostRowOf(entry(1, 'message'))?.kind).toBe('message')
+    expect(hostRowOf(entry(2, 'turn.ended', 'You said you were done'))?.kind).toBe('done')
+    expect(hostRowOf(entry(3, 'tool.finished'))).toMatchObject({ kind: 'tool', failed: false })
+    expect(hostRowOf(entry(4, 'tool.failed'))).toMatchObject({ kind: 'tool', failed: true })
+    for (const kind of ['thread.started', 'thread.continued', 'thread.ended', 'notification', 'plan.revised']) {
+      expect(hostRowOf(entry(5, kind))?.kind).toBe('quiet')
+    }
+  })
+
+  it('labels a kind it does not know with a neutral word, never with the kind’s identifier', () => {
+    const row = hostRowOf(entry(6, 'plan.revised'))
+    expect(row).toMatchObject({ kind: 'quiet', label: 'Update' })
+    expect(JSON.stringify(row)).not.toContain('Update from the agent')
+  })
+
+  it('carries the bytes that the host did not carry, and none where it carried all', () => {
+    expect(hostRowOf(entry(7, 'message', 'cut', 1200))?.omitted).toBe(1200)
+    expect(hostRowOf(entry(8, 'message', 'whole'))?.omitted).toBe(0)
+  })
+
+  it('draws no row for a document node: this layer draws entries', () => {
+    const node = { source: 'node', id: 'n', revision: '1', node: { id: 'n', revision: '1' }, under: null } as unknown as ConversationItem
+    expect(hostRowOf(node)).toBeNull()
+  })
+})
+
+describe('the phases of a send', () => {
+  const phases: readonly [InputState, boolean, Phase][] = [
+    ['queued', false, 'pending'],
+    ['sent', false, 'held'],
+    ['applied', false, 'applied'],
+    ['applied', true, 'queued'],
+    ['refused', false, 'refused'],
+    ['rejected', false, 'refused'],
+    ['not_taken', false, 'refused'],
+    ['unknown', false, 'unknown']
+  ]
+
+  it.each(phases)('reads state %s (queued by the person: %s) as %s', (state, queued, phase) => {
+    expect(phaseOf({ state, shown: { after: null, files: false, queued } })).toBe(phase)
+  })
+
+  it('reads as done only for an applied send, and for no other of the seven states', () => {
+    const states: readonly InputState[] = ['queued', 'sent', 'applied', 'refused', 'rejected', 'not_taken', 'unknown']
+    const done = states.filter((state) => readsAsDone(phaseOf({ state })))
+    expect(done).toEqual(['applied'])
+  })
+
+  it('says nothing for an applied send and something different for every other phase', () => {
+    expect(phaseWords('applied')).toBeNull()
+    const words = (['pending', 'held', 'queued', 'refused', 'unknown'] as const).map(phaseWords)
+    expect(words).toEqual(['Sending…', 'Received by the host', 'Queued for the agent', 'Not sent.', 'Not sure it was sent.'])
+    expect(new Set(words).size).toBe(words.length)
+  })
+
+  it('ends the pending display for a held send, a refusal and an unknown outcome', () => {
+    for (const state of ['sent', 'refused', 'rejected', 'not_taken', 'unknown'] as const) {
+      expect(phaseOf({ state })).not.toBe('pending')
+    }
+  })
+})
+
+describe('where a send stands among the host’s rows', () => {
+  const items = log(5)
+  const rowIds = items.map((item) => item.id)
+
+  it('sits right after the row it followed', () => {
+    const rows = buildStream(items, [send('own-1', 'applied', { after: rowIds[2] })], FIRST_VIEW, null).rows
+    expect(idsOf(rows)).toEqual([rowIds[0], rowIds[1], rowIds[2], 'own-1', rowIds[3], rowIds[4]])
+  })
+
+  it('keeps sends after one row in the order they were made', () => {
+    const rows = buildStream(
+      items,
+      [send('a', 'applied', { after: rowIds[4] }), send('b', 'sent', { after: rowIds[4] })],
+      FIRST_VIEW,
+      null
+    ).rows
+    expect(idsOf(rows).slice(-2)).toEqual(['a', 'b'])
+  })
+
+  it('stands a send made before the log held a row at the start, and keeps it there once it is applied', () => {
+    for (const state of ['queued', 'applied'] as const) {
+      const rows = buildStream(items, [send('first', state, { after: null })], FIRST_VIEW, null).rows
+      expect(idsOf(rows)[0]).toBe('first')
+    }
+  })
+
+  it('does not draw a settled send whose row is out of the window, until the row is in it', () => {
+    const many = log(PAGE + 20)
+    const first = many[0]?.id ?? ''
+    const sends = [send('old', 'applied', { after: first })]
+    expect(idsOf(buildStream(many, sends, FIRST_VIEW, null).rows)).not.toContain('old')
+    const wider = showEarlier(many.map((item) => item.id), FIRST_VIEW)
+    expect(idsOf(buildStream(many, sends, wider, null).rows)).toContain('old')
+  })
+
+  it('draws an unsettled send whose row is out of the window at the end', () => {
+    const many = log(PAGE + 20)
+    const first = many[0]?.id ?? ''
+    for (const state of ['queued', 'sent', 'refused', 'unknown'] as const) {
+      const rows = buildStream(many, [send('open', state, { after: first })], FIRST_VIEW, null).rows
+      expect(idsOf(rows).at(-1)).toBe('open')
+    }
+  })
+
+  it('treats a send made before the log held a row as out of the window when the window does not reach the log’s start', () => {
+    const many = log(PAGE + 20)
+    expect(idsOf(buildStream(many, [send('early', 'applied', { after: null })], FIRST_VIEW, null).rows)).not.toContain('early')
+    expect(idsOf(buildStream(many, [send('early', 'unknown', { after: null })], FIRST_VIEW, null).rows).at(-1)).toBe('early')
+  })
+
+  it('puts a record with no display data at the end while it is not settled, and draws none when it is', () => {
+    const open = buildStream(items, [send('old', 'unknown', { shown: false })], FIRST_VIEW, null).rows
+    expect(idsOf(open).at(-1)).toBe('old')
+    const done = buildStream(items, [send('old', 'applied', { shown: false })], FIRST_VIEW, null).rows
+    expect(idsOf(done)).not.toContain('old')
+  })
+
+  it('draws no row for an interrupt, and one for a send with files and no words', () => {
+    const interrupt: OwnSend = { localId: 'stop', text: '', state: 'applied', error: null }
+    const files = send('files', 'sent', { text: '', files: true })
+    const rows = buildStream(items, [interrupt, files], FIRST_VIEW, null).rows
+    expect(idsOf(rows)).toContain('files')
+    expect(idsOf(rows)).not.toContain('stop')
+    expect(rows.find((row) => row.id === 'files')).toMatchObject({ kind: 'own', files: true, text: '' })
+  })
+
+  it('never places a send by matching its words with a row’s', () => {
+    const same = [entry(1, 'message', 'hello there')]
+    const rows = buildStream(same, [send('mine', 'applied', { text: 'hello there', after: null })], FIRST_VIEW, null).rows
+    expect(idsOf(rows)).toEqual(['mine', same[0]?.id])
+  })
+
+  it('carries the host’s reason for a refusal and for no other phase', () => {
+    const refused: OwnSend = { ...send('r', 'refused'), error: { code: 'REFUSED', message: 'the session moved on' } }
+    const unknown: OwnSend = { ...send('u', 'unknown'), error: { code: 'X', message: 'ignored' } }
+    const rows = buildStream(items, [refused, unknown], FIRST_VIEW, null).rows
+    expect(rows.find((row) => row.id === 'r')).toMatchObject({ phase: 'refused', reason: 'the session moved on' })
+    expect(rows.find((row) => row.id === 'u')).toMatchObject({ phase: 'unknown', reason: null })
+  })
+
+  it('says a send went to an earlier conversation by its instance and by its binding revision', () => {
+    const now = { applicationInstanceId: 'a', agentBindingRevision: '2' }
+    const aimed = (applicationInstanceId: string | null, agentBindingRevision: string | null): OwnSend => ({
+      ...send('s', 'applied'),
+      sentTo: { applicationInstanceId, agentBindingRevision }
+    })
+    const earlier = (own: OwnSend, aim: typeof now | null) =>
+      buildStream(items, [own], FIRST_VIEW, aim).rows.find((row) => row.id === 's')
+    expect(earlier(aimed('a', '2'), now)).toMatchObject({ earlier: false })
+    expect(earlier(aimed('b', '2'), now)).toMatchObject({ earlier: true })
+    expect(earlier(aimed('a', '1'), now)).toMatchObject({ earlier: true })
+    expect(earlier(aimed('a', '1'), null)).toMatchObject({ earlier: false })
+  })
+})
+
+describe('the window of the host’s rows', () => {
+  const many = log(450)
+  const ids = many.map((item) => item.id)
+
+  it('draws the last 80 host rows, and own rows count toward no number', () => {
+    const sends = Array.from({ length: 30 }, (_, index) => send(`own-${String(index)}`, 'applied', { after: ids.at(-1) ?? null }))
+    const stream = buildStream(many, sends, FIRST_VIEW, null)
+    expect(stream.shown).toBe(PAGE)
+    expect(stream.rows.filter((row) => row.kind !== 'own')).toHaveLength(PAGE)
+    expect(stream.rows).toHaveLength(PAGE + 30)
+    expect(startOf(ids, FIRST_VIEW)).toBe(450 - PAGE)
+  })
+
+  it('adds 80 rows for each press of Show earlier, up to 400, and then says the rest stays on the computer', () => {
+    let view: View = FIRST_VIEW
+    const shown: number[] = []
+    const says: string[] = []
+    for (let press = 0; press < MOST_PAGES + 2; press += 1) {
+      shown.push(buildStream(many, [], view, null).shown)
+      says.push(earlierOf(ids, view))
+      view = showEarlier(ids, view)
+    }
+    expect(shown).toEqual([80, 160, 240, 320, 400, 400, 400])
+    expect(says).toEqual(['more', 'more', 'more', 'more', 'limit', 'limit', 'limit'])
+  })
+
+  it('says nothing is above it where the log is wholly drawn, and Show earlier then changes nothing', () => {
+    const few = log(30).map((item) => item.id)
+    expect(earlierOf(few, FIRST_VIEW)).toBe('none')
+    expect(showEarlier(few, FIRST_VIEW)).toBe(FIRST_VIEW)
+  })
+
+  it('moves its start only while the reader follows the end', () => {
+    const small = log(100)
+    const some = small.map((item) => item.id)
+    const reading = pin(some, FIRST_VIEW)
+    const startThen = startOf(some, reading)
+    const more = [...small, ...log(40).map((item, index) => entry(1000 + index))]
+    const moreIds = more.map((item) => item.id)
+    expect(startOf(moreIds, reading)).toBe(startThen)
+    expect(startOf(moreIds, unpin(reading))).toBe(more.length - PAGE)
+  })
+
+  it('draws every row that arrives while the reader is above, so that none above them leaves', () => {
+    const small = log(100)
+    const reading = pin(small.map((item) => item.id), FIRST_VIEW)
+    const more = [...small, ...Array.from({ length: 50 }, (_, index) => entry(1000 + index))]
+    const stream = buildStream(more, [], reading, null)
+    expect(stream.shown).toBe(more.length - 20)
+    expect(stream.rows[0]?.id).toBe(small[20]?.id)
+  })
+
+  it('adds a page above a reader who is above the end, and keeps the first row they had below it', () => {
+    const reading = pin(ids, FIRST_VIEW)
+    const wider = showEarlier(ids, reading)
+    expect(startOf(ids, wider)).toBe(startOf(ids, reading) - PAGE)
+  })
+
+  it('falls back to the end where the pinned row is gone', () => {
+    expect(startOf(ids, { pages: 1, pinned: 'no-such-row' })).toBe(450 - PAGE)
+  })
+})
+
+describe('the reader’s place', () => {
+  it('follows within 8 px of the end and not beyond', () => {
+    expect(atEnd(900, 400, 1300)).toBe(true)
+    expect(atEnd(893, 400, 1300)).toBe(true)
+    expect(atEnd(891, 400, 1300)).toBe(false)
+    expect(atEnd(0, 400, 380)).toBe(true)
+  })
+
+  const rowsAt = (heights: readonly number[], top = 0): Placed[] => {
+    let at = top
+    return heights.map((height, index) => {
+      const row = { id: `r${String(index)}`, top: at, bottom: at + height }
+      at += height
+      return row
+    })
+  }
+
+  it('holds the first row that reaches into the pane, with how far its top lies from the pane’s top', () => {
+    const rows = rowsAt([100, 100, 100], -130)
+    expect(anchorOf(rows, 0)).toEqual({ id: 'r1', offset: -30 })
+    expect(anchorOf(rows, 400)).toBeNull()
+  })
+
+  it('keeps a row’s offset when a row above it grows', () => {
+    const before = rowsAt([100, 100, 100], -130)
+    const anchor = anchorOf(before, 0)
+    expect(anchor).not.toBeNull()
+    // The first row grew by 60: every row under it moved down by 60.
+    const after = rowsAt([160, 100, 100], -130)
+    const delta = scrollFor(anchor ?? { id: '', offset: 0 }, after, 0)
+    expect(delta).toBe(60)
+    // Scrolled by that much, the anchor row lies where it did.
+    expect((after.find((row) => row.id === 'r1')?.top ?? 0) - (delta ?? 0)).toBe(before[1]?.top)
+  })
+
+  it('moves nothing when no row above changed, and says so when the held row is no longer drawn', () => {
+    const rows = rowsAt([100, 100, 100], -130)
+    const anchor = anchorOf(rows, 0)
+    expect(scrollFor(anchor ?? { id: '', offset: 0 }, rows, 0)).toBe(0)
+    expect(scrollFor({ id: 'gone', offset: 3 }, rows, 0)).toBeNull()
+  })
+})
