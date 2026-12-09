@@ -1282,6 +1282,47 @@ impl<C: Codec> Client<C> {
         self.await_response(request_id).await
     }
 
+    /// Passes a read the host admitted for a caller to the worker that owns its subject, and waits
+    /// on this link for the answer.
+    ///
+    /// The read takes this link's own next request identifier, and its parameters are written as
+    /// the level this link speaks reads them, so parameters that level cannot read are refused
+    /// before a byte is written. What travels beside the read is the actor the host verified, the
+    /// instant its authority runs out on the machine's own continuous clock (null for an authority
+    /// that does not expire), and the history scope of the grant the host decided the read under;
+    /// the worker narrows what it answers to that scope. An answer to another request is not this
+    /// read's answer and is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns the host's error, or a transport failure.
+    pub async fn forwarded_read<T: serde::Serialize + ?Sized>(
+        &mut self,
+        method: Method,
+        params: &T,
+        actor: &kr_protocol::actor::ActorEnvelope,
+        authority_deadline_boot_ms: Nullable<kr_protocol::scalars::U64>,
+        history: Option<&kr_protocol::grant::HistoryScope>,
+    ) -> Result<std::result::Result<ParamsValue, ProtocolError>> {
+        let request_id = self.next_id();
+        let params = self.codec.level().encode_params(method, params)?;
+        self.send(&ControlFrame::ForwardedRead(Box::new(
+            kr_protocol::local::ForwardedRequest {
+                request: Request {
+                    request_id,
+                    method: method.into(),
+                    method_version: MethodVersion::V1,
+                    params,
+                },
+                actor: actor.clone(),
+                authority_deadline_boot_ms,
+                history: history.cloned(),
+            },
+        )))
+        .await?;
+        self.await_response(request_id).await
+    }
+
     /// Reads the next frame, which may be a notification.
     ///
     /// Anything the host pushed while one of this client's own calls was outstanding comes out
