@@ -236,12 +236,16 @@
 }
 
 .m-label {
-  flex: none;
+  /* It gives way before the preview does and breaks inside a word that is wider than the row, so that at the largest text on a narrow screen it is never cut. */
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
 
 .m-preview {
-  flex: 1 1 auto;
+  /* It takes what the label leaves, and none of the label's room: the label breaks only where its own words do not fit. */
+  flex: 1 1 0;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
