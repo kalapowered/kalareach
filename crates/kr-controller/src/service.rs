@@ -2285,6 +2285,10 @@ mod a_result_the_lease_ended_over;
 #[cfg(test)]
 mod a_link_that_is_not_given_back;
 
+/// A read the host admitted for a caller, passed to a worker over this daemon's read link.
+#[cfg(test)]
+mod a_forwarded_read_over_the_read_link;
+
 /// A telling's wait for the registry between two notices, which ends before the limits around it.
 #[cfg(test)]
 mod a_telling_whose_wait_ends_before_its_limits;

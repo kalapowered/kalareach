@@ -4,9 +4,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use kr_ipc::client::BoundLink;
+use kr_protocol::actor::ActorEnvelope;
+use kr_protocol::envelope::ParamsValue;
+use kr_protocol::error::ProtocolError;
+use kr_protocol::grant::HistoryScope;
 use kr_protocol::ids::SessionId;
 use kr_protocol::method::Method;
+use kr_protocol::scalars::{Nullable, U64};
 use kr_protocol::session::{SessionReadParams, SessionReadResult, SessionSummary};
+use kr_protocol::wire::WireMessage;
 use kr_transport::lease::WorkerBinding;
 
 use crate::directory::{KnownWorker, Reconnect};
@@ -44,6 +50,54 @@ pub(super) const READ_LINK_BOUND: std::time::Duration = WORKER_EXCHANGE;
 /// worker this daemon launched holds its local owner to the lease until it is told, so waiting
 /// longer protects nothing; the publisher tells it when it can.
 const TELL_BEFORE_PUBLISHING: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A read the host admitted for a caller, as it goes to one worker over the read link
+/// ([`Controller::forwarded_over_the_read_link`]): the method and its parameters, and what the
+/// worker needs to answer as that caller and no one else.
+// Removed with the handler of the first read that goes this way, which is the first caller.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no read goes over the read link as its caller yet"
+    )
+)]
+pub(crate) struct ForwardedCall<'a, P: ?Sized> {
+    /// The method asked.
+    pub(crate) method: Method,
+    /// Its parameters, written under the level of the link the read goes over.
+    pub(crate) params: &'a P,
+    /// The actor the host verified, with the ingress it arrived on.
+    pub(crate) actor: &'a ActorEnvelope,
+    /// When the actor's authority runs out, on the machine's own continuous clock; null for one
+    /// that does not expire.
+    pub(crate) authority_deadline_boot_ms: Nullable<U64>,
+    /// The history scope of the grant the read was decided under.
+    pub(crate) history: Option<&'a HistoryScope>,
+}
+
+impl<P: serde::Serialize + Sync + ?Sized> ForwardedCall<'_, P> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no read goes over the read link as its caller yet"
+        )
+    )]
+    async fn send_over(
+        &self,
+        link: &mut BoundLink,
+    ) -> kr_ipc::Result<std::result::Result<ParamsValue, ProtocolError>> {
+        link.forwarded_read(
+            self.method,
+            self.params,
+            self.actor,
+            self.authority_deadline_boot_ms,
+            self.history,
+        )
+        .await
+    }
+}
 
 /// This daemon's link to one worker, taken out of its slot for the work its holder does over it.
 ///
@@ -554,6 +608,89 @@ impl Controller {
             // Kept for the moment this worker can no longer be asked (`Directory::ending`), while
             // the slot is still held, so that what the worker said is kept in the order it said it.
             self.directory.lock().await.heard(session_id, &read.session);
+            *slot = Some(link);
+            Ok(read)
+        })
+        .await
+        .map_err(|_| ControllerError::supervision("the worker did not answer the read in time"))?
+    }
+
+    /// Passes a read the host admitted for a caller to a worker over this daemon's read link, within
+    /// `patience` in all, and returns what the worker answered as the type `R`.
+    ///
+    /// It is [`Self::read_over_the_read_link`] for a read that is the caller's own: the frame
+    /// carries the actor, the instant the actor's authority runs out and the history scope of the
+    /// grant the read was decided under, and the worker answers as that caller and no one else.
+    /// The link is taken out of its slot for the exchange under one deadline, which covers the wait
+    /// for the slot, the opening of the link and the exchange.
+    ///
+    /// The level comes first: a worker whose level cannot read the parameters is sent nothing, and
+    /// takes no slot and no link. `still_admitted` is asked immediately before each write, the
+    /// retry on an old link included, and its refusal is the read's: nothing is sent after it. It
+    /// is a saving. It stops a request from leaving after the caller's authority moved; the guards
+    /// are the worker's own test of the authority's deadline, the host's decision after the answer
+    /// and the write of the answer to the caller.
+    ///
+    /// What the link does after each end:
+    ///
+    /// - An answer read to its end, a worker's refusal among them, is a whole exchange: the link
+    ///   goes back to its slot.
+    /// - A time-out, or the future dropped part way, leaves the slot empty and the link closed, so
+    ///   that an answer still on its way can never be taken for the next read's own.
+    /// - A transport error ends the link. Only when the link came from the slot, so that the worker
+    ///   or the path may have ended it since, one fresh link is opened and the read is sent again,
+    ///   inside the same deadline. A fresh link that fails is not tried again.
+    /// - An answer that does not read as `R` ends the link.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no read goes over the read link as its caller yet"
+        )
+    )]
+    pub(crate) async fn forwarded_over_the_read_link<P, R>(
+        self: &Arc<Self>,
+        worker: &KnownWorker,
+        call: &ForwardedCall<'_, P>,
+        still_admitted: &(dyn Fn() -> Result<()> + Sync),
+        patience: std::time::Duration,
+    ) -> Result<R>
+    where
+        P: serde::Serialize + Sync + ?Sized,
+        R: WireMessage,
+    {
+        worker
+            .level
+            .encode_params(call.method, call.params)
+            .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
+        let session_id = worker.descriptor.session_id;
+        let deadline = tokio::time::Instant::now() + patience;
+        tokio::time::timeout_at(deadline, async {
+            let mut slot = self.read_slot_of(session_id).await?.lock_owned().await;
+            let (mut link, from_slot) = match slot.take() {
+                Some(link) => (link, true),
+                None => (self.open_read_link(worker).await?, false),
+            };
+            still_admitted()?;
+            let mut answered = call.send_over(&mut link).await;
+            if from_slot && answered.is_err() {
+                link = self.open_read_link(worker).await?;
+                still_admitted()?;
+                answered = call.send_over(&mut link).await;
+            }
+            // A transport failure ends the link: it is dropped here, with the slot empty.
+            let value = match answered? {
+                Ok(value) => value,
+                // A refusal read to its end is a whole exchange, and the link goes back.
+                Err(refusal) => {
+                    *slot = Some(link);
+                    return Err(ControllerError::InvalidArgument(refusal.to_string()));
+                }
+            };
+            let read = link
+                .level()
+                .decode_value::<R>(&value)
+                .map_err(|error| ControllerError::InvalidArgument(error.to_string()))?;
             *slot = Some(link);
             Ok(read)
         })

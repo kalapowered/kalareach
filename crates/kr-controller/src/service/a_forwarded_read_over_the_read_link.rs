@@ -1,0 +1,582 @@
+//! A read the host admitted for a caller, passed to a worker over this daemon's read link.
+//!
+//! The read goes as a forwarded read: the worker is sent the caller's actor, the instant the
+//! caller's authority runs out and the history scope of the grant, and answers as that caller. The
+//! link is taken out of its slot for the exchange and goes back only when an answer was read to its
+//! end, so an answer that comes late can never be taken for the answer to the next read.
+//!
+//! The worker here is a stand-in on a real endpoint. It does with each forwarded read what the
+//! test has told it to do: answers it, refuses it, never answers it, answers it only when a gate
+//! opens, or ends the connection. Every answer carries the number of the read it answers, so a
+//! test knows whose answer it holds. Each case has a deadline of its own on the real clock, and
+//! every task the worker starts ends with the worker.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use kr_ipc::endpoint::{Connection, Listener};
+use kr_ipc::framed::split;
+use kr_ipc::peer::PeerIdentity;
+use kr_ipc::verify::WorkerIdentity;
+use kr_protocol::envelope::{ControlFrame, Outcome, ParamsValue, Response};
+use kr_protocol::error::{ErrorCode, ProtocolError};
+use kr_protocol::frame::StreamKind;
+use kr_protocol::grant::HistoryScope;
+use kr_protocol::ids::{ConnectionId, SessionId};
+use kr_protocol::local::ForwardedRequest;
+use kr_protocol::method::Method;
+use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, U64};
+use kr_protocol::session::{SessionReadParams, SessionReadResult};
+use tokio::sync::{Notify, oneshot};
+
+use super::a_close_a_worker_never_answers::{self as world, Silent};
+use super::workers::ForwardedCall;
+use crate::error::{ControllerError, Result};
+
+/// How long a case may run in all, on the real clock. Nothing is decided by it: a case that does
+/// not end by itself is the one thing that runs it out.
+const CASE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The patience a read is given where a case waits for it to run out: the time-out is the read's
+/// own, and this is the bound injected for it.
+const SHORT_PATIENCE: Duration = Duration::from_millis(100);
+
+/// The patience of a read that is expected to be answered. It decides nothing: only a read that
+/// never ends runs it out.
+const LONG_PATIENCE: Duration = Duration::from_secs(30);
+
+/// How many forwarded reads the worker keeps: a case that sends more has a fault of its own.
+const KEPT_READS: usize = 16;
+
+/// What the worker does with a forwarded read, in the order the reads arrive on any connection.
+enum Behaviour {
+    /// Answers it with its own number.
+    Answer,
+    /// Refuses it.
+    Refuse,
+    /// Answers it, and then ends the connection.
+    AnswerThenEnd,
+    /// Ends the connection without an answer.
+    End,
+    /// Answers it when the gate opens, or when its end is dropped.
+    AnswerWhen(oneshot::Receiver<()>),
+}
+
+/// What the worker has been sent and has done.
+struct Script {
+    behaviours: Mutex<VecDeque<Behaviour>>,
+    /// The forwarded reads, with the number of the connection each came over, in arrival order.
+    heard: Mutex<Vec<(usize, ForwardedRequest)>>,
+    connections: AtomicUsize,
+    /// How many connections the worker ended itself.
+    ended: AtomicUsize,
+    /// How many answers it wrote after a gate opened, whether or not anything could read them.
+    gated_answers: AtomicUsize,
+    /// Told whenever one of the above changes.
+    changed: Notify,
+}
+
+impl Script {
+    fn new(behaviours: Vec<Behaviour>) -> Arc<Self> {
+        Arc::new(Self {
+            behaviours: Mutex::new(behaviours.into()),
+            heard: Mutex::new(Vec::new()),
+            connections: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            gated_answers: AtomicUsize::new(0),
+            changed: Notify::new(),
+        })
+    }
+
+    fn reads(&self) -> Vec<(usize, ForwardedRequest)> {
+        self.heard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    /// Notes a forwarded read and takes the behaviour it is to meet. A worker with none left
+    /// answers.
+    fn arrive(&self, connection: usize, read: &ForwardedRequest) -> (usize, Behaviour) {
+        let arrival = {
+            let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
+            if heard.len() < KEPT_READS {
+                heard.push((connection, read.clone()));
+            }
+            heard.len()
+        };
+        let behaviour = self
+            .behaviours
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(Behaviour::Answer);
+        self.changed.notify_waiters();
+        (arrival, behaviour)
+    }
+
+    /// Waits until `done` holds, and fails the case after [`CASE_DEADLINE`].
+    async fn until(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        let waiting = async {
+            loop {
+                let changed = self.changed.notified();
+                if done(self) {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        tokio::time::timeout(CASE_DEADLINE, waiting)
+            .await
+            .unwrap_or_else(|_| panic!("{what} did not happen"));
+    }
+}
+
+/// What the worker answers a read with: a live session whose working folder names the read.
+fn answer_of(session_id: SessionId, arrival: usize) -> ParamsValue {
+    let mut read = world::read_result(session_id);
+    read.session.cwd = format!("read {arrival}");
+    ParamsValue::from_typed(&read).expect("encodes")
+}
+
+/// An endpoint that proves itself as a worker and does with each forwarded read what `script`
+/// says. Every connection it accepts is a task of its own, which ends when the endpoint's task
+/// does.
+fn scripted(
+    script: Arc<Script>,
+) -> impl FnOnce(Listener, Arc<WorkerIdentity>, String) -> tokio::task::JoinHandle<()> {
+    move |listener, identity, endpoint_text| {
+        tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                let Ok((connection, peer)) = listener.accept().await else {
+                    return;
+                };
+                let number = script.connections.fetch_add(1, Ordering::SeqCst) + 1;
+                script.changed.notify_waiters();
+                connections.spawn(serve(
+                    connection,
+                    peer,
+                    Arc::clone(&identity),
+                    endpoint_text.clone(),
+                    number,
+                    Arc::clone(&script),
+                ));
+            }
+        })
+    }
+}
+
+async fn serve(
+    connection: Connection,
+    peer: PeerIdentity,
+    identity: Arc<WorkerIdentity>,
+    endpoint_text: String,
+    number: usize,
+    script: Arc<Script>,
+) {
+    let (mut reader, mut writer) = split(connection, StreamKind::Control);
+    let connection_id = ConnectionId::new(kr_ipc::new_uuid());
+    while let Ok(frame) = reader.read_message::<ControlFrame>().await {
+        if let Some(answers) = world::handshake(
+            &frame,
+            &identity,
+            &endpoint_text,
+            connection_id,
+            &peer,
+            &CanonicalSet::new(),
+        ) {
+            for answer in answers {
+                if writer.write_message(&answer).await.is_err() {
+                    return;
+                }
+            }
+            continue;
+        }
+        let ControlFrame::ForwardedRead(read) = frame else {
+            continue;
+        };
+        let (arrival, behaviour) = script.arrive(number, &read);
+        let request_id = read.request.request_id;
+        let answering = |outcome| {
+            ControlFrame::Response(Response {
+                request_id,
+                outcome,
+            })
+        };
+        let session_id = identity.session_id();
+        let written = match behaviour {
+            Behaviour::End => {
+                script.ended.fetch_add(1, Ordering::SeqCst);
+                script.changed.notify_waiters();
+                return;
+            }
+            Behaviour::Answer => {
+                let answer = answering(Outcome::Ok(answer_of(session_id, arrival)));
+                writer.write_message(&answer).await
+            }
+            Behaviour::Refuse => {
+                let refusal = answering(Outcome::Error(ProtocolError::new(
+                    ErrorCode::PermissionDenied,
+                    "refused by the worker",
+                )));
+                writer.write_message(&refusal).await
+            }
+            Behaviour::AnswerThenEnd => {
+                let answer = answering(Outcome::Ok(answer_of(session_id, arrival)));
+                let _ = writer.write_message(&answer).await;
+                script.ended.fetch_add(1, Ordering::SeqCst);
+                script.changed.notify_waiters();
+                return;
+            }
+            Behaviour::AnswerWhen(gate) => {
+                let _ = gate.await;
+                let answer = answering(Outcome::Ok(answer_of(session_id, arrival)));
+                let written = writer.write_message(&answer).await;
+                script.gated_answers.fetch_add(1, Ordering::SeqCst);
+                script.changed.notify_waiters();
+                written
+            }
+        };
+        if written.is_err() {
+            return;
+        }
+    }
+}
+
+/// A daemon with one worker, a stand-in that does what `behaviours` say.
+async fn worker_that(behaviours: Vec<Behaviour>) -> (Silent, Arc<Script>) {
+    let script = Script::new(behaviours);
+    let silent = world::fake_world_reached(scripted(Arc::clone(&script))).await;
+    (silent, script)
+}
+
+/// Ends the stand-in, with a bound on how long that takes.
+async fn end(silent: Silent) {
+    silent.serving.abort();
+    let _ = tokio::time::timeout(CASE_DEADLINE, silent.serving).await;
+}
+
+fn the_scope() -> HistoryScope {
+    HistoryScope {
+        lower_bound_ms: Nullable::some(TimestampMs::new(2_000)),
+        include_live_screen: false,
+        named_questions: CanonicalSet::new(),
+        named_approvals: CanonicalSet::new(),
+    }
+}
+
+/// What a read of the world's session says, which is the number of the read that was answered.
+fn which(read: &SessionReadResult) -> &str {
+    &read.session.cwd
+}
+
+/// Passes the read of the world's own session over its read link, as the world's actor, and
+/// asks `still_admitted` immediately before each write.
+async fn read_within(
+    silent: &Silent,
+    patience: Duration,
+    still_admitted: &(dyn Fn() -> Result<()> + Sync),
+) -> Result<SessionReadResult> {
+    let scope = the_scope();
+    let call = ForwardedCall {
+        method: Method::SessionRead,
+        params: &SessionReadParams {
+            session_id: silent.session_id,
+        },
+        actor: &silent.actor,
+        authority_deadline_boot_ms: Nullable::some(U64::new(9)),
+        history: Some(&scope),
+    };
+    silent
+        .controller
+        .forwarded_over_the_read_link::<SessionReadParams, SessionReadResult>(
+            &silent.worker,
+            &call,
+            still_admitted,
+            patience,
+        )
+        .await
+}
+
+fn always() -> Result<()> {
+    Ok(())
+}
+
+/// Whether the daemon holds a link in the worker's read slot.
+async fn slot_holds_a_link(silent: &Silent) -> bool {
+    let slot = silent
+        .controller
+        .read_links
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&silent.session_id)
+        .map(Arc::clone);
+    match slot {
+        Some(slot) => slot.lock().await.is_some(),
+        None => false,
+    }
+}
+
+/// A read over the read link reaches the worker as a forwarded read that carries its caller: the
+/// actor, the authority's deadline and the history scope. The link that carried it goes back to
+/// its slot, and the next read goes over the same connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forwarded_read_carries_its_caller_and_leaves_its_link_in_the_slot() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(Vec::new()).await;
+        let first = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        assert_eq!(which(&first), "read 1");
+        assert!(
+            slot_holds_a_link(&silent).await,
+            "the link went back to its slot"
+        );
+        let second = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        assert_eq!(which(&second), "read 2");
+
+        let reads = script.reads();
+        assert_eq!(reads.len(), 2);
+        assert_eq!(script.connections(), 1, "over one connection");
+        assert_eq!(reads[0].0, reads[1].0);
+        let read = &reads[0].1;
+        assert_eq!(read.request.method, Method::SessionRead.into());
+        assert_eq!(read.actor, silent.actor);
+        assert_eq!(read.authority_deadline_boot_ms, Nullable::some(U64::new(9)));
+        assert_eq!(read.history, Some(the_scope()));
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A worker's refusal, read to its end, is a whole exchange: the read fails with the worker's
+/// words, the link goes back to its slot, and the next read goes over the same connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_the_worker_gives_leaves_its_link_in_the_slot() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(vec![Behaviour::Refuse]).await;
+        let refused = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect_err("the worker refuses");
+        assert!(
+            matches!(&refused, ControllerError::InvalidArgument(text)
+                if text.contains("refused by the worker")),
+            "{refused}"
+        );
+        assert!(
+            slot_holds_a_link(&silent).await,
+            "the link went back to its slot"
+        );
+        let after = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers the next read");
+        assert_eq!(which(&after), "read 2");
+        assert_eq!(script.connections(), 1, "over the same connection");
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A read that runs out of patience closes its link and leaves the slot empty. The answer that
+/// comes afterwards, on a connection nobody reads, is never the next read's answer: the next read
+/// opens a connection of its own and is answered for itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_that_runs_out_of_patience_closes_its_link_and_a_late_answer_is_nobodys() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (gate, opened) = oneshot::channel();
+        let (silent, script) = worker_that(vec![Behaviour::AnswerWhen(opened)]).await;
+        let refused = read_within(&silent, SHORT_PATIENCE, &always)
+            .await
+            .expect_err("the worker has not answered in time");
+        assert!(
+            matches!(&refused, ControllerError::Supervision { detail }
+                if detail.contains("did not answer the read in time")),
+            "{refused}"
+        );
+        assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+        gate.send(()).expect("the worker still waits at its gate");
+        script
+            .until("the late answer was written", |script| {
+                script.gated_answers.load(Ordering::SeqCst) == 1
+            })
+            .await;
+
+        let next = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the next read is answered");
+        assert_eq!(which(&next), "read 2", "its own answer");
+        assert_eq!(script.connections(), 2, "over a connection of its own");
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A read whose future is dropped part way closes its link as one that ran out of patience does,
+/// and a late answer is nobody's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_whose_future_is_dropped_closes_its_link_and_a_late_answer_is_nobodys() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (gate, opened) = oneshot::channel();
+        let (silent, script) = worker_that(vec![Behaviour::AnswerWhen(opened)]).await;
+        let silent = Arc::new(silent);
+        let reading = Arc::clone(&silent);
+        let task =
+            tokio::spawn(
+                async move { read_within(&reading, LONG_PATIENCE, &always).await.is_ok() },
+            );
+        script
+            .until("the worker was sent the read", |script| {
+                script.reads().len() == 1
+            })
+            .await;
+        task.abort();
+        assert!(
+            task.await.is_err_and(|ended| ended.is_cancelled()),
+            "the future was dropped part way through its exchange"
+        );
+        assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+        gate.send(()).expect("the worker still waits at its gate");
+        script
+            .until("the late answer was written", |script| {
+                script.gated_answers.load(Ordering::SeqCst) == 1
+            })
+            .await;
+
+        let next = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the next read is answered");
+        assert_eq!(which(&next), "read 2", "its own answer");
+        assert_eq!(script.connections(), 2, "over a connection of its own");
+        end(Arc::into_inner(silent).expect("the task that read ended")).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A link that came out of the slot and fails at once is an old one: the worker ended it since.
+/// One fresh link is opened and the read goes again, and the check that the caller is still
+/// admitted runs before each of the two writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_the_worker_ended_since_is_replaced_once_and_the_check_runs_before_each_write() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(vec![Behaviour::AnswerThenEnd]).await;
+        let first = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        assert_eq!(which(&first), "read 1");
+        script
+            .until("the worker ended the connection", |script| {
+                script.ended.load(Ordering::SeqCst) == 1
+            })
+            .await;
+
+        let checks = AtomicUsize::new(0);
+        let counting = || {
+            checks.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let second = read_within(&silent, LONG_PATIENCE, &counting)
+            .await
+            .expect("the read goes again over a fresh link");
+        assert_eq!(which(&second), "read 2");
+        assert_eq!(script.connections(), 2, "one fresh link");
+        assert_eq!(checks.load(Ordering::SeqCst), 2, "before each write");
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The read is sent again only once, and only over a link that came out of the slot: a fresh link
+/// that fails is the read's failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_link_that_fails_is_not_tried_again() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(vec![Behaviour::AnswerThenEnd, Behaviour::End]).await;
+        read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        script
+            .until("the worker ended the connection", |script| {
+                script.ended.load(Ordering::SeqCst) == 1
+            })
+            .await;
+
+        let failed = read_within(&silent, LONG_PATIENCE, &always).await;
+        assert!(failed.is_err(), "the fresh link failed");
+        assert_eq!(script.connections(), 2, "no third link");
+        assert_eq!(script.reads().len(), 2, "no third request");
+        assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The caller's authority is asked immediately before a write, and a refusal is the read's: where
+/// it comes before the first write, or before the write on a fresh link, nothing is sent after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_the_check_refuses_is_not_sent() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(vec![Behaviour::AnswerThenEnd]).await;
+        let refusing = || -> Result<()> {
+            Err(ControllerError::PermissionDenied {
+                detail: "the grant moved".to_owned(),
+            })
+        };
+        let refused = read_within(&silent, LONG_PATIENCE, &refusing)
+            .await
+            .expect_err("the check refuses");
+        assert!(
+            matches!(&refused, ControllerError::PermissionDenied { detail }
+                if detail == "the grant moved"),
+            "{refused}"
+        );
+        assert_eq!(script.reads().len(), 0, "nothing was sent");
+
+        // The same where the first write goes and the one on the fresh link is refused.
+        read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        script
+            .until("the worker ended the connection", |script| {
+                script.ended.load(Ordering::SeqCst) == 1
+            })
+            .await;
+        let checks = AtomicUsize::new(0);
+        let refusing_the_second = || -> Result<()> {
+            if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(())
+            } else {
+                refusing()
+            }
+        };
+        let refused = read_within(&silent, LONG_PATIENCE, &refusing_the_second)
+            .await
+            .expect_err("the check refuses the write on the fresh link");
+        assert!(
+            matches!(&refused, ControllerError::PermissionDenied { .. }),
+            "{refused}"
+        );
+        assert_eq!(
+            script.reads().len(),
+            1,
+            "the worker was sent one read in all"
+        );
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
