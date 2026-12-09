@@ -7131,103 +7131,137 @@ async fn a_launch_carries_the_recorded_directory_and_a_refusal_for_it_or_an_edit
         LaunchRejectionReason::CwdRevisionMismatch,
         LaunchRejectionReason::BufferNotEmpty,
     ] {
-        let mut wired = wired().await;
-        let mut client = LocalClient::connect(&wired.endpoint, LocalClientKind::Cli, build())
-            .await
-            .expect("connects");
-        let holder = holder_over(&mut client, &wired).await;
-
-        // The reader enters at the third revision of the shell's working directory, and when it
-        // answers the worker's fence it says the shell is at the fourth.
-        wired
-            .bridge
-            .send_event(BridgeEvent::EditorEnter(RootEditorEnterParams {
-                session_id: wired.session_id,
-                root_process: kr_ipc::identity::current_process_start_identity()
-                    .expect("this process"),
-                prompt_generation: PromptGeneration::new(1),
-                reader_revision: ReaderRevision::new(1),
-                reader_context: ReaderContext::Primary,
-                editor: editor_state(true, 1),
-                cwd_revision: CwdRevision::new(3),
-            }))
-            .await
-            .expect("enters");
-        let fence_id = asked_for_a_fence(&mut wired).await;
-        wired
-            .bridge
-            .answer(
-                kr_protocol::ids::RequestId::new(0),
-                BridgeAnswer::Fence(RootEditorFenceResult::Acknowledged(FenceAcknowledgement {
-                    fence_id,
-                    prompt_generation: PromptGeneration::new(1),
-                    reader_revision: ReaderRevision::new(1),
-                    reader_context: ReaderContext::Primary,
-                    queues: QueueDrainReport::CLEAR,
-                    snapshot: KeyQueueSnapshot::drained(),
-                    editor: editor_state(true, 1),
-                    cwd_revision: CwdRevision::new(4),
-                })),
-            )
-            .await
-            .expect("acknowledges");
-        let fence = published(&mut wired).await;
-
-        let target = wired.target();
-        let params = launch_of(&wired, &fence, "kr-refused-by-the-reader");
-        let calling = tokio::spawn(async move {
-            let outcome = client
-                .mutate(
-                    Method::ShellLaunch,
-                    ActionId::new(kr_ipc::new_uuid()),
-                    target,
-                    &params,
-                )
-                .await;
-            (client, outcome)
-        });
-        let request = next_launch_asked(&mut wired).await;
-        assert_eq!(
-            request.expected_cwd_revision,
-            CwdRevision::new(4),
-            "{reason:?}: the reader is handed the revision it reported when it fenced the prompt"
-        );
-        assert_eq!(
-            request.expected_buffer_revision,
-            EditorBufferRevision::new(1),
-            "{reason:?}: and the buffer revision the caller expects"
-        );
-        wired
-            .bridge
-            .answer(
-                kr_protocol::ids::RequestId::new(0),
-                BridgeAnswer::Launch(LaunchDecision::Rejected(LaunchRejection {
-                    transaction: request.transaction,
-                    reason,
-                    fence_id: request.fence_id,
-                    prompt_generation: fence.prompt_generation,
-                    buffer_revision: EditorBufferRevision::new(1),
-                })),
-            )
-            .await
-            .expect("refuses");
-        // The connection is kept until the case ends, with the keys typed below.
-        let (_client, outcome) = tokio::time::timeout(SOON, calling)
-            .await
-            .expect("the caller was answered")
-            .expect("joins");
-        let refused = outcome
-            .expect("reaches the worker")
-            .expect_err("the reader installed nothing");
+        let refused = a_launch_the_reader_refuses(reason).await;
         assert_eq!(
             refused.code,
             ErrorCode::DraftConflict,
             "{reason:?}: {refused}"
         );
-        assert!(wired.runtime.session().late_installations().is_empty());
-        terminal_holds_none_of(&wired, holder, 0, &["kr-refused-by-the-reader"]).await;
-        wired.close().await;
     }
+}
+
+/// KR-REQ-23.38: a reader that refuses a launch because a table of its own shell would change the
+/// line (a function, an alias or a global alias) installs nothing, and the caller is told
+/// SHELL_INTEGRATION_UNSUPPORTED, not a conflict of its draft: the shell's own state refuses, and
+/// the same launch is refused again until that state changes. The message names the table's
+/// reason, and nothing of the launch is in the terminal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_a_table_of_the_shell_would_change_is_refused_as_unsupported_with_its_reason() {
+    for reason in [
+        LaunchRejectionReason::FunctionShadowsLaunchWord,
+        LaunchRejectionReason::AliasShadowsLaunchWord,
+        LaunchRejectionReason::GlobalAliasShadowsLaunchWord,
+    ] {
+        let refused = a_launch_the_reader_refuses(reason).await;
+        assert_eq!(
+            refused.code,
+            ErrorCode::ShellIntegrationUnsupported,
+            "{reason:?}: {refused}"
+        );
+        assert!(
+            refused.message.contains(reason.as_str()),
+            "{reason:?}: the caller reads the reason's name beside the code: {refused}"
+        );
+    }
+}
+
+/// Drives one launch that the reader refuses with `reason`, over a session of its own, and
+/// returns what the caller was told. The reader is handed the directory and buffer revisions the
+/// session recorded, and the refusal leaves nothing of the launch in the terminal.
+async fn a_launch_the_reader_refuses(
+    reason: LaunchRejectionReason,
+) -> kr_protocol::error::ProtocolError {
+    let mut wired = wired().await;
+    let mut client = LocalClient::connect(&wired.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects");
+    let holder = holder_over(&mut client, &wired).await;
+
+    // The reader enters at the third revision of the shell's working directory, and when it
+    // answers the worker's fence it says the shell is at the fourth.
+    wired
+        .bridge
+        .send_event(BridgeEvent::EditorEnter(RootEditorEnterParams {
+            session_id: wired.session_id,
+            root_process: kr_ipc::identity::current_process_start_identity().expect("this process"),
+            prompt_generation: PromptGeneration::new(1),
+            reader_revision: ReaderRevision::new(1),
+            reader_context: ReaderContext::Primary,
+            editor: editor_state(true, 1),
+            cwd_revision: CwdRevision::new(3),
+        }))
+        .await
+        .expect("enters");
+    let fence_id = asked_for_a_fence(&mut wired).await;
+    wired
+        .bridge
+        .answer(
+            kr_protocol::ids::RequestId::new(0),
+            BridgeAnswer::Fence(RootEditorFenceResult::Acknowledged(FenceAcknowledgement {
+                fence_id,
+                prompt_generation: PromptGeneration::new(1),
+                reader_revision: ReaderRevision::new(1),
+                reader_context: ReaderContext::Primary,
+                queues: QueueDrainReport::CLEAR,
+                snapshot: KeyQueueSnapshot::drained(),
+                editor: editor_state(true, 1),
+                cwd_revision: CwdRevision::new(4),
+            })),
+        )
+        .await
+        .expect("acknowledges");
+    let fence = published(&mut wired).await;
+
+    let target = wired.target();
+    let params = launch_of(&wired, &fence, "kr-refused-by-the-reader");
+    let calling = tokio::spawn(async move {
+        let outcome = client
+            .mutate(
+                Method::ShellLaunch,
+                ActionId::new(kr_ipc::new_uuid()),
+                target,
+                &params,
+            )
+            .await;
+        (client, outcome)
+    });
+    let request = next_launch_asked(&mut wired).await;
+    assert_eq!(
+        request.expected_cwd_revision,
+        CwdRevision::new(4),
+        "{reason:?}: the reader is handed the revision it reported when it fenced the prompt"
+    );
+    assert_eq!(
+        request.expected_buffer_revision,
+        EditorBufferRevision::new(1),
+        "{reason:?}: and the buffer revision the caller expects"
+    );
+    wired
+        .bridge
+        .answer(
+            kr_protocol::ids::RequestId::new(0),
+            BridgeAnswer::Launch(LaunchDecision::Rejected(LaunchRejection {
+                transaction: request.transaction,
+                reason,
+                fence_id: request.fence_id,
+                prompt_generation: fence.prompt_generation,
+                buffer_revision: EditorBufferRevision::new(1),
+            })),
+        )
+        .await
+        .expect("refuses");
+    // The connection is kept until the case ends, with the keys typed below.
+    let (_client, outcome) = tokio::time::timeout(SOON, calling)
+        .await
+        .expect("the caller was answered")
+        .expect("joins");
+    let refused = outcome
+        .expect("reaches the worker")
+        .expect_err("the reader installed nothing");
+    assert!(wired.runtime.session().late_installations().is_empty());
+    terminal_holds_none_of(&wired, holder, 0, &["kr-refused-by-the-reader"]).await;
+    wired.close().await;
+    refused
 }
 
 /// KR-REQ-23.38: `shell.launch` checks the editor. A session that runs a stock shell has no
