@@ -3259,7 +3259,9 @@ impl Catalogue {
     /// Removes an installation.
     ///
     /// The release it leaves may still be bound, and is retired with what it held, so a binding
-    /// on it keeps no more than that and ends at its next admission boundary. `counted` is how
+    /// on it keeps no more than that and ends at its next admission boundary. A release of an
+    /// enrolment this build does not honour, or whose record cannot be read to say, is retired
+    /// with no cap: the owner's removal never waits on that read. `counted` is how
     /// many live bindings the workers reported holding the package, and the admission revision
     /// their reports were at: the removal answers with that count only when it commits right
     /// after that revision, and with `None` when another change committed in between or there is
@@ -3285,8 +3287,9 @@ impl Catalogue {
             let affected_bindings = counted
                 .filter(|(counted_at, _)| *counted_at == revision)
                 .map(|(_, count)| count);
-            // A release of an enrolment this build does not honour keeps no cap in its retirement.
-            let honoured = replaced_is_honoured(trust, changes, Some(&current))?;
+            // A release of an enrolment this build does not honour keeps no cap in its retirement,
+            // and so does one whose enrolment's record cannot be read to say: the removal goes on.
+            let honoured = replaced_is_honoured(trust, changes, Some(&current)).unwrap_or(false);
             changes.retire_release(&retired_from(&current, honoured))?;
             changes.uninstall(environment_id, plugin_id)?;
             // Once the seed has made its enrolment here, an owner's uninstall of a plugin the seed
@@ -3796,7 +3799,6 @@ fn installation_view(
     })
 }
 
-/// Returns the release an installation leaves, with the effective grants it held on it.
 /// The record of a release an installation leaves, with the most a binding on it may use: what the
 /// installation's grants made effective, or nothing where this build does not honour the
 /// enrolment the installation came through.

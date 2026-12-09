@@ -323,7 +323,8 @@ impl SeedTrust {
 /// marked enrolment that has been removed, and one whose old root the seed left, has no root to
 /// test and does not stand. A marked enrolment does not stand in a build with no tester set,
 /// whatever its record holds, and none is read for it; where the build has the set and the record
-/// cannot be read, it does not stand either. In a build WITH
+/// cannot be read, it does not stand either: that answer fails closed, and the next settle, at the
+/// daemon's start, corrects it once the record can be read. In a build WITH
 /// the tester set, an enrolment the seed made under another set stands only where this build
 /// trusts its root: a kept development store gives no tester Allow and Deny. Everything else
 /// stands, as it did before the mark: the owner's enrolments and, in a build without the set,
