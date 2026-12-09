@@ -765,6 +765,8 @@ pub struct Companion {
     pub channels: Arc<Mutex<std::collections::BTreeMap<u32, Vec<serde_json::Value>>>>,
     /// What a test does to this phone's connections to a paired host, when it was given the means.
     pub control: Option<Arc<LinkControl>>,
+    /// What this device's link was asked and what each ask came to, as the device saw it.
+    pub trace: Arc<LinkTrace>,
 }
 
 /// The inbox an `attention_read` answer carries: the answer is the owner's key and the host's result,
@@ -822,13 +824,29 @@ impl Companion {
     /// `account`.
     pub fn start_with_voice(
         data: &std::path::Path,
-        parts: Parts,
+        mut parts: Parts,
         ceremony: Arc<dyn kr_client::pairing::owner::Ceremony>,
         paste: Arc<dyn companion_tauri::pairing::IntakePlatform>,
         calls: companion_tauri::voice::Calls,
         account: companion_tauri::account::AccountSlot,
     ) -> Self {
         use tauri::Listener as _;
+
+        // The record stands outside whatever the test put the link behind, so it holds what the
+        // device itself was told.
+        let trace = LinkTrace::new();
+        let behind = parts.link.take();
+        let recorded = Arc::clone(&trace);
+        parts.link = Some(Box::new(move |own, pool| {
+            let link = match behind {
+                Some(behind) => behind(own, pool),
+                None => own,
+            };
+            Arc::new(TracedLink {
+                inner: link,
+                trace: recorded,
+            }) as Arc<dyn kr_client::pairing::link::HostLink>
+        }));
 
         let state = companion_tauri::AppState::new();
         state.keep_under(data);
@@ -1010,6 +1028,7 @@ impl Companion {
             connection,
             channels,
             control: None,
+            trace,
         }
     }
 
@@ -1218,12 +1237,25 @@ impl Companion {
     /// An attempt that has ended gets nowhere more, so a state `until` does not accept that says
     /// it ended fails the case there and then, with the words the attempt ended with, and not
     /// after the watchdog. A watchdog that runs out says the states the screen went through and
-    /// when, and the device's own state, and never the verification value.
+    /// when, the device's own state, and what the device's link was asked for in the time of the
+    /// wait and what each ask came to, and never the verification value.
     pub async fn reached(&self, until: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        self.try_reached(WATCHDOG, until)
+            .await
+            .unwrap_or_else(|report| panic!("{report}"))
+    }
+
+    /// As [`Self::reached`], for a wait of at most `bound`: a wait that runs out is returned as the
+    /// report that [`Self::reached`] fails with.
+    pub async fn try_reached(
+        &self,
+        bound: Duration,
+        until: impl Fn(&serde_json::Value) -> bool,
+    ) -> Result<serde_json::Value, String> {
         let began = std::time::Instant::now();
         let mut reads = 0_usize;
         let mut seen: Vec<(String, u128)> = Vec::new();
-        let waited = tokio::time::timeout(WATCHDOG, async {
+        let waited = tokio::time::timeout(bound, async {
             loop {
                 let view = self
                     .call("pairing_view", serde_json::json!({}))
@@ -1246,7 +1278,7 @@ impl Companion {
             }
         })
         .await;
-        waited.unwrap_or_else(|_| {
+        waited.map_err(|_| {
             let states = seen
                 .iter()
                 .rev()
@@ -1255,11 +1287,12 @@ impl Companion {
                 .map(|(name, at)| format!("{name}@{at}"))
                 .collect::<Vec<_>>()
                 .join(", ");
-            panic!(
+            format!(
                 "the attempt did not get there within the watchdog: the screen was read {reads} \
                  times; its states, each with the milliseconds since the wait began at which it was \
-                 first seen, were [{states}]; the device's own state is {:?}",
-                self.device().view().state
+                 first seen, were [{states}]; the device's own state is {:?}; {}",
+                self.device().view().state,
+                self.trace.since(began)
             )
         })
     }
@@ -1441,6 +1474,22 @@ pub async fn awaiting_under(
     owner: &DeviceKeys,
     proposed: kr_protocol::pairing::ProposedGrant,
 ) -> Awaiting {
+    let invitation_id = invited_under(phone, host, owner, proposed).await;
+    phone
+        .companion
+        .reached(|state| state["state"] == "awaiting_approval")
+        .await;
+    Awaiting { invitation_id }
+}
+
+/// `phone` pasted a direct invitation for `host` under the grant `proposed` and started to pair,
+/// and nothing more is waited for: the invitation's identifier.
+pub async fn invited_under(
+    phone: &Phone,
+    host: &Host,
+    owner: &DeviceKeys,
+    proposed: kr_protocol::pairing::ProposedGrant,
+) -> kr_protocol::ids::InvitationId {
     let mut client = host.client().await;
     let signer = Signer::OwnerDevice(owner);
     let invited = calls::invite_direct(
@@ -1463,12 +1512,7 @@ pub async fn awaiting_under(
     companion
         .call("pairing_start_read", json!({}))
         .expect("pairing starts");
-    companion
-        .reached(|state| state["state"] == "awaiting_approval")
-        .await;
-    Awaiting {
-        invitation_id: invited.invitation_id,
-    }
+    invited.invitation_id
 }
 
 /// A phone paired with `host` as a device holding `rights`.
@@ -3341,6 +3385,534 @@ impl kr_client::pairing::link::HostLink for ControlledLink {
     }
 }
 
+/// How many asks of a device's link its record keeps: the oldest go first.
+const TRACE_KEPT: usize = 256;
+
+/// How many asks a failed wait prints, and how many characters of each.
+const TRACE_PRINTED: usize = 64;
+const TRACE_LINE: usize = 240;
+
+/// What one ask of a device's link came to.
+enum Came {
+    /// It has not ended.
+    Running,
+    /// It was answered, with a note when the answer was not what the ask wanted.
+    Answered(String),
+    /// It failed, with the kind and the words of the link's error.
+    Failed(String),
+    /// Its caller stopped waiting for it.
+    Dropped,
+}
+
+/// One ask of a device's link: what it was, when it began, how long it took and what it came to.
+struct Asked {
+    number: usize,
+    what: &'static str,
+    at: std::time::Instant,
+    took: Option<Duration>,
+    came: Came,
+}
+
+#[derive(Default)]
+struct TraceRecord {
+    made: usize,
+    kept: std::collections::VecDeque<Asked>,
+}
+
+/// What a device's link was asked for, the dials and the questions of its pairing among them, and
+/// what each ask came to, as the device was told. A wait that runs out says it, so a pairing that
+/// stays at one state names why: which question or dial failed, when, and with what error.
+#[derive(Default)]
+pub struct LinkTrace {
+    record: Mutex<TraceRecord>,
+}
+
+impl LinkTrace {
+    fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// The record, whether or not a thread that held it failed: a guard that ends an ask reads it
+    /// as that thread unwinds.
+    fn lock(&self) -> std::sync::MutexGuard<'_, TraceRecord> {
+        self.record
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Records an ask that begins now.
+    fn begin(self: &Arc<Self>, what: &'static str) -> Asking {
+        let at = std::time::Instant::now();
+        let mut record = self.lock();
+        record.made += 1;
+        let number = record.made;
+        if record.kept.len() == TRACE_KEPT {
+            record.kept.pop_front();
+        }
+        record.kept.push_back(Asked {
+            number,
+            what,
+            at,
+            took: None,
+            came: Came::Running,
+        });
+        drop(record);
+        Asking {
+            trace: Arc::clone(self),
+            number,
+            at,
+            ended: false,
+        }
+    }
+
+    fn end(&self, number: usize, at: std::time::Instant, came: Came) {
+        let mut record = self.lock();
+        if let Some(asked) = record
+            .kept
+            .iter_mut()
+            .rev()
+            .find(|asked| asked.number == number)
+        {
+            asked.took = Some(at.elapsed());
+            asked.came = came;
+        }
+    }
+
+    /// Says what the link was asked for in the time since `began`, the asks that ended before it
+    /// left out: how many of each kind were asked, failed or got no answer, and the last
+    /// [`TRACE_PRINTED`] of them, each with the milliseconds since `began` at which it began, how
+    /// long it took and what it came to.
+    pub fn since(&self, began: std::time::Instant) -> String {
+        let record = self.lock();
+        let within: Vec<&Asked> = record
+            .kept
+            .iter()
+            .filter(|asked| asked.took.is_none_or(|took| asked.at + took >= began))
+            .collect();
+        if within.is_empty() {
+            return format!(
+                "the device's link was asked for nothing in the time of the wait ({} asks since it \
+                 started)",
+                record.made
+            );
+        }
+        let mut kinds: std::collections::BTreeMap<&str, [usize; 3]> =
+            std::collections::BTreeMap::new();
+        for asked in &within {
+            let counts = kinds.entry(asked.what).or_default();
+            counts[0] += 1;
+            match asked.came {
+                Came::Failed(_) => counts[1] += 1,
+                Came::Running | Came::Dropped => counts[2] += 1,
+                Came::Answered(_) => {}
+            }
+        }
+        let summary = kinds
+            .iter()
+            .map(|(what, [asked, failed, unanswered])| {
+                format!("{what}: {asked} asked, {failed} failed, {unanswered} not answered")
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let lines = within
+            .iter()
+            .rev()
+            .take(TRACE_PRINTED)
+            .rev()
+            .map(|asked| format!("\n  {}", asked.line(began)))
+            .collect::<String>();
+        format!(
+            "the device's link was asked {} times in the time of the wait ({} since it started): \
+             {summary}; the last {} of them, each with the milliseconds since the wait began at \
+             which it began, how long it took and what it came to:{lines}",
+            within.len(),
+            record.made,
+            within.len().min(TRACE_PRINTED)
+        )
+    }
+}
+
+impl Asked {
+    /// This ask in one line, cut at [`TRACE_LINE`] characters.
+    fn line(&self, began: std::time::Instant) -> String {
+        let at = if self.at >= began {
+            format!("+{}ms", self.at.duration_since(began).as_millis())
+        } else {
+            format!("-{}ms", began.duration_since(self.at).as_millis())
+        };
+        let took = self.took.map_or_else(
+            || "was still running".to_owned(),
+            |took| format!("took {}ms", took.as_millis()),
+        );
+        let came = match &self.came {
+            Came::Running => String::new(),
+            Came::Answered(note) if note.is_empty() => ", answered".to_owned(),
+            Came::Answered(note) => format!(", answered: {note}"),
+            Came::Failed(words) => format!(", failed: {words}"),
+            Came::Dropped => ", dropped: the device stopped waiting for it".to_owned(),
+        };
+        format!("#{} {} at {at}, {took}{came}", self.number, self.what)
+            .chars()
+            .take(TRACE_LINE)
+            .collect()
+    }
+}
+
+/// An ask that has begun. It is ended by what the ask came to, or, when the device stops waiting
+/// and drops the call, as dropped.
+struct Asking {
+    trace: Arc<LinkTrace>,
+    number: usize,
+    at: std::time::Instant,
+    ended: bool,
+}
+
+impl Asking {
+    fn end(mut self, came: Came) {
+        self.ended = true;
+        self.trace.end(self.number, self.at, came);
+    }
+
+    /// Ends the ask with the answer the call gave.
+    fn answered<T>(self, answer: &Result<T, kr_client::pairing::link::LinkError>) {
+        match answer {
+            Ok(_) => self.end(Came::Answered(String::new())),
+            Err(error) => self.end(Came::Failed(link_error_words(error))),
+        }
+    }
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.trace.end(self.number, self.at, Came::Dropped);
+        }
+    }
+}
+
+/// The kind of a link error and the words it carries: the variant, and the host's code and message,
+/// or the text the library kept for a connection lost, which the error's own `Display` leaves out.
+fn link_error_words(error: &kr_client::pairing::link::LinkError) -> String {
+    use kr_client::pairing::link::LinkError;
+    match error {
+        LinkError::Lost(words) => format!("lost: {words}"),
+        LinkError::Configuration(words) => format!("configuration: {words}"),
+        LinkError::Refused(refusal) => {
+            format!("refused: {}: {}", refusal.code, refusal.message)
+        }
+        LinkError::Membership(refusal, _) => {
+            format!("membership: {}: {}", refusal.code, refusal.message)
+        }
+        LinkError::ConnectionRefused(refusal) => {
+            format!("connection refused: {}: {}", refusal.code, refusal.message)
+        }
+        LinkError::Declined(refusal) => {
+            format!("declined: {}: {}", refusal.code, refusal.message)
+        }
+        LinkError::Selection(_) => format!("selection: {error}"),
+    }
+}
+
+/// A device's link, behind which the device's own is, with every ask of it recorded.
+struct TracedLink {
+    inner: Arc<dyn kr_client::pairing::link::HostLink>,
+    trace: Arc<LinkTrace>,
+}
+
+impl kr_client::pairing::link::HostLink for TracedLink {
+    fn dial<'a>(
+        &'a self,
+        network: &'a kr_protocol::pairing::NetworkConfig,
+        endpoint: &'a kr_protocol::scalars::EndpointKey,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<iroh::endpoint::Connection, kr_client::pairing::link::LinkError>,
+    > {
+        let asking = self.trace.begin("dial");
+        let call = self.inner.dial(network, endpoint);
+        Box::pin(async move {
+            let answer = call.await;
+            match &answer {
+                Ok(connection)
+                    if kr_client::pairing::link::ConnectionPeer::of(connection).endpoint()
+                        != *endpoint =>
+                {
+                    asking.end(Came::Answered(
+                        "another endpoint than the one dialled answered".to_owned(),
+                    ));
+                }
+                _ => asking.answered(&answer),
+            }
+            answer
+        })
+    }
+
+    fn open_unpaired<'a>(
+        &'a self,
+        connection: &'a iroh::endpoint::Connection,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<Box<dyn kr_client::pairing::link::Preauth>, kr_client::pairing::link::LinkError>,
+    > {
+        let asking = self.trace.begin("open_unpaired");
+        let call = self.inner.open_unpaired(connection, identity);
+        let trace = Arc::clone(&self.trace);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer.map(|inner| {
+                Box::new(TracedPreauth { inner, trace })
+                    as Box<dyn kr_client::pairing::link::Preauth>
+            })
+        })
+    }
+
+    fn connect_paired_transport<'a>(
+        &'a self,
+        host: &'a kr_client::pairing::paired::HostCredentials,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<
+            Arc<dyn kr_client::transport::ControlTransport>,
+            kr_client::pairing::link::LinkError,
+        >,
+    > {
+        let asking = self.trace.begin("connect_paired_transport");
+        let call = self.inner.connect_paired_transport(host, identity);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer
+        })
+    }
+
+    fn connect_paired<'a>(
+        &'a self,
+        host: &'a kr_client::pairing::paired::HostCredentials,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_client::session::Session, kr_client::pairing::link::LinkError>,
+    > {
+        let asking = self.trace.begin("connect_paired");
+        let call = self.inner.connect_paired(host, identity);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer
+        })
+    }
+
+    fn present_membership<'a>(
+        &'a self,
+        session: &'a kr_client::session::Session,
+        host: &'a kr_client::pairing::paired::HostCredentials,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+        presentation: kr_client::pairing::link::Presentation,
+    ) -> kr_client::pairing::BoxFuture<'a, Result<(), kr_client::pairing::link::LinkError>> {
+        self.inner
+            .present_membership(session, host, identity, presentation)
+    }
+
+    fn forget_host<'a>(
+        &'a self,
+        host: &'a kr_client::pairing::paired::PairedHost,
+    ) -> kr_client::pairing::BoxFuture<'a, ()> {
+        self.inner.forget_host(host)
+    }
+
+    fn relay_refusal(
+        &self,
+        network: &kr_protocol::pairing::NetworkConfig,
+        endpoint: &kr_protocol::scalars::EndpointKey,
+    ) -> Option<kr_client::services::RelayRefusal> {
+        self.inner.relay_refusal(network, endpoint)
+    }
+}
+
+/// The pre-authorisation surface a device opened, with every question put to it recorded.
+struct TracedPreauth {
+    inner: Box<dyn kr_client::pairing::link::Preauth>,
+    trace: Arc<LinkTrace>,
+}
+
+impl kr_client::pairing::link::Preauth for TracedPreauth {
+    fn selection(&self) -> &kr_protocol::hello::HostSelection {
+        self.inner.selection()
+    }
+
+    fn finish<'a>(
+        &'a mut self,
+        request: &'a kr_protocol::pairing::PairFinishRequest,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_protocol::preauth::PairFinishResult, kr_client::pairing::link::LinkError>,
+    > {
+        let asking = self.trace.begin("pair.finish");
+        let call = self.inner.finish(request);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer
+        })
+    }
+
+    fn redeem<'a>(
+        &'a mut self,
+        params: &'a kr_protocol::preauth::PairRedeemParams,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_protocol::preauth::PairRedeemResult, kr_client::pairing::link::LinkError>,
+    > {
+        let asking = self.trace.begin("pair.redeem");
+        let call = self.inner.redeem(params);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer
+        })
+    }
+
+    fn status<'a>(
+        &'a mut self,
+        params: &'a kr_protocol::preauth::PairStatusParams,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_protocol::preauth::PairStatusResult, kr_client::pairing::link::LinkError>,
+    > {
+        let asking = self.trace.begin("pair.status");
+        let call = self.inner.status(params);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer
+        })
+    }
+}
+
+/// The words of the dial and of the question that [`losing_the_host`] fails.
+pub const NO_ROUTE: &str = "the stand-in has no route to the host";
+pub const QUESTION_LOST: &str = "the stand-in lost the question";
+
+/// A way to a host that reaches it for the first dial and no more, and that loses every question put
+/// to the surface it opens: the way of a phone whose host went quiet and then away. `dials` counts
+/// the dials it was asked for.
+pub fn losing_the_host(
+    dials: Arc<std::sync::atomic::AtomicUsize>,
+) -> companion_tauri::device::LinkWrap {
+    Box::new(move |own, _pool| {
+        Arc::new(LosingLink { own, dials }) as Arc<dyn kr_client::pairing::link::HostLink>
+    })
+}
+
+struct LosingLink {
+    own: Arc<dyn kr_client::pairing::link::HostLink>,
+    dials: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl kr_client::pairing::link::HostLink for LosingLink {
+    fn dial<'a>(
+        &'a self,
+        network: &'a kr_protocol::pairing::NetworkConfig,
+        endpoint: &'a kr_protocol::scalars::EndpointKey,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<iroh::endpoint::Connection, kr_client::pairing::link::LinkError>,
+    > {
+        let before = self.dials.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if before == 0 {
+            return self.own.dial(network, endpoint);
+        }
+        Box::pin(async {
+            Err(kr_client::pairing::link::LinkError::Lost(
+                NO_ROUTE.to_owned(),
+            ))
+        })
+    }
+
+    fn open_unpaired<'a>(
+        &'a self,
+        connection: &'a iroh::endpoint::Connection,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<Box<dyn kr_client::pairing::link::Preauth>, kr_client::pairing::link::LinkError>,
+    > {
+        let call = self.own.open_unpaired(connection, identity);
+        Box::pin(async move {
+            let inner = call.await?;
+            Ok(Box::new(LosingSurface { inner }) as Box<dyn kr_client::pairing::link::Preauth>)
+        })
+    }
+
+    fn connect_paired_transport<'a>(
+        &'a self,
+        host: &'a kr_client::pairing::paired::HostCredentials,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<
+            Arc<dyn kr_client::transport::ControlTransport>,
+            kr_client::pairing::link::LinkError,
+        >,
+    > {
+        self.own.connect_paired_transport(host, identity)
+    }
+
+    fn forget_host<'a>(
+        &'a self,
+        host: &'a kr_client::pairing::paired::PairedHost,
+    ) -> kr_client::pairing::BoxFuture<'a, ()> {
+        self.own.forget_host(host)
+    }
+}
+
+struct LosingSurface {
+    inner: Box<dyn kr_client::pairing::link::Preauth>,
+}
+
+impl kr_client::pairing::link::Preauth for LosingSurface {
+    fn selection(&self) -> &kr_protocol::hello::HostSelection {
+        self.inner.selection()
+    }
+
+    fn finish<'a>(
+        &'a mut self,
+        request: &'a kr_protocol::pairing::PairFinishRequest,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_protocol::preauth::PairFinishResult, kr_client::pairing::link::LinkError>,
+    > {
+        self.inner.finish(request)
+    }
+
+    fn redeem<'a>(
+        &'a mut self,
+        params: &'a kr_protocol::preauth::PairRedeemParams,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_protocol::preauth::PairRedeemResult, kr_client::pairing::link::LinkError>,
+    > {
+        self.inner.redeem(params)
+    }
+
+    fn status<'a>(
+        &'a mut self,
+        _params: &'a kr_protocol::preauth::PairStatusParams,
+    ) -> kr_client::pairing::BoxFuture<
+        'a,
+        Result<kr_protocol::preauth::PairStatusResult, kr_client::pairing::link::LinkError>,
+    > {
+        Box::pin(async {
+            Err(kr_client::pairing::link::LinkError::Lost(
+                QUESTION_LOST.to_owned(),
+            ))
+        })
+    }
+}
+
 /// `parts`, with the connections to a paired host governed by `control`.
 pub fn govern(parts: &mut Parts, control: &Arc<LinkControl>) {
     let control = Arc::clone(control);
@@ -3348,6 +3920,29 @@ pub fn govern(parts: &mut Parts, control: &Arc<LinkControl>) {
         *control.pool.lock().expect("the record") = Some(pool);
         Arc::new(ControlledLink { own, control }) as Arc<dyn kr_client::pairing::link::HostLink>
     }));
+}
+
+/// A phone that has paired with nothing, whose way to its host is put behind `link`.
+pub fn unpaired_phone_behind(host: &Host, link: companion_tauri::device::LinkWrap) -> Phone {
+    let data = tempfile::tempdir().expect("a directory");
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
+    let paste = StubIntake::holding("", false);
+    let mut behind = parts(Arc::clone(&secrets), Arc::clone(&room));
+    behind.link = Some(link);
+    let companion = Companion::start(
+        data.path(),
+        behind,
+        Arc::new(NoOwner),
+        Arc::clone(&paste) as Arc<dyn companion_tauri::pairing::IntakePlatform>,
+    );
+    Phone {
+        companion,
+        paste,
+        secrets,
+        room,
+        data,
+    }
 }
 
 /// A phone that has paired with nothing, whose connections to a paired host `control` governs.

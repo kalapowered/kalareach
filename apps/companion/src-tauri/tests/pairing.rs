@@ -5846,3 +5846,50 @@ async fn w13_a_host_that_publishes_after_the_first_read_is_asked_again_and_settl
     );
     host.stop().await;
 }
+
+/// A wait for the pairing screen that runs out says what each question and each dial of the device
+/// came to: the first dial reaches the host, the first question put to it is lost, and every dial
+/// after it fails, so the pairing stays at `reconnecting` and the report names the error of each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_that_runs_out_says_what_each_question_and_dial_came_to() {
+    let owner_keys = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner_keys).await;
+    let dials = Arc::new(AtomicUsize::new(0));
+    let phone = support::unpaired_phone_behind(&host, support::losing_the_host(Arc::clone(&dials)));
+    support::invited_under(
+        &phone,
+        &host,
+        &owner_keys,
+        proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+
+    // The device asks its first question after three seconds, and then waits one and two seconds
+    // before the next dials, so a wait of eight sees two of them fail.
+    let report = phone
+        .companion
+        .try_reached(Duration::from_secs(8), |state| state["state"] == "paired")
+        .await
+        .expect_err("a pairing the owner never approves does not end paired");
+    let asked = dials.load(Ordering::SeqCst);
+    assert!(asked >= 2, "the device dialled again: {report}");
+    // The first dial may have ended before the wait began, and then it is not a dial of the wait.
+    let failed = asked - 1;
+    assert!(
+        [asked, failed].iter().any(|counted| {
+            report.contains(&format!(
+                "dial: {counted} asked, {failed} failed, 0 not answered"
+            ))
+        }),
+        "the report counts the dials: {report}"
+    );
+    for words in [
+        "reconnecting@",
+        "pair.status: 1 asked, 1 failed, 0 not answered",
+        support::NO_ROUTE,
+        support::QUESTION_LOST,
+    ] {
+        assert!(report.contains(words), "the report has {words:?}: {report}");
+    }
+    host.stop().await;
+}
