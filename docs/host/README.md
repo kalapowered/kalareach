@@ -5961,11 +5961,13 @@ The worker also removes the command records it keeps for a session (each holds t
 typed, its directory, its times and its status) in the same step, and keeps none while privacy mode
 is on. `session.read` then answers a null `last_command_block`. The foreground read keeps only the
 number of the line the shell runs, so the adoption watch still has the answers the shell's question
-was given for it, and the answers given for the line before the turn-on are removed. A command that
-began before privacy mode turned on, or under it, is not kept by its ending after privacy mode is
-turned off, and the description facts take nothing of it: retention starts again with the next
-command. A command that fails under privacy mode still reaches the attention store with its status
-and nothing of its line or directory.
+was given for it, and the answers given for the line before the turn-on are removed. After privacy
+mode is turned off the worker keeps a command only when the shell stamped its start after the
+moment the worker resumed keeping records, and not later than the worker's own clock. A command that
+began before privacy mode turned on, or under it, is therefore not kept by its start or its ending,
+however late either report comes, and the description facts take nothing of it: retention starts
+again with the next command. A command that fails under privacy mode still reaches the attention
+store with its status and nothing of its line or directory.
 
 Creating a new session in privacy mode doesn't wait for a tick. The daemon records the new session's
 obligation before it asks for the worker. That write waits for whatever holds the record, a change
@@ -6413,6 +6415,14 @@ what it removes is exactly the thing a person cannot check for themselves.
 * **The files that mark a host's claim stay.** A claim is marked by an empty file in the state root
   whose name is a digest of a word of the conversation, taken from a typed command. Privacy mode
   removes none of them.
+* **The boundary of the command records is one clock read twice.** The shell stamps a command's
+  start when its editor accepts the line, and the worker notes the moment it resumed keeping
+  records; both read the system's wall clock, which gives no order of its own. A clock that steps
+  back between a private command's stamp and the turn-off, while the command's first report is
+  still on its way, keeps the record of that one command. A clock that steps back after the
+  turn-off leaves out the commands of the span it stepped over, though their failures still reach
+  the attention store. Text typed ahead under privacy mode and accepted by the editor after the
+  turn-off is a command of the time after, and is kept.
 
 ## Session names and descriptions
 
@@ -7080,8 +7090,8 @@ twice if its report is repeated after sixty-four later commands have pushed its 
 the blocks the session holds, or after the worker started again, and a report that a command
 ended is missed when it has no start and reuses the prompt generation of a block the session
 holds as ended. While privacy mode is on, and after it has been turned on, the session holds no
-block, and remembers only the newest command it left out: a repeated end of a command that is not
-the newest makes a second record. A release that does not know these kinds reads them as events
+block, and remembers only the newest line it took, with whether that line ended and was left out: a
+repeated end of a command that is not the newest makes a second record. A release that does not know these kinds reads them as events
 that raise nothing, and serves the text of an item this release raised from them with the line of
 identifiers before the words.
 
