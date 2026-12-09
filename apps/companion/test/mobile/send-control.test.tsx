@@ -429,7 +429,6 @@ describe('the sheet of the attach choices', () => {
     const active = document.activeElement
     if (active === expected) return named
     if (active === null || active === document.body) return 'the page body'
-    if (active.getAttribute('data-testid') === 'field') return 'the file field'
     return `${active.tagName.toLowerCase()} ${JSON.stringify(active.getAttribute('aria-label') ?? active.textContent)}`
   }
 
