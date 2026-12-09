@@ -30,6 +30,7 @@ wants_native read
 wants_terminal read
 push_terminal queue puts an entry on the queue under the lane's lock
 push_native queue puts an entry on the queue under the lane's lock
+push_native_as queue puts an entry on the queue by `push`, private where the frame was made in privacy mode
 push queue the one function that numbers and queues an entry, called by both pushers
 take queue takes the next entry off the queue and the loss that goes with it
 finish queue ends the hand-over of an entry the pump took
