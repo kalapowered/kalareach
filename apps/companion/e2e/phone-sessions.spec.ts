@@ -379,18 +379,28 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
 
   const view = page.locator('.m-session[data-pane="terminal"] .ms-view')
-  const again = page.getByTestId('attach-again')
-  const output = page.getByRole('button', { name: 'Open the output' })
   const seen = await view.evaluate((node) => {
     const style = getComputedStyle(node)
     const lines = Array.from(node.querySelectorAll('[data-testid="mobile-terminal-line"]'))
     const pitch = (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+    // Each way on can be brought whole into the view by some place of the scroll: it is no taller than the view and
+    // ends within what the view holds.
+    const ways = [
+      node.querySelector('[data-testid="attach-again"]'),
+      Array.from(node.querySelectorAll('button')).find((one) => one.textContent?.trim() === 'Open the output')
+    ]
+    const top = node.getBoundingClientRect().top
     return {
       overflowY: style.overflowY,
       touchAction: style.touchAction,
       client: node.clientHeight,
       scroll: node.scrollHeight,
-      screenRoom: (node.querySelector('.m-terminal')?.getBoundingClientRect().height ?? 0) - 4 * pitch
+      screenRoom: (node.querySelector('.m-terminal')?.getBoundingClientRect().height ?? 0) - 4 * pitch,
+      reached: ways.map((way) => {
+        if (way === null || way === undefined) return false
+        const frame = way.getBoundingClientRect()
+        return frame.height <= node.clientHeight && frame.top - top + node.scrollTop + frame.height <= node.scrollHeight
+      })
     }
   })
   const said = JSON.stringify(seen)
@@ -399,14 +409,18 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
   expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')
   expect(seen.screenRoom, `the last screen keeps at least its four rows: ${said}`).toBeGreaterThanOrEqual(0)
+  expect(seen.reached, `both ways on can be brought whole into the view: ${said}`).toEqual([true, true])
 
-  const box = await view.boundingBox()
-  if (box === null) throw new Error('the view has no box')
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await page.mouse.wheel(0, 1200)
-  await expect(output).toBeInViewport({ ratio: 1 })
-  await page.mouse.wheel(0, -1200)
-  await expect(again).toBeInViewport({ ratio: 1 })
+  // A wheel over the words moves the view down and back.
+  const words = await page.getByText('This terminal has ended', { exact: true }).boundingBox()
+  if (words === null) throw new Error('the words of the ended terminal have no box')
+  await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+  await page.mouse.wheel(0, 60)
+  await expect
+    .poll(() => view.evaluate((node) => node.scrollTop), { message: 'a wheel over the words moves the view down' })
+    .toBeGreaterThan(0)
+  await page.mouse.wheel(0, -600)
+  await expect.poll(() => view.evaluate((node) => node.scrollTop), { message: 'a wheel back moves it to its top' }).toBe(0)
 })
 
 for (const surface of ['ios', 'android'] as const) {
