@@ -155,13 +155,19 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
       if (height <= 530 && width <= 480) {
-        // The tab row is collapsed to a point, and the dock's control stands inside the window and takes a touch.
+        // The tab row is clipped and out of the flow: its box is its own frame (the padding and the border,
+        // which the collapse leaves) and a touch at the centre of that box reaches nothing of it. The dock's
+        // control stands inside the window and takes a touch.
         await expect
           .poll(
             () =>
               page.evaluate(() => {
-                const row = document.querySelector('.m-session .segmented')?.getBoundingClientRect()
-                return row === undefined ? 'no tab row' : row.width <= 1 && row.height <= 1 ? 'collapsed' : 'drawn'
+                const row = document.querySelector('.m-session .segmented')
+                if (row === null) return 'no tab row'
+                const box = row.getBoundingClientRect()
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+                const framed = box.width <= 12 && box.height <= 12
+                return framed && (hit === null || !row.contains(hit)) ? 'collapsed' : 'drawn'
               }),
             { message: 'the tab row is collapsed on a short window' }
           )
