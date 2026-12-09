@@ -43,6 +43,7 @@ import { KeptDrafts } from '../views/KeptDrafts'
 import type { Channel } from '../model/account'
 import { useReachedHost } from './model/held'
 import { NeedsYouReader, useNeedsYouCount } from './model/needs-you-reader'
+import { useSayNewWaiting } from './session/announce'
 import { useKeyboardInset, useLifecycle } from './useLifecycle'
 import { PHONE_SHOWS } from './hidden-features'
 import { detectSurface, type Surface } from './platform'
@@ -223,6 +224,8 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
 
   // What waits for the person, as the chip on Needs you counts it: the same reader, the same number.
   const waiting = useNeedsYouCount()
+  // A new thing that waits for the person is said once, wherever the person is.
+  useSayNewWaiting()
   const destinations = useMemo<readonly Destination[]>(
     () => [
       { id: 'attention', label: 'Needs you', glyph: <AttentionGlyph />, badge: waiting },

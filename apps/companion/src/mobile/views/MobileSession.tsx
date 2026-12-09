@@ -150,6 +150,7 @@ import { useCompositionGuard } from '../session/composition-guard'
 import { fitField } from '../session/field-fit'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
+import { useSessionSay } from '../session/announce'
 import { TerminalDock } from '../session/TerminalDock'
 import { useServed } from '../session/use-served'
 import { useSessionView } from '../session/view'
@@ -769,6 +770,9 @@ export function MobileSession({
   )
   const mode = modeOf(control)
   const controlling = control?.state === 'controlling'
+  // Control taken and control ended are each said once, here: the words that stand on the screen for
+  // them (the view's mode words) are not live.
+  useSessionSay(controlling, 'control-taken', 'control-ended')
   const cannotControl = rights !== null && !canControl && !over
   // A lease the person holds is given back when the opening no longer lets them type: the keys, the
   // program's keyboard and the wheel all stop with it, and the view says so.
@@ -2022,7 +2026,7 @@ export function MobileSession({
                       </p>
                     ) : null}
                     <p>
-                      {modeWords === controlReason ? null : <span role="status">{modeWords}</span>}{' '}
+                      {modeWords === controlReason ? null : <span>{modeWords}</span>}{' '}
                       {terminal === null ? (
                         <span data-testid="terminal-presentation" data-presentation="attaching">
                           {ATTACHING}
