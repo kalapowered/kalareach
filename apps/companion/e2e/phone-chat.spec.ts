@@ -597,6 +597,28 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   expect(Math.abs(after.offset - before.offset), 'and lies where it did, within one pixel').toBeLessThanOrEqual(1)
 })
 
+test('draws the labels of the quiet rows, of a tool and of a turn’s end whole at 320 points and the largest text', async ({ page }) => {
+  await withSystemTextScale(page, TEXTS[1]?.scale ?? 1)
+  await open(page, { width: 320, height: 568 })
+  await say(page, [
+    ['thread.started', 'The conversation began.'],
+    ['thread.continued', ''],
+    ['thread.ended', 'Closed by the person.'],
+    ['tool.failed', 'cargo test exited 101'],
+    ['turn.ended', '']
+  ])
+  await expect(page.getByText('Closed by the person.')).toBeVisible({ timeout: READ })
+  const cut = await page.locator('.m-pane').evaluate((pane) => {
+    const frame = pane.getBoundingClientRect()
+    return Array.from(pane.querySelectorAll<HTMLElement>('.m-quiet-label, .m-done, .m-label')).flatMap((label) => {
+      const box = label.getBoundingClientRect()
+      const out = label.scrollWidth > label.clientWidth + 1 || box.right > frame.right + 1 || box.left < frame.left - 1
+      return out ? [label.textContent ?? ''] : []
+    })
+  })
+  expect(cut, 'every label lies whole inside the pane').toEqual([])
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {

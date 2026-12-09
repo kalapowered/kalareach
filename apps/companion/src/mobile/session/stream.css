@@ -295,6 +295,8 @@
   color: var(--faint);
   font-size: 0.75rem;
   font-weight: 700;
+  /* At the largest text on a narrow screen one word can be wider than the line: it breaks there and is never cut. */
+  overflow-wrap: anywhere;
 }
 
 /* ---- Earlier rows, and rows that arrived while the person read above ---------------------------------- */
