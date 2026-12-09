@@ -1187,24 +1187,38 @@ repository's own line: "this build does not trust the tester catalogue".
 **While an index cannot be read.** Admission reads the current index of each enrolment. Where the
 index of one enrolment cannot be read (a document damaged or missing), the host still makes the
 admissions of every other enrolment and sends them to its workers, and holds back only the releases
-that index would decide: no package and no state is made from one, `plugin.list` shows its
-installations as not whole and names the cause, and the doctor says it once for the catalogue. The
-host keeps sending a round at each pass while the index stays unreadable, and the whole set follows
-on the first pass after it can be read, at the same admission revision. Two sentences say what that
-comes to. *The set of packages:* with the withheld enrolment's packages gone, the survivor of a tie,
-of a ranking or of a command conflict binds, a worker binds each unbound instance to a survivor at
-once, and that binding stays after the repair; a typed path that only a withheld package declares
-is answered as not known now, and the answer is not kept; a damaged or missing package copy does
-the same. *The states:* for a withheld release nothing is lifted and nothing is granted. Its only
-state is the empty cap and the end, and only where the host's own records decide it with no entry
-of the index: the person's disable, an installation removed while a binding still holds its
-release, the allowlist's exclusion, and a build that does not honour the enrolment. A revocation, a
-narrowing, a widening and a cap that is not empty need the entry, and nothing of them is sent. The
-states of the readable enrolments are made as a whole round makes them, and can restore a grant or
-lift a restriction as a whole round does; the policy that only warns lifts a revocation's
-restriction too. A worker's notice can say that a revocation was cleared beside such an end; the
-worker is not changed. This promises no unchanged service of the withheld enrolment, no closing at
-once, and no protection against a person or a program that damages the store on purpose.
+that index would decide: no package is made from one, and no state but the one end below;
+`plugin.list` shows its installations as not whole (or as disabled, or as not allowed, where the
+host's own records say so) and shows no revocation, the answer and the companion name the cause
+(the command line's text form says only that the installation is not whole in this host's store),
+and the doctor says it once for the catalogue. The host keeps sending a round at each pass while the
+index stays unreadable, and the whole set follows at the first pass after it can be read, at the
+same admission revision: that needs a computation that succeeds, a frame that fits the package
+limit and an exchange that the worker answers, so it is no deadline. While the cache serves a whole
+result from before the damage, none of this happens (no hold-back, no round, no note) until the
+revision or the reported releases change. Two sentences say what that comes to. *The set of
+packages:* with the withheld enrolment's packages gone, the survivor of a tie, of a ranking or of a
+command conflict binds, a worker binds each unbound instance that has a profile and stands outside
+a launch to a survivor at once, where the bind does not fail, and that binding stays after the
+repair, while a command that two packages declare is in conflict again at the first whole frame; a
+typed path that only a withheld package declares is answered as not known now, and the answer is not
+kept, and so is every undeclared typed path while any key is withheld. A damaged package copy that
+fails its check before admission is left out as incomplete and holds nothing back, so a typed path
+that only it declares is refused and the same action keeps that refusal; a new action after the
+repair is judged again: this is a named limit. *The states:* for a withheld release nothing a
+binding may do is lifted and nothing is granted. Its only state is the empty cap and the end, and
+only where the host's own records decide it with no entry of the index: the person's disable, an
+installation removed while a binding still holds its release, the allowlist's exclusion, and a build
+that does not honour the enrolment. A revocation, a cap that is not empty and the end of a release
+that the tester pin does not hold need the entry, and nothing of them is sent; a narrowing needs no
+entry, but a state needs a revocation, so it is not sent either; and a stricter revocation policy
+does not reach a withheld release before the repair. The states of the readable enrolments are made
+as a whole round makes them, and can restore a grant or lift a restriction as a whole round does;
+the policy that only warns lifts a revocation's restriction too. A worker's notice can say that a
+revocation was cleared beside such an end, and the worker's internal revocation flag is cleared by
+it: they are a named limit, and the worker is not changed. This promises no unchanged service of the
+withheld enrolment, no closing at once, and no protection against a person or a program that
+damages the store on purpose.
 
 **What is refused.** No repository sync runs for a marked enrolment, or for any enrolment whose
 present root names a key of the tester set that the build knows: not over the network, not from a
