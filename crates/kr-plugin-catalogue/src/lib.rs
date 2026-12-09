@@ -3250,6 +3250,28 @@ impl Catalogue {
                     ),
                 });
             }
+            // A grant is changed only where the index of the installation's catalogue can be read:
+            // while it cannot, no state is sent for the release, so a withdrawal would commit and
+            // reach no binding, and the host would say that it was done. A disable needs no entry
+            // of the index, and is not refused.
+            let readable = admission::current_lookup(
+                &root,
+                changes,
+                &current.enrolment,
+                plugin_id,
+                current.package_digest,
+            )?;
+            if let Err(error) = readable {
+                return Err(CatalogueError::StorageUnavailable {
+                    detail: format!(
+                        "the grant of {plugin_id} was not changed: the index of its catalogue {} \
+                         cannot be read now ({error}); disabling the package reaches the running \
+                         integration at once, and the grant can be changed when the index reads \
+                         again",
+                        current.repository
+                    ),
+                });
+            }
             // What this change withdraws is withdrawn from every release the installation left as
             // well, and what it adds is added to none of them: a release no installation holds is
             // one nobody confirmed anything for since.
