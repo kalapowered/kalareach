@@ -112,20 +112,17 @@ mod tests {
         assert_eq!(address_asked([OsString::from_vec(bytes)]), None);
     }
 
-    /// A call that never finishes is given up on at its deadline, and the case gives up on the
-    /// call itself, so a program that lost its deadline fails here and does not hang.
-    #[tokio::test]
-    async fn a_call_that_never_answers_is_given_up_on_at_its_deadline() {
-        let guard = Duration::from_secs(10);
-        let finished = tokio::time::timeout(
-            guard,
-            bounded(
-                Duration::from_millis(50),
-                std::future::pending::<Result<()>>(),
-            ),
-        )
-        .await
-        .expect("the deadline ended the call before the case's own bound");
+    /// A call that outlasts its deadline is given up on at the deadline. The clock stands still
+    /// until every task waits for it, so the call below, which would finish a minute after the
+    /// deadline, finishes first for a program that lost its deadline, and the case fails on that
+    /// without waiting for anything.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_outlasts_its_deadline_is_given_up_on() {
+        let finished = bounded(Duration::from_millis(50), async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Ok(())
+        })
+        .await;
         assert!(!finished);
     }
 
