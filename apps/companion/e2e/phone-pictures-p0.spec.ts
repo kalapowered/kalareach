@@ -19,7 +19,10 @@ const LOOKS = [
 
 /** Prints the page as a picture into the log, under `name`. */
 async function picture(page: Page, name: string): Promise<void> {
-  const bytes = (await page.screenshot()) as unknown as { toString: (encoding: string) => string }
+  // A picture is of the state after its transitions: a finite one is taken to its end first.
+  const bytes = (await page.screenshot({ animations: 'disabled' })) as unknown as {
+    toString: (encoding: string) => string
+  }
   const text = bytes.toString('base64')
   const lines: string[] = text.match(/.{1,200}/g) ?? []
   console.log(`PNG-BEGIN ${name}\n${lines.join('\n')}\nPNG-END`)
@@ -41,6 +44,7 @@ for (const look of LOOKS) {
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
       await picture(page, at('terminal'))
       await page.getByRole('button', { name: 'More keys and options' }).click()
+      await expect(page.getByTestId('tray-output')).toBeVisible()
       await picture(page, at('terminal-tray'))
       await page.getByTestId('tray-output').click()
       await expect(page.getByTestId('retained-output')).toBeVisible()
