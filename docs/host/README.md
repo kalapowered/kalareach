@@ -5961,10 +5961,11 @@ The worker also removes the command records it keeps for a session (each holds t
 typed, its directory, its times and its status) in the same step, and keeps none while privacy mode
 is on. `session.read` then answers a null `last_command_block`. The foreground read keeps only the
 number of the line the shell runs, so the adoption watch still has the answers the shell's question
-was given for it. A command that began before privacy mode
-turned on, or under it, is not kept by its ending after privacy mode is turned off: retention starts
-again with the next command. A command that fails under privacy mode still reaches the attention
-store with its status and nothing of its line or directory.
+was given for it, and the answers given for the line before the turn-on are removed. A command that
+began before privacy mode turned on, or under it, is not kept by its ending after privacy mode is
+turned off, and the description facts take nothing of it: retention starts again with the next
+command. A command that fails under privacy mode still reaches the attention store with its status
+and nothing of its line or directory.
 
 Creating a new session in privacy mode doesn't wait for a tick. The daemon records the new session's
 obligation before it asks for the worker. That write waits for whatever holds the record, a change
@@ -6394,6 +6395,24 @@ what it removes is exactly the thing a person cannot check for themselves.
 * **A receipt keeps its error message.** Cleanup takes out a settled receipt's intent envelope and
   result and leaves the message of its error, which can quote the upstream or the session. A device
   is shown that message withheld, and the local owner reads the message of its own receipts.
+* **An answer to a read that began before the change can still be written after it.** `session.read`
+  copies the session's last command record while it holds the session, and the answer then waits for
+  its connection and for the daemon's pass. No step asks for the privacy state again before the
+  answer is written, so a record removed by a turn-on that finishes in between can still be sent.
+  The daemon's two doors for `session.read` hold no release rule for it.
+* **The launch profiles of agent commands on disk keep their words.** The broker's ledger in the
+  session's journal stores the profile of each integrated launch and of each adopted program, with
+  the words that were typed, the flags the host added and the program's own argument vector. Privacy
+  mode removes none of it, and the profile is read back when the session opens. The ledger is not one
+  of the subsystems privacy mode takes through its steps.
+* **A retired command backend and a program that has gone keep what they ran with in memory.** The
+  typed words, the arguments, the directory and the executable of an integrated invocation stand in
+  the session's memory until the end of the next line, and the name and arguments of a program that
+  ran before the turn-on stand there until the foreground returns to the shell. Nothing serves them
+  and none is written to disk.
+* **The files that mark a host's claim stay.** A claim is marked by an empty file in the state root
+  whose name is a digest of a word of the conversation, taken from a typed command. Privacy mode
+  removes none of them.
 
 ## Session names and descriptions
 
@@ -7060,8 +7079,10 @@ written durably, and the daemon cannot see what the worker held queued. A comman
 twice if its report is repeated after sixty-four later commands have pushed its block out of
 the blocks the session holds, or after the worker started again, and a report that a command
 ended is missed when it has no start and reuses the prompt generation of a block the session
-holds as ended. A release that does not know these kinds reads them as events that raise
-nothing, and serves the text of an item this release raised from them with the line of
+holds as ended. While privacy mode is on, and after it has been turned on, the session holds no
+block, and remembers only the newest command it left out: a repeated end of a command that is not
+the newest makes a second record. A release that does not know these kinds reads them as events
+that raise nothing, and serves the text of an item this release raised from them with the line of
 identifiers before the words.
 
 A page is read in a fixed order: the moment, then each source's newest record and the records after
