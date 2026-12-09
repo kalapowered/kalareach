@@ -15,7 +15,8 @@
 //! rebuilt.
 //!
 //! What is not content goes on. The shell's own counter of prompts is kept for the newest command
-//! left out, so that the ending of that command is known for the one it is, and a command that
+//! taken, so that the foreground read still knows the line the shell runs, and for the newest
+//! command left out, so that the ending of that command is known for the one it is. A command that
 //! failed is queued for the attention store once, with its status and nothing of the line.
 
 use std::collections::VecDeque;
@@ -47,6 +48,10 @@ pub struct CommandRecords {
     blocks: VecDeque<RootCommandBlockParams>,
     /// The newest command that was removed or left out, so that its own ending is not kept.
     withheld: Option<Withheld>,
+    /// The prompt generation of the newest command taken, kept or not: a number of the shell's own
+    /// counter, with no text and no folder, so that the line the shell runs is known while records
+    /// are not kept.
+    line: Option<PromptGeneration>,
 }
 
 impl CommandRecords {
@@ -69,6 +74,9 @@ impl CommandRecords {
             .withheld
             .filter(|withheld| withheld.generation == generation);
         if self.leaves_out(generation, retaining) {
+            if of_withheld.is_none() {
+                self.line = Some(generation);
+            }
             let repeated = of_withheld.is_some_and(|withheld| withheld.ended);
             self.withheld = Some(Withheld {
                 generation,
@@ -91,6 +99,7 @@ impl CommandRecords {
             self.blocks.pop_front();
         }
         self.blocks.push_back(block);
+        self.line = Some(generation);
         failed
     }
 
@@ -111,6 +120,14 @@ impl CommandRecords {
     #[must_use]
     pub fn newest(&self) -> Option<&RootCommandBlockParams> {
         self.blocks.back()
+    }
+
+    /// Returns the prompt generation of the newest command taken, whether or not its record was
+    /// kept: the line the shell is running, which the foreground read needs and which holds no
+    /// content.
+    #[must_use]
+    pub const fn line(&self) -> Option<PromptGeneration> {
+        self.line
     }
 
     /// Returns how many records are kept.

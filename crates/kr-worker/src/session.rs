@@ -4605,10 +4605,7 @@ impl Session {
         let root_shell = self.root_identity()?;
         // The line running now is the one whose block started last; answers another line was
         // given describe another invocation.
-        let line = self
-            .command_records
-            .newest()
-            .map(|block| block.prompt_generation);
+        let line = self.command_records.line();
         Some(crate::broker::adoption::Foreground {
             group: self.pty.foreground_group()?,
             root_shell,
@@ -5078,6 +5075,9 @@ impl Session {
                 };
                 journal.record_privacy(generation.get(), true, now)?;
                 self.privacy = privacy;
+                // What the shell's questions named for the line that ran before is the line's own
+                // content, and goes with the records.
+                self.answered = Answered::default();
             }
         }
 

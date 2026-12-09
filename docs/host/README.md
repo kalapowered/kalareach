@@ -5959,8 +5959,9 @@ the removal before it answers, so the answer says where it stands.
 
 The worker also removes the command records it keeps for a session (each holds the line a person
 typed, its directory, its times and its status) in the same step, and keeps none while privacy mode
-is on. `session.read` then answers a null `last_command_block`, and the adoption watch's foreground
-read finds no line whose answers to name. A command that began before privacy mode
+is on. `session.read` then answers a null `last_command_block`. The foreground read keeps only the
+number of the line the shell runs, so the adoption watch still has the answers the shell's question
+was given for it. A command that began before privacy mode
 turned on, or under it, is not kept by its ending after privacy mode is turned off: retention starts
 again with the next command. A command that fails under privacy mode still reaches the attention
 store with its status and nothing of its line or directory.

@@ -1800,8 +1800,8 @@ async fn a_command_typed_before_privacy_mode_is_not_served_while_it_is_on() {
 }
 
 /// The foreground line of a session whose command records privacy mode removed says what it says
-/// for a session that has none. The answers the shell's questions were given belong to the line
-/// the newest record names, and with no record they are not read as any line's.
+/// for a session that has none. The answers the shell's questions were given for the line that ran
+/// before are removed with the records, so the foreground line names none of them.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_foreground_line_with_no_command_record_says_what_it_says_for_a_fresh_session() {
@@ -1839,7 +1839,34 @@ async fn the_foreground_line_with_no_command_record_says_what_it_says_for_a_fres
     wired.close();
     assert_eq!(
         after, fresh,
-        "with no record the foreground line names no answer, as for a fresh session"
+        "with the records removed the foreground line names no answer, as for a fresh session"
+    );
+}
+
+/// While privacy mode is on the foreground line still names the answers the shell's question was
+/// given for the line it runs, so a program adopted under privacy mode keeps its bypass. What the
+/// session keeps for that is the line's number: no text and no folder.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_foreground_line_names_the_answers_of_the_running_line_under_privacy_mode() {
+    let mut wired = managed().await;
+    wired
+        .runtime
+        .session()
+        .enable_privacy(kr_worker::privacy::PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode turns on");
+    wired.resolve_command("/bin/ls").await;
+    wired.report_command("ls", kr_ipc::now_ms().get()).await;
+    let named = wired
+        .runtime
+        .session()
+        .foreground()
+        .expect("the foreground is read")
+        .answered;
+    wired.close();
+    assert!(
+        !named.is_empty(),
+        "the foreground line names the answers of the line the shell runs: {named:?}"
     );
 }
 
