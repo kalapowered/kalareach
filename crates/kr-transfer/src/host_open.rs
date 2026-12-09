@@ -279,12 +279,10 @@ mod tests {
         open_with(&Gate::default(), path, ANSWERS_WITHIN, || {}).await
     }
 
-    /// The refusal of an open, and a failure of the case when the file opened.
-    async fn refusal(path: &Path) -> OpenRefusal {
-        match open(path).await {
-            Err(refusal) => refusal,
-            Ok(opened) => panic!("the open should have been refused, and gave {opened:?}"),
-        }
+    /// The refusal of an open, or nothing when the file opened. The case asserts on it in its own
+    /// body.
+    async fn refused(path: &Path) -> Option<OpenRefusal> {
+        open(path).await.err()
     }
 
     /// A hold for the job's thread: it waits until the case lets it go or its bound passes.
@@ -365,8 +363,8 @@ mod tests {
         std::fs::write(base.join("real.txt"), b"real").expect("a file");
         std::os::unix::fs::symlink("real.txt", base.join("link.txt")).expect("a link");
         assert_eq!(
-            refusal(&base.join("link.txt")).await,
-            OpenRefusal::LinkAtName
+            refused(&base.join("link.txt")).await,
+            Some(OpenRefusal::LinkAtName)
         );
     }
 
@@ -378,8 +376,8 @@ mod tests {
         std::fs::write(base.join("real").join("file.txt"), b"real").expect("a file");
         std::os::unix::fs::symlink("real", base.join("way")).expect("a link");
         assert_eq!(
-            refusal(&base.join("way").join("file.txt")).await,
-            OpenRefusal::LinkOnWay
+            refused(&base.join("way").join("file.txt")).await,
+            Some(OpenRefusal::LinkOnWay)
         );
     }
 
@@ -411,8 +409,11 @@ mod tests {
     async fn a_directory_is_refused() {
         let (_held, base) = folder();
         std::fs::create_dir(base.join("folder")).expect("a folder");
-        assert_eq!(refusal(&base.join("folder")).await, OpenRefusal::Directory);
-        assert_eq!(refusal(&base).await, OpenRefusal::Directory);
+        assert_eq!(
+            refused(&base.join("folder")).await,
+            Some(OpenRefusal::Directory)
+        );
+        assert_eq!(refused(&base).await, Some(OpenRefusal::Directory));
     }
 
     // The pipe is made with the platform call that the crate's safe wrapper offers on Linux alone.
@@ -446,7 +447,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_device_is_refused() {
-        assert_eq!(refusal(Path::new("/dev/null")).await, OpenRefusal::Device);
+        assert_eq!(
+            refused(Path::new("/dev/null")).await,
+            Some(OpenRefusal::Device)
+        );
     }
 
     #[cfg(unix)]
@@ -483,17 +487,17 @@ mod tests {
         let (_held, base) = folder();
         std::fs::write(base.join("file.txt"), b"x").expect("a file");
         assert_eq!(
-            refusal(&base.join("absent.txt")).await,
-            OpenRefusal::NotFound
+            refused(&base.join("absent.txt")).await,
+            Some(OpenRefusal::NotFound)
         );
         assert_eq!(
-            refusal(&base.join("absent").join("file.txt")).await,
-            OpenRefusal::NotFound
+            refused(&base.join("absent").join("file.txt")).await,
+            Some(OpenRefusal::NotFound)
         );
         // A name beneath a file is a name that is not there.
         assert_eq!(
-            refusal(&base.join("file.txt").join("beneath")).await,
-            OpenRefusal::NotFound
+            refused(&base.join("file.txt").join("beneath")).await,
+            Some(OpenRefusal::NotFound)
         );
     }
 
@@ -567,7 +571,7 @@ mod tests {
         file.set_modified(std::time::UNIX_EPOCH - Duration::from_secs(86_400))
             .expect("a time before 1970");
         drop(file);
-        assert_eq!(refusal(&path).await, OpenRefusal::NoModifiedTime);
+        assert_eq!(refused(&path).await, Some(OpenRefusal::NoModifiedTime));
     }
 
     #[tokio::test]
@@ -669,7 +673,9 @@ mod tests {
         let (_held, base) = folder();
         let marker = "marker-name-that-must-not-leak";
         let path = base.join(marker).join(format!("{marker}.txt"));
-        let refusal = refusal(&path).await;
+        let refusal = refused(&path)
+            .await
+            .expect("a path that is not there is refused");
         for shown in [refusal.to_string(), format!("{refusal:?}")] {
             assert!(!shown.contains(marker), "the refusal shows a name: {shown}");
             assert!(
