@@ -50,21 +50,38 @@ test('a loss of contact is said once, and nothing was said before it', async ({ 
     .toBe(1)
 })
 
+// The host's words for a refusal of the send: the reason that it gives for suspending the agent's messages.
+const REFUSAL = 'The agent is waiting for a decision.'
+
 test('a refused send is said in one live paragraph, and said again when it is refused again', async ({ page }) => {
   await openSession(page)
-  await page.evaluate((session) => {
-    window.krTestHost?.records.suspend(session, 'The agent is waiting for a decision.')
-  }, SESSION)
-  const refusals = async (): Promise<string[]> =>
-    (await paragraphsSaid(page)).filter((words) => /refused|not sent/i.test(words))
   const field = page.getByLabel('Message this session')
   // The name is matched whole: the control beside it, 'More ways to send', holds the word too.
   const send = page.getByRole('button', { name: 'Send', exact: true })
   await field.fill('Go on.')
+  await expect(send).toBeEnabled()
+  // The screen offers Send from what it last read of the agent. Its next reads are held, so it still
+  // offers Send when the host has suspended the agent's messages, and the host refuses the send.
+  await page.evaluate(
+    ({ session, reason }) => {
+      window.krTestHost?.hold('agentSnapshot')
+      window.krTestHost?.records.suspend(session, reason)
+    },
+    { session: SESSION, reason: REFUSAL }
+  )
+  const refusals = async (): Promise<string[]> =>
+    (await paragraphsSaid(page)).filter((words) => words.includes(REFUSAL))
   expect(await refusals(), 'live paragraphs about a refusal before the send').toEqual([])
 
   await send.click()
-  await expect.poll(async () => (await refusals()).length, { message: 'live paragraphs about the refusal' }).toBe(1)
+  try {
+    await expect.poll(async () => (await refusals()).length, { message: 'live paragraphs about the refusal' }).toBe(1)
+  } catch (failure) {
+    // Name everything that the screen said, so a refusal said in other words is seen.
+    throw new Error(`the refusal was not said once; the live paragraphs were ${JSON.stringify(await paragraphsSaid(page))}`, {
+      cause: failure
+    })
+  }
   const [words] = await refusals()
   const first = await page.locator('[data-announcements] p', { hasText: words }).first().elementHandle()
 
