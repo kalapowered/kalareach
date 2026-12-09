@@ -496,6 +496,7 @@ impl Setup {
             group: i32::try_from(started.child.id()).expect("a process identifier"),
             root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
             answered,
+            private: false,
         }
     }
 
@@ -2589,6 +2590,7 @@ async fn kr_req_12_24_an_adopted_agent_instance_stays_in_its_own_session_and_end
         group: i32::try_from(said).expect("a process identifier"),
         root_shell: wrapper.process.clone(),
         answered: Vec::new(),
+        private: false,
     };
     let told_b = b.adopt(&b_terminal);
     assert_eq!(
@@ -3426,6 +3428,140 @@ async fn the_command_the_integration_answered_for_names_the_program_that_runs_it
     );
     started.end();
     typing.close().await;
+}
+
+/// The shell's report of the line accepted at prompt generation `generation` and its question for
+/// `script`, as the hooks make them, taken by the session the way its hook takes them.
+fn the_shell_runs(typing: &Typing, generation: u64, script: &Path) {
+    let mut session = typing.runtime.session();
+    let session_id = session.id();
+    let prompt_generation = kr_protocol::root::PromptGeneration::new(generation);
+    session.feed_command_block(kr_protocol::root::RootCommandBlockParams {
+        session_id,
+        prompt_generation,
+        command: script.display().to_string(),
+        started_at_ms: kr_ipc::now_ms(),
+        duration_ms: Nullable(None),
+        exit_status: Nullable(None),
+        cwd: "/".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+    session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
+        session_id,
+        prompt_generation,
+        argv: vec![script.display().to_string()],
+        executable: script.display().to_string(),
+        interactive: true,
+        cwd: "/".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+}
+
+/// What the session reads as its foreground, with the process group of `started`.
+fn the_sessions_foreground(typing: &Typing, started: &Started) -> Foreground {
+    let read = typing
+        .runtime
+        .session()
+        .foreground()
+        .expect("the foreground is read");
+    Foreground {
+        group: i32::try_from(started.child.id()).expect("a process identifier"),
+        ..read
+    }
+}
+
+/// While the session keeps no content, the answers the shell gave for a line name no program: a
+/// script started under privacy mode is named by its image, in the session's summary as well, and
+/// it stays named so when it still holds the terminal after privacy mode is off. The answers still
+/// serve the adoption's bypass, in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_script_started_under_privacy_mode_is_named_by_its_image() {
+    use kr_worker::application::Following;
+    use kr_worker::privacy::PrivacyGeneration;
+
+    let setup = Setup::new();
+    let assistant = setup.host.root().join("assistant");
+    kr_ipc::testing::place_script(&assistant, "#!/bin/sh\nsleep 60\ntrue\n");
+    let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
+    let producer = kr_worker::application::Producer::new(Arc::downgrade(&typing.runtime));
+    let mut following = Following::new(Arc::clone(&producer), agents());
+
+    // The control: with privacy mode off, the script the line named names the program.
+    the_shell_runs(&typing, 1, &assistant);
+    let started = setup.start_script(&assistant);
+    let foreground = the_sessions_foreground(&typing, &started);
+    assert!(!foreground.private, "the line is kept: its answers name");
+    let named = look_until_named(&mut following, &producer, &foreground);
+    assert_eq!(
+        named, "assistant",
+        "the control: the answered script is named"
+    );
+    following.look(None);
+    producer.settle();
+    started.end();
+
+    // Under privacy mode the same kind of line is named by its image, and its answers stay for
+    // the adoption's bypass.
+    typing
+        .runtime
+        .session()
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("privacy mode turns on");
+    the_shell_runs(&typing, 2, &assistant);
+    let started = setup.start_script(&assistant);
+    let private = the_sessions_foreground(&typing, &started);
+    let path = assistant.display().to_string();
+    assert!(
+        private.private,
+        "a line accepted under privacy mode is private"
+    );
+    assert_eq!(
+        private
+            .answered
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect::<Vec<_>>(),
+        [path.as_str()],
+        "its answer is still given to the adoption"
+    );
+    let image = look_until_named(
+        &mut following,
+        &producer,
+        &Setup::foreground(&started, Vec::new()),
+    );
+    let under_privacy = look_until_named(&mut following, &producer, &private);
+    assert_eq!(
+        under_privacy, image,
+        "under privacy mode the script is named by its image"
+    );
+
+    // The script still holds the terminal after privacy mode is off: the line was left out, so
+    // its answer still names nothing.
+    typing
+        .runtime
+        .session()
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("privacy mode turns off");
+    let after = the_sessions_foreground(&typing, &started);
+    assert!(after.private, "the line that was left out is still private");
+    let later = look_until_named(&mut following, &producer, &after);
+    producer.settle();
+    started.end();
+    let recorded = typing.runtime.session().summary().application;
+    typing.close().await;
+    assert_ne!(
+        later, "assistant",
+        "the script is not named by its own file name"
+    );
+    assert_eq!(
+        later, image,
+        "after privacy mode is off it is still named by its image"
+    );
+    assert_eq!(
+        recorded.as_deref(),
+        Some(image.as_str()),
+        "the session's record holds the image's name"
+    );
 }
 
 /// A shell that is not yet running the script the line named, and then execs the interpreter on

@@ -4618,6 +4618,9 @@ impl Session {
             group: self.pty.foreground_group()?,
             root_shell,
             answered: self.answered.for_line(line),
+            // The mark is the line's own: a program started under privacy mode is still named by
+            // its image when it holds the terminal after privacy mode is off.
+            private: !self.retains_content() || self.command_records.line_left_out(),
         })
     }
 

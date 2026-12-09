@@ -187,6 +187,11 @@ pub struct Foreground {
     /// Each executable the latest prompt generation's resolves named, with the bypass it was
     /// answered with or none.
     pub answered: Vec<(String, Option<CommandBypassReason>)>,
+    /// Whether the session keeps no content now, or the line `answered` belongs to was left out
+    /// of its command records (accepted under privacy mode, or removed at its turn-on). Its
+    /// answers serve the adoption's bypass in memory and name no program: a name is the image's
+    /// alone, for as long as that line is the foreground's.
+    pub private: bool,
 }
 
 /// One program this session adopted.

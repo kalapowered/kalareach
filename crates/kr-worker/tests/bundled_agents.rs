@@ -288,6 +288,7 @@ fn foreground(typed: &Typed, program: &Path, bypass: CommandBypassReason) -> For
         group: i32::try_from(typed.0.id()).expect("a process identifier"),
         root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
         answered: vec![(program.display().to_string(), Some(bypass))],
+        private: false,
     }
 }
 

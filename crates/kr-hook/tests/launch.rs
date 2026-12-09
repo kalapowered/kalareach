@@ -3203,6 +3203,7 @@ fn kr_req_12_07_a_launch_an_adoption_and_their_ends_reach_a_view_in_order() {
         group: i32::try_from(other.id()).expect("a process identifier"),
         root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
         answered: Vec::new(),
+        private: false,
     };
     eventually("the program is adopted", || {
         !adoptions.look(&foreground).is_empty()

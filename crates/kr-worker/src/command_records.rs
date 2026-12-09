@@ -222,6 +222,13 @@ impl CommandRecords {
         self.newest.map(|newest| newest.generation)
     }
 
+    /// Returns whether the newest line taken was left out, or its record removed: its answers name
+    /// no program, for as long as it is the line the shell runs.
+    #[must_use]
+    pub fn line_left_out(&self) -> bool {
+        self.newest.is_some_and(|newest| newest.left_out)
+    }
+
     /// Returns how many records are kept.
     #[must_use]
     pub fn retained(&self) -> u64 {

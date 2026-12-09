@@ -34,7 +34,9 @@
 //! What a program is called is the file name of what the shell integration answered for the line,
 //! when it answered exactly one and that is what the group's leader is running (the image itself,
 //! or the script an interpreter was given), and otherwise of the executable the leader runs. A
-//! program run through an interpreter with no script to name is named by the interpreter.
+//! program run through an interpreter with no script to name is named by the interpreter. While
+//! the session keeps no content (privacy mode is on, or it cannot say whether it is) the answers
+//! name nothing: every program is named by its image.
 
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -860,7 +862,11 @@ fn program_of(
 ) -> Option<String> {
     let leader = leader_of(foreground)?;
     let image = crate::questions::binding::executable_of(leader)?;
-    if let [(typed, _)] = foreground.answered.as_slice() {
+    // While the session keeps no content the answers name nothing: the image alone is the name,
+    // and what the leader ran with is not read into `ran`.
+    if let [(typed, _)] = foreground.answered.as_slice()
+        && !foreground.private
+    {
         let reading = Ran {
             leader,
             image: image.clone(),
