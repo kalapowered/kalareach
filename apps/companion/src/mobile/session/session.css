@@ -361,6 +361,12 @@
   color: var(--faint);
 }
 
+/* The opener of the whole composer is a mark, not text: at the largest text it stays a round target of the platform's size. */
+.ms-compose-more {
+  font-size: 14px;
+  line-height: 1;
+}
+
 .ms-attach-button:focus-visible,
 .ms-send-more:focus-visible,
 .ms-key:focus-visible {
@@ -635,11 +641,15 @@
 
 /* The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area. */
 .ms-thin-opener-words {
-  display: block;
+  display: -webkit-box;
   min-inline-size: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  /* One line, and two where the text scale is two or more (the largest sizes), each cut with an ellipsis. */
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  -webkit-line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
+  line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
 }
 
 .ms-thin-opener:focus-visible {
