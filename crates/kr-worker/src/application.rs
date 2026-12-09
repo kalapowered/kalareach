@@ -1089,4 +1089,52 @@ mod tests {
         assert!(name.len() <= NAME_BYTES && name.chars().all(|c| c == 'é'));
         assert_eq!(name_of("/"), None, "a path with no file name names nothing");
     }
+
+    /// While the session keeps no content, the naming of the foreground reads nothing of what the
+    /// leader ran with: the watch's record of what ran stays absent, and the image names the
+    /// program. The control is the same line kept, which builds the record.
+    #[test]
+    fn the_naming_of_a_private_line_leaves_the_record_of_what_ran_absent() {
+        use std::os::unix::process::CommandExt as _;
+
+        /// The case's own program, ended when the case ends.
+        struct Leader(std::process::Child);
+        impl Drop for Leader {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        // A program that leads a process group of its own, and ends by itself after a minute.
+        let leader = Leader(
+            std::process::Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .expect("a program to name"),
+        );
+        let line = |private| crate::broker::adoption::Foreground {
+            group: i32::try_from(leader.0.id()).expect("a process group"),
+            root_shell: kr_ipc::identity::current_process_start_identity().expect("this process"),
+            answered: vec![("/nowhere/typed".to_owned(), None)],
+            private,
+        };
+
+        let mut ran = None;
+        let kept = program_of(&line(false), &mut ran);
+        assert!(
+            kept.is_some(),
+            "the control: the program the leader runs is named"
+        );
+        assert!(
+            ran.is_some(),
+            "the control: a kept line's answers are read into a record of what ran"
+        );
+
+        let mut ran = None;
+        let private = program_of(&line(true), &mut ran);
+        assert!(ran.is_none(), "a private line builds no record of what ran");
+        assert_eq!(private, kept, "and the image names the program");
+    }
 }
