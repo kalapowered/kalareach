@@ -176,6 +176,8 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
   it('the_footer_opens_the_session_on_its_terminal_when_no_conversation_is_read', async () => {
     start(surface, (controls) => {
       controls.records.withoutCapability(SESSION_MAIN, 'agent.approval')
+      // The host serves no conversation of this session, so there is none to open it on.
+      controls.records.setConversation(SESSION_MAIN, 'absent')
     })
     await openCard()
     await userEvent.click(screen.getByRole('button', { name: 'Open the session' }))
