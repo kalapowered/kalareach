@@ -84,7 +84,7 @@ function shot(name: string): string {
 async function openSession(page: Page, phone: Phone): Promise<void> {
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-  // A session opened with no pane named shows its terminal first.
+  // A session whose conversation the host serves opens on Chat; the press makes sure of it.
   await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   await expect(page.getByLabel('Message this session')).toBeVisible()
@@ -648,12 +648,8 @@ for (const phone of [PHONES[1], PHONES[3]]) {
       await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: where.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-      // A session opened with no pane named shows its terminal first. On a window of 530 or less the
-      // terminal's pane collapses the tab row, and the dock's control takes the conversation.
-      await (where.height <= 530
-        ? page.getByRole('button', { name: 'Show the conversation' })
-        : page.getByRole('tab', { name: 'Chat' })
-      ).click()
+      // The switch row stands above both views at every height, a short window too.
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       await field.fill('use the other file')
@@ -1952,19 +1948,22 @@ for (const keyboardUp of [false, true]) {
       for (let height = from; step > 0 ? height <= to : height >= to; height += step) out.push(height)
       return out
     }
-    // Where the form first differs from the first height's, going up from 500 and going down from 1000.
+    // Where the form first differs from the first height's, going up from the range's foot and going down from 1000.
+    // The session fills the window under its own bar, so the line of the low room lies lower than it did between
+    // the shell's bars.
+    const foot = 300
     let up: number | null = null
-    const bottom = await at(500)
-    for (const height of heights(520, 1000, 20)) {
+    const bottom = await at(foot)
+    for (const height of heights(foot + 20, 1000, 20)) {
       if (up === null && (await at(height)) !== bottom) up = height
     }
     let down: number | null = null
     const top = await at(1000)
-    for (const height of heights(980, 500, -20)) {
+    for (const height of heights(980, foot, -20)) {
       if (down === null && (await at(height)) !== top) down = height
     }
-    expect(up !== null && down !== null, `the range of 500 to 1000 px crosses the line of the low room (going up ${String(up)}, going down ${String(down)})`).toBe(true)
-    const low = Math.min(up ?? 500, down ?? 500) - 80
+    expect(up !== null && down !== null, `the range of ${String(foot)} to 1000 px crosses the line of the low room (going up ${String(up)}, going down ${String(down)})`).toBe(true)
+    const low = Math.min(up ?? foot, down ?? foot) - 80
     const high = Math.max(up ?? 1000, down ?? 1000) + 20
     // The two-pixel passes, up and then down: the forms met, in order, with the heights at which they began.
     const met: string[] = []
