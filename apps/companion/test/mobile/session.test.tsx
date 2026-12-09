@@ -1934,12 +1934,11 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
     expect(programKeyboard()).toBeNull()
     await takeControl(person, controls)
-    // The program's keyboard says what it is where a placeholder would; the terminal view has no
-    // draft field and no Send.
+    // The program's keyboard says what it is where a placeholder would; the composer's field is another field,
+    // which keeps its place above the keys.
     const keyboard = programKeyboard()
     expect(keyboard).not.toBeNull()
-    expect(screen.queryByLabelText('Message this session')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(keyboard).not.toBe(screen.queryByLabelText('Message this session'))
     expect(keyboard?.parentElement?.textContent).toContain('Type to the program')
     expect(keyboard).toHaveAttribute('autocapitalize', 'off')
     expect(keyboard).toHaveAttribute('autocorrect', 'off')

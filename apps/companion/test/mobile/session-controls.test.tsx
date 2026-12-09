@@ -318,7 +318,6 @@ describe('the keys of the row, on their own', () => {
     disabled: false,
     reason: null,
     reasonId: 'control-reason',
-    reasonTestId: null,
     onTake: () => undefined,
     onRelease: () => undefined
   }
@@ -336,7 +335,6 @@ describe('the keys of the row, on their own', () => {
         }}
         control={control}
         stop={null}
-        thin={null}
         trayId="tray"
         trayOpen={true}
         onTray={() => undefined}
@@ -368,7 +366,6 @@ describe('the keys of the row, on their own', () => {
       onKey: () => undefined,
       control,
       stop: null,
-      thin: null,
       trayId: 'tray',
       onTray: () => undefined,
       tray: null

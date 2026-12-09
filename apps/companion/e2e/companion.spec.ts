@@ -1772,16 +1772,17 @@ test.describe("the program's keyboard", () => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Chat' }).click()
-      // The draft is written on the conversation, where the field stands; the terminal view has none.
+      // The draft is written on the conversation; the terminal view's short form of the composer holds the same draft.
       await page.getByLabel('Message this session').fill('a draft')
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      await expect(page.getByLabel('Message this session')).toHaveCount(0)
+      await expect(page.getByLabel('Message this session')).toHaveValue('a draft')
       await takeControl(page)
       const keyboard = page.getByLabel('Type to the program')
       await expect(keyboard).toBeVisible()
-      await expect(page.getByLabel('Message this session')).toHaveCount(0)
-      await expect(page.getByRole('button', { name: 'Send', exact: true })).toHaveCount(0)
+      // Taking control leaves the composer's field and its draft where they were, and the program's field is another field.
+      await expect(page.getByLabel('Message this session')).toHaveValue('a draft')
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
       await expect(page.locator('.m-program-keyboard-hint')).toHaveText('Type to the program')
       await keyboard.focus()
       await page.keyboard.type('l')
@@ -2174,17 +2175,24 @@ test.describe('how the host presents a raw view', () => {
         const opener = page.getByTestId('terminal-presentation')
         if (tight) {
           await page.evaluate(() => {
-            const dock = document.querySelector<HTMLElement>('.ms-dock')
-            if (dock === null) throw new Error('no dock in the page')
+            const foot = document.querySelector<HTMLElement>('.m-composer-body')
+            if (foot === null) throw new Error('no foot in the page')
             // No gap between the rows: the row of controls then lies directly under the statement.
-            dock.style.rowGap = '0px'
+            foot.style.rowGap = '0px'
           })
         }
         await opener.scrollIntoViewIfNeeded()
         const seen = await opener.evaluate((node) => {
-          const dock = node.closest('.ms-dock')
-          const row = node.parentElement?.nextElementSibling
-          if (dock === null || row === null || row === undefined) throw new Error('the statement stands in no dock')
+          const dock = node.closest('.m-composer-body')
+          // The row under the statement: the composer's short form where it stands, the keys otherwise.
+          const compose = dock?.querySelector('.ms-compose')
+          const row =
+            compose !== null && compose !== undefined && getComputedStyle(compose).display !== 'none'
+              ? compose
+              : dock?.querySelector('.ms-keyrow')
+          if (dock === null || dock === undefined || row === null || row === undefined) {
+            throw new Error('the statement stands in no foot')
+          }
           const target = Number.parseFloat(getComputedStyle(node).getPropertyValue('--target'))
           const box = node.getBoundingClientRect()
           const reach = Math.max(0, (target - box.height) / 2)
@@ -2193,7 +2201,7 @@ test.describe('how the host presents a raw view', () => {
             document.elementFromPoint(px, py)?.closest('button, [role="switch"]') === control
           const rowTop = row.getBoundingClientRect().top
           const controls: { name: string; found: boolean }[] = []
-          for (const control of Array.from(dock.querySelectorAll<HTMLElement>('.ms-keyrow button'))) {
+          for (const control of Array.from(dock.querySelectorAll<HTMLElement>('.ms-compose button, .ms-keyrow button'))) {
             const rect = control.getBoundingClientRect()
             const clip = control.closest('.ms-keys')?.getBoundingClientRect()
             const whole =

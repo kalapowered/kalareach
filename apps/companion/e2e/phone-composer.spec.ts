@@ -456,7 +456,8 @@ for (const phone of PHONES) {
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
       const control = page.getByRole('switch', { name: 'Take control' })
       const keys = page.getByRole('group', { name: 'Terminal keys' })
-      await expect(page.getByLabel('Message this session')).toHaveCount(0)
+      // The host offers a send, so the composer's short form stands above the keys: one field.
+      await expect(page.getByLabel('Message this session')).toHaveCount(1)
       await expectInView(page, [control, keys])
       await expectPressable(page, control, phone.target)
       for (const key of ['Escape', 'Tab']) await expectTouchTarget(keys.getByRole('button', { name: key }), phone.target)

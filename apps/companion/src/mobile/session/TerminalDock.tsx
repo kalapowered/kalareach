@@ -1,7 +1,7 @@
 /**
- * What stands under the terminal: the status line, which has words only when something needs saying, and
- * one row that is the keys, which scroll sideways, and at its trailing end the control that opens the
- * tray and the switch that takes control, which stay where they are whatever the keys do.
+ * What stands at the foot of the terminal view, under the status line and the composer's short form: one
+ * row that is the keys, which scroll sideways, and at its trailing end the control that opens the tray
+ * and the switch that takes control, which stay where they are whatever the keys do.
  *
  * The switch shows what the host says. It is on only while the host has granted this device the
  * control; while the control is only asked for it is off and busy, and while another party holds it
@@ -41,7 +41,6 @@ export function TerminalDock({
   onKey,
   control,
   stop,
-  thin,
   trayId,
   trayOpen,
   onTray,
@@ -55,8 +54,6 @@ export function TerminalDock({
   readonly control: ControlSwitch
   /** The control that stops the agent's turn, present only while the host says the agent works: the tray's first item. */
   readonly stop: ReactNode
-  /** The one status line, which stands above the keys and is empty while nothing needs saying. */
-  readonly thin: ReactNode
   readonly trayId: string
   readonly trayOpen: boolean
   readonly onTray: (open: boolean) => void
@@ -130,11 +127,10 @@ export function TerminalDock({
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>
-      {/* The switch's description, which a screen reader reads with it; the line above the keys says what a person reads first. */}
+      {/* The switch's description, which a screen reader reads with it; the status line above says what a person reads first. */}
       <p id={control.reasonId} className="ms-control-reason">
         {control.reason}
       </p>
-      {thin}
       <div className="ms-keyrow">
         <AccessoryRow
           keys={ROW_KEYS}

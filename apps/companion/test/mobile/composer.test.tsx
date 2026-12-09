@@ -473,17 +473,19 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
     return person
   }
 
-  it('has no message field, keeps Stop with the terminal keys, and leaves Steer and Queue to the conversation', async () => {
+  it('has the composer in its short form where the host offers a send, keeps Stop with the terminal keys, and leaves Steer and Queue to the conversation', async () => {
     await underTerminal()
 
-    expect(screen.queryByLabelText('Message this session')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    const field = screen.getByLabelText('Message this session')
+    expect(field.closest('.ms-compose')).not.toBeNull()
+    expect(field.closest('.ms-dock')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show all of the composer' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
     const stop = screen.getByRole('button', { name: 'Stop' })
     expect(stop).toBeEnabled()
     expect(stop.closest('.ms-dock')).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'More ways to send' })).toBeNull()
   })
 
   it('interrupts the running turn from the terminal view', async () => {

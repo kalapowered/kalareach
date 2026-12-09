@@ -261,13 +261,45 @@
   border: 0;
 }
 
-.m-session[data-pane='semantic'][data-composer='line'] .m-composer-line {
+.m-session[data-pane='semantic'][data-composer='line'] .m-composer-line,
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose .m-composer-line {
   order: 2;
   gap: var(--gap-1);
 }
 
-.m-session[data-pane='semantic'][data-composer='line'] .ms-state {
+.m-session:is([data-pane='semantic'], [data-pane='terminal'])[data-composer='line'] .ms-state {
   order: 1;
+}
+
+/*
+ * The composer's rows are one group. In the conversation the group takes no box of its own, so its rows stand in the
+ * foot as they always did. In the terminal view it is a column between the status line and the keys; its whole form
+ * has a height of its own and a scroll area of its own, and its short form is the field's line with the first reason
+ * and the newest send's state above it. It takes no room where it holds nothing.
+ */
+.ms-compose {
+  display: contents;
+}
+
+.m-session[data-pane='terminal'] .ms-compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+}
+
+.m-session[data-pane='terminal']:not([data-composer='line']) .ms-compose {
+  max-block-size: 40dvh;
+  overflow-y: auto;
+}
+
+.m-session .ms-compose:empty {
+  display: none;
+}
+
+/* With a keyboard up one of the field and the keys stands: the one whose field has the focus. */
+.m-session[data-typing='composer'] .ms-keyrow,
+.m-session[data-typing='program'] .ms-compose {
+  display: none;
 }
 
 .ms-program {

@@ -279,3 +279,58 @@ test.describe('what reaches the program', () => {
     expect(seen?.drawn ?? 1000, 'the lines drawn against the rows told').toBeLessThanOrEqual(seen?.told ?? 0)
   })
 })
+
+test.describe("the composer's short form in the terminal view", () => {
+  test('stands above the keys with the draft of the conversation, and opens into its whole form', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const field = page.getByLabel('Message this session')
+    await expect(field).toHaveCount(1)
+    const places = () =>
+      page.evaluate(() => {
+        const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect() ?? null
+        return { field: box('.ms-compose textarea'), keys: box('.ms-keyrow'), terminal: box('[data-testid="mobile-terminal"]') }
+      })
+    const placed = await places()
+    expect(placed.field !== null && placed.keys !== null && placed.terminal !== null).toBe(true)
+    expect((placed.field?.bottom ?? 1e6) <= (placed.keys?.top ?? 0) + 1, 'the field stands above the keys').toBe(true)
+    expect((placed.terminal?.bottom ?? 1e6) <= (placed.field?.top ?? 0) + 1, 'the terminal stands above the field').toBe(true)
+    // One line in its short form, whatever the draft holds.
+    await field.fill('one\ntwo\nthree')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+    const oneLine = await field.evaluate((node) => node.getBoundingClientRect().height)
+    // The same draft is on the conversation.
+    await page.getByRole('tab', { name: 'Chat' }).click()
+    await expect(page.getByLabel('Message this session')).toHaveValue('one\ntwo\nthree')
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    const opener = page.getByRole('button', { name: 'Show all of the composer' })
+    await expect(opener).toHaveAttribute('aria-expanded', 'false')
+    await opener.click()
+    await expect(page.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
+    const whole = await page.getByLabel('Message this session').evaluate((node) => node.getBoundingClientRect().height)
+    expect(whole, 'the whole form shows more of the draft than one line').toBeGreaterThan(oneLine)
+  })
+
+  test('gives way to the keys where the program’s field has the focus, with a keyboard up, and back', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const session = page.locator('.m-session')
+    const keys = page.getByRole('group', { name: 'Terminal keys' })
+    const composer = page.getByLabel('Message this session')
+    await composer.focus()
+    await expect(composer).toBeFocused()
+    await keyboard(page, 336)
+    await expect(session).toHaveAttribute('data-typing', 'composer')
+    await expect(composer).toBeVisible()
+    await expect(keys).toBeHidden()
+    await page.getByLabel('Type to the program').focus()
+    await expect(session).toHaveAttribute('data-typing', 'program')
+    await expect(keys).toBeVisible()
+    await expect(composer).toBeHidden()
+    await keyboard(page, 0)
+    await expectKeyboardDown(page, 'the keyboard goes')
+    await expect(session).not.toHaveAttribute('data-typing', /./)
+    await expect(keys).toBeVisible()
+    await expect(composer).toBeVisible()
+  })
+})

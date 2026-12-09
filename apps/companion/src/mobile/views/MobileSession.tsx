@@ -129,6 +129,7 @@ import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
+import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
@@ -369,6 +370,10 @@ export function MobileSession({
   const [keyboardUp, setKeyboardUp] = useState(false)
   // Whether the window is too low, with no keyboard over it, for the whole composer under the conversation.
   const [lowRoom, setLowRoom] = useState(false)
+  // In the terminal view the composer stands in its short form until the person opens its whole form; whether its
+  // field has the focus decides, with a keyboard up, whether the field or the keys stand.
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [inComposer, setInComposer] = useState(false)
   // The field, and the number of lines of the draft that it does not show while it is short.
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
   // Set by the field's change handler and cleared by the send control at the next drawing, which is the one
@@ -1308,19 +1313,16 @@ export function MobileSession({
   const emptyDraft = draft.state === 'bound' && draft.text.trim().length === 0 && draft.attachments.length === 0
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included:
   // a tied agent's notice is the reason Send cannot work. The draft's own words follow it.
-  // While the field is the program's keyboard the draft waits for control to end: nothing is said.
-  const hints: readonly string[] = typingToProgram
-    ? []
-    : over
-      ? ['Nothing more can be sent to this session from here.']
-      : waiting.length > 0
-        ? [unconfirmedWords(waiting.length)]
-        : [submitOffer.offered ? null : submitOffer.reason, notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
-            (each): each is string => each !== null
-          )
+  const hints: readonly string[] = over
+    ? ['Nothing more can be sent to this session from here.']
+    : waiting.length > 0
+      ? [unconfirmedWords(waiting.length)]
+      : [submitOffer.offered ? null : submitOffer.reason, notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
+          (each): each is string => each !== null
+        )
   // Which of the hints is the draft's own words, the last one when it is there.
   const ownIndex =
-    typingToProgram || over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
+    over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
       ? -1
       : hints.length - 1
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
@@ -1343,7 +1345,7 @@ export function MobileSession({
   // When every action that holds the session is one nobody knows the end of, a person who checked
   // can send anyway: that is a new action, and the earlier ones stay listed as they are.
   const release =
-    !typingToProgram && waiting.length > 0 && waiting.every((each) => each.state === 'unknown') ? (
+    waiting.length > 0 && waiting.every((each) => each.state === 'unknown') ? (
       <Button
         data-testid="composer-send-anyway"
         aria-describedby={describedBy}
@@ -1448,7 +1450,7 @@ export function MobileSession({
   // the draft holds either, and says why.
   const steerCarriesFiles = paired ? holdsDraft || draft.attachments.length > 0 : holdsUnsentFiles(draft)
   const steerNote =
-    !typingToProgram && offers.steer.offered && steerCarriesFiles ? (
+    offers.steer.offered && steerCarriesFiles ? (
       <p className="m-hint" id={steerNoteId}>
         A steer carries text only. Remove the files on this draft to steer with it.
       </p>
@@ -1490,7 +1492,7 @@ export function MobileSession({
   const underEarlier = (submission: Submission) =>
     submission.opening !== undefined && submission.opening !== token
   const earlierActions =
-    earlier.length === 0 || typingToProgram ? null : (
+    earlier.length === 0 ? null : (
       <ul className="m-earlier" data-testid="earlier-actions">
         {earlier.map((submission) => (
           <li key={submission.localId}>
@@ -1589,6 +1591,13 @@ export function MobileSession({
   // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
   // share) the line stands at the foot of the body, in the same place for the person.
   const dockStands = pane === 'terminal' && liveScreen !== false && showsLiveScreen
+  // Where the host offers a send, the terminal view has the composer above the keys, one draft with the conversation.
+  const showsComposer = pane === 'semantic' || (dockStands && submitOffer.offered)
+  // The short form is the conversation's with a keyboard up, and the terminal view's until it is opened.
+  const shortForm = pane === 'terminal' ? !composerOpen : keyboardUp
+  // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
+  // the change waits for the pointer's release.
+  const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
   // The line is always in the page, so a screen reader that watches it hears the words when they come.
   const thinLine = (
     <p className="ms-thin" role="status" data-tier={statusLine?.tier}>
@@ -1644,8 +1653,10 @@ export function MobileSession({
     if (area === null || session === null) return
     const fitNow = () => {
       const most = Math.max(1, parseFloat(getComputedStyle(session).getPropertyValue('--composer-lines')) || 1)
-      const found = fitField(area, keyboardUp ? (lowRoom ? 1 : most) : null)
-      const hidden = keyboardUp && found !== null && !found.whole ? found.lines : null
+      // The terminal view's short form is one line; the conversation's, under a keyboard, as many as the room allows.
+      const lines = pane === 'terminal' ? (composerOpen ? null : 1) : keyboardUp ? (lowRoom ? 1 : most) : null
+      const found = fitField(area, lines)
+      const hidden = lines !== null && found !== null && !found.whole ? found.lines : null
       setFit((was) => (was?.lines === hidden ? was : hidden === null ? null : { lines: hidden }))
     }
     fitNow()
@@ -1656,7 +1667,7 @@ export function MobileSession({
       refit.current = null
       watch?.disconnect()
     }
-  }, [keyboardUp, lowRoom, draft.text, draftsStatus])
+  }, [keyboardUp, lowRoom, pane, composerOpen, draft.text, draftsStatus])
 
   // The mark of more lines stands beside the field's text, inside the field's frame, never over it: while it
   // shows, the text's end padding is the mark's own measured width (and its place from the edge) and a gap, so
@@ -1694,7 +1705,8 @@ export function MobileSession({
       data-pane={pane}
       data-keyboard={keyboardUp ? '' : undefined}
       // The composer's one short form: the field with its controls beside it, while a keyboard is up or the window is low.
-      data-composer={keyboardUp || lowRoom ? 'line' : undefined}
+      data-composer={shortForm || (pane !== 'terminal' && lowRoom) ? 'line' : undefined}
+      data-typing={typingIn ?? undefined}
     >
       {/* The session's skeleton, the same in both views: the body holds the switch row, the notices and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
       <div className="ms-body" ref={bodyRef}>
@@ -1932,88 +1944,8 @@ export function MobileSession({
       <div className="m-composer ms-composer">
         {/* One child, so a composer taller than the room it has scrolls with its bottom in view. */}
         <div className="m-composer-body">
-          {dockStands ? (
-            <TerminalDock
-              surface={surface}
-              latch={latch}
-              keysOff={!controlling || !canControl}
-              onKey={(key, locks) => {
-                tapKey({
-                  key,
-                  locks,
-                  held: controlling && canControl,
-                  latch: latchNow.current,
-                  setLatch: (next) => {
-                    latchNow.current = next
-                    setLatch(next)
-                  },
-                  takeLatch,
-                  toProgram
-                })
-              }}
-              control={{
-                id: modeButtonId,
-                held: controlling,
-                asking: control?.state === 'taking',
-                disabled: control === null || (mode === 'view' && !canControl),
-                reason: controlReason,
-                reasonId: noControlId,
-                onTake: takeControl,
-                onRelease: lookAround
-              }}
-              stop={
-                offers.interrupt.offered ? (
-                  <button
-                    type="button"
-                    id={interruptId}
-                    className="btn ms-stop"
-                    title="Interrupt the current turn"
-                    data-testid="composer-interrupt"
-                    disabled={connected !== true}
-                    style={{ minBlockSize: target, minInlineSize: target }}
-                    onClick={() => {
-                      send('interrupt', '')
-                    }}
-                  >
-                    Stop
-                  </button>
-                ) : null
-              }
-              thin={thinLine}
-              trayId={trayId}
-              trayOpen={trayOpen}
-              onTray={setTrayOpen}
-              tray={
-                <TerminalTray
-                  zoom={zoom}
-                  mode={mode}
-                  room={room}
-                  onMove={(across, down) => {
-                    if (frame === null) return
-                    pan({ across: across * frame.window.columns, down: down * frame.window.rows })
-                  }}
-                  note={note}
-                  warnings={terminalWarnings}
-                  position={terminalPosition}
-                  modeWords={modeWords}
-                  contact={
-                    contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
-                  }
-                  attaching={terminal === null}
-                  presented={presented}
-                  sentenceRef={sentenceRef}
-                  keyboardUp={keyboardUp}
-                  onHideKeyboard={leaveField}
-                  onOutput={() => {
-                    remember()
-                    setTrayOpen(false)
-                    openOutput()
-                    paneRef.current?.focus({ preventScroll: true })
-                  }}
-                />
-              }
-            />
-          ) : null}
+          {/* The status line stands first in the foot, the composer's short form under it, the keys last. */}
+          {dockStands ? thinLine : null}
 
           {draft.attachments.length > 0 || pairedFiles.found.length > 0 ? (
             <div className="m-attachments" data-testid="draft-attachments">
@@ -2082,26 +2014,35 @@ export function MobileSession({
             />
           )}
 
-          {pane !== 'semantic' ? null : (
+          {/*
+           * The composer: in the conversation its whole form or, with a keyboard up, its short form; in the terminal
+           * view, where the host offers a send, its short form above the keys, one draft with the conversation. The
+           * session says which of the field and the keys stands while a keyboard is up (`data-typing`).
+           */}
+          <div
+            className="ms-compose"
+            onFocus={(event) => {
+              if (event.target instanceof HTMLTextAreaElement) setInComposer(true)
+            }}
+            onBlur={(event) => {
+              if (event.target instanceof HTMLTextAreaElement) setInComposer(false)
+            }}
+          >
+          {showsComposer ? (
             <label className="visually-hidden" htmlFor={`composer-${sessionId}`}>
               Message this session
             </label>
-          )}
-          {/*
-           * The conversation's composer is one line: the attach control, the field and Send. While the
-           * view controls the program, the program's keyboard stands in its own line under the terminal,
-           * and the draft waits for control to end.
-           */}
+          ) : null}
           {/* Above the field, where a keyboard under it and a composer that scrolls from its top do not
               take it out of view. */}
-          {typingToProgram || commands.length === 0 ? null : (
+          {!showsComposer || commands.length === 0 ? null : (
             // A polite status that is there before it has anything to say, so that a reader hears how
             // many commands the list holds when it opens or changes length, and nothing when it closes.
             <p className="visually-hidden" role="status" data-testid="slash-count">
               {listing ? slashCountWords(offeredCommands.length) : ''}
             </p>
           )}
-          {typingToProgram || !listing ? null : (
+          {!showsComposer || !listing ? null : (
             <ul className="m-slash-commands" id={slashListId} data-testid="slash-commands">
               {offeredCommands.map((command) => (
                 <li key={command.name}>
@@ -2123,9 +2064,7 @@ export function MobileSession({
               ))}
             </ul>
           )}
-          {typingToProgram ? <div className="m-composer-line ms-program">{programField}</div> : null}
-
-          {pane === 'semantic' ? (
+          {showsComposer ? (
             <>
               {reasonFirst === null && release === null && retarget === null ? null : (
                 <div className="ms-reason-line">
@@ -2185,6 +2124,24 @@ export function MobileSession({
                   )}
                 </div>
                 <div className="ms-composer-actions">
+                {pane === 'terminal' ? (
+                  // The short form holds the field and Send; what needs more room (the reasons sending is held back,
+                  // earlier sends, files) is in the whole form, which this control opens and closes.
+                  <button
+                    type="button"
+                    className="ms-attach-button ms-compose-more"
+                    data-testid="composer-form"
+                    aria-label={composerOpen ? 'Show less of the composer' : 'Show all of the composer'}
+                    aria-expanded={composerOpen}
+                    style={{ minBlockSize: target, minInlineSize: target }}
+                    onPointerDown={guard.pressed}
+                    onClick={() => {
+                      setComposerOpen(!composerOpen)
+                    }}
+                  >
+                    <span aria-hidden="true">{composerOpen ? '▾' : '▴'}</span>
+                  </button>
+                ) : null}
                 <AttachControl
                   session={sessionId}
                   disabled={!fileOffer.offered}
@@ -2256,6 +2213,89 @@ export function MobileSession({
               </p>
             </>
           ) : null}
+          </div>
+          {dockStands ? (
+            <TerminalDock
+              surface={surface}
+              latch={latch}
+              keysOff={!controlling || !canControl}
+              onKey={(key, locks) => {
+                tapKey({
+                  key,
+                  locks,
+                  held: controlling && canControl,
+                  latch: latchNow.current,
+                  setLatch: (next) => {
+                    latchNow.current = next
+                    setLatch(next)
+                  },
+                  takeLatch,
+                  toProgram
+                })
+              }}
+              control={{
+                id: modeButtonId,
+                held: controlling,
+                asking: control?.state === 'taking',
+                disabled: control === null || (mode === 'view' && !canControl),
+                reason: controlReason,
+                reasonId: noControlId,
+                onTake: takeControl,
+                onRelease: lookAround
+              }}
+              stop={
+                offers.interrupt.offered ? (
+                  <button
+                    type="button"
+                    id={interruptId}
+                    className="btn ms-stop"
+                    title="Interrupt the current turn"
+                    data-testid="composer-interrupt"
+                    disabled={connected !== true}
+                    style={{ minBlockSize: target, minInlineSize: target }}
+                    onClick={() => {
+                      send('interrupt', '')
+                    }}
+                  >
+                    Stop
+                  </button>
+                ) : null
+              }
+              trayId={trayId}
+              trayOpen={trayOpen}
+              onTray={setTrayOpen}
+              tray={
+                <TerminalTray
+                  zoom={zoom}
+                  mode={mode}
+                  room={room}
+                  onMove={(across, down) => {
+                    if (frame === null) return
+                    pan({ across: across * frame.window.columns, down: down * frame.window.rows })
+                  }}
+                  note={note}
+                  warnings={terminalWarnings}
+                  position={terminalPosition}
+                  modeWords={modeWords}
+                  contact={
+                    contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
+                  }
+                  attaching={terminal === null}
+                  presented={presented}
+                  sentenceRef={sentenceRef}
+                  keyboardUp={keyboardUp}
+                  onHideKeyboard={leaveField}
+                  onOutput={() => {
+                    remember()
+                    setTrayOpen(false)
+                    openOutput()
+                    paneRef.current?.focus({ preventScroll: true })
+                  }}
+                />
+              }
+            />
+          ) : null}
+          {typingToProgram ? <div className="m-composer-line ms-program">{programField}</div> : null}
         </div>
       </div>
     </div>
