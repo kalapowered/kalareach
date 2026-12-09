@@ -618,7 +618,7 @@ impl PrivacyMode {
             standing,
             Some(Resumed {
                 generation,
-                retention_resumes_at_ms: now_ms,
+                turned_off_at_ms: now_ms,
             }),
         )
     }
@@ -762,7 +762,7 @@ impl PrivacyMode {
         self.enabled_at_ms = None;
         Resumed {
             generation: self.generation,
-            retention_resumes_at_ms: now_ms,
+            turned_off_at_ms: now_ms,
         }
     }
 }
@@ -775,8 +775,12 @@ pub struct Resumed {
     /// It is a new one, so a result admitted during the private interval is refused after privacy
     /// mode is turned off exactly as it was during it.
     pub generation: PrivacyGeneration,
-    /// The instant retention starts again from. Nothing before it is reconstructed.
-    pub retention_resumes_at_ms: TimestampMs,
+    /// The instant the turn-off was applied at, sampled where it began, before its cleanup. Nothing
+    /// before it is reconstructed.
+    ///
+    /// It is not the boundary of the commands a session keeps: a session that keeps command
+    /// records notes its own, later reading where retention resumes, and that is the boundary.
+    pub turned_off_at_ms: TimestampMs,
 }
 
 pub mod subsystems;
@@ -982,7 +986,7 @@ mod tests {
         mode.open_generation(TimestampMs::new(1_000));
         let resumed = mode.disable(TimestampMs::new(5_000));
         assert!(!mode.is_enabled());
-        assert_eq!(resumed.retention_resumes_at_ms.get(), 5_000);
+        assert_eq!(resumed.turned_off_at_ms.get(), 5_000);
         assert_eq!(resumed.generation, PrivacyGeneration::new(2));
         assert!(!mode.accepts_result(PrivacyGeneration::new(1)));
         assert!(!mode.accepts_result(PrivacyGeneration::INITIAL));

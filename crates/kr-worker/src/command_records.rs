@@ -2,8 +2,9 @@
 //!
 //! A command record is what the shell's hooks report for one command: the line as the editor
 //! accepted it, the directory it ran in, when it started, how long it ran and how it ended. The
-//! line is content, and can hold a secret. The session keeps the newest few for the readers that
-//! serve its last command and its foreground line.
+//! line is content, and can hold a secret. The session keeps the newest few for the reader that
+//! serves its last command. Its foreground line needs only the number of the newest line taken,
+//! which the records keep apart from them.
 //!
 //! # Privacy mode
 //!
@@ -76,7 +77,8 @@ pub enum Admission {
 /// The slot knows one line, and rests on the premise that a shell reports one command at a time
 /// and in order, so only the newest line's reports are still to come. A shell whose counter of
 /// prompts starts again can bring a new line that looks like the slot's: if the slot's line was
-/// left out, that line's start, its end and its failure notice are left out with it.
+/// left out, that line's start and its end are left out with it, and its failure notice too when
+/// the slot's line had ended already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Newest {
     /// The prompt generation the line was accepted at.
@@ -123,11 +125,12 @@ impl CommandRecords {
     /// clock and `retaining` says may be kept at all.
     ///
     /// A block is left out when records are not kept now, when it belongs to the newest line and
-    /// that line was left out, and, once this session has resumed keeping records, when its start
-    /// is not strictly after that moment or is later than `now`. A start of nought is before every
-    /// moment. Before the first resuming only the first two decide. The newest line's mark speaks
-    /// for that line alone: a block of any other line is judged by the clock, so the first command
-    /// after a line that was left out is kept.
+    /// that line was left out, and, once a moment has been noted ([`Self::note_resumed`], which a
+    /// turn-off calls and the clear of an unreadable state does not), when its start is not
+    /// strictly after that moment or is later than `now`. A start of nought is before every
+    /// moment. Before the first moment is noted only the first two decide. The newest line's mark
+    /// speaks for that line alone: a block of any other line is judged by the clock, so the first
+    /// command after a line that was left out is kept.
     #[must_use]
     pub fn admit(
         &self,
@@ -155,8 +158,10 @@ impl CommandRecords {
     /// session's first turn-off the question is not left out: the description facts drop by
     /// themselves a question about a line that is already gone by. After a turn-off it is left
     /// out, because an unseen line may be one accepted under privacy mode; so a line whose
-    /// question comes before its start report loses its program name there, an order that no
-    /// shipped shell sends.
+    /// question comes before its start report loses its program name there. The shipped shells
+    /// send the start report first. Where a shell cannot read its working directory as the editor
+    /// accepts the line it sends no start report and still asks, and that line has no block of its
+    /// own to take a program name.
     #[must_use]
     pub fn leaves_out_resolve(&self, generation: PromptGeneration, retaining: bool) -> bool {
         !retaining
@@ -178,6 +183,9 @@ impl CommandRecords {
     }
 
     /// Takes one command block as the shell's hook reports it, as `admission` decides.
+    ///
+    /// `admission` is what [`Self::admit`] answered for this very block, asked once by the one
+    /// caller, which hands the same answer to every store before it calls this.
     ///
     /// A block arrives twice for one command: once when it starts, with no status, and once when
     /// it ends. The second replaces the first rather than joining it, so a reader sees one entry

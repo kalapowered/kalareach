@@ -5193,12 +5193,14 @@ impl Session {
     }
 
     /// Applies the environment's privacy generation to this session, turning privacy mode off and
-    /// starting retention again from this moment.
+    /// starting retention again.
     ///
     /// Nothing omitted while it was on is reconstructed, and the generation is the new one the
     /// environment recorded, so a late result from the private interval is still refused. The
     /// generation already in force, with privacy mode already off, changes nothing and answers
-    /// `None`.
+    /// `None`. What it answers otherwise carries the instant sampled where the turn-off began,
+    /// which is earlier than the boundary of the commands the session keeps: that boundary is read
+    /// again where retention resumes, after the cleanup, and is not returned.
     ///
     /// # Errors
     ///
