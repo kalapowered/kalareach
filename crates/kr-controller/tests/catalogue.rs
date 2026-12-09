@@ -6114,6 +6114,243 @@ mod native_bridges {
         );
     }
 
+    /// What every index document of the store holds, to put it back.
+    #[cfg(unix)]
+    fn kept_indexes(host: &Host) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let repositories = host
+            ._temp
+            .environment()
+            .state_dir()
+            .join("catalogue")
+            .join("repositories");
+        let mut kept = Vec::new();
+        for repository in std::fs::read_dir(&repositories).expect("the repositories directory") {
+            let index = repository.expect("an entry").path().join("index");
+            let Ok(documents) = std::fs::read_dir(&index) else {
+                continue;
+            };
+            for document in documents {
+                let path = document.expect("an entry").path();
+                let bytes = std::fs::read(&path).expect("readable");
+                kept.push((path, bytes));
+            }
+        }
+        kept
+    }
+
+    /// Puts the documents back as a repair of the files does: no record changes.
+    #[cfg(unix)]
+    fn put_indexes_back(kept: &[(std::path::PathBuf, Vec<u8>)]) {
+        for (path, bytes) in kept {
+            let _ = std::fs::remove_file(path);
+            std::fs::write(path, bytes).expect("writable");
+        }
+    }
+
+    /// A person's change of a grant that is made while the index of the installation's catalogue
+    /// cannot be read is refused, with words that name the cause and say that a disable works now,
+    /// and no record moves: a withdrawal would commit and reach no binding, because no state is
+    /// sent for the release while its index cannot be read. A grant is refused the same way. A
+    /// disable in the same state commits (its end reaching a worker is the case before this one),
+    /// and once the index reads again and the package is enabled the withdrawal commits, a whole
+    /// frame carries it, and the worker's binding holds the narrower cap.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_grant_change_made_while_an_index_cannot_be_read_is_refused_and_a_disable_is_not() {
+        use kr_protocol::admission::FrameId;
+        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let host = tester_seeded(&site, home.path()).await;
+        let digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+        let grant_call = |grant: Vec<String>| {
+            let plan = PluginGrantPlan {
+                environment_id,
+                plugin_id: claude_code(),
+                version: "0.3.0".to_owned(),
+                package_digest: digest.clone(),
+                grant: grant.iter().cloned().collect(),
+            };
+            let params = wire::PluginGrantParams {
+                environment_id,
+                plugin_id: claude_code(),
+                package_digest: digest.clone(),
+                grant,
+                owner_confirmation: host.ceremony.approve(
+                    SensitiveAction::GrantExecutableCapability,
+                    plan.action_digest().expect("a digest"),
+                ),
+            };
+            let host = &host;
+            async move {
+                host.module
+                    .write_frame_admitted(
+                        &mutation(Method::PluginGrant, environment_id, &params),
+                        Method::PluginGrant,
+                        Some(host.confirmations()),
+                    )
+                    .await
+            }
+        };
+        let revision = || async {
+            host.module
+                .catalogue()
+                .lock()
+                .await
+                .admission_revision()
+                .expect("the revision reads")
+        };
+        let narrower: Vec<String> = GRANT
+            .iter()
+            .filter(|name| **name != "upstream.action")
+            .map(|name| (*name).to_owned())
+            .collect();
+        let full: Vec<String> = GRANT.iter().map(|name| (*name).to_owned()).collect();
+
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held_cap = |admissions: &Admissions| {
+            admissions
+                .releases()
+                .into_iter()
+                .find(|state| state.package_digest == package.package_digest)
+                .map(|state| state.grant_cap.len())
+        };
+        let wide = held_cap(&admissions).expect("the worker holds a state for the release");
+        assert!(wide > 0, "the control: the cap is not empty");
+
+        // The index cannot be read: a withdrawal and a grant are each refused, and no record moves.
+        let kept = kept_indexes(&host);
+        assert!(spoil_every_index(&host) > 0, "the store holds an index");
+        let revision_before = revision().await;
+        for (what, grant) in [("withdrawal", narrower.clone()), ("grant", full.clone())] {
+            let error = refusal(grant_call(grant).await);
+            assert_eq!(
+                error.code,
+                ErrorCode::StorageUnavailable,
+                "{what}: {error:?}"
+            );
+            for words in [
+                "was not changed",
+                "cannot be read now",
+                "disabling the package",
+            ] {
+                assert!(
+                    error.message.contains(words),
+                    "the {what}'s refusal says '{words}': {}",
+                    error.message
+                );
+            }
+            assert_eq!(
+                revision().await,
+                revision_before,
+                "the refused {what} moved no record"
+            );
+        }
+
+        // A disable in the same state commits.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), false)
+        .await
+        .expect("disabled");
+        assert!(
+            revision().await > revision_before,
+            "the disable moved the revision"
+        );
+
+        // The index reads again: the package is enabled, the withdrawal commits, a whole frame
+        // carries it, and the worker's binding holds the narrower cap.
+        put_indexes_back(&kept);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            host.module.catalogue().lock(),
+        )
+        .await
+        .expect("the catalogue's lock is free within the bound")
+        .set_enabled(environment_id, &claude_code(), true)
+        .await
+        .expect("enabled");
+        let _: wire::PluginGrantResult = ok(grant_call(narrower).await);
+        let after = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        assert!(!after.is_partial(), "{after:?}");
+        hand_over(&after, 2);
+        let narrow = held_cap(&admissions).expect("the worker holds a state for the release");
+        assert!(
+            narrow < wide,
+            "the withdrawal reached the worker: {narrow} capabilities held, {wide} before"
+        );
+    }
+
     /// A binding that its repository's revocation has refused, on a release whose index then cannot
     /// be read, still ends when a person disables the package. The state the host makes from its
     /// own records carries the empty cap and the end and no revocation; the worker, here the
