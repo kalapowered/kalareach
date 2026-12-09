@@ -395,6 +395,11 @@ pub struct SemanticLog {
     /// newest last and at most as many as the budget of that kind, so that one item completed
     /// twice is written once. It holds no words, and is cleared with the entries.
     words_seen: VecDeque<(AgentThreadId, String)>,
+    /// The package whose table routed each kept entry of the kind `message`, by the entry's
+    /// cursor, oldest first, so that words from a release that is later revoked can be found. It
+    /// stays in memory: it is on no wire, in no answer and in no store, and an entry's eviction or
+    /// the log's discard takes the package with it.
+    routed_by: VecDeque<(StreamCursor, crate::broker::PackageIdentity)>,
     /// The lane that knows whether privacy mode is on.
     lane: Arc<ObservationLane>,
 }
@@ -408,6 +413,7 @@ impl SemanticLog {
             first_retained: StreamCursor::new(1),
             next: 1,
             words_seen: VecDeque::new(),
+            routed_by: VecDeque::new(),
             lane,
         }
     }
@@ -425,8 +431,21 @@ impl SemanticLog {
         };
         self.entries.clear();
         self.words_seen.clear();
+        self.routed_by.clear();
         self.first_retained = StreamCursor::new(self.next);
         discarded
+    }
+
+    /// Lets go of the package of every entry that the log no longer holds. Every eviction takes
+    /// the oldest entries and moves the earliest cursor held on, so what is older than that goes.
+    fn drop_routes_of_evicted(&mut self) {
+        while self
+            .routed_by
+            .front()
+            .is_some_and(|(cursor, _)| cursor.get() < self.first_retained.get())
+        {
+            self.routed_by.pop_front();
+        }
     }
 
     /// Takes the next entry number, and records nothing.
@@ -521,6 +540,7 @@ impl SemanticLog {
                 self.first_retained = StreamCursor::new(evicted.get().saturating_add(1));
             }
         }
+        self.drop_routes_of_evicted();
         Ok(cursor)
     }
 
@@ -711,6 +731,7 @@ mod tests {
             first_retained: StreamCursor::new(next),
             next,
             words_seen: VecDeque::new(),
+            routed_by: VecDeque::new(),
             lane: lane(),
         }
     }
