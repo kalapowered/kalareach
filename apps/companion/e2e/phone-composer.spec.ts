@@ -887,10 +887,11 @@ async function accentColour(page: Page): Promise<string> {
 }
 
 /**
- * The centre of a control, read once its bounds have been the same over two frames in a row and for longer than
- * the session takes to settle after a keyboard (`SETTLE_MS`). The session moves the field again after a keyboard
- * comes up, so a point read before that can lie off the control when the finger lifts, and a release off the control
- * opens nothing. Where the bounds do not come to rest within four seconds, it fails with the bounds it last read.
+ * The centre of a control, read once its bounds have been the same over two frames in a row and for 300 ms: twice the
+ * session's settle time after a keyboard (`SETTLE_MS`), and the time that `settled` in the keyboard helper waits. The
+ * session moves the field again after a keyboard comes up, so a point read before that can lie off the control when
+ * the finger lifts, and a release off the control opens nothing. Where the bounds do not come to rest within four
+ * seconds, it fails with the bounds it last read.
  */
 async function restingCentre(control: Locator): Promise<{ readonly x: number; readonly y: number }> {
   return control.evaluate(
@@ -924,7 +925,7 @@ async function restingCentre(control: Locator): Promise<{ readonly x: number; re
         }
         requestAnimationFrame(frame)
       }),
-    SETTLE_MS + 50
+    SETTLE_MS * 2
   )
 }
 
@@ -1732,12 +1733,18 @@ function printStale(rows: readonly SizedRow[], what: string): void {
 //
 // The label comes after the count: the fit runs once the field has its new width, so a slow machine shows the label of
 // the width before for longer than a fixed rest. At each width the sweep reads every 80 ms until two readings in a row
-// agree with each other and each says the count that the field draws, and a width at which none do within
-// `EDGE_REST_MS` ends the sweep and fails with the last readings. A page whose label never settles, or settles on a
-// count other than the drawn one, never has such a pair and fails. A width that rests takes about 160 ms, so the sweep
-// of 161 widths takes about 26 s; only the one width that fails waits the whole bound, so the longest the sweep can
-// take is the time of the widths before it plus that bound, well inside the case's limit, not 161 times the bound.
+// have one label that says the count that the field draws, then reads once more 300 ms later (as `sweepSizes` does) and
+// takes the width as at rest only if that reading agrees too; a width that is not at rest within `EDGE_REST_MS` ends
+// the sweep and fails with the last readings. A width at rest takes about 460 ms (80, 80 and 300), so the 161 widths
+// take about 75 s in the ordinary case. The whole sweep has a budget, `EDGE_BUDGET_MS` (150 s), checked inside the page
+// before each width and at each read of a width that is late: where it ends, the sweep returns what it read, with the
+// width it had reached, and the case fails with those readings. The budget is
+// not 161 times the bound of a width (about 800 s); the case's limit of 240 s stands above the budget with 90 s for
+// the set-up. A label that never says the count that the field draws never rests and fails. A label that flips between
+// two states that both say the count can still be missed by sampling, as it could before: the confirming read makes
+// that less likely and does not rule it out.
 const EDGE_REST_MS = 5_000
+const EDGE_BUDGET_MS = 150_000
 
 test(`a draft on the edge of the text's column comes to rest with labels of unequal widths, on ${PHONES[1].label}`, async ({
   page
@@ -1752,7 +1759,7 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
   await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
   await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
   await expectWideTwo(page)
-  const rows = await page.evaluate(async (bound) => {
+  const { rows, stopped } = await page.evaluate(async ({ bound, budget }) => {
     interface Reading {
       readonly label: string
       readonly drawn: number
@@ -1770,8 +1777,13 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
       const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
       return { label: mark.textContent ?? '', drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)) }
     }
-    // Whether a reading's label says the count of lines that the field draws.
-    const says = (reading: Reading): boolean => reading.label === `${String(reading.drawn)} lines`
+    // Whether two readings a moment apart have one label and that label says the count that the field draws.
+    const agree = (earlier: Reading | null, later: Reading | null): boolean =>
+      earlier !== null &&
+      later !== null &&
+      earlier.label === later.label &&
+      earlier.label === `${String(earlier.drawn)} lines` &&
+      later.label === `${String(later.drawn)} lines`
     const taken: {
       width: number
       standing: boolean
@@ -1779,11 +1791,20 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
       waited: number
       first: Reading | null
       second: Reading | null
+      again: Reading | null
     }[] = []
+    // Set where the sweep's budget ends it: the width it had reached, and the time spent.
+    let stopped: { width: number; after: number } | null = null
+    const began = performance.now()
+    const spent = (): boolean => performance.now() - began >= budget
     for (let width = 100; width <= 260; width += 1) {
       const frame = document.querySelector<HTMLElement>('.ms-composer-line .ms-field')
       if (frame === null) {
-        taken.push({ width, standing: false, rested: false, waited: 0, first: null, second: null })
+        taken.push({ width, standing: false, rested: false, waited: 0, first: null, second: null, again: null })
+        break
+      }
+      if (spent()) {
+        stopped = { width, after: Math.round(performance.now() - began) }
         break
       }
       frame.style.flex = 'none'
@@ -1793,26 +1814,48 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
       let first = read()
       await rest(80)
       let second = read()
-      // At rest: two readings a moment apart that have one label, and that label says the count that is drawn.
-      const rests = (): boolean =>
-        first !== null && second !== null && first.label === second.label && says(first) && says(second)
-      while (!rests() && first !== null && second !== null && performance.now() - changed < bound) {
-        await rest(80)
-        first = second
-        second = read()
+      let again: Reading | null = null
+      let rested = false
+      while (first !== null && second !== null && performance.now() - changed < bound) {
+        if (spent()) {
+          stopped = { width, after: Math.round(performance.now() - began) }
+          break
+        }
+        if (agree(first, second)) {
+          // A pair that agrees is not yet rest: a label that flips between two states gives such a pair by chance.
+          await rest(300)
+          again = read()
+          if (agree(second, again)) {
+            rested = true
+            break
+          }
+          first = second
+          second = again
+          again = null
+        } else {
+          await rest(80)
+          first = second
+          second = read()
+        }
       }
       taken.push({
         width,
         standing: document.querySelector('.m-session') !== null,
-        rested: rests(),
+        rested,
         waited: Math.round(performance.now() - changed),
         first,
-        second
+        second,
+        again
       })
-      if (first === null || second === null || !rests()) break
+      if (first === null || second === null || !rested) break
     }
-    return taken
-  }, EDGE_REST_MS)
+    return { rows: taken, stopped }
+  }, { bound: EDGE_REST_MS, budget: EDGE_BUDGET_MS })
+  // Only the last row can be a bad one: the sweep ends at the first.
+  expect(
+    stopped,
+    `the sweep spent its budget of ${String(EDGE_BUDGET_MS)} ms: it stopped at a frame of ${String(stopped?.width)} px after ${String(stopped?.after)} ms, with ${String(rows.length)} widths read; the last readings: ${JSON.stringify(rows.at(-1))}`
+  ).toBeNull()
   const met: string[] = []
   for (const row of rows) {
     const said = JSON.stringify(row)
@@ -1827,7 +1870,7 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
     )
     expect(
       row.rested,
-      `the label and the count come to rest within ${String(EDGE_REST_MS)} ms at a frame of ${String(row.width)} px: ${said}`
+      `the label and the count come to rest, and stay so at a confirming reading, within ${String(EDGE_REST_MS)} ms at a frame of ${String(row.width)} px: ${said}`
     ).toBe(true)
     if (met.at(-1)?.split(' from ')[0] !== row.second.label) met.push(`${row.second.label} from ${String(row.width)} px`)
   }
