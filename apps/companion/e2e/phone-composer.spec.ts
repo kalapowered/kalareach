@@ -1729,6 +1729,16 @@ function printStale(rows: readonly SizedRow[], what: string): void {
 // is set one pixel at a time over a range that crosses the edge in each engine; at each width, once the layout rests,
 // the page still stands with its mark, the label does not change over a moment, and it says the count of lines that the
 // field draws. The labels met and the widths at which they changed are printed under FIELD-EDGE.
+//
+// The label comes after the count: the fit runs once the field has its new width, so a slow machine shows the label of
+// the width before for longer than a fixed rest. At each width the sweep reads every 80 ms until two readings in a row
+// agree with each other and each says the count that the field draws, and a width at which none do within
+// `EDGE_REST_MS` ends the sweep and fails with the last readings. A page whose label never settles, or settles on a
+// count other than the drawn one, never has such a pair and fails. A width that rests takes about 160 ms, so the sweep
+// of 161 widths takes about 26 s; only the one width that fails waits the whole bound, so the longest the sweep can
+// take is the time of the widths before it plus that bound, well inside the case's limit, not 161 times the bound.
+const EDGE_REST_MS = 5_000
+
 test(`a draft on the edge of the text's column comes to rest with labels of unequal widths, on ${PHONES[1].label}`, async ({
   page
 }) => {
@@ -1742,7 +1752,7 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
   await field.fill(Array.from({ length: 20 }, (_, index) => `line ${String(index + 1)}`).join('\n'))
   await expect(page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })).toBeVisible()
   await expectWideTwo(page)
-  const rows = await page.evaluate(async () => {
+  const rows = await page.evaluate(async (bound) => {
     interface Reading {
       readonly label: string
       readonly drawn: number
@@ -1760,24 +1770,49 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
       const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
       return { label: mark.textContent ?? '', drawn: Math.round((area.scrollHeight - inner) / parseFloat(style.lineHeight)) }
     }
-    const taken: { width: number; standing: boolean; first: Reading | null; second: Reading | null }[] = []
+    // Whether a reading's label says the count of lines that the field draws.
+    const says = (reading: Reading): boolean => reading.label === `${String(reading.drawn)} lines`
+    const taken: {
+      width: number
+      standing: boolean
+      rested: boolean
+      waited: number
+      first: Reading | null
+      second: Reading | null
+    }[] = []
     for (let width = 100; width <= 260; width += 1) {
       const frame = document.querySelector<HTMLElement>('.ms-composer-line .ms-field')
       if (frame === null) {
-        taken.push({ width, standing: false, first: null, second: null })
+        taken.push({ width, standing: false, rested: false, waited: 0, first: null, second: null })
         break
       }
       frame.style.flex = 'none'
       frame.style.inlineSize = `${String(width)}px`
+      const changed = performance.now()
       await rest(80)
-      const first = read()
+      let first = read()
       await rest(80)
-      const second = read()
-      taken.push({ width, standing: document.querySelector('.m-session') !== null, first, second })
-      if (first === null || second === null) break
+      let second = read()
+      // At rest: two readings a moment apart that have one label, and that label says the count that is drawn.
+      const rests = (): boolean =>
+        first !== null && second !== null && first.label === second.label && says(first) && says(second)
+      while (!rests() && first !== null && second !== null && performance.now() - changed < bound) {
+        await rest(80)
+        first = second
+        second = read()
+      }
+      taken.push({
+        width,
+        standing: document.querySelector('.m-session') !== null,
+        rested: rests(),
+        waited: Math.round(performance.now() - changed),
+        first,
+        second
+      })
+      if (first === null || second === null || !rests()) break
     }
     return taken
-  })
+  }, EDGE_REST_MS)
   const met: string[] = []
   for (const row of rows) {
     const said = JSON.stringify(row)
@@ -1790,6 +1825,10 @@ test(`a draft on the edge of the text's column comes to rest with labels of uneq
     expect(row.second.label, `the label says the count of lines that the field draws at a frame of ${String(row.width)} px: ${said}`).toBe(
       `${String(row.second.drawn)} lines`
     )
+    expect(
+      row.rested,
+      `the label and the count come to rest within ${String(EDGE_REST_MS)} ms at a frame of ${String(row.width)} px: ${said}`
+    ).toBe(true)
     if (met.at(-1)?.split(' from ')[0] !== row.second.label) met.push(`${row.second.label} from ${String(row.width)} px`)
   }
   console.log(`FIELD-EDGE ${test.info().project.name}, ${phone.label}: labels met over ${String(rows.length)} widths: ${met.join('; ')}`)
