@@ -155,7 +155,9 @@ export async function bringAboveKeyboard(control: Locator, inset: number): Promi
     const roomTop = Math.max(0, shown?.top ?? 0)
     const roomBottom = Math.min(keyboardTop, shown?.bottom ?? keyboardTop)
     const first = node.getBoundingClientRect()
-    ;(scroller ?? document.scrollingElement)?.scrollBy(0, first.top + first.height / 2 - (roomTop + roomBottom) / 2)
+    // A whole number of pixels: an engine may report a place with a part of a pixel twice, cut down at once and
+    // rounded a frame later, and a case that reads the place in between would see it move.
+    ;(scroller ?? document.scrollingElement)?.scrollBy(0, Math.round(first.top + first.height / 2 - (roomTop + roomBottom) / 2))
     const box = node.getBoundingClientRect()
     let top = 0
     let bottom = keyboardTop
