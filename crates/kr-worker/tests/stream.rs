@@ -5255,3 +5255,149 @@ async fn a_revoked_release_has_no_standing_to_say_which_words_are_the_agents() {
         .await;
     assert_eq!(world.words(), vec!["Standing.".to_owned()]);
 }
+
+/// The state of a release its repository revoked.
+fn revoked_release(
+    package: &kr_protocol::admission::AdmittedPackage,
+) -> kr_protocol::admission::ReleaseState {
+    kr_protocol::admission::ReleaseState {
+        revocation: kr_protocol::scalars::Nullable::some(
+            kr_protocol::admission::AdmissionRevocation {
+                reason: "compromised".to_owned(),
+                revoked_at: TimestampMs::new(5),
+                statement: "Do not run this release.".to_owned(),
+            },
+        ),
+        ..testing::release_of(package)
+    }
+}
+
+/// A component fault that comes BEFORE the revocation does not keep a revoked release's standing:
+/// the release has none for the agent's words, the read does not tell of service from it, and the
+/// standing comes back only where the revocation is lifted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_release_has_no_standing_for_the_words_after_a_component_fault_before_it() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let package = testing::admitted(&world.source);
+    let after_every_moment = history_from(AFTER_EVERY_MOMENT);
+
+    world.broker.disable_rich(binding_id(), "a component fault");
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            policy: kr_protocol::admission::RevocationPolicy::DisableAtNextAdmission,
+            releases: vec![revoked_release(&package)],
+            ..testing::Snapshot::admitting(2, vec![package.clone()])
+        },
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Absent,
+        "a revoked release is not served from, whatever a fault did before the revocation"
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "Revoked.",
+        ))
+        .await;
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "no line is written under a revoked release"
+    );
+    assert_eq!(world.no_line(NoLine::NotQualified), 1);
+
+    testing::admit(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        vec![package],
+        3,
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Served,
+        "a revocation that no longer stands gives the standing back"
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-2",
+            "agentMessage",
+            "Standing.",
+        ))
+        .await;
+    assert_eq!(world.words(), vec!["Standing.".to_owned()]);
+}
+
+/// A component fault that comes AFTER the revocation does not give a revoked release its standing
+/// back: no line is written, the read does not tell of service, and the standing comes back only
+/// where the revocation is lifted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_revoked_release_has_no_standing_for_the_words_after_a_component_fault_following_it() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let package = testing::admitted(&world.source);
+    let after_every_moment = history_from(AFTER_EVERY_MOMENT);
+
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            policy: kr_protocol::admission::RevocationPolicy::DisableAtNextAdmission,
+            releases: vec![revoked_release(&package)],
+            ..testing::Snapshot::admitting(2, vec![package.clone()])
+        },
+    );
+    world.broker.disable_rich(binding_id(), "a component fault");
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Absent,
+        "a revoked release is not served from, whatever a fault did after the revocation"
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "Revoked.",
+        ))
+        .await;
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "no line is written under a revoked release"
+    );
+    assert_eq!(world.no_line(NoLine::NotQualified), 1);
+
+    testing::admit(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        vec![package],
+        3,
+    );
+    assert_eq!(
+        conversation_of(&world, &after_every_moment),
+        Served,
+        "a revocation that no longer stands gives the standing back"
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-2",
+            "agentMessage",
+            "Standing.",
+        ))
+        .await;
+    assert_eq!(world.words(), vec!["Standing.".to_owned()]);
+}

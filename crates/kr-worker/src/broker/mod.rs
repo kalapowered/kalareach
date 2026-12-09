@@ -287,6 +287,10 @@ pub struct Binding {
     /// True while its rich capabilities are disabled because the release it holds was revoked,
     /// which a revocation that no longer stands lifts; a fault's disabling it does not.
     pub revocation_disabled: bool,
+    /// True while the release this binding holds stands revoked under a policy that disables it,
+    /// whatever else disabled its rich capabilities before or since. Only a revocation that no
+    /// longer stands clears it: a component's fault neither sets nor clears it.
+    pub revoked: bool,
     /// The component its package ships, as the admissions named it when the binding was made.
     pub component: Option<component::BoundComponent>,
     /// How the package contributes attachments, as its manifest declares it, where it does.
@@ -1952,6 +1956,7 @@ impl Broker {
             executable: None,
             connector_digest: None,
             revocation_disabled: false,
+            revoked: false,
             component: None,
             attachments: None,
         };
