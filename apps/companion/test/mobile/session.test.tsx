@@ -736,17 +736,24 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
    * Opens the terminal view. By default the terminal's words must come and the tray must open, or the
    * case fails here. A case that stands in a state where the terminal shows nothing (its view held
    * back, or no host connection) says so with `terminalShows: false`: it waits for no words, and opens
-   * the tray where there is one.
+   * the tray where there is one. A case in which the host cannot answer whether it serves a conversation
+   * (no host connection) says `byRoute: true`: the switch row is not there to press, so the route names
+   * the terminal.
    */
-  async function onTerminal(port: Parameters<typeof AppProvider>[0]['port'], { terminalShows = true } = {}) {
+  async function onTerminal(
+    port: Parameters<typeof AppProvider>[0]['port'],
+    { terminalShows = true, byRoute = false } = {}
+  ) {
     const person = userEvent.setup()
     render(
       <AppProvider port={port}>
-        <OnSession sessionId={SESSION_MAIN} />
+        {byRoute ? <OnFirstPane sessionId={SESSION_MAIN} /> : <OnSession sessionId={SESSION_MAIN} />}
       </AppProvider>
     )
-    // The row appears once the host has said whether it serves a conversation, as a loaded machine allows.
-    await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
+    if (!byRoute) {
+      // The row appears once the host has said whether it serves a conversation, as a loaded machine allows.
+      await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
+    }
     // The tray holds the window's moves and what the view says of itself. A view that is not shown
     // yet has no tray to open: its first words are waited for, as long as a loaded machine needs, so
     // a key pressed next does not land on the tab that was pressed (an arrow key moves the view). A
@@ -917,7 +924,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   it('attaches once the host connection comes back and the session is open, and not before', async () => {
     const { port, controls } = fakeHost()
     controls.setConnected(false)
-    await onTerminal(port, { terminalShows: false })
+    await onTerminal(port, { terminalShows: false, byRoute: true })
     // The host could not open the session, so there is no view to refuse: nothing is attached.
     expect(controls.terminalViews).toHaveLength(0)
     act(() => {
@@ -2001,11 +2008,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         key('Tab', 'release', { shift: true })
       ])
     })
-    // Control-Shift-Tab moves back to the last of the keys before the field, sending nothing. The tray
-    // stands open here, after the control that opens it, so the last of them is the tray's last key.
+    // Control-Shift-Tab moves back to the last of the controls before the field, sending nothing. The tray
+    // stands open here, after the control that opens it, and its last control is the one that opens the
+    // session's output, which stands after the keys.
     await person.keyboard('{Control>}{Shift>}{Tab}{/Shift}{/Control}')
     const trayKeys = within(screen.getByRole('group', { name: 'More terminal keys' })).getAllByRole('button')
-    expect(trayKeys.at(-1)).toHaveFocus()
+    expect(trayKeys.length).toBeGreaterThan(0)
+    expect(screen.getByTestId('tray-output')).toHaveFocus()
     expect(programInputs(controls)).toHaveLength(4)
   })
 
