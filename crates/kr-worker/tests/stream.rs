@@ -4630,10 +4630,12 @@ async fn a_session_stays_served_when_its_connection_closes_before_its_agent_ends
     );
 }
 
-/// The binding of the routing package ends while the agent runs. A caller whose history begins
-/// after the last line the agent said, and before the binding ended, is told of service.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_stays_served_when_its_binding_ends_while_its_agent_runs() {
+/// The binding of the routing package ends while the agent runs, because the snapshot `ending`
+/// makes of its package says so. A caller whose history begins after the last line the agent said,
+/// and before the binding ended, is told of service.
+async fn a_session_stays_served_when_a_snapshot_ends_its_binding(
+    ending: impl FnOnce(kr_protocol::admission::AdmittedPackage) -> testing::Snapshot,
+) {
     use kr_protocol::agent::ConversationService::{Absent, Served};
     let world = World::in_a_turn().await;
     let package = testing::admitted(&world.source);
@@ -4648,17 +4650,12 @@ async fn a_session_stays_served_when_its_binding_ends_while_its_agent_runs() {
     let before_the_end = kr_ipc::now_ms();
     clock_passes(before_the_end).await;
 
-    // A revocation under the policy that ends the binding at once: it holds no work open, so it
-    // goes while the instance stays.
+    // The binding holds no work open, so it goes while the instance stays.
     testing::hand_over(
         &world.admissions,
         &world.sources,
         &world.broker,
-        testing::Snapshot {
-            policy: kr_protocol::admission::RevocationPolicy::DisableAtOnce,
-            releases: vec![revoked_release(&package)],
-            ..testing::Snapshot::admitting(2, vec![package])
-        },
+        ending(package),
     );
     assert!(
         world.broker.binding_record(binding_id()).is_none(),
@@ -4680,6 +4677,30 @@ async fn a_session_stays_served_when_its_binding_ends_while_its_agent_runs() {
         Absent,
         "a caller whose history begins after every moment of service is not told of it"
     );
+}
+
+/// A revocation under the policy that ends the binding at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_served_when_its_binding_is_revoked_while_its_agent_runs() {
+    a_session_stays_served_when_a_snapshot_ends_its_binding(|package| testing::Snapshot {
+        policy: kr_protocol::admission::RevocationPolicy::DisableAtOnce,
+        releases: vec![revoked_release(&package)],
+        ..testing::Snapshot::admitting(2, vec![package])
+    })
+    .await;
+}
+
+/// A release that the installation no longer names, which ends its binding at the next boundary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_served_when_its_release_ends_at_the_next_boundary_while_its_agent_runs() {
+    a_session_stays_served_when_a_snapshot_ends_its_binding(|package| testing::Snapshot {
+        releases: vec![kr_protocol::admission::ReleaseState {
+            ends_at_next_boundary: true,
+            ..testing::release_of(&package)
+        }],
+        ..testing::Snapshot::admitting(2, vec![package])
+    })
+    .await;
 }
 
 /// A notification that reports a completed item: the thread it belongs to, its identifier, the
