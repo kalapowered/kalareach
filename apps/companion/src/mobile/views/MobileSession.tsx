@@ -302,16 +302,18 @@ export function MobileSession({
   const { unread, answered: agentRead } = useSessionAgent(sessionId, { gate })
   // Whether the host serves this session's conversation, read while the screen is open. The view is
   // decided once, when that is settled, and only the person changes it after that: a route that
-  // names the terminal keeps it. While the line `served || bound` of `view.ts` stands, the first
-  // decision also waits for the agent's first read of this visit (or its failure), inside the
-  // same bound, so a session that is bound is not first drawn as a terminal.
+  // names the terminal keeps it. A host that says it serves a conversation decides at once. While the
+  // line `served || bound` of `view.ts` stands, any other answer also waits for the agent's first read
+  // of this visit (or its failure), inside the same bound, so a session that is bound is not first
+  // drawn as a terminal.
   const bound = session.agent.binding !== null
   const served = useServed(
     sessionId,
     { token: gate.token, running: gate.running, over },
     `${session.agent.instance ?? ''}|${session.agent.binding?.binding_revision ?? ''}`
   )
-  const settled = over || (served.settled && (agentRead || served.waited))
+  const settled =
+    over || (served.settled && (served.served === 'served' || agentRead || served.waited))
   const { view, showsSwitch, output, change, openOutput, closeOutput } = useSessionView(
     initialPane,
     served.served,
