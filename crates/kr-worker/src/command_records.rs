@@ -258,7 +258,7 @@ impl CommandRecords {
 
     /// Removes every record, and marks the newest line as left out so that its ending is left out
     /// when it arrives.
-    fn remove(&mut self) -> Removed {
+    fn remove_all(&mut self) -> Removed {
         let mut removed = Removed::default();
         for block in &self.blocks {
             removed.records += 1;
@@ -308,7 +308,7 @@ impl PrivacySubsystem for CommandRecordsPrivacy<'_> {
     }
 
     fn remove_retained(&mut self, _generation: PrivacyGeneration) -> Result<Removed, Unavailable> {
-        Ok(self.records.remove())
+        Ok(self.records.remove_all())
     }
 
     fn outstanding(&self) -> Result<u64, Unavailable> {
