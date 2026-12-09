@@ -10,9 +10,74 @@
 import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
+import { keyboard } from './keyboard'
 import { overrunning } from './layout'
 
 const TARGET = 44
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+
+/**
+ * Opens the session on its terminal, with the host sharing it without its live screen: the pane says
+ * so in one line and has no dock under it.
+ */
+async function openWithoutLiveScreen(page: Page): Promise<void> {
+  await page.addInitScript(
+    ([session, share]) => {
+      // The harness builds the host as the page loads, before anything asks it for a session: the
+      // host is told what its opens answer the moment it is made.
+      let host: unknown
+      Object.defineProperty(window, 'krTestHost', {
+        configurable: true,
+        get: () => host,
+        set: (controls: {
+          standings: { answerOpens: (session: string, answer: object) => void }
+        }) => {
+          host = controls
+          controls.standings.answerOpens(session, {
+            state: 'open',
+            via: 'share',
+            grant_id: share,
+            actions: ['session.view', 'agent.prompt', 'terminal.input'],
+            includes_live_screen: false,
+            history_from_ms: null,
+            ends_at_ms: null
+          })
+        }
+      })
+    },
+    [SESSION, SHARE] as const
+  )
+  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.getByTestId('no-live-screen')).toBeVisible()
+}
+
+/**
+ * Whether the tab row is collapsed, by the measure of the case at three window sizes (a box that is its
+ * frame alone, which a touch at its centre goes through), and whether a touch at the centre of each tab
+ * reaches that tab inside the room above any keyboard.
+ */
+function readTabRow(page: Page): Promise<{ collapsed: boolean; tabs: boolean[] }> {
+  return page.evaluate(() => {
+    const row = document.querySelector('.m-session .segmented')
+    if (row === null) return { collapsed: true, tabs: [] }
+    const box = row.getBoundingClientRect()
+    const through = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    const collapsed = box.width <= 12 && box.height <= 12 && (through === null || !row.contains(through))
+    const room = window.visualViewport?.height ?? window.innerHeight
+    const tabs = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
+      const frame = tab.getBoundingClientRect()
+      const x = frame.left + frame.width / 2
+      const y = frame.top + frame.height / 2
+      const inside = frame.width > 0 && frame.height > 0 && x > 0 && x < window.innerWidth && y > 0 && y < room
+      const hit = document.elementFromPoint(x, y)
+      return inside && hit !== null && tab.contains(hit)
+    })
+    return { collapsed, tabs }
+  })
+}
 
 function shot(name: string, scheme: string): string {
   return screenshotPath(`kr-phone-sessions-${name}-${scheme}-${test.info().project.name}`)
@@ -234,6 +299,55 @@ for (const scheme of ['light', 'dark'] as const) {
         )
         .toBe('fits')
       await page.screenshot({ path: shot(`terminal-first-${String(width)}x${String(height)}`, scheme) })
+    })
+  }
+
+  // The dock's control is the way back only where the dock stands. A terminal pane with no live screen
+  // has none, so on a short window, with or without a keyboard, the tab row stays and the tab that the
+  // pane's sentence names is one press away.
+  for (const [state, covered] of [
+    ['', 0],
+    [', under a keyboard', 200]
+  ] as const) {
+    test(`keeps the tab row on a terminal pane with no live screen and changes the pane on a press of the tab it names, 320 by 480${state}, ${scheme}`, async ({
+      page
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme })
+      await page.setViewportSize({ width: 320, height: 480 })
+      await openWithoutLiveScreen(page)
+      if (covered > 0) {
+        // This pane has no field, which is what a software keyboard stands for: a field outside the page's
+        // own holds the focus, so the stand-in keyboard covers the bottom of the screen.
+        await page.evaluate(() => {
+          const field = document.createElement('input')
+          field.type = 'text'
+          field.setAttribute('aria-hidden', 'true')
+          field.tabIndex = -1
+          field.style.cssText = 'position:fixed;inset:0 auto auto 0;inline-size:1px;block-size:1px;opacity:0;pointer-events:none'
+          document.body.append(field)
+          field.focus({ preventScroll: true })
+        })
+        await keyboard(page, covered)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+      } else {
+        await expect(page.locator('.m-session')).not.toHaveAttribute('data-keyboard')
+      }
+
+      const sentence = page.getByTestId('no-live-screen')
+      await expect(sentence).toContainText('Use the Output tab')
+      await expect(sentence).toBeInViewport()
+      // No control of the dock stands.
+      await expect(page.locator('.ms-dock')).toHaveCount(0)
+      await expect(page.getByTestId('show-conversation')).toHaveCount(0)
+      // The tab row is drawn, and a touch at the centre of each tab reaches it, inside the window.
+      await expect
+        .poll(() => readTabRow(page), { message: 'the tab row is drawn and each tab is reached by a touch at its centre' })
+        .toEqual({ collapsed: false, tabs: [true, true, true] })
+      await page.screenshot({ path: shot(`terminal-no-live-screen-320x480${covered > 0 ? '-keyboard' : ''}`, scheme) })
+
+      await page.getByRole('tab', { name: 'Output', exact: true }).click()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'output')
+      await expect(page.getByRole('tab', { name: 'Output', exact: true })).toHaveAttribute('aria-selected', 'true')
     })
   }
 }
