@@ -136,6 +136,8 @@ fn chunk(harness: &Harness, transfer_id: TransferId, index: u64) -> Result<Vec<u
 struct Facts {
     state: String,
     reserved: i64,
+    // Read only by the case that makes a removal fail, which stands on Unix alone.
+    #[cfg_attr(not(unix), allow(dead_code))]
     cleanup_pending: i64,
     scope_is_null: bool,
     label: String,
