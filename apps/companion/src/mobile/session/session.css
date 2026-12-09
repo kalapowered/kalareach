@@ -318,6 +318,8 @@
 }
 
 .m-composer .ms-program textarea {
+  /* A block, so that no line box of the surrounding text sets it lower than its place: WebKit set it 48 px lower at the largest text. */
+  display: block;
   inline-size: 100%;
   block-size: 1px;
   min-block-size: 1px;
