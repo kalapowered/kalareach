@@ -1,0 +1,69 @@
+/**
+ * The grid the phone's terminal asks the host for: as many cells as the surface shows at the current
+ * zoom, a column measured from a probe of the grid's own font and a row as tall as the grid's own
+ * lines. It is told to the host whenever the surface comes to be drawn, when the zoom changes, and as
+ * the surface is resized (by the screen, the keyboard or the foot beneath it).
+ */
+
+import { useCallback, useEffect, useRef, type RefObject } from 'react'
+
+import type { TerminalGrid } from '../../host/port'
+import { FALLBACK_GRID } from '../../terminal/view'
+import { cellOf } from './PhoneTerminal'
+
+/** What measures the grid: the surface, the probe inside its grid, and the measure itself. */
+export interface GridMeasure {
+  readonly surfaceRef: RefObject<HTMLDivElement | null>
+  readonly probeRef: RefObject<HTMLSpanElement | null>
+  readonly measure: () => TerminalGrid
+}
+
+/** The refs the phone's terminal is drawn against and the measure of the grid they give. */
+export function useTerminalGrid(): GridMeasure {
+  const surfaceRef = useRef<HTMLDivElement | null>(null)
+  const probeRef = useRef<HTMLSpanElement | null>(null)
+  const measure = useCallback((): TerminalGrid => {
+    const surfaceElement = surfaceRef.current
+    const grid = probeRef.current?.parentElement
+    const cell = cellOf(probeRef.current)
+    if (!surfaceElement || !grid || cell === null) return FALLBACK_GRID
+    const style = getComputedStyle(grid)
+    const across =
+      surfaceElement.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    const down =
+      surfaceElement.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+    const columns = Math.floor(across / cell.width)
+    const rows = Math.floor(down / cell.height)
+    return Number.isFinite(columns) && Number.isFinite(rows) && columns > 0 && rows > 0
+      ? { columns, rows }
+      : FALLBACK_GRID
+  }, [])
+  return { surfaceRef, probeRef, measure }
+}
+
+/**
+ * Tells the host the grid while the surface is drawn, whatever the cause (a first drawing, an opening
+ * that answers or is replaced), when the zoom changes, and as the surface is resized. The watch on
+ * the surface goes when the surface does.
+ */
+export function useTellTerminalGrid(
+  grid: GridMeasure,
+  shown: boolean,
+  zoom: number,
+  resize: (grid: TerminalGrid) => void
+): void {
+  const { surfaceRef, measure } = grid
+  useEffect(() => {
+    if (!shown) return
+    resize(measure())
+    const element = surfaceRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      resize(measure())
+    })
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+    }
+  }, [shown, zoom, resize, measure, surfaceRef])
+}

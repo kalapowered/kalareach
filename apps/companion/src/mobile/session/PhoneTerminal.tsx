@@ -1,0 +1,432 @@
+/**
+ * The phone's terminal: the session's screen as cells drawn as text, zoomed by a pinch, moved by a
+ * one-finger drag in view mode and, with control, turning the program's wheel by a one-finger drag.
+ * The grid's own cell is measured from a probe of its font, so the page can tell the host how many
+ * cells the surface shows.
+ */
+
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
+
+import type { TerminalRoom, TerminalScreen, TerminalWheel } from '../../host/port'
+import { stretchesOf, styleOf } from '../../terminal/cells'
+import { selectionRule } from '../../terminal/frame'
+import { cellUnder, dragRows, heldTurns, type TerminalCell } from '../../terminal/input'
+import { ZOOM_STEPS, type ViewMode } from '../../terminal/modes'
+import {
+  beginDrag,
+  dragTo,
+  releaseDrag,
+  restartDrag,
+  type Cells,
+  type CellSize,
+  type HeldDrag,
+  type Point
+} from '../../terminal/pan'
+
+/** The zoom step nearest `scale`. */
+function nearestZoom(scale: number): number {
+  let nearest = 0
+  ZOOM_STEPS.forEach((step, index) => {
+    if (Math.abs(step - scale) < Math.abs((ZOOM_STEPS[nearest] ?? step) - scale)) nearest = index
+  })
+  return nearest
+}
+
+/** How many cells the probe that measures the grid's cell holds. */
+const PROBE_CELLS = 10
+
+/** One cell of the phone's grid in pixels: a column of the probe, and a line of the grid. */
+export function cellOf(probe: HTMLSpanElement | null): CellSize | null {
+  const box = probe?.getBoundingClientRect()
+  if (!probe || !box || box.width <= 0) return null
+  const grid = probe.parentElement
+  const style = grid ? getComputedStyle(grid) : null
+  const line = style?.lineHeight ?? ''
+  const size = parseFloat(style?.fontSize ?? '')
+  // A line is as tall as the grid's own line height, which a unitless one gives as a multiple.
+  const pitch = line.endsWith('px')
+    ? parseFloat(line)
+    : Number.isFinite(parseFloat(line)) && Number.isFinite(size)
+      ? parseFloat(line) * size
+      : box.height
+  return { width: box.width / PROBE_CELLS, height: pitch > 0 ? pitch : box.height }
+}
+
+/** The screen where it rests. */
+const AT_REST: Point = { x: 0, y: 0 }
+
+/** The session's screen, as cells drawn as text, zoomed by the pinch and moved by a drag in view mode. */
+export function PhoneTerminal({
+  screen,
+  busy,
+  ended,
+  openingKey,
+  shift,
+  roomNow,
+  onPan,
+  surfaceRef,
+  probeRef,
+  mode,
+  zoom,
+  onZoom,
+  controlling,
+  programWheel,
+  onProgramWheel
+}: {
+  readonly screen: TerminalScreen | null
+  readonly busy: boolean
+  readonly ended: boolean
+  /** Which opening of which session the screen is, which a drag belongs to. */
+  readonly openingKey: string
+  /** Where the screen is drawn from its own place: moved by the moves not yet settled. */
+  readonly shift: Cells
+  readonly roomNow: () => TerminalRoom | null
+  readonly onPan: (cells: Cells) => Cells
+  readonly surfaceRef: React.RefObject<HTMLDivElement | null>
+  readonly probeRef: React.RefObject<HTMLSpanElement | null>
+  readonly mode: ViewMode
+  readonly zoom: number
+  readonly onZoom: (steps: number) => void
+  /** Whether the view controls the program, so a drag in control mode turns its wheel. */
+  readonly controlling: boolean
+  /** Whether a wheel turn reaches the program, or null with no screen. */
+  readonly programWheel: TerminalWheel | null
+  /** Turns the program's wheel `turns` times at the session's cell `at`. */
+  readonly onProgramWheel: (at: TerminalCell, turns: number) => void
+}): ReactNode {
+  // The fingers down in the gesture in progress, each where it is now. An event of any other finger
+  // belongs to no gesture and is ignored.
+  const pointers = useRef(new Map<number, Point>())
+  // Where the gesture began. A drag is the displacement from that origin, not a sum of each move's
+  // step: adding steps makes the distance depend on how many events the device sent.
+  const start = useRef<{ x: number; y: number; spread: number } | null>(null)
+  // The one-finger drag in progress in view mode. The part of it not sent is drawn on a layer of
+  // its own, which only the drag and the changes below touch.
+  const dragging = useRef<HeldDrag | null>(null)
+  const dragLayer = useRef<HTMLDivElement | null>(null)
+  // The one-finger drag in control mode, which turns the program's wheel: its finger, where it began
+  // counting rows from, the rows it has counted, and where the finger is.
+  const turning = useRef<{ pointer: number; origin: number; counted: number; last: Point } | null>(null)
+  // The pinch in progress: the zoom step it began at and how far apart the fingers were. While it
+  // lasts the screen is scaled with the fingers, and the zoom takes the step nearest where they end.
+  const pinching = useRef<{ zoom: number; spread: number } | null>(null)
+  // One cell in pixels, measured once laid out at each zoom and screen, for drawing the shift.
+  const [cell, setCell] = useState<CellSize | null>(null)
+  useLayoutEffect(() => {
+    const measured = cellOf(probeRef.current)
+    setCell((current) =>
+      current?.width === measured?.width && current?.height === measured?.height ? current : measured
+    )
+  }, [probeRef, zoom, screen])
+  const draggable = mode === 'view' && !ended
+
+  /** Draws the part of the drag not sent. */
+  const drawDrag = (at: Point) => {
+    const layer = dragLayer.current
+    if (layer === null) return
+    layer.style.transform = at.x === 0 && at.y === 0 ? '' : `translate(${at.x}px, ${at.y}px)`
+  }
+
+  /**
+   * Scales the screen with the fingers while a pinch lasts, from the point between them, so the
+   * text grows and shrinks as they move and follows them back if they reverse. Nothing is sent:
+   * the zoom changes once, when the pinch ends.
+   */
+  const drawPinch = (factor: number, around: Point | null) => {
+    const layer = dragLayer.current
+    const surface = surfaceRef.current
+    if (layer === null) return
+    if (factor === 1 || around === null || surface === null) {
+      layer.style.transform = ''
+      layer.style.transformOrigin = ''
+      return
+    }
+    // The point between the fingers, in the layer's own box as it is laid out. The layer's drawn
+    // box already carries the scale of the fingers' last movement, and an origin taken from it
+    // would move with every movement and carry the text away from under them.
+    const frame = surface.getBoundingClientRect()
+    const left = frame.left + surface.clientLeft + layer.offsetLeft - surface.scrollLeft
+    const top = frame.top + surface.clientTop + layer.offsetTop - surface.scrollTop
+    layer.style.transformOrigin = `${around.x - left}px ${around.y - top}px`
+    layer.style.transform = `scale(${factor})`
+  }
+
+  /** The scale the fingers have reached, as a factor of the zoom the pinch began at. */
+  const pinchFactor = (held: { zoom: number; spread: number }): number => {
+    const [first, second] = [...pointers.current.values()]
+    if (first === undefined || second === undefined || held.spread === 0) return 1
+    const spread = Math.hypot(first.x - second.x, first.y - second.y)
+    const from = ZOOM_STEPS[held.zoom] ?? 1
+    const lowest = ZOOM_STEPS[0]
+    const highest = ZOOM_STEPS[ZOOM_STEPS.length - 1] ?? from
+    const reached = Math.min(highest, Math.max(lowest, (from * spread) / held.spread))
+    return reached / from
+  }
+
+  /** Ends the drag in progress, sending nothing: its part not sent is dropped. */
+  const dropDrag = () => {
+    dragging.current = null
+    drawDrag(AT_REST)
+  }
+
+  /**
+   * Sends the whole cells a drag has crossed, and draws the screen at its new place before the next
+   * paint, so the screen and the drag's part on its own layer never show out of step. Drawing it may
+   * draw a change of the view that was waiting, whose effects end or begin again the drag, so a
+   * handler calls this last, once the drag and its part are stored.
+   */
+  const sendDragged = (cells: Cells) => {
+    if (cells.across === 0 && cells.down === 0) return
+    flushSync(() => {
+      onPan(cells)
+    })
+  }
+
+  // Every change of the view a gesture was made in ends it here, at the change itself: another
+  // opening, another mode, or the view's end. A change that comes back to where it was is a change
+  // too. The fingers still down leave the gesture, so what they do until they lift neither moves
+  // the window nor reaches the program.
+  useLayoutEffect(() => {
+    pointers.current.clear()
+    start.current = null
+    dragging.current = null
+    turning.current = null
+    pinching.current = null
+    const layer = dragLayer.current
+    if (layer !== null) {
+      layer.style.transform = ''
+      layer.style.transformOrigin = ''
+    }
+  }, [openingKey, mode, ended])
+  // A new cell size: a drag begins again from where the finger is, and its part not sent is dropped.
+  const cellWidth = cell?.width
+  const cellHeight = cell?.height
+  useLayoutEffect(() => {
+    const held = dragging.current
+    if (held !== null) {
+      dragging.current =
+        cellWidth === undefined || cellHeight === undefined
+          ? null
+          : restartDrag(held, { width: cellWidth, height: cellHeight })
+    }
+    const layer = dragLayer.current
+    if (layer !== null) layer.style.transform = ''
+  }, [cellWidth, cellHeight])
+  // A new cell size, or the program starting or stopping to read the wheel: a drag turning its wheel
+  // counts again from where the finger is, and the part of a row it had is dropped.
+  useLayoutEffect(() => {
+    const held = turning.current
+    if (held !== null) turning.current = { ...held, origin: held.last.y, counted: 0 }
+  }, [cellWidth, cellHeight, programWheel])
+
+  /** Takes the gesture's origin again from the fingers that are still down. */
+  const rebase = () => {
+    const points = [...pointers.current.values()]
+    const first = points[0]
+    if (!first) {
+      start.current = null
+      return
+    }
+    start.current = {
+      x: first.x,
+      y: first.y,
+      spread:
+        points.length >= 2 && points[1]
+          ? Math.hypot(first.x - points[1].x, first.y - points[1].y)
+          : 0
+    }
+  }
+
+  /** A finger the browser took away: it ends what it was doing and sends nothing. */
+  const forget = (pointer: number) => {
+    if (!pointers.current.delete(pointer)) return
+    rebase()
+    if (dragging.current?.pointer === pointer) dropDrag()
+    if (turning.current?.pointer === pointer) turning.current = null
+    if (pinching.current !== null && pointers.current.size < 2) {
+      // A pinch the browser ended changes nothing.
+      pinching.current = null
+      drawPinch(1, null)
+    }
+  }
+
+  const palette = screen?.palette
+  const gridName = useId()
+  return (
+    <div
+      className="m-terminal"
+      ref={surfaceRef}
+      data-mode={mode}
+      data-testid="mobile-terminal"
+      aria-busy={busy}
+      style={
+        {
+          '--zoom': ZOOM_STEPS[zoom] ?? 1,
+          ...(palette
+            ? {
+                background: `rgb(${palette.background.red}, ${palette.background.green}, ${palette.background.blue})`
+              }
+            : {}),
+          // In view mode the text is not selectable, so a press or a long press starts no selection.
+          ...(mode === 'view' ? { userSelect: 'none', WebkitUserSelect: 'none' } : {})
+        } as React.CSSProperties
+      }
+      onPointerDown={(event) => {
+        // In view mode the press is the view's: the browser neither starts a selection nor drags
+        // away text selected before, which would take the pointer from the drag.
+        if (mode === 'view') event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+        rebase()
+        // One finger in view mode drags the window, and one in control mode turns the program's
+        // wheel; a second one ends either and pinches.
+        const at = { x: event.clientX, y: event.clientY }
+        if (pointers.current.size === 1 && draggable && cell !== null) {
+          dragging.current = { pointer: event.pointerId, drag: beginDrag(at), cell, last: at }
+        } else if (pointers.current.size === 1 && mode === 'control' && controlling) {
+          turning.current = { pointer: event.pointerId, origin: at.y, counted: 0, last: at }
+        } else {
+          if (dragging.current !== null) dropDrag()
+          turning.current = null
+          if (pointers.current.size === 2) {
+            pinching.current = { zoom, spread: start.current?.spread ?? 0 }
+          }
+        }
+      }}
+      onPointerMove={(event) => {
+        if (!pointers.current.has(event.pointerId)) return
+        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+        const pinch = pinching.current
+        if (pinch !== null) {
+          const [first, second] = [...pointers.current.values()]
+          drawPinch(
+            pinchFactor(pinch),
+            first !== undefined && second !== undefined
+              ? { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
+              : null
+          )
+          return
+        }
+        const turned = turning.current
+        if (turned !== null && turned.pointer === event.pointerId) {
+          // A turn for each row the finger has crossed since the last, sent at the session's cell
+          // under the finger now. Rows it crosses where no cell of the live screen is are dropped.
+          const at = { x: event.clientX, y: event.clientY }
+          const rows = cell === null ? turned.counted : dragRows(turned.origin, at.y, cell.height)
+          turning.current = { ...turned, counted: rows, last: at }
+          const turns = heldTurns(rows - turned.counted)
+          const surface = surfaceRef.current
+          const grid = probeRef.current?.parentElement
+          if (turns === 0 || programWheel !== 'reaches' || screen === null || cell === null) return
+          if (surface == null || grid == null) return
+          const under = cellUnder(at, grid, surface, screen, cell)
+          if (under !== null) onProgramWheel(under, turns)
+          return
+        }
+        const held = dragging.current
+        if (held === null || held.pointer !== event.pointerId) return
+        const room = roomNow()
+        if (room === null) return
+        const at = { x: event.clientX, y: event.clientY }
+        const element = event.currentTarget
+        const step = dragTo(held.drag, at, held.cell, room, {
+          width: element.clientWidth,
+          height: element.clientHeight
+        })
+        dragging.current = { ...held, drag: step.drag, last: at }
+        drawDrag(step.offset)
+        sendDragged(step.send)
+      }}
+      onPointerUp={(event) => {
+        if (!pointers.current.has(event.pointerId)) return
+        const pinch = pinching.current
+        // A pinch ends on the zoom step nearest where the fingers left the text.
+        const target = pinch === null ? null : nearestZoom((ZOOM_STEPS[pinch.zoom] ?? 1) * pinchFactor(pinch))
+        pointers.current.delete(event.pointerId)
+        // A finger leaving changes what the gesture is measured from, so the origin is taken
+        // again from the fingers still down. Keeping the old one makes the next gesture jump by
+        // whatever the lifted finger had travelled.
+        rebase()
+        const held = dragging.current
+        if (held?.pointer === event.pointerId) {
+          // A lifted finger sends only the cells rounding adds.
+          dropDrag()
+          const room = roomNow()
+          if (room === null) return
+          sendDragged(releaseDrag(held.drag, { x: event.clientX, y: event.clientY }, held.cell, room))
+          return
+        }
+        // A finger turning the program's wheel sends nothing more as it lifts: a part of a row is no
+        // turn, so a tap sends nothing.
+        if (turning.current?.pointer === event.pointerId) turning.current = null
+        if (pinch !== null) {
+          pinching.current = null
+          drawPinch(1, null)
+          // The nearest step decides, which is also what keeps an unsteady two-finger touch from
+          // changing anything: it ends nearer the step it began at than any other.
+          if (target !== null && target !== pinch.zoom) onZoom(target - pinch.zoom)
+        }
+      }}
+      onPointerCancel={(event) => {
+        forget(event.pointerId)
+      }}
+      onDragStart={(event) => {
+        if (mode === 'view') event.preventDefault()
+      }}
+      onLostPointerCapture={(event) => {
+        forget(event.pointerId)
+      }}
+    >
+      <div ref={dragLayer}>
+        <pre
+          className="m-terminal-grid"
+          data-terminal-grid={gridName}
+          style={{
+            transform: `translate(${-shift.across * (cell?.width ?? 0)}px, ${
+              -shift.down * (cell?.height ?? 0)
+            }px)`
+          }}
+        >
+          <span
+            ref={probeRef}
+            aria-hidden="true"
+            style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none' }}
+          >
+            {'M'.repeat(PROBE_CELLS)}
+          </span>
+          {/* Selected text takes the session's selection colours, as it does on the desktop. */}
+          {palette ? <style data-terminal-selection="">{selectionRule(gridName, palette)}</style> : null}
+          {screen && palette
+            ? screen.lines.map((line, index) => (
+                <span key={`${index}-${line.row}`} data-testid="mobile-terminal-line">
+                  {stretchesOf(line).map((stretch) =>
+                    stretch.piece === null ? (
+                      <span key={stretch.column}>{stretch.text}</span>
+                    ) : (
+                      // A box of exactly the piece's cells that cuts what it holds at its edges, so
+                      // no glyph, an italic one's overhang included, reaches the cells beside it.
+                      <span
+                        key={stretch.column}
+                        data-cells={stretch.piece.cells}
+                        style={{
+                          ...styleOf(stretch.piece.rendition, palette),
+                          display: 'inline-block',
+                          width: `${stretch.text.length}ch`,
+                          overflow: 'hidden',
+                          verticalAlign: 'top'
+                        }}
+                      >
+                        {stretch.text}
+                      </span>
+                    )
+                  )}
+                  {'\n'}
+                </span>
+              ))
+            : null}
+        </pre>
+      </div>
+    </div>
+  )
+}
