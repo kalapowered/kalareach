@@ -135,6 +135,85 @@ test('holds the text of a sheet as it was when the sheet opened', async ({ page 
   await expect(sheet.getByText('A later thing the agent said.')).toHaveCount(0)
 })
 
+/** Types `words` in the composer and presses Send. */
+async function sendWords(page: Page, words: string): Promise<void> {
+  await page.getByLabel('Message this session').fill(words)
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+}
+
+test('shows a send that the host holds as sending, and says nothing of it once the host did it', async ({ page }) => {
+  await open(page)
+  const held = await page.evaluate(() => {
+    const host = window.krTestHost
+    if (host === undefined) return false
+    Object.assign(window, { heldSends: host.holdMutation() })
+    return true
+  })
+  expect(held).toBe(true)
+  await sendWords(page, 'Please run the tests.')
+  const mine = page.locator('.m-own', { hasText: 'Please run the tests.' })
+  await expect(mine).toHaveAttribute('data-phase', 'pending')
+  await expect(mine.getByText('Sending…')).toBeVisible()
+  await page.evaluate(() => {
+    ;(window as unknown as { heldSends: { release(): void } }).heldSends.release()
+  })
+  await expect(mine).toHaveAttribute('data-phase', 'applied')
+  await expect(mine.getByText('Sending…')).toHaveCount(0)
+  await expect(mine.getByTestId('own-state')).toHaveCount(0)
+  // The agent's host rows are not the person's own, and the person's own words are not an agent's row.
+  await expect(page.locator('.m-node', { hasText: 'Please run the tests.' })).toHaveCount(0)
+})
+
+test('says that a send the host refused was not sent, with the host’s reason', async ({ page }) => {
+  await open(page)
+  await page.evaluate((session) => {
+    window.krTestHost?.records.suspend(session, 'The agent is waiting for a decision.')
+  }, SESSION)
+  await sendWords(page, 'Go on.')
+  const mine = page.locator('.m-own', { hasText: 'Go on.' })
+  await expect(mine).toHaveAttribute('data-phase', 'refused', { timeout: READ })
+  await expect(mine.getByText('Not sent.')).toBeVisible()
+  await expect(mine.getByText(/waiting for a decision/)).toBeVisible()
+})
+
+test('says that nobody knows whether a send happened, and never that it was sent', async ({ page }) => {
+  await open(page)
+  await page.evaluate(() => {
+    window.krTestHost?.leaveNextSendUnconfirmed()
+  })
+  await sendWords(page, 'Did that go?')
+  const mine = page.locator('.m-own', { hasText: 'Did that go?' })
+  await expect(mine).toHaveAttribute('data-phase', 'unknown', { timeout: READ })
+  await expect(mine.getByText('Not sure it was sent.')).toBeVisible()
+  await expect(mine.getByText('Sent', { exact: true })).toHaveCount(0)
+})
+
+test('says after a restart what is true of the sends that were made before it, and nothing at a first run', async ({ page }) => {
+  await open(page)
+  await expect(page.getByTestId('restart-line')).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByTestId('mobile-conversation')).toBeVisible()
+  await expect(page.getByTestId('restart-line')).toHaveText(
+    'Messages that you sent before the app was closed are shown only while they are not yet settled.'
+  )
+})
+
+test('stands a send after the row it followed, and what the agent says next after the send', async ({ page }) => {
+  await open(page)
+  await sendWords(page, 'First, the failing test.')
+  const mine = page.locator('.m-own', { hasText: 'First, the failing test.' })
+  await expect(mine).toHaveAttribute('data-phase', 'applied', { timeout: READ })
+  await say(page, [['message', 'Looking at the failing test now.']])
+  await expect(page.getByText('Looking at the failing test now.')).toBeVisible({ timeout: READ })
+  const order = await page.locator('.m-stream .m-node, .m-stream .m-own').evaluateAll((nodes) =>
+    nodes.map((node) => node.textContent ?? '')
+  )
+  const at = order.findIndex((text) => text.includes('First, the failing test.'))
+  expect(at, 'the send is drawn').toBeGreaterThan(0)
+  expect(order[at + 1] ?? '', 'the agent’s later words come after it').toContain('Looking at the failing test now.')
+  expect(order[at - 1] ?? '', 'what stood before it is the seeded notification').toContain('Codex asks to run')
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {

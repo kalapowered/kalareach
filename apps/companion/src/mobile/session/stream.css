@@ -63,6 +63,48 @@
   margin-block-end: 0;
 }
 
+/* ---- What the person sent from here: a bubble on the trailing side, and what became of it ------------- */
+
+.m-own {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--gap-1);
+  margin-inline-start: var(--gap-5);
+  font-family: var(--font-system);
+  font-size: var(--stream-size);
+  line-height: var(--stream-leading);
+}
+
+.m-own-bubble {
+  max-inline-size: 100%;
+  padding: var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: 20px 20px var(--radius-control) 20px;
+  background: var(--accent-soft);
+  overflow-wrap: anywhere;
+}
+
+.m-own-files {
+  margin: var(--gap-1) 0 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.m-own-state {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--muted);
+  text-align: end;
+}
+
+/* A send that was refused, or whose outcome nobody knows, is told in the colour of a problem as well as in words. */
+.m-own[data-phase='refused'] .m-own-state,
+.m-own[data-phase='unknown'] .m-own-state {
+  color: var(--danger);
+}
+
 /* ---- Text that shows twelve lines and offers the rest ------------------------------------------------- */
 
 .m-clip {

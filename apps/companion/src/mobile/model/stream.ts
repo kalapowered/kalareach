@@ -93,6 +93,15 @@ export function hostRowOf(item: ConversationItem): HostRow | null {
   }
 }
 
+/** The last row of the host's log, or null where it holds none. */
+export function lastRowOf(items: readonly ConversationItem[]): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item !== undefined && item.source === 'entry') return item.id
+  }
+  return null
+}
+
 /* ---- This device's own sends --------------------------------------------------------------------- */
 
 /** Where an own send stands: what the phone has been told of it, and nothing more. */
@@ -111,19 +120,10 @@ export type Phase =
   | 'unknown'
 
 /** The display data a send's record keeps for its row: identifiers and flags, never words. */
-export interface Shown {
-  /** The last row of the host's log when the person pressed Send, or null where the log held none. */
-  readonly after: string | null
-  /** Whether the send carried files. */
-  readonly files: boolean
-  /** Whether the person chose to queue it behind a running turn. */
-  readonly queued: boolean
-}
+export type Shown = NonNullable<Submission['shown']>
 
 /** What a send's record gives the stream. */
-export type OwnSend = Pick<Submission, 'localId' | 'text' | 'state' | 'error' | 'sentTo'> & {
-  readonly shown?: Shown
-}
+export type OwnSend = Pick<Submission, 'localId' | 'text' | 'state' | 'error' | 'sentTo' | 'shown'>
 
 /** The phase a send's state is in. */
 export function phaseOf(send: Pick<OwnSend, 'state' | 'shown'>): Phase {

@@ -84,6 +84,18 @@ export interface Submission {
   readonly channel?: ChannelMark
   /** The record of the send that this row's press wrote, which holds the next message to its session. Memory only. */
   readonly holdId?: string
+  /**
+   * What a conversation draws of this send, for the phone's stream: identifiers and flags, never words.
+   * Written once where the row is made and never changed after. No decision about the send reads it.
+   */
+  readonly shown?: {
+    /** The last row of the host's log when the person pressed Send, or null where it held none. */
+    readonly after: string | null
+    /** Whether the send carried files. */
+    readonly files: boolean
+    /** Whether the person chose to queue it behind a running turn. */
+    readonly queued: boolean
+  }
 }
 
 /** Whether the row's text is, or is being, handed over: no text of it ever returns to a composer, and no later receipt acts on one. */

@@ -13,7 +13,16 @@ import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObj
 import { Sheet } from '../../components/ui'
 import type { ConversationItem } from '../../model/conversation'
 import { renderMarkdown } from '../../markdown/render'
-import { FIRST_VIEW, buildStream, type HostRow, type Row } from '../model/stream'
+import {
+  FIRST_VIEW,
+  buildStream,
+  phaseWords,
+  type Aim,
+  type HostRow,
+  type OwnRow,
+  type OwnSend,
+  type Row
+} from '../model/stream'
 import type { Keeper } from './stream-keeper'
 import './stream.css'
 
@@ -36,9 +45,18 @@ export function Stream({
   panel,
   emptyWords,
   openLink,
-  keeper
+  keeper,
+  sends,
+  aim,
+  earlierRun
 }: {
   readonly items: readonly ConversationItem[]
+  /** What this device sent to the session from here. */
+  readonly sends: readonly OwnSend[]
+  /** The conversation the session is in now, for telling a send that went to an earlier one. */
+  readonly aim: Aim | null
+  /** Whether this run began after an earlier one, so that the earlier run's sends are not all here. */
+  readonly earlierRun: boolean
   /** Where the session is, in one line, or null where the route named nothing. */
   readonly caption: string | null
   /** What the conversation does not show, said above what it does. */
@@ -50,7 +68,7 @@ export function Stream({
   readonly openLink: (url: string) => void
   readonly keeper: Keeper
 }): ReactNode {
-  const stream = useMemo(() => buildStream(items, [], FIRST_VIEW, null), [items])
+  const stream = useMemo(() => buildStream(items, sends, FIRST_VIEW, aim), [items, sends, aim])
   const root = useRef<HTMLDivElement | null>(null)
   const opener = useRef<HTMLElement | null>(null)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -64,6 +82,11 @@ export function Stream({
     <>
       <div className="m-stream" data-testid="mobile-conversation" ref={root}>
         {caption === null ? null : <p className="m-caption">{caption}</p>}
+        {earlierRun ? (
+          <p className="m-caption" data-testid="restart-line">
+            Messages that you sent before the app was closed are shown only while they are not yet settled.
+          </p>
+        ) : null}
         {panel}
         {notes.length > 0 ? (
           <ul className="m-notes" data-testid="history-notes">
@@ -114,8 +137,53 @@ function RowView({
   readonly openLink: (url: string) => void
   readonly showAll: (from: HTMLElement, held: Snapshot) => void
 }): ReactNode {
-  if (row.kind === 'own') return null
+  if (row.kind === 'own') return <OwnRowView row={row} keeper={keeper} showAll={showAll} />
   return <HostRowView row={row} keeper={keeper} openLink={openLink} showAll={showAll} />
+}
+
+/**
+ * What the person sent from here, and what became of it. The row says what the phone has been told and no
+ * more: only a send that the host applied carries no word, and no other reads as sent.
+ */
+function OwnRowView({
+  row,
+  keeper,
+  showAll
+}: {
+  readonly row: OwnRow
+  readonly keeper: Keeper
+  readonly showAll: (from: HTMLElement, held: Snapshot) => void
+}): ReactNode {
+  const words = phaseWords(row.phase)
+  return (
+    <div className="m-own" data-row="own" data-own="" data-phase={row.phase}>
+      <div className="m-own-bubble">
+        <span className="visually-hidden">You: </span>
+        {row.text === '' ? (
+          <p className="m-pre">Sent with files.</p>
+        ) : (
+          <Clipped
+            id={row.id}
+            keeper={keeper}
+            signature={row.text.length}
+            onAll={(from) => {
+              showAll(from, { title: 'Your message', text: row.text, markdown: false, omitted: 0 })
+            }}
+          >
+            <p className="m-pre">{row.text}</p>
+          </Clipped>
+        )}
+        {row.files && row.text !== '' ? <p className="m-own-files">With files.</p> : null}
+      </div>
+      {words === null ? null : (
+        <p className="m-own-state" data-testid="own-state">
+          {words}
+        </p>
+      )}
+      {row.reason === null ? null : <p className="m-own-state m-own-reason">{row.reason}</p>}
+      {row.earlier ? <p className="m-own-state">Sent to an earlier conversation.</p> : null}
+    </div>
+  )
 }
 
 function HostRowView({

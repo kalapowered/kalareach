@@ -943,7 +943,6 @@ export class ScriptedRecords {
       )
     }
     const agent = this.#admit(read.target, queued ? 'agent.prompt.queue' : 'agent.prompt', null)
-    this.#observe(agent, 'message', read.text ?? 'The draft was submitted.')
     if (!queued && agent.binding.turn_id === null) {
       agent.turns += 1
       agent.binding = { ...agent.binding, turn_id: `turn-${agent.turns}` }
@@ -954,7 +953,6 @@ export class ScriptedRecords {
   steer(params: unknown): Settled<AgentMutationResult> {
     const read = decodeParams<AgentSteerParams>(params, AGENT_STEER_PARAMS)
     const agent = this.#admit(read.target, 'agent.steer', read.turn_id)
-    this.#observe(agent, 'message', read.text)
     return this.#performed(agent)
   }
 

@@ -145,6 +145,7 @@ import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
+import { lastRowOf } from '../model/stream'
 import { captionOf, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
 import { lostWords, statusLineOf } from '../model/terminal-status'
@@ -303,6 +304,8 @@ export function MobileSession({
   const read = session.loaded || unread !== null ? { refusal: unread } : null
   // What the person has opened in the conversation: kept here, since the stream is unmounted whenever another view shows.
   const keeper = useStreamKeeper()
+  // The last row of the host's log: where a send that is made now stands among the rows.
+  const lastRow = lastRowOf(session.conversation.nodes)
   const openLink = useCallback(
     (url: string) => {
       ask(() => port.openExternal(url)).catch((failure: unknown) => {
@@ -1004,7 +1007,18 @@ export function MobileSession({
         ),
         sentTo: { applicationInstanceId: instance, agentBindingRevision: revision },
         opening,
-        grantId: openings.get(sessionId)?.grantId ?? null
+        grantId: openings.get(sessionId)?.grantId ?? null,
+        // What the conversation draws of this send: the row it followed and whether it carried files or was queued.
+        // Written here once and read by nothing that decides about the send. An interrupt is no row.
+        ...(action === 'interrupt'
+          ? {}
+          : {
+              shown: {
+                after: lastRow,
+                files: draft.attachments.length > 0 || pairedDraft,
+                queued: action === 'queue'
+              }
+            })
       }
       // The revision the person submitted. Anything typed after it is a newer draft, and a late
       // answer about the older one must not take it away.
@@ -1167,7 +1181,8 @@ export function MobileSession({
       nameSession,
       liveInstance,
       liveBinding,
-      guardCommitted
+      guardCommitted,
+      lastRow
     ]
   )
 
@@ -1802,6 +1817,9 @@ export function MobileSession({
             items={session.conversation.nodes}
             caption={captionOf(where)}
             keeper={keeper}
+            sends={mine}
+            aim={currentTarget}
+            earlierRun={lifecycle.earlierRun}
             notes={historyNotes}
             panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
             // Before the first answer the conversation is being read, which is not the same as
