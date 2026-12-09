@@ -639,6 +639,47 @@ fn a_volumes_text_is_kept_in_the_form_that_was_checked() {
     );
 }
 
+#[test]
+fn a_saved_volume_of_all_zeros_is_no_identity_and_keeps_its_entry_and_the_list() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let good = list_of(
+        Some(boot(1)),
+        vec![entry(1, 0, State::Offered), entry(2, 1, State::Offered)],
+    );
+
+    // A volume that carries no identity of its own reads as zeros on some platforms. Only a file
+    // made by hand holds it: the host drops such an identity before it keeps a folder.
+    let mut value: serde_json::Value = serde_json::to_value(&good).expect("a value");
+    value["entries"][0]["folder"]["volume"] =
+        serde_json::json!("00000000-0000-0000-0000-000000000000");
+    kr_ipc::paths::write_owner_only_file(&path, value.to_string().as_bytes()).expect("write");
+    let restore = Restore::open(path, seams(&probe, &clock));
+
+    assert_eq!(
+        restore.notice(),
+        None,
+        "zeros are no identity, and no damage to the list"
+    );
+    let kept = entries(&restore);
+    assert_eq!(kept.len(), 2, "both entries stand");
+    assert_eq!(
+        kept[0].folder,
+        Some(Folder {
+            path: "/work".to_owned(),
+            volume: None,
+            file_id: Some(7),
+        }),
+        "the entry with zeros keeps its folder and its number, and no volume"
+    );
+    assert_eq!(
+        kept[1].folder,
+        Some(saved("/work", VOLUME_A, 7)),
+        "the entry with a real identity is as it was"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_link_at_the_lists_name_is_not_read_and_a_write_replaces_it_and_touches_what_it_names_not() {

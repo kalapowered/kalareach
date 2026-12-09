@@ -69,7 +69,8 @@ impl Folder {
     }
 
     /// Checks the folder as a list keeps it, and puts the volume's identity in the form that was
-    /// checked (trimmed, in lower case), so that the text kept is the text that passed. Says
+    /// checked (trimmed, in lower case), so that the text kept is the text that passed. A volume
+    /// text of all zeros is no identity: the folder keeps no volume, and the entry stays. Says
     /// whether the folder is one this list keeps.
     fn check(&mut self) -> bool {
         if !path_is_kept(&self.path) {
@@ -78,12 +79,24 @@ impl Folder {
         let Some(volume) = self.volume.as_deref() else {
             return true;
         };
+        if is_zero_identity(volume) {
+            self.volume = None;
+            return true;
+        }
         let Some(checked) = kr_ipc::volume::VolumeId::new(volume) else {
             return false;
         };
         self.volume = Some(checked.as_str().to_owned());
         true
     }
+}
+
+/// Whether a saved volume text is the all-zero text that a volume with no identity of its own reads
+/// as on some platforms. The host never writes one (it drops an identity of zeros before it keeps
+/// a folder), so only a file made by hand holds it; it is no identity and no damage.
+fn is_zero_identity(text: &str) -> bool {
+    let text = text.trim();
+    text.contains('0') && text.bytes().all(|byte| byte == b'0' || byte == b'-')
 }
 
 /// Whether a path is one this list keeps.
