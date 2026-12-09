@@ -449,6 +449,36 @@ test.describe('the keys and the switch of the foot', () => {
   }
 })
 
+// The host's statement of how the view is drawn takes one line at the default text and two at the largest, and a longer
+// sentence is cut at the end of its last line: the words wrap inside the line whatever the line around them does, so
+// they never run past the window's edge.
+test.describe("the host's statement", () => {
+  for (const [name, ratio, lines] of [
+    ['the default text', 1, 1],
+    ['the largest text', LARGEST, 2]
+  ] as const) {
+    test(`takes ${String(lines)} line${lines === 1 ? '' : 's'} of wrapped words at 320 by 568 at ${name}`, async ({ page }) => {
+      await withSystemTextScale(page, ratio)
+      await openTerminal(page, 320, 568)
+      await expect(page.getByTestId('terminal-presentation')).toBeVisible()
+      const read = await page.evaluate(() => {
+        const words = document.querySelector<HTMLElement>('.ms-thin-opener-words')
+        if (words === null) throw new Error('the statement holds no words')
+        const style = getComputedStyle(words)
+        return {
+          whiteSpace: style.whiteSpace,
+          shown: Math.round(words.clientHeight / Number.parseFloat(style.lineHeight)),
+          beyond: words.scrollWidth - words.clientWidth
+        }
+      })
+      const said = JSON.stringify(read)
+      expect(read.whiteSpace, `the words wrap: ${said}`).toBe('normal')
+      expect(read.shown, `the lines of words that stand: ${said}`).toBe(lines)
+      expect(read.beyond, `the words run past their edge by: ${said}`).toBeLessThanOrEqual(1)
+    })
+  }
+})
+
 // A press that begins on a control of the foot ends on that control at the same place: the foot's top edge is read on
 // every frame, because two readings miss a foot that moves and comes back.
 test.describe('the foot under a thumb', () => {

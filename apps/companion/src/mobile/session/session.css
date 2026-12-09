@@ -639,11 +639,17 @@
   inset-block: min(0px, calc((100% - var(--target)) / 2));
 }
 
-/* The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area. */
+/*
+ * The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area.
+ * They wrap, whatever the line around them does, since the clamp ends the cut sentence in an ellipsis only at the end
+ * of a wrapped line.
+ */
 .ms-thin-opener-words {
   display: -webkit-box;
   min-inline-size: 0;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
   -webkit-box-orient: vertical;
   /* One line, and two where the text scale is two or more (the largest sizes), each cut with an ellipsis. */
   -webkit-line-clamp: 1;
