@@ -985,6 +985,8 @@ fn the_catalogue_check_is_not_applicable_until_a_catalogue_registers_evidence() 
                 detail: "activated".to_owned(),
                 degraded: false,
                 tester_not_trusted: false,
+                index_unread: false,
+                tester: false,
             }]
         }
     }
@@ -1022,6 +1024,8 @@ fn the_catalogue_check_names_what_the_workers_refused_as_a_warning() {
                 detail: "activated".to_owned(),
                 degraded: false,
                 tester_not_trusted: false,
+                index_unread: false,
+                tester: false,
             }]
         }
 
@@ -1038,6 +1042,61 @@ fn the_catalogue_check_names_what_the_workers_refused_as_a_warning() {
     assert!(
         !check.detail().contains("package check"),
         "the workers' words are withheld: {check:?}"
+    );
+}
+
+/// The catalogue check advises no repair that cannot work for the catalogue it speaks of while an
+/// index cannot be read: an install reads the index, so it is not advised; a repository sync that
+/// writes the index document again is, for a catalogue that allows one; and for the tester
+/// catalogue, whose sync is refused, the advice says that this build cannot repair it and that an
+/// update of the host to a newer build does.
+#[test]
+fn the_catalogue_check_advises_only_a_repair_that_can_work_for_an_index_that_cannot_be_read() {
+    #[derive(Debug)]
+    struct Unread {
+        tester: bool,
+    }
+    impl catalogue::CatalogueEvidence for Unread {
+        fn repositories(&self) -> Vec<catalogue::RepositoryEvidence> {
+            vec![catalogue::RepositoryEvidence {
+                name: "official".to_owned(),
+                generation: 7,
+                metadata_bytes: 1024,
+                metadata_entries: 12,
+                cached_payload_bytes: 2048,
+                capabilities: Vec::new(),
+                detail: "activated".to_owned(),
+                degraded: false,
+                tester_not_trusted: false,
+                index_unread: true,
+                tester: self.tester,
+            }]
+        }
+
+        fn warnings(&self) -> Vec<String> {
+            vec!["a catalogue whose index cannot be read".to_owned()]
+        }
+    }
+    let advised = |tester| {
+        let check = catalogue::check(Some(&Unread { tester }), EnrolmentBudgets::default());
+        assert_eq!(check.status, DoctorStatus::Warning);
+        check.remedy().expect("a degraded check advises").to_owned()
+    };
+
+    let advice = advised(false);
+    assert!(
+        advice.contains("`kr plugin repo sync <catalogue>`")
+            && !advice.contains("install the package again"),
+        "{advice}"
+    );
+    let advice = advised(true);
+    assert!(
+        advice.contains("this build cannot repair it")
+            && advice.contains("an update of this host to a newer build")
+            && !advice.contains("sync")
+            && !advice.contains("Synchronise")
+            && !advice.contains("install the package again"),
+        "{advice}"
     );
 }
 

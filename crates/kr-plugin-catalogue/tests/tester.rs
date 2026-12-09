@@ -603,6 +603,70 @@ async fn an_unreadable_index_holds_back_only_the_releases_it_decides() {
     }
 }
 
+/// What the doctor advises for an index that cannot be read is true. A repository sync of the
+/// owner's own enrolment writes the damaged index document of the generation it holds again, and
+/// the plan that follows holds nothing back. The tester catalogue refuses a repository sync, so its
+/// damaged document stays damaged and its release stays held back: no command of this build
+/// repairs it.
+#[tokio::test]
+async fn a_repository_sync_repairs_a_damaged_index_document_of_an_enrolment_that_allows_one() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    // The package is installed from the owner's enrolment; the tester catalogue's release is held.
+    let mut mixed = mixed_store(home.path(), false).await;
+    let hand_made = RepositoryId::new("hand-made").expect("an identifier");
+    let live = [mixed.held.clone()];
+    let (official_key, owners_key) = (mixed.official_key(), mixed.owners_key());
+
+    assert!(spoil_the_index_of(&mixed.catalogue, &hand_made, false) > 0);
+    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, false) > 0);
+    let plan = mixed
+        .catalogue
+        .admission_plan(environment(), &live, &this_host())
+        .expect("a plan");
+    let mut unread: Vec<_> = plan.unread().iter().map(|read| &read.repository).collect();
+    unread.sort();
+    assert_eq!(
+        unread,
+        [&hand_made, &mixed.official],
+        "the control: both indexes are held back"
+    );
+
+    mixed
+        .catalogue
+        .sync(&hand_made)
+        .await
+        .expect("a repository sync of the owner's enrolment");
+    let refused = mixed
+        .catalogue
+        .sync(&mixed.official)
+        .await
+        .expect_err("a repository sync of the tester catalogue is refused");
+    assert!(
+        matches!(&refused, CatalogueError::Untrusted { detail } if detail.contains(tester::REFUSAL)),
+        "{refused}"
+    );
+
+    let after = mixed
+        .catalogue
+        .admission_plan(environment(), &live, &this_host())
+        .expect("a plan");
+    assert_eq!(
+        after.unread().len(),
+        1,
+        "only the tester catalogue's index is still held back: {:?}",
+        after.unread()
+    );
+    assert_eq!(after.unread()[0].repository, mixed.official);
+    assert!(
+        state_of(after.releases(), &owners_key).is_some(),
+        "the sync made the owner's release whole again"
+    );
+    assert!(
+        state_of(after.releases(), &official_key).is_none(),
+        "the tester catalogue's release stays held back"
+    );
+}
+
 /// While an enrolment's index cannot be read, a release of it that the host's own records end is
 /// sent as the empty cap and the end and nothing else: a disable, the allowlist's exclusion (of an
 /// installation, and of a release a binding holds that no installation of this enrolment

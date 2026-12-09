@@ -121,7 +121,7 @@ impl Controller {
         let start = tokio::time::Instant::now();
         let deadline = start + WORKER_EXCHANGE;
         let mut warnings = Vec::new();
-        let repositories = match self.catalogue.evidence_within(deadline).await {
+        let mut repositories = match self.catalogue.evidence_within(deadline).await {
             Ok(repositories) => repositories,
             Err(error) => {
                 warnings.push(format!(
@@ -137,6 +137,17 @@ impl Controller {
             .iter()
             .any(|repository| repository.tester_not_trusted);
         if let Some(snapshot) = self.current_snapshot(start).await {
+            // The repositories whose index the computation could not read, which the advice names a
+            // repair for.
+            for unread in &snapshot.unread {
+                let name = unread.repository.to_string();
+                for repository in repositories
+                    .iter_mut()
+                    .filter(|repository| repository.name == name)
+                {
+                    repository.index_unread = true;
+                }
+            }
             warnings.extend(
                 snapshot
                     .left_out
@@ -612,6 +623,17 @@ impl Controller {
     #[cfg(feature = "testing")]
     pub async fn catalogue_warnings(&self) -> Vec<String> {
         self.catalogue_evidence().await.warnings
+    }
+
+    /// The doctor's catalogue check as it is made now, from the evidence the doctor reads. For this
+    /// host's own tests.
+    #[cfg(feature = "testing")]
+    pub async fn catalogue_check(&self) -> kr_protocol::hostinfo::DoctorCheck {
+        let evidence = self.catalogue_evidence().await;
+        crate::config::catalogue::check(
+            Some(&evidence),
+            kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
+        )
     }
 
     /// Returns true while a round to the member for `session_id` is out. For this host's own tests.

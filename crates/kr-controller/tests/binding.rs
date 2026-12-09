@@ -1823,6 +1823,15 @@ async fn the_doctor_says_once_that_a_catalogue_index_cannot_be_read() {
             "ask {ask}: one note for the catalogue, none for the package: {warnings:?}"
         );
     }
+    // The check the doctor prints advises the repair that works for this catalogue, which an
+    // install does not: the install reads the index.
+    let check = hosted.controller().catalogue_check().await;
+    let advice = check.remedy().expect("a check that warns advises");
+    assert!(
+        advice.contains("`kr plugin repo sync <catalogue>`")
+            && !advice.contains("install the package again"),
+        "the advice names what repairs an index that cannot be read: {advice}"
+    );
 
     repair(&documents);
     let warnings = hosted.controller().catalogue_warnings().await;
