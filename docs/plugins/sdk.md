@@ -298,6 +298,12 @@ routes both the start and the end of a turn, so that a thread is bound to read t
 publisher of a qualified table is trusted to say which place holds the agent's words: a signature
 shows where a table came from, not what a place means.
 
+The words the host keeps are served to no component. The notification they come from is offered as
+every frame the table lists is: to a component of the package whose table routes it, where that
+component holds the observation grant and the semantic stream, and to no component of another
+package. A frame taken in while privacy mode is on is offered marked as made in it, and the host
+keeps nothing of it for a replay.
+
 ## What the host writes for its own operations
 
 An `operations` member says how the application's protocol spells a prompt, a steer and a
