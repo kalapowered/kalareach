@@ -502,6 +502,87 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  this build's worker sends none on any other connection.",
         },
         Compatible {
+            at: "AttentionQuestionRecord.item_form",
+            reason: "A member that is absent from the wire unless the daemon asked for it and the \
+                 record is that of a quiet item. A worker writes it only to a daemon that asked, \
+                 which asks only a worker that states `forwarded.offer/1`, and a worker of the \
+                 retained level does not state it, so a controller of that level reads every \
+                 record it is sent as it always did. A controller of this build reads an absent \
+                 member as a link.",
+        },
+        Compatible {
+            at: "AttentionSourcesRequest.item_forms",
+            reason: "A member that is absent from the wire unless it is true. The daemon writes it \
+                 only to a worker that states `forwarded.offer/1`, which a worker of the retained \
+                 level does not, so that worker is sent the request byte for byte as it reads it. \
+                 A worker of this build reads an absent member as false, and names no form.",
+        },
+        Compatible {
+            at: "ControlFrame#key:offer_close",
+            reason: "A frame written only on a connection of the role `offer`, which the daemon \
+                 declares only to a worker that states `forwarded.offer/1`. A worker of the \
+                 retained level does not state it, so neither side of that link ever meets the \
+                 frame at this level.",
+        },
+        Compatible {
+            at: "ControlFrame#key:offer_close_answer",
+            reason: "A frame written only on a connection of the role `offer`, which the daemon \
+                 declares only to a worker that states `forwarded.offer/1`. A worker of the \
+                 retained level does not state it, so neither side of that link ever meets the \
+                 frame at this level.",
+        },
+        Compatible {
+            at: "ControlFrame#key:offer_confirm",
+            reason: "A frame written only on a connection of the role `offer`, which the daemon \
+                 declares only to a worker that states `forwarded.offer/1`. A worker of the \
+                 retained level does not state it, so neither side of that link ever meets the \
+                 frame at this level.",
+        },
+        Compatible {
+            at: "ControlFrame#key:offer_confirm_answer",
+            reason: "A frame written only on a connection of the role `offer`, which the daemon \
+                 declares only to a worker that states `forwarded.offer/1`. A worker of the \
+                 retained level does not state it, so neither side of that link ever meets the \
+                 frame at this level.",
+        },
+        Compatible {
+            at: "ControlFrame#key:offer_source",
+            reason: "A frame written only on a connection of the role `offer`, which the daemon \
+                 declares only to a worker that states `forwarded.offer/1`. A worker of the \
+                 retained level does not state it, so neither side of that link ever meets the \
+                 frame at this level.",
+        },
+        Compatible {
+            at: "ControlFrame#key:offer_source_answer",
+            reason: "A frame written only on a connection of the role `offer`, which the daemon \
+                 declares only to a worker that states `forwarded.offer/1`. A worker of the \
+                 retained level does not state it, so neither side of that link ever meets the \
+                 frame at this level.",
+        },
+        Compatible {
+            at: "ControllerConnectionRole#const:offer",
+            reason: "A value of the role union that the daemon declares only on a connection it \
+                 opens for the calls about an offered file, and only to a worker that states \
+                 `forwarded.offer/1`. A worker of the retained level does not state it, so the \
+                 daemon never declares the role to one. Nothing at this level sends it.",
+        },
+        Compatible {
+            at: "ForwardedMutation.file_items_readable",
+            reason: "A member that is absent from the wire unless it is true. The daemon writes it \
+                 only to a worker that states `forwarded.offer/1`, which a worker of the \
+                 retained level does not, so that worker is sent the frame byte for byte as it \
+                 reads it. A worker of this build reads an absent member as false, and shows a \
+                 file item to no caller on a frame that does not say so.",
+        },
+        Compatible {
+            at: "ForwardedRequest.file_items_readable",
+            reason: "A member that is absent from the wire unless it is true. The daemon writes it \
+                 only to a worker that states `forwarded.offer/1`, which a worker of the \
+                 retained level does not, so that worker is sent the frame byte for byte as it \
+                 reads it. A worker of this build reads an absent member as false, and shows a \
+                 file item to no caller on a frame that does not say so.",
+        },
+        Compatible {
             at: "ControlFrame#key:input_lane",
             reason: "A frame written only on a connection of the role `proxy_input`, which the \
                  daemon declares only to a worker that states the input lane. A worker of the \

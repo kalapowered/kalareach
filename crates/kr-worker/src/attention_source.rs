@@ -210,11 +210,21 @@ pub fn page(
         if sequence > questions_head {
             break;
         }
-        let record = question_record(
+        let mut record = question_record(
             sequence,
             &event,
             serves(privacy.as_ref(), AttentionSource::Questions, sequence),
         );
+        // The form of a quiet item is named only to a daemon that asked for it: one that did not
+        // reads every item as a link.
+        if request.item_forms {
+            record.item_form = event
+                .question
+                .item
+                .0
+                .as_ref()
+                .map(kr_protocol::question::QuietItem::form);
+        }
         if !fits(
             &mut used,
             measure(&record),
@@ -360,6 +370,7 @@ pub fn question_record(
         recorded_at_ms: event.recorded_at_ms,
         text: Nullable(text),
         quiet_item: event.question.kind == kr_protocol::question::QuestionKind::Item,
+        item_form: None,
     }
 }
 

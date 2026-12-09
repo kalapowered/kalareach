@@ -25,10 +25,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::identity::ProcessStartIdentity;
 use crate::ids::{
-    ActorId, AgentBindingRevision, ApplicationInstanceId, ConnectionId, DeviceId, QuestionId,
-    QuestionRevision, SessionEpoch, SessionId,
+    ActorId, AgentBindingRevision, ApplicationInstanceId, ConnectionId, DeviceId, OfferId,
+    QuestionId, QuestionRevision, SessionEpoch, SessionId,
 };
-use crate::scalars::{Bytes, DurationMs, Nullable, TimestampMs};
+use crate::scalars::{Bytes, DurationMs, Nullable, TimestampMs, U64};
 
 /// The largest answer a question accepts, in bytes.
 pub const MAX_ANSWER_BYTES: usize = 16 * 1024;
@@ -91,6 +91,14 @@ pub const CALLER_TOKEN_BYTES: usize = 32;
 /// reader: a device built without it gets the questions and the attention entries it always got.
 pub const QUESTION_ITEMS_CAPABILITY: &str = "question.items/1";
 
+/// The capability a device offers in its hello when it can draw an offered file as a quiet item,
+/// begin its download and acknowledge it.
+///
+/// The host reads a file item to an owner device whose selected capabilities hold it, and to no
+/// other reader: a device that holds [`QUESTION_ITEMS_CAPABILITY`] alone is never shown one, and
+/// is never told of the stream kind that carries a file's chunks.
+pub const QUESTION_ITEMS_FILE_CAPABILITY: &str = "question.items.file/1";
+
 /// How long a quiet item lives, whatever its source does.
 pub const ITEM_LIFETIME: DurationMs = DurationMs::new(30 * 60 * 1000);
 
@@ -102,6 +110,9 @@ pub const MAX_ITEM_ADDRESS_BYTES: usize = 2048;
 /// An item asks nothing; its record holds this phrase in the place a question's text stands, so no
 /// word of a program reaches the record.
 pub const ITEM_QUESTION_TEXT: &str = "A program asked to open a link.";
+
+/// The fixed question text of a file item, held as [`ITEM_QUESTION_TEXT`] is.
+pub const ITEM_FILE_QUESTION_TEXT: &str = "A program offered a file.";
 
 /// What a question asks for.
 #[derive(
@@ -396,22 +407,116 @@ impl Question {
             .find(|choice| choice.choice_id == choice_id)
     }
 
-    /// Returns this question with the address of a link item emptied, as every stored form holds it.
+    /// Returns this question with what its item holds of a program's words emptied, as every
+    /// stored form holds it: a link's address and a file's name.
     #[must_use]
     pub fn without_address(mut self) -> Self {
-        if let Some(QuietItem::Link { address }) = self.item.0.as_mut() {
-            *address = Nullable::null();
+        match self.item.0.as_mut() {
+            Some(QuietItem::Link { address }) => *address = Nullable::null(),
+            Some(QuietItem::File { name, .. }) => *name = Nullable::null(),
+            None => {}
         }
         self
     }
 }
 
+/// The form of a quiet item, as the attention feed names it.
+///
+/// The form decides which devices are shown the item and which words its inbox entry carries: a
+/// link is shown to an owner device that declared [`QUESTION_ITEMS_CAPABILITY`], a file only to one
+/// that declared [`QUESTION_ITEMS_FILE_CAPABILITY`].
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemForm {
+    /// A web address.
+    Link,
+    /// A file offered to the owner's phone.
+    File,
+}
+
+impl ItemForm {
+    /// Returns the stable wire string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Link => "link",
+            Self::File => "file",
+        }
+    }
+}
+
+impl QuietItem {
+    /// Returns the form of this item.
+    #[must_use]
+    pub const fn form(&self) -> ItemForm {
+        match self {
+            Self::Link { .. } => ItemForm::Link,
+            Self::File { .. } => ItemForm::File,
+        }
+    }
+}
+
+/// Which forms of quiet item a reader may be shown.
+///
+/// The one rule that splits readers by form: a link is shown to an owner device that declared
+/// [`QUESTION_ITEMS_CAPABILITY`], a file to one that declared [`QUESTION_ITEMS_FILE_CAPABILITY`],
+/// and a device that declared the first alone is never shown a file. A reader that is none of these
+/// has no reach.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemReach {
+    /// Whether link items are shown.
+    pub link: bool,
+    /// Whether file items are shown.
+    pub file: bool,
+}
+
+impl ItemReach {
+    /// A reader that is shown no quiet item.
+    pub const NONE: Self = Self {
+        link: false,
+        file: false,
+    };
+
+    /// Whether the reach shows an item of this form.
+    #[must_use]
+    pub const fn shows(self, form: ItemForm) -> bool {
+        match form {
+            ItemForm::Link => self.link,
+            ItemForm::File => self.file,
+        }
+    }
+
+    /// Whether the reach shows any form.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.link || self.file
+    }
+}
+
+impl Question {
+    /// Whether a reader with this reach is shown the question: every question that is no item, and
+    /// an item only when the reach shows its form. An item that names no form is a link, as every
+    /// item of a worker built before files were offered is.
+    #[must_use]
+    pub fn is_shown_with(&self, reach: ItemReach) -> bool {
+        if !self.kind.is_gated() {
+            return true;
+        }
+        let form = self.item.0.as_ref().map_or(ItemForm::Link, QuietItem::form);
+        reach.shows(form)
+    }
+}
+
 /// What a quiet item carries, as a reader is shown it.
 ///
-/// The item is tagged by its `form`, and `link` is the one form there is. The address is null in
-/// every stored, journaled or retained form: the worker holds it in memory alone, and only the read
-/// of an owner device that declared [`QUESTION_ITEMS_CAPABILITY`] fills it, for as long as the
-/// item lives. `Debug` prints no address.
+/// The item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file
+/// are null in every stored, journaled or retained form: the worker holds them in memory alone,
+/// and only the read of an owner device that declared the capability of the form
+/// ([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills
+/// them, for as long as the item lives. A device that declared the first alone is shown no file
+/// item at all. `Debug` prints no address and no name.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QuietItem {
@@ -419,6 +524,16 @@ pub enum QuietItem {
     Link {
         /// The address, or null where the item no longer holds it.
         address: Nullable<String>,
+    },
+    /// A file of this computer that a program in the session offers the owner's phone.
+    File {
+        /// The offer. The phone begins the download with it.
+        offer_id: OfferId,
+        /// The file's cleaned name ([`crate::offer::cleaned_name`]), or null where the item no
+        /// longer holds it.
+        name: Nullable<String>,
+        /// The file's size when it was offered.
+        byte_len: U64,
     },
 }
 
@@ -436,13 +551,30 @@ impl fmt::Debug for QuietItem {
                     },
                 )
                 .finish(),
+            Self::File {
+                offer_id,
+                name,
+                byte_len,
+            } => formatter
+                .debug_struct("File")
+                .field("offer_id", offer_id)
+                .field(
+                    "name",
+                    &if name.is_present() {
+                        "<name>"
+                    } else {
+                        "<none>"
+                    },
+                )
+                .field("byte_len", byte_len)
+                .finish(),
         }
     }
 }
 
 /// What a source asks `item.create` to raise.
 ///
-/// `Debug` prints no address.
+/// `Debug` prints no address and no path.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ItemInput {
@@ -452,15 +584,24 @@ pub enum ItemInput {
         /// [`MAX_ITEM_ADDRESS_BYTES`] bytes.
         address: String,
     },
+    /// A file of this computer, by the path the command made absolute.
+    File {
+        /// The path. The worker's own half opens it; no other part of the host does.
+        path: String,
+    },
 }
 
 impl ItemInput {
-    /// Returns this input with its address emptied: what the receipt journal keeps of it.
+    /// Returns this input with its address or its path emptied: what the receipt journal keeps of
+    /// it.
     #[must_use]
     pub fn redacted(&self) -> Self {
         match self {
             Self::Link { .. } => Self::Link {
                 address: String::new(),
+            },
+            Self::File { .. } => Self::File {
+                path: String::new(),
             },
         }
     }
@@ -472,6 +613,10 @@ impl fmt::Debug for ItemInput {
             Self::Link { .. } => formatter
                 .debug_struct("Link")
                 .field("address", &"<address>")
+                .finish(),
+            Self::File { .. } => formatter
+                .debug_struct("File")
+                .field("path", &"<path>")
                 .finish(),
         }
     }
@@ -1518,6 +1663,113 @@ mod tests {
                 .expect("encodes")
                 .contains("hush")
         );
+    }
+
+    const SECRET_FILE_NAME: &str = "payroll-hush-4c1d.pdf";
+    const SECRET_FILE_PATH: &str = "/home/someone/private-dir-9b2e/payroll-hush-4c1d.pdf";
+
+    /// A pending file item that holds `name`, as a reader that may see it is shown it.
+    fn file_item_question(name: Option<&str>) -> Question {
+        let mut item = question(QuestionKind::Input, &[]);
+        item.kind = QuestionKind::Item;
+        item.question = ITEM_FILE_QUESTION_TEXT.to_owned();
+        item.item = Nullable::some(QuietItem::File {
+            offer_id: OfferId::new(crate::scalars::Uuid::from_bytes([5; 16])),
+            name: Nullable(name.map(str::to_owned)),
+            byte_len: U64::new(4096),
+        });
+        item
+    }
+
+    /// A file item reads back with its offer, its name and its size, and refuses a member that is
+    /// not its own.
+    #[test]
+    fn a_file_item_reads_back_and_refuses_another_member() {
+        let item = file_item_question(Some(SECRET_FILE_NAME));
+        let encoded = serde_json::to_value(&item.item).expect("encodes");
+        assert_eq!(encoded["form"], "file");
+        let back: Nullable<QuietItem> = serde_json::from_value(encoded.clone()).expect("decodes");
+        assert_eq!(back, item.item);
+        let mut with_a_path = encoded;
+        with_a_path["path"] = serde_json::json!("/x");
+        assert!(serde_json::from_value::<QuietItem>(with_a_path).is_err());
+        assert_eq!(
+            item.item.0.as_ref().map(QuietItem::form),
+            Some(ItemForm::File)
+        );
+    }
+
+    /// No `Debug` of a file item, of the question that holds one or of the input that raises one
+    /// prints the name or the path, and emptying it leaves the form the stores keep.
+    #[test]
+    fn nothing_that_holds_a_file_name_or_a_path_prints_it() {
+        let item = file_item_question(Some(SECRET_FILE_NAME));
+        let input = ItemInput::File {
+            path: SECRET_FILE_PATH.to_owned(),
+        };
+        for printed in [
+            format!("{item:?}"),
+            format!("{:?}", item.item),
+            format!("{input:?}"),
+            format!("{:?}", input.redacted()),
+        ] {
+            assert!(!printed.contains("hush"), "{printed}");
+            assert!(!printed.contains("private-dir"), "{printed}");
+        }
+        assert_eq!(
+            input.redacted(),
+            ItemInput::File {
+                path: String::new()
+            }
+        );
+        let emptied = item.clone().without_address();
+        let Some(QuietItem::File { name, byte_len, .. }) = emptied.item.0 else {
+            panic!("a file item stays a file item");
+        };
+        assert!(!name.is_present());
+        assert_eq!(byte_len, U64::new(4096));
+    }
+
+    /// A reader is shown an item only when its reach shows the item's form: a device that selected
+    /// the link capability alone is never shown a file, and an ordinary question is shown to all.
+    #[test]
+    fn a_reader_is_shown_an_item_only_when_its_reach_shows_the_form() {
+        let link = item_question(Some(SECRET_ADDRESS));
+        let file = file_item_question(Some(SECRET_FILE_NAME));
+        let ordinary = question(QuestionKind::Input, &[]);
+        let readers = [
+            // (reach, shows the link, shows the file)
+            (ItemReach::NONE, false, false),
+            (
+                ItemReach {
+                    link: true,
+                    file: false,
+                },
+                true,
+                false,
+            ),
+            (
+                ItemReach {
+                    link: false,
+                    file: true,
+                },
+                false,
+                true,
+            ),
+            (
+                ItemReach {
+                    link: true,
+                    file: true,
+                },
+                true,
+                true,
+            ),
+        ];
+        for (reach, link_shown, file_shown) in readers {
+            assert_eq!(link.is_shown_with(reach), link_shown, "{reach:?}");
+            assert_eq!(file.is_shown_with(reach), file_shown, "{reach:?}");
+            assert!(ordinary.is_shown_with(reach), "{reach:?}");
+        }
     }
 
     /// An item is raised by its own method: `question.create` builds no choices for it, and an item

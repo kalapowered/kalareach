@@ -61,12 +61,15 @@ pub struct Vouched<'a> {
     /// It is sent only with a method that needs one
     /// ([`kr_protocol::local::needs_a_dispatch_lease`]).
     pub lease: Option<ForwardedLease>,
-    /// Whether the caller may be shown a quiet item: an owner device whose connection selected the
-    /// capability of the item kind ([`kr_protocol::question::QUESTION_ITEMS_CAPABILITY`]).
+    /// The forms of quiet item the caller may be shown: an owner device whose connection selected
+    /// the capability of the form ([`kr_protocol::question::QUESTION_ITEMS_CAPABILITY`] for a link,
+    /// [`kr_protocol::question::QUESTION_ITEMS_FILE_CAPABILITY`] for a file).
     ///
-    /// It travels only to a worker that states [`kr_protocol::local::FORWARDED_ITEM_REACH`], and
-    /// only when it is true: a frame to any other worker is the frame it always was.
-    pub items_readable: bool,
+    /// The link member travels only to a worker that states
+    /// [`kr_protocol::local::FORWARDED_ITEM_REACH`] and the file member only to one that states
+    /// [`kr_protocol::local::FORWARDED_OFFER`], and each only when it is true: a frame to any other
+    /// worker is the frame it always was.
+    pub items: kr_protocol::question::ItemReach,
 }
 use crate::service::Controller;
 
@@ -485,7 +488,8 @@ impl WorkerProxy {
             lease: vouched
                 .lease
                 .filter(|_| mutation.method.method().is_none_or(needs_a_dispatch_lease)),
-            items_readable: item_member(&self.capabilities, vouched.items_readable),
+            items_readable: item_member(&self.capabilities, vouched.items.link),
+            file_items_readable: file_item_member(&self.capabilities, vouched.items.file),
         }));
         self.call(request_id, &frame, still_admitted).await
     }
@@ -516,7 +520,7 @@ impl WorkerProxy {
         actor: &ActorEnvelope,
         authority_deadline_boot_ms: Nullable<U64>,
         history: Option<&HistoryScope>,
-        items_readable: bool,
+        items: kr_protocol::question::ItemReach,
         still_admitted: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<Response> {
         // A read is a read whichever way the worker answered it, so the marker means nothing here.
@@ -526,7 +530,7 @@ impl WorkerProxy {
                 actor,
                 authority_deadline_boot_ms,
                 history,
-                items_readable,
+                items,
                 still_admitted,
             )
             .await?
@@ -545,7 +549,7 @@ impl WorkerProxy {
         actor: &ActorEnvelope,
         authority_deadline_boot_ms: Nullable<U64>,
         history: Option<&HistoryScope>,
-        items_readable: bool,
+        items: kr_protocol::question::ItemReach,
         still_admitted: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<Forwarded> {
         let request_id = self.next_request_id();
@@ -558,7 +562,8 @@ impl WorkerProxy {
             history: history.cloned(),
             // Only a worker that states the capability is sent the member, and only when it is
             // true: the frame to any other worker is the frame it always was.
-            items_readable: item_member(&self.capabilities, items_readable),
+            items_readable: item_member(&self.capabilities, items.link),
+            file_items_readable: file_item_member(&self.capabilities, items.file),
         }));
         self.call(request_id, &frame, still_admitted).await
     }
@@ -941,6 +946,16 @@ fn item_member(
     readable && states_capability(capabilities, kr_protocol::local::FORWARDED_ITEM_REACH)
 }
 
+/// The file member of a forwarded frame: true only when the caller may be shown a file item and the
+/// worker stated that it serves offers. A worker that did not state it is sent false, which a frame
+/// does not write, so its frame is the frame it was sent before files were offered.
+fn file_item_member(
+    capabilities: &kr_protocol::scalars::CanonicalSet<kr_protocol::ids::CapabilityId>,
+    readable: bool,
+) -> bool {
+    readable && states_capability(capabilities, kr_protocol::local::FORWARDED_OFFER)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -951,7 +966,9 @@ mod tests {
     use kr_protocol::method::Method;
     use kr_protocol::session::SessionReadParams;
 
-    use super::{RELAY_DEPTH, RELAY_QUEUED_BYTES, RelayBudget, WorkerProxy, item_member};
+    use super::{
+        RELAY_DEPTH, RELAY_QUEUED_BYTES, RelayBudget, WorkerProxy, file_item_member, item_member,
+    };
     use crate::service::a_link_that_is_not_given_back::Served;
 
     /// The item member of a forwarded frame goes only to a worker that stated it, and only when it
@@ -979,6 +996,35 @@ mod tests {
         assert!(!item_member(&older, true), "a worker that states none");
         assert!(!item_member(&older, false));
         assert!(!item_member(&stating(&[]), true));
+    }
+
+    /// The file member of a forwarded frame goes only to a worker that states the offer capability,
+    /// and only when it is true: the capability of the link form does not carry it, and the
+    /// capability of the file form does not carry the link member.
+    #[test]
+    fn the_file_member_goes_only_to_a_worker_that_states_the_offer_capability_and_only_when_true() {
+        let stating = |names: &[&str]| -> kr_protocol::scalars::CanonicalSet<_> {
+            names
+                .iter()
+                .map(|name| kr_protocol::ids::CapabilityId::new(*name).expect("a capability"))
+                .collect()
+        };
+        let serves_offers = stating(&[kr_protocol::local::FORWARDED_OFFER]);
+        let reads_links = stating(&[
+            kr_protocol::local::FORWARDED_QUESTION_SCOPE,
+            kr_protocol::local::FORWARDED_ITEM_REACH,
+        ]);
+        assert!(file_item_member(&serves_offers, true));
+        assert!(!file_item_member(&serves_offers, false));
+        assert!(
+            !file_item_member(&reads_links, true),
+            "a worker that reads the link member alone"
+        );
+        assert!(!file_item_member(&stating(&[]), true));
+        assert!(
+            !item_member(&serves_offers, true),
+            "the offer capability does not carry the link member"
+        );
     }
 
     /// KR-REQ-09.12: a worker's refusal of the link itself, because a newer control daemon has

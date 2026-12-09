@@ -19,7 +19,7 @@
 use kr_protocol::envelope::ParamsValue;
 use kr_protocol::gateway::PendingResource;
 use kr_protocol::method::Method;
-use kr_protocol::question::{Question, QuestionResolveResult, QuestionState};
+use kr_protocol::question::{ItemReach, Question, QuestionResolveResult, QuestionState};
 use kr_protocol::receipt::{ActionCancelResult, Receipt};
 
 use crate::error::{Result, WorkerError};
@@ -33,9 +33,9 @@ pub enum Disclosure {
     /// grant, and an owner device that may not be shown quiet items. Everything is shown except a
     /// quiet item, which is answered as an identifier this session does not hold is.
     Whole,
-    /// An owner device acting under an unrestricted grant that may be shown quiet items:
-    /// everything is shown, items too.
-    WholeWithItems,
+    /// An owner device acting under an unrestricted grant that may be shown quiet items of the
+    /// forms its reach names: everything is shown, and an item of each of those forms too.
+    WholeWithItems(ItemReach),
     /// A caller acting under a grant whose history scope came with its frame.
     Scoped {
         /// The scope's reach over content, decided as the question's own dates decide it. It is
@@ -46,9 +46,9 @@ pub enum Disclosure {
         /// Whether the caller holds `session.view` over the session: content is shown only to a
         /// caller that does, however far its history reaches.
         view: bool,
-        /// Whether the caller may be shown quiet items: an owner device whose frame said so. No
-        /// other reader is shown one, whatever its history reaches.
-        items: bool,
+        /// The forms of quiet item the caller may be shown: those an owner device's frame said it
+        /// may. No other reader is shown one, whatever its history reaches.
+        items: ItemReach,
     },
     /// Any other caller: the state of its action, never content.
     StateOnly,
@@ -64,11 +64,11 @@ impl Disclosure {
     #[must_use]
     pub fn reaches_question(&self, question: &Question) -> bool {
         match self {
-            Self::Whole => !question.kind.is_gated(),
-            Self::WholeWithItems => true,
+            Self::Whole => question.is_shown_with(ItemReach::NONE),
+            Self::WholeWithItems(items) => question.is_shown_with(*items),
             Self::StateOnly => false,
             Self::Scoped { reach, items, .. } => {
-                (*items || !question.kind.is_gated())
+                question.is_shown_with(*items)
                     && reach
                         .admit_question(
                             question.question_id,
@@ -89,7 +89,7 @@ impl Disclosure {
     #[must_use]
     pub fn reaches_resource(&self, resource: &PendingResource) -> bool {
         match self {
-            Self::Whole | Self::WholeWithItems => true,
+            Self::Whole | Self::WholeWithItems(_) => true,
             Self::StateOnly => false,
             Self::Scoped { reach, .. } => reach
                 .admit_resource(
@@ -252,6 +252,7 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::UploadChunk
         | Method::UploadFinish
         | Method::UploadCancel
+        | Method::OfferAcknowledge
         | Method::ProjectInit
         | Method::ProjectClone
         | Method::ProjectAdopt
@@ -328,7 +329,7 @@ pub const fn result_content(method: Method) -> ResultContent {
 #[must_use]
 pub fn shown_receipt(disclosure: &Disclosure, receipt: Receipt) -> Receipt {
     match disclosure {
-        Disclosure::Whole | Disclosure::WholeWithItems => receipt,
+        Disclosure::Whole | Disclosure::WholeWithItems(_) => receipt,
         Disclosure::Scoped { .. } | Disclosure::StateOnly => receipt.with_error_withheld(),
     }
 }
@@ -356,7 +357,10 @@ pub fn shown_result(
     } else {
         result
     };
-    if matches!(disclosure, Disclosure::Whole | Disclosure::WholeWithItems) {
+    if matches!(
+        disclosure,
+        Disclosure::Whole | Disclosure::WholeWithItems(_)
+    ) {
         // The owner is shown everything, and a question's answer is built from what was kept in
         // the one form every reader's is built from.
         return match content {
@@ -498,16 +502,19 @@ fn question_result(
     let Resolution { question } =
         kr_cbor::from_canonical_value(result.as_value()).map_err(unreadable)?;
     let shown = QuestionResolveResult::whole(question);
-    // A quiet item is shown only to a reader that may be shown items, and a result that was kept
-    // while its reader could see one is not served after the reader lost that.
-    let an_item = shown
-        .question()
-        .is_some_and(|question| question.kind.is_gated());
+    // A quiet item is shown only to a reader that may be shown items of its form, and a result that
+    // was kept while its reader could see one is not served after the reader lost that.
+    let hidden_from = |items: ItemReach| {
+        shown
+            .question()
+            .is_some_and(|question| !question.is_shown_with(items))
+    };
     let shown = match disclosure {
-        Disclosure::Whole if an_item => shown.withheld(),
-        Disclosure::Whole | Disclosure::WholeWithItems => shown,
+        Disclosure::Whole if hidden_from(ItemReach::NONE) => shown.withheld(),
+        Disclosure::WholeWithItems(items) if hidden_from(*items) => shown.withheld(),
+        Disclosure::Whole | Disclosure::WholeWithItems(_) => shown,
         Disclosure::StateOnly => shown.withheld(),
-        Disclosure::Scoped { items: false, .. } if an_item => shown.withheld(),
+        Disclosure::Scoped { items, .. } if hidden_from(*items) => shown.withheld(),
         Disclosure::Scoped { reach, view, .. } => {
             let reached = shown.question().is_some_and(|question| {
                 // The first answer is decided as the caller was admitted: the question was open.
@@ -638,7 +645,7 @@ mod tests {
         Disclosure::Scoped {
             reach: HistoryFilter::new(ViewerScope::from_history(&scope(bound, named), true)),
             view,
-            items: false,
+            items: ItemReach::NONE,
         }
     }
 
@@ -879,14 +886,78 @@ mod tests {
             "the owner saw the saved program"
         );
         assert_eq!(replay(&scoped(Some(0), &[], true)), expected);
-        assert_eq!(replay(&Disclosure::WholeWithItems), expected);
-        assert_eq!(replay(&scoped_with_items(true)), expected);
+        assert_eq!(replay(&Disclosure::WholeWithItems(links_only())), expected);
+        assert_eq!(replay(&scoped_with_items(links_only())), expected);
     }
 
-    fn scoped_with_items(items: bool) -> Disclosure {
+    fn links_only() -> ItemReach {
+        ItemReach {
+            link: true,
+            file: false,
+        }
+    }
+
+    fn files_only() -> ItemReach {
+        ItemReach {
+            link: false,
+            file: true,
+        }
+    }
+
+    fn scoped_with_items(items: ItemReach) -> Disclosure {
         match scoped(Some(0), &[], true) {
             Disclosure::Scoped { reach, view, .. } => Disclosure::Scoped { reach, view, items },
             other => other,
+        }
+    }
+
+    /// A file item is reached and shown to a reader whose reach names files and to nobody else, and
+    /// a reader whose reach names links alone never reaches one, however far its history reaches.
+    #[test]
+    fn a_file_item_is_reached_and_shown_only_to_a_reader_that_may_be_shown_files() {
+        let item = Question {
+            state: QuestionState::Cancelled,
+            kind: QuestionKind::Item,
+            choices: Vec::new(),
+            answer: Nullable::null(),
+            item: Nullable::some(kr_protocol::question::QuietItem::File {
+                offer_id: kr_protocol::ids::OfferId::new(kr_protocol::scalars::Uuid::from_bytes(
+                    [4; 16],
+                )),
+                name: Nullable::null(),
+                byte_len: kr_protocol::scalars::U64::new(1),
+            }),
+            ..answered()
+        };
+        let kept = ParamsValue::from_typed(&Resolution {
+            question: item.clone(),
+        })
+        .expect("encodes");
+        let readers = [
+            (Disclosure::Whole, false),
+            (Disclosure::StateOnly, false),
+            (scoped_with_items(ItemReach::NONE), false),
+            (scoped_with_items(links_only()), false),
+            (Disclosure::WholeWithItems(links_only()), false),
+            (scoped_with_items(files_only()), true),
+            (Disclosure::WholeWithItems(files_only()), true),
+        ];
+        for (disclosure, sees_the_file) in readers {
+            assert_eq!(
+                disclosure.reaches_question(&item),
+                sees_the_file,
+                "{disclosure:?}"
+            );
+            let result: QuestionResolveResult = shown_result(
+                &disclosure,
+                Method::QuestionCancel,
+                kept.clone(),
+                Occasion::Replay,
+            )
+            .expect("shown")
+            .to_typed()
+            .expect("a resolution result");
+            assert_eq!(result.question().is_some(), sees_the_file, "{disclosure:?}");
         }
     }
 
@@ -911,9 +982,9 @@ mod tests {
         let readers = [
             (Disclosure::Whole, false),
             (Disclosure::StateOnly, false),
-            (scoped_with_items(false), false),
-            (Disclosure::WholeWithItems, true),
-            (scoped_with_items(true), true),
+            (scoped_with_items(ItemReach::NONE), false),
+            (Disclosure::WholeWithItems(links_only()), true),
+            (scoped_with_items(links_only()), true),
         ];
         for (disclosure, sees_items) in readers {
             assert_eq!(
@@ -936,7 +1007,7 @@ mod tests {
         // Every reader that reached an ordinary question before reaches it still.
         let ordinary = answered();
         assert!(Disclosure::Whole.reaches_question(&ordinary));
-        assert!(scoped_with_items(false).reaches_question(&ordinary));
+        assert!(scoped_with_items(ItemReach::NONE).reaches_question(&ordinary));
     }
 
     /// KR-REQ-10.49: a result that is shown to the owner alone is withheld whole from everybody

@@ -112,6 +112,8 @@ impl DeviceWrite {
             Method::UploadChunk => Self::Chunk,
             Method::TerminalPaletteSet => Self::Refused(Unserved::Palette),
             Method::InputWrite => Self::Refused(Unserved::RawInput),
+            // The door that serves a file offer replaces this refusal.
+            Method::OfferAcknowledge => Self::Refused(Unserved::Offer),
             _ if crate::project::ProjectModule::serves(method) => Self::Project,
             _ if crate::changeset::ChangeSetModule::serves(method) => Self::ChangeSet,
             _ if crate::catalogue::CatalogueModule::serves(method) => Self::Catalogue,

@@ -2657,7 +2657,14 @@ async fn route(
         | ControlFrame::DesktopChecksAnswer(_)
         // The binding of a worker's input lane and the worker's answer: the control daemon's.
         | ControlFrame::InputLane(_)
-        | ControlFrame::InputLaneReady(_) => return false,
+        | ControlFrame::InputLaneReady(_)
+        // The control daemon's three calls about an offered file, and the worker's answers.
+        | ControlFrame::OfferSource(_)
+        | ControlFrame::OfferSourceAnswer(_)
+        | ControlFrame::OfferConfirm(_)
+        | ControlFrame::OfferConfirmAnswer(_)
+        | ControlFrame::OfferClose(_)
+        | ControlFrame::OfferCloseAnswer(_) => return false,
     }
     true
 }

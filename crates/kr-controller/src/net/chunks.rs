@@ -45,8 +45,24 @@ use crate::transfer::carries;
 ///
 /// The one list both the listener's configuration and the answer to `transfer.streams` are built
 /// from, so a host never says it takes a stream its listener resets.
-pub(crate) const ACCEPTED_STREAMS: [StreamKind; 2] =
-    [StreamKind::AttachmentChunks, StreamKind::TerminalInput];
+pub(crate) const ACCEPTED_STREAMS: [StreamKind; 3] = [
+    StreamKind::AttachmentChunks,
+    StreamKind::TerminalInput,
+    StreamKind::DownloadChunks,
+];
+
+/// The stream kinds this host lists to one connection: [`ACCEPTED_STREAMS`], less the kind that
+/// carries a download's chunks unless the connection's hello selected the capability of the file
+/// form.
+///
+/// A client built before files were offered decodes the list it always did, and uploads and typing
+/// go on as before. The answer is always a subset of the listener's list.
+pub(crate) fn streams_listed_to(files_selected: bool) -> Vec<StreamKind> {
+    ACCEPTED_STREAMS
+        .into_iter()
+        .filter(|kind| files_selected || *kind != StreamKind::DownloadChunks)
+        .collect()
+}
 
 /// How many lookups of a device's uploads one device principal has running at once, across all its
 /// connections.
@@ -379,18 +395,9 @@ impl StreamPolicy {
                     Self::wrong_stream(mutation.request_id)
                 }
             }
-            ControlFrame::Request(request) => {
-                let method = request.method.method();
-                if carries(StreamKind::AttachmentChunks, method)
-                    && method == Some(Method::DownloadChunk)
-                {
-                    // Refused by name at the door, and the stream stays: it is not a frame this
-                    // stream could not carry.
-                    Ruling::Serve
-                } else {
-                    Self::wrong_stream(request.request_id)
-                }
-            }
+            // An attachment-chunk stream carries uploads. A download's chunk is read on the stream
+            // of its own kind, so it is refused here whatever the door serves for a download.
+            ControlFrame::Request(request) => Self::wrong_stream(request.request_id),
             // A frame that is neither is no frame of this host's to answer: the stream ends and
             // nothing is said on it.
             _ => Ruling::Refuse {
@@ -498,6 +505,8 @@ impl DataDoor {
             StreamKind::AttachmentChunks => self.serve_chunks(reader, writer).await,
             StreamKind::TerminalInput => super::input::serve(self, reader, writer).await,
             // The listener resets a kind that is not in the accepted list, so none other arrives.
+            // The lane that serves a download's chunks replaces the reset of that kind: until it
+            // stands, a stream of the kind is reset here, and no connection is told of the kind.
             _ => reader.handle().revoke(),
         }
     }

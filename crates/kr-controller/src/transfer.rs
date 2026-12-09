@@ -124,6 +124,8 @@ pub fn carries(kind: StreamKind, method: Option<Method>) -> bool {
     );
     match kind {
         StreamKind::AttachmentChunks => chunks,
+        // A download's chunk stream carries the one read of a chunk and nothing else.
+        StreamKind::DownloadChunks => method == Some(Method::DownloadChunk),
         _ => !chunks,
     }
 }

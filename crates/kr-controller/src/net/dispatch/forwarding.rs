@@ -494,7 +494,7 @@ impl RemoteConnection {
                 &envelope,
                 authority,
                 Some(&asked.acting.grant.history),
-                self.may_see_items(&asked.acting),
+                self.item_reach(&asked.acting),
                 &|| self.controller.refuse_while_the_feed_refuses(&standing),
             )
             .await
@@ -777,7 +777,7 @@ impl RemoteConnection {
         let history = acting.grant.history.clone();
         // Whether this caller may be shown a quiet item travels with the mutation too: the worker
         // answers a dismissal of an item to nobody else, and shows it to nobody else afterwards.
-        let items_readable = self.may_see_items(acting);
+        let items = self.item_reach(acting);
         // A share's issuer was shown the screen as text, so an attach decided under one is drawn
         // that screen and no more. A pairing grant has no preview, and its attach is drawn the
         // live screen.
@@ -818,7 +818,7 @@ impl RemoteConnection {
                         history: Some(&history),
                         screen_basis,
                         lease: bound.lease,
-                        items_readable,
+                        items,
                     },
                     bound.deadline_boot_ms,
                     &|| controller.refuse_while_the_feed_refuses(&standing),
@@ -1396,7 +1396,7 @@ impl RemoteConnection {
                 &envelope,
                 authority,
                 Some(&asked.acting.grant.history),
-                self.may_see_items(&asked.acting),
+                self.item_reach(&asked.acting),
                 &|| self.controller.refuse_while_the_feed_refuses(&standing),
             )
             .await

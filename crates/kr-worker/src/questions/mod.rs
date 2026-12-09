@@ -30,7 +30,7 @@ use std::sync::Mutex;
 
 use kr_protocol::ids::{ActorId, DeviceId, SessionEpoch, SessionId};
 use kr_protocol::question::{
-    AlertCreateParams, AlertCreateResult, ItemCreateParams, ItemCreateResult, ItemInput,
+    AlertCreateParams, AlertCreateResult, ItemCreateParams, ItemCreateResult, ItemInput, ItemReach,
     MAX_AGENT_NAME_BYTES, MAX_ALERT_TEXT_BYTES, Question, QuestionAnswer, QuestionAnswerParams,
     QuestionCancelOwnParams, QuestionCancelParams, QuestionCreateParams, QuestionCreateResult,
     QuestionEvent, QuestionEventKind, QuestionOwnResult, QuestionReadOwnParams, QuestionReadParams,
@@ -382,9 +382,16 @@ impl Questions {
                 "an agent label is 1 to {MAX_AGENT_NAME_BYTES} bytes of text"
             )));
         }
-        let ItemInput::Link { address } = &params.item;
-        check_link_address(address)?;
-        Ok(address)
+        match &params.item {
+            ItemInput::Link { address } => {
+                check_link_address(address)?;
+                Ok(address)
+            }
+            // A worker that makes a file item replaces this refusal.
+            ItemInput::File { .. } => Err(QuestionError::InvalidArgument(
+                kr_protocol::offer::HOST_CANNOT_OFFER_FILES.to_owned(),
+            )),
+        }
     }
 
     /// Raises a link item for a bound source, or returns the one an exact retry or a repeated
@@ -664,15 +671,15 @@ impl Questions {
         &self,
         params: &QuestionReadParams,
         now: Now,
-        items_readable: bool,
+        items: ItemReach,
     ) -> Result<(QuestionReadResult, Vec<QuestionEvent>)> {
         let mut store = self.locked()?;
         let events = expiry_events(store.expire_due(now, self.agents.as_deref())?, now);
         let questions = match params.question_id.as_ref() {
-            // An item named by a reader that may not see items is answered as an identifier this
-            // session does not hold is, word for word.
+            // An item named by a reader that may not see items of its form is answered as an
+            // identifier this session does not hold is, word for word.
             Some(question_id) => store.read(*question_id).and_then(|question| {
-                if question.kind.is_gated() && !items_readable {
+                if !question.is_shown_with(items) {
                     return Err(crate::questions::error::unknown(*question_id));
                 }
                 Ok(vec![store.with_address(question)])
@@ -680,7 +687,7 @@ impl Questions {
             None => store.list(params.include_resolved).map(|listed| {
                 listed
                     .into_iter()
-                    .filter(|question| items_readable || !question.kind.is_gated())
+                    .filter(|question| question.is_shown_with(items))
                     .map(|question| store.with_address(question))
                     .collect()
             }),

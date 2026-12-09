@@ -315,6 +315,7 @@ async fn no_frame_a_worker_receives_carries_a_voice_right() {
                 workflow_run_id: None,
                 lease: None,
                 items_readable: false,
+                file_items_readable: false,
             })))
             .await;
         assert!(
@@ -1031,6 +1032,89 @@ async fn every_write_the_method_table_admits_for_a_device_is_served_or_refused_b
         !raw_input_forwarded,
         "raw input sent as a mutation reached a worker"
     );
+    world.serving.abort();
+}
+
+/// Both device methods of a file offer are placed in the method table and refused by name at the
+/// door: the routing decides each as a refusal for the offer, a device whose grant admits every
+/// right is answered with the method's name and an unsupported-capability code, and no worker is
+/// sent either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
+    use std::sync::Arc;
+
+    use kr_protocol::envelope::{ControlFrame, Outcome, Request, Response};
+    use kr_protocol::error::ErrorCode;
+
+    use super::routes::{DeviceRead, Unserved};
+    use super::writes::DeviceWrite;
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    assert_eq!(
+        DeviceRead::of(Method::OfferBegin),
+        Some(DeviceRead::Refused(Unserved::Offer))
+    );
+    assert_eq!(
+        DeviceWrite::of(Method::OfferAcknowledge),
+        Some(DeviceWrite::Refused(Unserved::Offer))
+    );
+    assert!(DeviceWrite::of(Method::OfferBegin).is_none());
+    assert!(DeviceRead::of(Method::OfferAcknowledge).is_none());
+
+    let recorded: fake::Recorded = Arc::default();
+    let world = fake::fake_worker(Some(Arc::clone(&recorded))).await;
+    let controller = &world.controller;
+    fake::acknowledged(controller, world.session_id);
+    let device = paired_with_every_right(controller, 9);
+    let connection = super::RemoteConnection::for_test(controller, device);
+
+    let begun = connection
+        .read(&Request {
+            request_id: RequestId::new(1),
+            method: Method::OfferBegin.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::empty(),
+        })
+        .await;
+    let acknowledged = connection
+        .mutate(&device_mutation(
+            &world,
+            &connection,
+            Method::OfferAcknowledge,
+            2,
+            ParamsValue::empty(),
+        ))
+        .await;
+    for (answer, method) in [
+        (begun, Method::OfferBegin),
+        (acknowledged, Method::OfferAcknowledge),
+    ] {
+        let ControlFrame::Response(Response {
+            outcome: Outcome::Error(error),
+            ..
+        }) = answer
+        else {
+            panic!("{} is answered with a refusal", method.as_str());
+        };
+        assert_eq!(error.code, ErrorCode::UnsupportedCapability);
+        assert!(error.message.starts_with(method.as_str()), "{error:?}");
+    }
+    let reached = recorded
+        .lock()
+        .expect("the worker's record")
+        .iter()
+        .any(|frame| match frame {
+            ControlFrame::Mutation(mutation) => matches!(
+                mutation.method.method(),
+                Some(Method::OfferBegin | Method::OfferAcknowledge)
+            ),
+            ControlFrame::Request(request) => matches!(
+                request.method.method(),
+                Some(Method::OfferBegin | Method::OfferAcknowledge)
+            ),
+            _ => false,
+        });
+    assert!(!reached, "an offer method reached a worker");
     world.serving.abort();
 }
 
@@ -4208,7 +4292,7 @@ async fn try_close_for_a_device_of(
                 history: Some(&connection.device.grant.history),
                 screen_basis: None,
                 lease: None,
-                items_readable: false,
+                items: kr_protocol::question::ItemReach::NONE,
             },
             &standing,
             accepted,
@@ -4861,7 +4945,7 @@ async fn a_frame_the_worker_has_part_of_when_a_feed_refusal_rises_is_cut_and_the
                 &actor,
                 kr_protocol::scalars::Nullable::null(),
                 None,
-                false,
+                kr_protocol::question::ItemReach::NONE,
                 &check,
             )
             .await;

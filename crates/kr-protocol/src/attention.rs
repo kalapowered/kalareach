@@ -1022,6 +1022,14 @@ pub struct AttentionSourcesRequest {
     /// recorded none. A worker whose generation is past it answers at once, so the daemon learns
     /// a privacy transition without waiting for the request's bound.
     pub recorded_generation: Nullable<U64>,
+    /// Whether the control daemon reads the form of a quiet item in each question record
+    /// ([`AttentionQuestionRecord::item_form`]).
+    ///
+    /// Absent from the wire unless it is true, and the daemon sends it only to a worker that
+    /// states [`crate::local::FORWARDED_OFFER`]: a worker built before files were offered denies a
+    /// member it does not know, and never names a form, so every item it holds reads as a link.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub item_forms: bool,
 }
 
 /// One question transition, as the attention store reads it.
@@ -1054,6 +1062,14 @@ pub struct AttentionQuestionRecord {
     /// always was.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quiet_item: bool,
+    /// The form of the quiet item, which decides who the inbox shows its entry to and in what
+    /// words.
+    ///
+    /// Present only on the record of a quiet item, and only on a page that answers a request that
+    /// asked for it ([`AttentionSourcesRequest::item_forms`]). A reader that finds an item record
+    /// without it reads a link, as a worker built before files were offered writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_form: Option<crate::question::ItemForm>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -1538,6 +1554,7 @@ mod tests {
             recorded_at_ms: TimestampMs::new(1_000),
             text: Nullable::null(),
             quiet_item,
+            item_form: None,
         }
     }
 

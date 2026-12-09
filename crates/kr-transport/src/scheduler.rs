@@ -188,7 +188,7 @@ pub const fn class_of(kind: StreamKind) -> StreamClass {
         // small and both are what a person is waiting on.
         StreamKind::Control | StreamKind::TerminalInput => StreamClass::Interactive,
         StreamKind::TerminalOutput | StreamKind::SemanticUpdates => StreamClass::Live,
-        StreamKind::AttachmentChunks => StreamClass::Bulk,
+        StreamKind::AttachmentChunks | StreamKind::DownloadChunks => StreamClass::Bulk,
     }
 }
 
@@ -531,6 +531,17 @@ mod tests {
             let _ = class_of(*kind);
         }
         assert_eq!(class_of(StreamKind::AttachmentChunks), StreamClass::Bulk);
+    }
+
+    #[test]
+    fn a_download_stream_is_bulk_and_yields_to_control_and_input() {
+        assert_eq!(class_of(StreamKind::DownloadChunks), StreamClass::Bulk);
+        assert_eq!(
+            priority_of(StreamKind::DownloadChunks),
+            priority_of(StreamKind::AttachmentChunks)
+        );
+        assert!(priority_of(StreamKind::Control) > priority_of(StreamKind::DownloadChunks));
+        assert!(priority_of(StreamKind::TerminalInput) > priority_of(StreamKind::DownloadChunks));
     }
 
     #[test]

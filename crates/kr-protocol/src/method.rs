@@ -1574,6 +1574,21 @@ methods! {
     confirmation: None, idempotency: READ,
     doc: "The stream kinds this host takes from a paired device. A device asks it before it begins an upload, because a host that takes no attachment-chunk stream could never receive the upload's chunks.";
 
+    OfferBegin = "offer.begin", DraftsAndMedia,
+    effect: Read, ingress: [PairedDevice], rights: [req(SessionView), req(FilesRead)],
+    selectors: [Environment, Session],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: CurrentAuthority,
+    confirmation: None, idempotency: keyed("offer_id"),
+    doc: "Stage the copy of one file a program in the session offered the owner's phone, and describe its chunks. The owner's phone alone may ask, and only while the offer is open and privacy mode is off.";
+
+    OfferAcknowledge = "offer.acknowledge", DraftsAndMedia,
+    effect: Write, ingress: [PairedDevice],
+    rights: [req(SessionView), req(FilesRead), basis(ResourceOwner)],
+    selectors: [Environment, Session, Transfer],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
+    confirmation: None, idempotency: keyed("transfer_id"),
+    doc: "Say the phone has the whole file: release the caller's own copy and end the offer as answered. A repeat answers as the first did.";
+
     SessionImages = "session.images", DraftsAndMedia,
     effect: Read, ingress: [PairedDevice], rights: [req(SessionView), req(FilesRead)],
     selectors: [Environment, Session],

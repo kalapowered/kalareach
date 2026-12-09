@@ -170,6 +170,11 @@ use crate::method::REGISTRY;
 use crate::network_proxy::{
     NetworkProxyLoginClearParams, NetworkProxyLoginResult, NetworkProxyLoginSetParams,
 };
+use crate::offer::{
+    OfferAcknowledgeParams, OfferAcknowledgeResult, OfferBeginParams, OfferCloseAnswer,
+    OfferCloseReason, OfferCloseRequest, OfferConfirmAnswer, OfferConfirmRequest,
+    OfferSourceAnswer, OfferSourceRequest, OfferStanding,
+};
 use crate::organisation::{
     ExclusiveManagementEvent, HostPolicyConfirmParams, HostPolicyConfirmResult,
     MembershipPresentParams, MembershipPresentResult, OrganisationEnrolParams,
@@ -221,7 +226,7 @@ use crate::push::{
 };
 use crate::question::{
     Alert, AlertCreateParams, AlertCreateResult, AnswerRecord, ItemCreateParams, ItemCreateResult,
-    ItemInput, Question, QuestionAnswer, QuestionAnswerParams, QuestionCancelOwnParams,
+    ItemForm, ItemInput, Question, QuestionAnswer, QuestionAnswerParams, QuestionCancelOwnParams,
     QuestionCancelParams, QuestionChoice, QuestionCreateParams, QuestionCreateResult,
     QuestionEvent, QuestionOwnResult, QuestionReadOwnParams, QuestionReadParams,
     QuestionReadResult, QuestionResolveResult, QuestionSource, QuietItem,
@@ -1116,6 +1121,20 @@ pub fn protocol_schema() -> Value {
         "item_create_result" => ItemCreateResult,
         "item_input" => ItemInput,
         "quiet_item" => QuietItem,
+        "item_form" => ItemForm,
+        // The file a program of a session offers the owner's phone: the two device methods and
+        // the daemon's three calls to a worker. Appended for the same reason.
+        "offer_begin_params" => OfferBeginParams,
+        "offer_acknowledge_params" => OfferAcknowledgeParams,
+        "offer_acknowledge_result" => OfferAcknowledgeResult,
+        "offer_source_request" => OfferSourceRequest,
+        "offer_source_answer" => OfferSourceAnswer,
+        "offer_confirm_request" => OfferConfirmRequest,
+        "offer_confirm_answer" => OfferConfirmAnswer,
+        "offer_standing" => OfferStanding,
+        "offer_close_request" => OfferCloseRequest,
+        "offer_close_reason" => OfferCloseReason,
+        "offer_close_answer" => OfferCloseAnswer,
     }
     properties.insert(
         "identifiers".to_owned(),
@@ -1205,6 +1224,7 @@ fn identifier_vocabulary(generator: &mut SchemaGenerator) -> Schema {
         "materialisation_id" => ids::MaterialisationId,
         "method_table_version" => ids::MethodTableVersion,
         "notification_id" => ids::NotificationId,
+        "offer_id" => ids::OfferId,
         "organisation_id" => ids::OrganisationId,
         "pairing_event_sequence" => ids::PairingEventSequence,
         "pairing_sequence" => ids::PairingSequence,

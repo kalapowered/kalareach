@@ -198,6 +198,8 @@ impl DeviceRead {
             Method::SessionImages => Self::SessionImages,
             Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
             Method::SessionGlance => Self::Glance,
+            // The door that serves a file offer replaces this refusal.
+            Method::OfferBegin => Self::Refused(Unserved::Offer),
             _ if crate::catalogue::CatalogueModule::serves(method) => Self::Catalogue,
             _ if crate::attention::AttentionModule::serves(method) => Self::Attention,
             _ => return None,
@@ -221,6 +223,9 @@ pub(super) enum Unserved {
     /// `input.write` sent as a mutation. Raw input is an ordered stream with no action identity,
     /// so it travels as a request.
     RawInput,
+    /// `offer.begin` and `offer.acknowledge`, which this host does not serve to a paired device:
+    /// it does not offer files.
+    Offer,
 }
 
 impl Unserved {
@@ -252,6 +257,10 @@ impl Unserved {
             Self::RawInput => ProtocolError::new(
                 ErrorCode::InvalidArgument,
                 format!("{name} is raw input: it travels as a request and carries no action"),
+            ),
+            Self::Offer => ProtocolError::new(
+                ErrorCode::UnsupportedCapability,
+                format!("{name} is not served to a paired device: this host does not offer files"),
             ),
         }
     }
@@ -374,7 +383,13 @@ impl RemoteConnection {
             | ControlFrame::DesktopChecks(_)
             | ControlFrame::DesktopChecksAnswer(_)
             | ControlFrame::InputLane(_)
-            | ControlFrame::InputLaneReady(_) => return None,
+            | ControlFrame::InputLaneReady(_)
+            | ControlFrame::OfferSource(_)
+            | ControlFrame::OfferSourceAnswer(_)
+            | ControlFrame::OfferConfirm(_)
+            | ControlFrame::OfferConfirmAnswer(_)
+            | ControlFrame::OfferClose(_)
+            | ControlFrame::OfferCloseAnswer(_) => return None,
         };
         Some(Answered { frame, asked })
     }
@@ -765,7 +780,7 @@ impl RemoteConnection {
             DeviceRead::Transfer => framed(
                 request.request_id,
                 ParamsValue::from_typed(&kr_protocol::transfer::TransferStreamsResult {
-                    accepted_streams: super::super::chunks::ACCEPTED_STREAMS.to_vec(),
+                    accepted_streams: super::super::chunks::streams_listed_to(self.files_selected),
                 })
                 .map_err(|error| crate::error::ControllerError::InvalidArgument(error.to_string())),
             ),
@@ -1323,7 +1338,7 @@ impl RemoteConnection {
                                 screen_basis: None,
                                 // Stopping owned execution does not depend on the remote lease.
                                 lease: None,
-                                items_readable: false,
+                                items: kr_protocol::question::ItemReach::NONE,
                             },
                             &standing,
                             accepted,

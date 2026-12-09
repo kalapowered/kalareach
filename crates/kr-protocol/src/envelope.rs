@@ -598,4 +598,17 @@ pub enum ControlFrame {
     InputLane(crate::local::InputLane),
     /// The worker's answer to that binding, and the first frame it writes on the lane.
     InputLaneReady(crate::local::InputLaneReady),
+    /// The control daemon's question where an offered file is, on its offer connection to the
+    /// worker.
+    OfferSource(crate::offer::OfferSourceRequest),
+    /// The worker's answer: the file as the program offered it.
+    OfferSourceAnswer(Box<crate::offer::OfferSourceAnswer>),
+    /// The control daemon's question whether an offer is still open, on its offer connection.
+    OfferConfirm(crate::offer::OfferConfirmRequest),
+    /// The worker's answer.
+    OfferConfirmAnswer(crate::offer::OfferConfirmAnswer),
+    /// The control daemon's statement that an offer is over, on its offer connection.
+    OfferClose(crate::offer::OfferCloseRequest),
+    /// The worker's answer.
+    OfferCloseAnswer(crate::offer::OfferCloseAnswer),
 }

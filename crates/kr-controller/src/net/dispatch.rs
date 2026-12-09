@@ -141,16 +141,34 @@ pub struct RemoteConnection {
     /// Whether this connection's hello selected the capability of the quiet item kind, which is
     /// one half of what lets its device be shown an item ([`Self::may_see_items`]).
     items_selected: bool,
+    /// Whether this connection's hello selected the capability of the file form
+    /// ([`kr_protocol::question::QUESTION_ITEMS_FILE_CAPABILITY`]), which is one half of what lets
+    /// its device be shown a file item and be told of the stream that carries its chunks
+    /// ([`Self::may_see_file_items`]).
+    files_selected: bool,
 }
 
-/// Whether a request decided under `acting`, on a connection that did or did not select the item
-/// capability, is one whose caller may be shown a quiet item: the one place the rule is decided.
-fn sees_items(selected: bool, acting: &acting::Acting) -> bool {
-    selected
-        && matches!(acting.held, acting::Held::Pairing)
+/// Whether a request decided under `acting` is made by an owner device: the device's own pairing
+/// grant, which holds the right that makes a paired device one. It is the half of the reader rule
+/// that does not depend on the form of an item.
+fn is_owner_device(acting: &acting::Acting) -> bool {
+    matches!(acting.held, acting::Held::Pairing)
         && acting
             .grant
             .permits(kr_protocol::rights::ActionRight::HostManage)
+}
+
+/// Whether a request decided under `acting`, on a connection that did or did not select the item
+/// capability, is one whose caller may be shown a link item: the one place the rule is decided.
+fn sees_items(selected: bool, acting: &acting::Acting) -> bool {
+    selected && is_owner_device(acting)
+}
+
+/// Whether a request decided under `acting`, on a connection that did or did not select the file
+/// capability, is one whose caller may be shown a file item. A device that selected the item
+/// capability alone is never shown one.
+fn sees_file_items(selected: bool, acting: &acting::Acting) -> bool {
+    selected && is_owner_device(acting)
 }
 
 impl std::fmt::Debug for RemoteConnection {
@@ -235,6 +253,10 @@ impl RemoteConnection {
                 kr_protocol::question::QUESTION_ITEMS_CAPABILITY,
             )
             .is_ok_and(|capability| session.selection.capabilities.contains(&capability)),
+            files_selected: kr_protocol::ids::CapabilityId::new(
+                kr_protocol::question::QUESTION_ITEMS_FILE_CAPABILITY,
+            )
+            .is_ok_and(|capability| session.selection.capabilities.contains(&capability)),
         }
     }
 
@@ -264,6 +286,20 @@ impl RemoteConnection {
     /// request was admitted. A local caller never reaches this door, and its frames say nothing.
     fn may_see_items(&self, acting: &acting::Acting) -> bool {
         sees_items(self.items_selected, acting)
+    }
+
+    /// Whether a request decided under `acting` is one whose caller may be shown a file item: the
+    /// same owner device, on a connection whose hello selected the capability of the file form.
+    fn may_see_file_items(&self, acting: &acting::Acting) -> bool {
+        sees_file_items(self.files_selected, acting)
+    }
+
+    /// The forms of quiet item a request decided under `acting` may be shown.
+    fn item_reach(&self, acting: &acting::Acting) -> kr_protocol::question::ItemReach {
+        kr_protocol::question::ItemReach {
+            link: self.may_see_items(acting),
+            file: self.may_see_file_items(acting),
+        }
     }
 
     /// Has the detach of an attachment, which this connection forwards, told `inputs`.
@@ -366,6 +402,7 @@ impl RemoteConnection {
             inputs: Arc::default(),
             rows_above_under: std::sync::Mutex::new(None),
             items_selected: false,
+            files_selected: false,
         }
     }
 

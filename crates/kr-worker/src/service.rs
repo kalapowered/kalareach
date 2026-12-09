@@ -208,7 +208,7 @@ const BOUNDARY_RETRY_CAP: std::time::Duration = std::time::Duration::from_millis
 /// How many roles a connection can declare, which is how many counts of presentations begun a
 /// host keeps for its own tests.
 #[cfg(feature = "testing")]
-const PRESENTATION_ROLE_SLOTS: usize = 6;
+const PRESENTATION_ROLE_SLOTS: usize = 7;
 
 /// Where the count of presentations begun on connections of `role` is kept. A new role has no
 /// arm to fall into: this does not build until it has a slot.
@@ -221,6 +221,7 @@ const fn presentation_role_slot(role: ControllerConnectionRole) -> usize {
         ControllerConnectionRole::Descriptions => 3,
         ControllerConnectionRole::Checks => 4,
         ControllerConnectionRole::ProxyInput => 5,
+        ControllerConnectionRole::Offer => 6,
     }
 }
 
@@ -271,6 +272,12 @@ struct Authority {
     /// There is one, bound as the others are: a newer one replaces it, and a replacement
     /// generation fences it with the rest.
     checks_connection: Option<ConnectionId>,
+    /// The connection the control daemon asks this worker about the files offered in its session
+    /// over.
+    ///
+    /// There is one, bound as the others are: a newer one replaces it, and a replacement
+    /// generation fences it with the rest.
+    offer_connection: Option<ConnectionId>,
     /// The highest order of connection this worker has accepted for each role that one connection
     /// at a time speaks through, in the generation it accepts.
     ///
@@ -310,6 +317,7 @@ struct AcceptedOrders {
     attention: Option<u64>,
     descriptions: Option<u64>,
     checks: Option<u64>,
+    offer: Option<u64>,
 }
 
 impl AcceptedOrders {
@@ -320,6 +328,7 @@ impl AcceptedOrders {
             ControllerConnectionRole::Attention => self.attention,
             ControllerConnectionRole::Descriptions => self.descriptions,
             ControllerConnectionRole::Checks => self.checks,
+            ControllerConnectionRole::Offer => self.offer,
             ControllerConnectionRole::Proxy | ControllerConnectionRole::ProxyInput => None,
         }
     }
@@ -331,6 +340,7 @@ impl AcceptedOrders {
             ControllerConnectionRole::Attention => self.attention = Some(order),
             ControllerConnectionRole::Descriptions => self.descriptions = Some(order),
             ControllerConnectionRole::Checks => self.checks = Some(order),
+            ControllerConnectionRole::Offer => self.offer = Some(order),
             ControllerConnectionRole::Proxy | ControllerConnectionRole::ProxyInput => {}
         }
     }
@@ -1630,6 +1640,7 @@ impl WorkerService {
                 attention_connection: None,
                 descriptions_connection: None,
                 checks_connection: None,
+                offer_connection: None,
                 orders: AcceptedOrders::default(),
                 owed: None,
                 acknowledged: None,
@@ -5655,6 +5666,24 @@ impl WorkerService {
                 ),
             ));
         }
+        // The offer connection carries the three offer calls and nothing else, for the same reason.
+        if state.facts.controller_role == ControllerConnectionRole::Offer
+            && state.facts.controller
+            && !matches!(
+                message,
+                ControlFrame::OfferSource(_)
+                    | ControlFrame::OfferConfirm(_)
+                    | ControlFrame::OfferClose(_)
+            )
+        {
+            return Some(failure(
+                request_id_of(&message),
+                &ProtocolError::new(
+                    ErrorCode::PermissionDenied,
+                    "the offer connection carries the offer calls and nothing else",
+                ),
+            ));
+        }
         match message {
             ControlFrame::Hello(hello) => Some(self.hello(state, peer, &hello)),
             ControlFrame::VerifyChallenge(challenge) => {
@@ -5760,6 +5789,15 @@ impl WorkerService {
                 self.description_facts_request(state, request)
             }
             ControlFrame::DesktopChecks(request) => Some(self.desktop_checks(state, request).await),
+            ControlFrame::OfferSource(request) => {
+                Some(self.offer_call(state, request.request_id, "offer.source"))
+            }
+            ControlFrame::OfferConfirm(request) => {
+                Some(self.offer_call(state, request.request_id, "offer.confirm"))
+            }
+            ControlFrame::OfferClose(request) => {
+                Some(self.offer_call(state, request.request_id, "offer.close"))
+            }
             ControlFrame::AttentionText(request) => Some(self.attention_text(state, &request)),
             ControlFrame::AttentionBarrierAcknowledged(acknowledgement) => {
                 // Only the daemon's current attention connection speaks for the daemon this worker
@@ -6684,6 +6722,41 @@ impl WorkerService {
         }
     }
 
+    /// Refuses one of the control daemon's three offer calls by name.
+    ///
+    /// A call is served only on the offer connection, which the daemon declares only to a worker
+    /// that states the offer capability, and only while that connection is the current one of the
+    /// accepted generation. This worker does not state the capability, so a call that passes both
+    /// is refused as one this worker does not serve, and no other connection reaches further than
+    /// the refusal of its role. A worker that serves offers replaces the last refusal.
+    fn offer_call(
+        &self,
+        state: &ConnectionState,
+        request_id: RequestId,
+        call: &str,
+    ) -> ControlFrame {
+        if state.facts.controller_role != ControllerConnectionRole::Offer {
+            return failure(
+                request_id,
+                &ProtocolError::new(
+                    ErrorCode::PermissionDenied,
+                    format!("{call} is served only on the offer connection of the control daemon"),
+                ),
+            );
+        }
+        let bound = Self::check_bound(&state.facts, &self.lock_authority());
+        if let Err(error) = bound {
+            return failure(request_id, &error.to_protocol_error());
+        }
+        failure(
+            request_id,
+            &ProtocolError::new(
+                ErrorCode::UnsupportedCapability,
+                format!("{call} is not served: this worker does not offer files"),
+            ),
+        )
+    }
+
     /// Records what a controller connection is for, before it presents a token.
     ///
     /// It is declared once and only before the token: a connection that could relabel itself
@@ -7039,6 +7112,7 @@ impl WorkerService {
                     fenced.extend(authority.attention_connection.take());
                     fenced.extend(authority.descriptions_connection.take());
                     fenced.extend(authority.checks_connection.take());
+                    fenced.extend(authority.offer_connection.take());
                 }
                 authority.accepted_generation = Some(token.generation);
                 authority
@@ -7103,6 +7177,19 @@ impl WorkerService {
                     ControllerConnectionRole::Checks => {
                         if let Some(previous) = authority
                             .checks_connection
+                            .replace(state.facts.connection_id)
+                            && previous != state.facts.connection_id
+                            && !fenced.contains(&previous)
+                        {
+                            fenced.push(previous);
+                        }
+                    }
+                    // The daemon asks about the files offered in this session over one connection
+                    // of its own, so a newer one replaces the one before it. It takes no
+                    // authority binding: a time-out on it closes this link and no other.
+                    ControllerConnectionRole::Offer => {
+                        if let Some(previous) = authority
+                            .offer_connection
                             .replace(state.facts.connection_id)
                             && previous != state.facts.connection_id
                             && !fenced.contains(&previous)
@@ -8053,6 +8140,9 @@ impl WorkerService {
         if authority.checks_connection == Some(connection_id) {
             authority.checks_connection = None;
         }
+        if authority.offer_connection == Some(connection_id) {
+            authority.offer_connection = None;
+        }
     }
 
     /// Detaches the attachments a connection kept, each when the session is free, and owes the
@@ -8203,6 +8293,9 @@ impl WorkerService {
             }
             ControllerConnectionRole::Checks => {
                 authority.checks_connection == Some(facts.connection_id)
+            }
+            ControllerConnectionRole::Offer => {
+                authority.offer_connection == Some(facts.connection_id)
             }
             ControllerConnectionRole::ProxyInput => {
                 authority.input_connections.contains(&facts.connection_id)
@@ -9510,7 +9603,10 @@ impl WorkerService {
             &Caller::forwarded(&forwarded.actor, &forwarded.grant_rights)
                 .within(forwarded.history.clone())
                 .with_screen_basis(forwarded.screen_basis)
-                .reading_items(forwarded.items_readable)
+                .reading_items(kr_protocol::question::ItemReach {
+                    link: forwarded.items_readable,
+                    file: forwarded.file_items_readable,
+                })
                 .holding_a_dispatch_lease(remote_lease),
             Freshness::Vouched(deadline),
             proxied,
@@ -9592,7 +9688,10 @@ impl WorkerService {
         Ok(Caller::forwarded(&forwarded.actor, &CanonicalSet::new())
             .until(forwarded.authority_deadline_boot_ms.0.map(U64::get))
             .within(forwarded.history.clone())
-            .reading_items(forwarded.items_readable))
+            .reading_items(kr_protocol::question::ItemReach {
+                link: forwarded.items_readable,
+                file: forwarded.file_items_readable,
+            }))
     }
 
     /// Serves the keystroke batch the control daemon forwarded for a paired device.
@@ -12872,7 +12971,7 @@ impl WorkerService {
                     ),
                     None if matches!(
                         disclosure,
-                        Disclosure::Whole | Disclosure::WholeWithItems
+                        Disclosure::Whole | Disclosure::WholeWithItems(_)
                     ) =>
                     {
                         Ok(value)
@@ -13082,10 +13181,12 @@ impl WorkerService {
         // An item is read by a caller whose frame said it may, and never while privacy mode is on:
         // the guard that keeps an address out of a reply stands here, apart from the feed's own
         // text filter.
-        let items_readable = caller.items_readable && !privacy_on;
-        let (result, _) = self
-            .questions
-            .read(&params, self.question_clock(), items_readable)?;
+        let items = if privacy_on {
+            kr_protocol::question::ItemReach::NONE
+        } else {
+            caller.item_reach
+        };
+        let (result, _) = self.questions.read(&params, self.question_clock(), items)?;
         let admitted = |question: &kr_protocol::question::Question| {
             filter
                 .admit_question(
@@ -13107,12 +13208,15 @@ impl WorkerService {
         };
         // The answer is checked again where it is sent, if it carries an address: privacy mode may
         // turn on between this read and that send.
-        if answer.questions.iter().any(|question| {
-            matches!(
-                question.item.0.as_ref(),
-                Some(kr_protocol::question::QuietItem::Link { address }) if address.0.is_some()
-            )
-        }) {
+        if answer
+            .questions
+            .iter()
+            .any(|question| match question.item.0.as_ref() {
+                Some(kr_protocol::question::QuietItem::Link { address }) => address.0.is_some(),
+                Some(kr_protocol::question::QuietItem::File { name, .. }) => name.0.is_some(),
+                None => false,
+            })
+        {
             state
                 .item_in_reply
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -14370,12 +14474,12 @@ pub struct Caller {
     /// Only a paired device's mutation carries one, and the service holds the dispatch to it in its
     /// serial path, immediately before the dispatch marker.
     pub dispatch_lease: Option<kr_transport::lease::DispatchLease>,
-    /// Whether this caller may be shown a quiet item and may dismiss one.
+    /// Which forms of quiet item this caller may be shown, and may dismiss.
     ///
-    /// True only where the daemon said so on the frame, for a paired device: an owner device whose
-    /// hello offered the capability of the item kind. It is never true for a local caller, and a
-    /// frame that says nothing reads as false.
-    pub items_readable: bool,
+    /// A form is named only where the daemon said so on the frame, for a paired device: an owner
+    /// device whose hello offered the capability of that form. A local caller names none, and a
+    /// frame that says nothing names none.
+    pub item_reach: kr_protocol::question::ItemReach,
 }
 
 impl Caller {
@@ -14396,7 +14500,7 @@ impl Caller {
             screen_basis: None,
             controller_generation: None,
             dispatch_lease: None,
-            items_readable: false,
+            item_reach: kr_protocol::question::ItemReach::NONE,
         }
     }
 
@@ -14420,19 +14524,24 @@ impl Caller {
             screen_basis: None,
             controller_generation: Some(actor.controller_generation),
             dispatch_lease: None,
-            items_readable: false,
+            item_reach: kr_protocol::question::ItemReach::NONE,
         }
     }
 
-    /// Returns the same caller, shown quiet items where its frame said it may be.
+    /// Returns the same caller, shown quiet items of the forms its frame said it may be.
     ///
     /// The daemon says it only for an owner device, and this holds the caller to that: nothing but
-    /// a paired device that names itself reads an item, whatever a frame says.
+    /// a paired device that names itself reads an item, whatever a frame says. A frame that says
+    /// the link form alone never reaches a file item, and one that says the file form alone never
+    /// reaches a link.
     #[must_use]
-    pub const fn reading_items(mut self, said: bool) -> Self {
-        self.items_readable = said
-            && matches!(self.ingress, ActorIngress::PairedDevice)
-            && self.device_id.is_present();
+    pub const fn reading_items(mut self, said: kr_protocol::question::ItemReach) -> Self {
+        let named =
+            matches!(self.ingress, ActorIngress::PairedDevice) && self.device_id.is_present();
+        self.item_reach = kr_protocol::question::ItemReach {
+            link: said.link && named,
+            file: said.file && named,
+        };
         self
     }
 
@@ -14522,14 +14631,14 @@ impl Caller {
     pub fn disclosure(&self, view: bool) -> Disclosure {
         use crate::history_filter::HistoryFilter;
         match self.viewer_scope(true) {
-            Some(scope) if scope.is_unrestricted() && self.items_readable => {
-                Disclosure::WholeWithItems
+            Some(scope) if scope.is_unrestricted() && self.item_reach.any() => {
+                Disclosure::WholeWithItems(self.item_reach)
             }
             Some(scope) if scope.is_unrestricted() => Disclosure::Whole,
             Some(scope) => Disclosure::Scoped {
                 reach: HistoryFilter::new(scope),
                 view,
-                items: self.items_readable,
+                items: self.item_reach,
             },
             None => Disclosure::StateOnly,
         }
@@ -14909,6 +15018,7 @@ impl ConnectionFacts {
                 ControllerConnectionRole::Attention
                     | ControllerConnectionRole::Descriptions
                     | ControllerConnectionRole::Checks
+                    | ControllerConnectionRole::Offer
                     | ControllerConnectionRole::ProxyInput
             ))
     }
@@ -16244,6 +16354,9 @@ fn request_id_of(frame: &ControlFrame) -> RequestId {
         ControlFrame::AttentionText(request) => request.request_id,
         ControlFrame::DescriptionFacts(request) => request.request_id,
         ControlFrame::DesktopChecks(request) => request.request_id,
+        ControlFrame::OfferSource(request) => request.request_id,
+        ControlFrame::OfferConfirm(request) => request.request_id,
+        ControlFrame::OfferClose(request) => request.request_id,
         _ => RequestId::new(0),
     }
 }

@@ -101,7 +101,9 @@ pub fn validate_header(
             resource.session_id.is_present() && resource.attachment_id.is_present()
         }
         StreamKind::SemanticUpdates => resource.session_id.is_present(),
-        StreamKind::AttachmentChunks => resource.transfer_id.is_present(),
+        StreamKind::AttachmentChunks | StreamKind::DownloadChunks => {
+            resource.transfer_id.is_present()
+        }
     };
     if fits {
         Ok(())
@@ -777,7 +779,9 @@ struct RegistryStreams {
 fn effective_limit(kind: StreamKind, limits: ReceiveLimits) -> usize {
     let negotiated = match kind {
         StreamKind::TerminalInput => limits.max_input_frame_len,
-        StreamKind::AttachmentChunks => limits.max_attachment_frame_len,
+        StreamKind::AttachmentChunks | StreamKind::DownloadChunks => {
+            limits.max_attachment_frame_len
+        }
         StreamKind::Control | StreamKind::TerminalOutput | StreamKind::SemanticUpdates => {
             limits.max_control_frame_len
         }
@@ -1312,6 +1316,32 @@ mod tests {
         );
         header.resource.transfer_id = Nullable::some(TransferId::new(Uuid::from_bytes([6; 16])));
         assert!(validate_header(&header, connection_id(1)).is_ok());
+    }
+
+    /// A download's chunk stream names its transfer as an attachment's does, and is refused
+    /// without one.
+    #[test]
+    fn a_download_chunk_stream_must_name_its_transfer() {
+        let mut header = terminal_header(connection_id(1));
+        header.kind = StreamKind::DownloadChunks;
+        assert_eq!(
+            validate_header(&header, connection_id(1)),
+            Err(HeaderRefusal::WrongResource)
+        );
+        header.resource.transfer_id = Nullable::some(TransferId::new(Uuid::from_bytes([6; 16])));
+        assert!(validate_header(&header, connection_id(1)).is_ok());
+    }
+
+    /// A download's chunk stream takes the attachment's frame bound, never the control bound.
+    #[test]
+    fn a_download_chunk_stream_takes_the_attachment_frame_bound() {
+        let limits = ReceiveLimits::default();
+        let attachment = effective_limit(StreamKind::AttachmentChunks, limits);
+        assert_eq!(
+            effective_limit(StreamKind::DownloadChunks, limits),
+            attachment
+        );
+        assert!(attachment > effective_limit(StreamKind::Control, limits));
     }
 
     /// KR-REQ-23.11: a stream header is at most 1 KiB.

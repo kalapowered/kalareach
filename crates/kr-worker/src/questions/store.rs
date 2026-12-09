@@ -750,8 +750,12 @@ impl Store {
     /// as it is.
     #[must_use]
     pub fn with_address(&self, mut question: Question) -> Question {
-        if let Some(QuietItem::Link { address }) = question.item.0.as_mut() {
-            *address = Nullable(self.items.address(&question.question_id).map(str::to_owned));
+        match question.item.0.as_mut() {
+            Some(QuietItem::Link { address }) => {
+                *address = Nullable(self.items.address(&question.question_id).map(str::to_owned));
+            }
+            // A file item holds no name here: a worker that makes one fills it from its own memory.
+            Some(QuietItem::File { .. }) | None => {}
         }
         question
     }

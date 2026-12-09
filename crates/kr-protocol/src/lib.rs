@@ -64,6 +64,7 @@
 //! | [`local`] | The local IPC handshake and the control-stream message union |
 //! | [`machine`] | Machine groups: the group an environment records, and the steps that change it |
 //! | [`identity`] | Boot, process-start and worker-profile identities |
+//! | [`offer`] | A file offered to the owner's phone: its figures, its methods, the daemon's three calls to a worker and the cleaned name |
 //! | [`question`] | Agent questions, their answers, alerts and the caller token |
 //! | [`session`] | The session lifecycle, closure records and the session method group |
 //! | [`sharing`] | Roles, invitation previews, the notices a grant carries and the sharing method group |
@@ -166,6 +167,7 @@ pub mod method;
 pub mod metrics;
 pub mod network_proxy;
 pub mod numbering;
+pub mod offer;
 pub mod ordering;
 pub mod organisation;
 pub mod pairing;

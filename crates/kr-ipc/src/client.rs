@@ -1293,6 +1293,7 @@ impl<C: Codec> Client<C> {
                 workflow_run_id,
                 lease,
                 items_readable: false,
+                file_items_readable: false,
             },
         )))
         .await?;

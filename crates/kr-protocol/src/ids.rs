@@ -378,6 +378,11 @@ uuid_id!(
     "One pairing attempt by one candidate: 128 random bits."
 );
 uuid_id!(
+    /// One file offered to the owner's phone.
+    OfferId,
+    "One file offered to the owner's phone."
+);
+uuid_id!(
     /// One upload or download transfer.
     TransferId,
     "One upload or download transfer."

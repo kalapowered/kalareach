@@ -520,6 +520,7 @@ mod tests {
                 authority_deadline_boot_ms: Nullable::null(),
                 history: None,
                 items_readable: false,
+                file_items_readable: false,
             }));
         assert_eq!(kind(&forwarded), Kind::Blocking);
     }

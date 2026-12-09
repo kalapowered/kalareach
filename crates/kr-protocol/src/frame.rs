@@ -39,6 +39,12 @@ pub enum StreamKind {
     SemanticUpdates,
     /// Attachment chunks.
     AttachmentChunks,
+    /// The chunks of a download: the copy of an offered file, read one chunk at a time.
+    ///
+    /// A host lists it only to a connection that selected the capability of the file form
+    /// ([`crate::question::QUESTION_ITEMS_FILE_CAPABILITY`]), so a client built before it decodes
+    /// the list it always did. It has the attachment bound and is scheduled as bulk.
+    DownloadChunks,
 }
 
 impl StreamKind {
@@ -49,6 +55,7 @@ impl StreamKind {
         Self::TerminalInput,
         Self::SemanticUpdates,
         Self::AttachmentChunks,
+        Self::DownloadChunks,
     ];
 
     /// Returns the stable wire string.
@@ -60,6 +67,7 @@ impl StreamKind {
             Self::TerminalInput => "terminal_input",
             Self::SemanticUpdates => "semantic_updates",
             Self::AttachmentChunks => "attachment_chunks",
+            Self::DownloadChunks => "download_chunks",
         }
     }
 
@@ -73,7 +81,7 @@ impl StreamKind {
         match self {
             Self::Control | Self::TerminalOutput | Self::SemanticUpdates => MAX_CONTROL_FRAME_LEN,
             Self::TerminalInput => MAX_INPUT_FRAME_LEN,
-            Self::AttachmentChunks => MAX_ATTACHMENT_FRAME_LEN,
+            Self::AttachmentChunks | Self::DownloadChunks => MAX_ATTACHMENT_FRAME_LEN,
         }
     }
 

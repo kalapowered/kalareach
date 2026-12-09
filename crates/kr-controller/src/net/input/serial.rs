@@ -255,7 +255,7 @@ async fn carry(
                 &decision.actor,
                 decision.authority_deadline,
                 None,
-                false,
+                kr_protocol::question::ItemReach::NONE,
                 &|| controller.refuse_while_the_feed_refuses(&decision.standing),
             )
             .await

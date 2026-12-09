@@ -3028,6 +3028,8 @@ impl AttentionModule {
                 wait_ms: U64::new(wait),
                 fingerprint_key: SecretBytes32::from_bytes(fingerprint_key),
                 recorded_generation: Nullable(recorded.map(U64::new)),
+                // The daemon names no form of an item until a worker states the offer capability.
+                item_forms: false,
             };
             let answered = link
                 .ask(
@@ -3617,6 +3619,7 @@ impl AttentionModule {
                 fingerprint_key: SecretBytes32::from_bytes(key),
                 // A journal read after the closure: no worker is left to answer for a generation.
                 recorded_generation: Nullable::null(),
+                item_forms: false,
             };
             let page = kr_worker::attention_source::page(journal, &request, 0, usize::MAX, true)
                 .map_err(|_| Unfinished::Journal)?;
@@ -4563,6 +4566,14 @@ pub fn question_event(session_id: SessionId, record: &AttentionQuestionRecord) -
     let kind = match record.kind {
         // An item is not a question a person answers: it is an entry that shows the phone where
         // to read it. The record carries no words, so the event names the item and nothing else.
+        // A file item raises no entry here: its entry belongs to the devices that selected the
+        // file capability and carries words of its own, which the door that serves offers adds.
+        QuestionEventKind::Created
+            if record.quiet_item
+                && record.item_form == Some(kr_protocol::question::ItemForm::File) =>
+        {
+            EventKind::Observed
+        }
         QuestionEventKind::Created if record.quiet_item => EventKind::ItemPending {
             question_id: record.question_id,
             session_id: record.session_id,

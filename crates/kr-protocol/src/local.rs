@@ -256,6 +256,17 @@ pub const FORWARDED_QUESTION_SCOPE: &str = "forwarded.question-scope/1";
 /// not say so.
 pub const FORWARDED_ITEM_REACH: &str = "forwarded.item-reach/1";
 
+/// The capability a worker states when it serves a file offer: it makes a file item from
+/// `item.create`, reads the file form's reach on a forwarded frame
+/// ([`ForwardedRequest::file_items_readable`] and [`ForwardedMutation::file_items_readable`]), and
+/// answers the daemon's three offer calls on a connection of role
+/// [`ControllerConnectionRole::Offer`].
+///
+/// A control daemon sends the member, declares the role and sends the calls only to a worker that
+/// states this, and never sends the member when it is false: a worker that does not state it denies
+/// an unknown member of a frame, has no arm for a file item, and refuses the role.
+pub const FORWARDED_OFFER: &str = "forwarded.offer/1";
+
 /// What a worker answers a method it does not list, whoever asks.
 pub const METHOD_NOT_REACHABLE: &str = "the method is not reachable from a local caller";
 
@@ -529,6 +540,15 @@ pub struct ForwardedMutation {
     /// before the item kind reads.
     #[serde(default, skip_serializing_if = "is_false")]
     pub items_readable: bool,
+    /// Whether the caller may be shown a file item: an owner device whose hello offered the
+    /// capability of the file form, which a device that offered only the link form never does.
+    ///
+    /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
+    /// states [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built
+    /// before the file form reads. A worker that states it reads an absent member as false, and
+    /// shows no file item on a frame that does not say so.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub file_items_readable: bool,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -634,6 +654,17 @@ pub enum ControllerConnectionRole {
     /// worker serves the role only once it binds input lanes and refuses it until then. The daemon
     /// declares it only to a worker that states the input lane.
     ProxyInput,
+    /// The connection the daemon asks a worker about the files offered in its session over.
+    ///
+    /// It carries the three offer calls ([`crate::offer::OfferSourceRequest`],
+    /// [`crate::offer::OfferConfirmRequest`] and [`crate::offer::OfferCloseRequest`]) and nothing
+    /// else. A connection of its own keeps the authority connection free: an exchange that is given
+    /// up, as a call that outlasts its deadline is, closes the link it was made on, and a lost
+    /// authority link stops the worker's lease and with it every mutation of a paired device. A
+    /// time-out here closes this link alone. A newer one replaces it, and a replacement generation
+    /// fences it along with the authority itself. The daemon declares it only to a worker that
+    /// states [`FORWARDED_OFFER`].
+    Offer,
 }
 
 impl ControllerConnectionRole {
@@ -647,6 +678,7 @@ impl ControllerConnectionRole {
             Self::Descriptions => "descriptions",
             Self::Checks => "checks",
             Self::ProxyInput => "proxy_input",
+            Self::Offer => "offer",
         }
     }
 }
@@ -798,6 +830,13 @@ pub struct ForwardedRequest {
     /// states [`FORWARDED_ITEM_REACH`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub items_readable: bool,
+    /// Whether the caller may be shown a file item, as
+    /// [`ForwardedMutation::file_items_readable`] says of a mutation.
+    ///
+    /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
+    /// states [`FORWARDED_OFFER`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub file_items_readable: bool,
 }
 
 #[cfg(test)]
@@ -822,6 +861,7 @@ mod tests {
             Role::Proxy,
             Role::Attention,
             Role::Descriptions,
+            Role::Offer,
         ];
         let mut names: Vec<&str> = roles.iter().map(|role| role.as_str()).collect();
         for role in roles {
@@ -839,6 +879,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), roles.len(), "no two roles share a name");
         assert_eq!(Role::Descriptions.as_str(), "descriptions");
+        assert_eq!(Role::Offer.as_str(), "offer");
     }
 
     #[test]
@@ -918,6 +959,7 @@ mod tests {
                 workflow_run_id: None,
                 lease: None,
                 items_readable: false,
+                file_items_readable: false,
             }))
         };
 
@@ -995,6 +1037,7 @@ mod tests {
             authority_deadline_boot_ms: Nullable::some(U64::new(9)),
             history,
             items_readable: false,
+            file_items_readable: false,
         };
         let limits = kr_cbor::Limits::DEFAULT;
 
@@ -1091,6 +1134,7 @@ mod tests {
             workflow_run_id: None,
             lease: None,
             items_readable: false,
+            file_items_readable: false,
         };
         let limits = kr_cbor::Limits::DEFAULT;
 
@@ -1414,6 +1458,7 @@ mod tests {
             authority_deadline_boot_ms: Nullable::some(U64::new(9)),
             history: None,
             items_readable,
+            file_items_readable: false,
         };
         let limits = kr_cbor::Limits::DEFAULT;
 
@@ -1429,6 +1474,74 @@ mod tests {
         let decoded: super::ForwardedRequest =
             kr_cbor::from_canonical_slice(&bytes, &limits).expect("decodes");
         assert!(!decoded.items_readable, "an absent member reads as false");
+
+        let with = read(true);
+        let bytes = kr_cbor::to_canonical_vec(&with).expect("encodes");
+        let decoded: super::ForwardedRequest =
+            kr_cbor::from_canonical_slice(&bytes, &limits).expect("decodes");
+        assert_eq!(decoded, with);
+        assert!(
+            kr_cbor::from_canonical_slice::<Earlier>(&bytes, &limits).is_err(),
+            "an earlier worker cannot read the member"
+        );
+    }
+
+    /// The reach of the file form is a member of its own: absent while it is false, so the frame
+    /// is the frame a worker built before files were offered reads, and one an earlier worker
+    /// cannot read once it is true.
+    #[test]
+    fn a_forwarded_frame_that_does_not_say_file_items_readable_is_the_frame_an_earlier_worker_reads()
+     {
+        use crate::actor::{ActorEnvelope, ActorIngress};
+        use crate::ids::{ActorId, ConnectionId, ControllerGeneration};
+        use crate::scalars::{Nullable, U64, Uuid};
+
+        #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Earlier {
+            request: Request,
+            actor: ActorEnvelope,
+            authority_deadline_boot_ms: Nullable<U64>,
+        }
+
+        let read = |file_items_readable: bool| super::ForwardedRequest {
+            request: Request {
+                request_id: RequestId::new(3),
+                method: Method::QuestionRead.into(),
+                method_version: MethodVersion::V1,
+                params: ParamsValue::empty(),
+            },
+            actor: ActorEnvelope {
+                actor_id: ActorId::new("device:test").expect("a principal"),
+                ingress: ActorIngress::PairedDevice,
+                device_id: Nullable::null(),
+                grant_id: Nullable::null(),
+                grant_revision: Nullable::null(),
+                controller_generation: ControllerGeneration::new(1),
+                connection_id: ConnectionId::new(Uuid::from_bytes([3; 16])),
+            },
+            authority_deadline_boot_ms: Nullable::some(U64::new(9)),
+            history: None,
+            items_readable: false,
+            file_items_readable,
+        };
+        let limits = kr_cbor::Limits::DEFAULT;
+
+        let without = read(false);
+        let bytes = kr_cbor::to_canonical_vec(&without).expect("encodes");
+        let earlier: Earlier =
+            kr_cbor::from_canonical_slice(&bytes, &limits).expect("an earlier worker reads it");
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&earlier).expect("encodes"),
+            bytes,
+            "false, no member: the bytes are those of an earlier frame"
+        );
+        let decoded: super::ForwardedRequest =
+            kr_cbor::from_canonical_slice(&bytes, &limits).expect("decodes");
+        assert!(
+            !decoded.file_items_readable,
+            "an absent member reads as false"
+        );
 
         let with = read(true);
         let bytes = kr_cbor::to_canonical_vec(&with).expect("encodes");
