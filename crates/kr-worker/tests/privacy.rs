@@ -1781,19 +1781,24 @@ fn a_session_reopened_under_privacy_mode_serves_no_receipt_content_before_its_fi
 // KR-REQ-24.27: the command records of a session
 // ---------------------------------------------------------------------------------------------
 
-/// A command block of the line accepted at prompt generation `generation`: still running when
-/// `status` is none, ended with it otherwise.
-fn command_block(
+/// The start time of a command in a case that does not care about the clock: long before any
+/// moment a case turns privacy mode off at.
+const LONG_AGO: u64 = 1_700_000_000_000;
+
+/// A command block of the line accepted at prompt generation `generation` and stamped
+/// `started_at_ms` by the shell: still running when `status` is none, ended with it otherwise.
+fn command_block_at(
     session: &Session,
     generation: u64,
     command: &str,
     status: Option<u64>,
+    started_at_ms: u64,
 ) -> kr_protocol::root::RootCommandBlockParams {
     kr_protocol::root::RootCommandBlockParams {
         session_id: session.summary().session_id,
         prompt_generation: kr_protocol::root::PromptGeneration::new(generation),
         command: command.to_owned(),
-        started_at_ms: TimestampMs::new(1_700_000_000_000),
+        started_at_ms: TimestampMs::new(started_at_ms),
         duration_ms: Nullable(status.map(|_| kr_protocol::scalars::DurationMs::new(1))),
         exit_status: Nullable(status.map(kr_protocol::scalars::U64::new)),
         cwd: "/home/a/work".to_owned(),
@@ -1801,10 +1806,46 @@ fn command_block(
     }
 }
 
-/// Has the session take the shell's report of one command, as its hook says it.
-fn report(session: &mut Session, generation: u64, command: &str, status: Option<u64>) {
-    let block = command_block(session, generation, command, status);
+/// Has the session take the shell's report of one command, as its hook says it, for a command the
+/// shell stamped `started_at_ms`.
+fn report_at(
+    session: &mut Session,
+    generation: u64,
+    command: &str,
+    status: Option<u64>,
+    started_at_ms: u64,
+) {
+    let block = command_block_at(session, generation, command, status, started_at_ms);
     session.feed_command_block(block);
+}
+
+/// Has the session take the shell's report of one command, stamped long ago.
+fn report(session: &mut Session, generation: u64, command: &str, status: Option<u64>) {
+    report_at(session, generation, command, status, LONG_AGO);
+}
+
+/// The moment the session resumed keeping command records, which its last turn-off noted.
+fn resumed_at(session: &Session) -> TimestampMs {
+    session
+        .command_records_resumed_at()
+        .expect("the session noted the moment it resumed keeping records")
+}
+
+/// A start time that is after `instant` and that the worker's clock has reached: waits, for at
+/// most five seconds, until the clock is past it.
+fn a_moment_after(instant: TimestampMs) -> u64 {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let now = kr_ipc::now_ms();
+        if now > instant {
+            return now.get();
+        }
+        assert!(
+            std::time::Instant::now() < limit,
+            "the clock passes {instant:?} within five seconds"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// The line and the status of the command the session serves as its last, if it serves one.
@@ -1897,13 +1938,14 @@ fn a_command_after_privacy_mode_is_off_is_kept_as_before() {
         .disable_privacy(PrivacyGeneration::new(2))
         .expect("disables");
 
-    report(&mut session, 2, "cargo test", None);
+    let accepted = a_moment_after(resumed_at(&session));
+    report_at(&mut session, 2, "cargo test", None, accepted);
     assert_eq!(
         last_command(&session),
         Some(("cargo test".to_owned(), None)),
         "a command that starts after privacy mode is off is kept while it runs"
     );
-    report(&mut session, 2, "cargo test", Some(0));
+    report_at(&mut session, 2, "cargo test", Some(0), accepted);
     assert_eq!(
         last_command(&session),
         Some(("cargo test".to_owned(), Some(0))),
@@ -1990,6 +2032,208 @@ fn a_late_report_of_a_private_command_gives_the_description_facts_nothing() {
     assert_eq!(
         facts.completion.0, None,
         "and the late ending is not described"
+    );
+}
+
+/// KR-REQ-24.27: a command the shell accepted under privacy mode is not kept when its first report
+/// comes after privacy mode is off, though the session never saw the line before: its start and its
+/// ending are left out by the start time the shell stamped, and the description facts take nothing
+/// of it.
+#[test]
+fn a_private_command_whose_first_report_comes_after_the_turn_off_is_left_out() {
+    let (_temp, mut session) = session_on_disk();
+    let session_id = session.summary().session_id;
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    // The shell stamps the line when its editor accepts it, while privacy mode is on.
+    let accepted = kr_ipc::now_ms().get();
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    report_at(&mut session, 7, "deploy --token s3cret", None, accepted);
+    let executable = std::env::current_exe()
+        .expect("this test's own executable")
+        .to_string_lossy()
+        .into_owned();
+    session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
+        session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(7),
+        argv: vec!["deploy".to_owned()],
+        executable,
+        interactive: true,
+        cwd: "/home/a/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+    report_at(&mut session, 7, "deploy --token s3cret", Some(0), accepted);
+
+    let facts = session
+        .description_facts()
+        .read(0, Some(2))
+        .facts
+        .expect("the facts are read");
+    assert_eq!(facts.application.0, None, "no program is named");
+    assert_eq!(facts.directory.0, None, "no directory is named");
+    assert_eq!(facts.completion.0, None, "and no ending is described");
+    assert_eq!(
+        last_command(&session),
+        None,
+        "neither the start nor the ending of the private command is kept"
+    );
+}
+
+/// KR-REQ-24.27: a command the shell stamped in the very millisecond privacy mode turned off at is
+/// not kept: only a start after that moment is.
+#[test]
+fn a_command_stamped_in_the_millisecond_of_the_turn_off_is_left_out() {
+    let (_temp, mut session) = session_on_disk();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    let instant = resumed_at(&session);
+    report_at(&mut session, 1, "make", None, instant.get());
+    assert_eq!(
+        last_command(&session),
+        None,
+        "a command stamped at the moment privacy mode was turned off is left out"
+    );
+}
+
+/// KR-REQ-24.27: the moment is read where the session resumes keeping records, after the cleanup
+/// and the journal's write, so a command the shell accepted while the turn-off was being applied is
+/// left out. The journal's write is slowed here, so that the time the turn-off began and the time
+/// it took effect are apart.
+#[test]
+fn a_command_accepted_while_the_turn_off_is_applied_is_left_out() {
+    let (temp, mut session) = session_on_disk();
+    let session_id = session.summary().session_id;
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    // The write of the privacy record runs a bounded search over a table of the case's own: about
+    // sixteen million steps, and no more whatever the product does.
+    rusqlite::Connection::open(temp.environment().journal_database(session_id))
+        .expect("the same database")
+        .execute_batch(
+            "CREATE TABLE slow_down (n INTEGER);
+             WITH RECURSIVE counting(x) AS (
+                 SELECT 1 UNION ALL SELECT x + 1 FROM counting WHERE x < 4000
+             ) INSERT INTO slow_down SELECT x FROM counting;
+             CREATE TRIGGER slow_privacy BEFORE INSERT ON privacy
+             BEGIN
+                 SELECT count(*) FROM slow_down a, slow_down b WHERE a.n + b.n < 0;
+             END;",
+        )
+        .expect("the store will take its time");
+
+    let began = kr_ipc::now_ms();
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+    let instant = resumed_at(&session);
+    assert!(
+        instant.get() >= began.get() + 5,
+        "the turn-off took time, which this case rests on: began {began:?}, took effect {instant:?}"
+    );
+
+    // A command the shell stamped when the turn-off had taken effect, and not before.
+    report_at(&mut session, 1, "make", None, instant.get());
+    assert_eq!(
+        last_command(&session),
+        None,
+        "a command stamped when the turn-off took effect is left out"
+    );
+}
+
+/// KR-REQ-24.27: a start the worker's clock has not reached is not a usable start, and the command
+/// is left out.
+#[test]
+fn a_command_stamped_later_than_the_workers_clock_is_left_out() {
+    let (_temp, mut session) = session_on_disk();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    let an_hour_ahead = a_moment_after(resumed_at(&session)) + 3_600_000;
+    report_at(&mut session, 1, "make", None, an_hour_ahead);
+    assert_eq!(
+        last_command(&session),
+        None,
+        "a start that lies in the future is left out"
+    );
+}
+
+/// KR-REQ-24.27: the ending of a command whose start was left out is left out, whatever start time
+/// it carries: the line is the session's own mark of what it left out.
+#[test]
+fn the_end_of_a_command_whose_start_was_left_out_stays_out_whatever_its_stamp_says() {
+    let (_temp, mut session) = session_on_disk();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    report(&mut session, 1, "deploy --token s3cret", None);
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    let later = a_moment_after(resumed_at(&session));
+    report_at(&mut session, 1, "deploy --token s3cret", Some(0), later);
+    assert_eq!(
+        last_command(&session),
+        None,
+        "the ending of a command whose start was left out is not kept, whatever its stamp says"
+    );
+}
+
+/// KR-REQ-24.27: the ending of a command whose record was removed when privacy mode turned on is
+/// left out, whatever start time it carries.
+#[test]
+fn the_end_of_a_command_removed_at_the_turn_on_stays_out_whatever_its_stamp_says() {
+    let (_temp, mut session) = session_on_disk();
+    report(&mut session, 1, "deploy --token s3cret", None);
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    let later = a_moment_after(resumed_at(&session));
+    report_at(&mut session, 1, "deploy --token s3cret", Some(0), later);
+    assert_eq!(
+        last_command(&session),
+        None,
+        "the ending of a command removed at the turn-on is not kept, whatever its stamp says"
+    );
+}
+
+/// KR-REQ-24.27: a line that was left out leaves out its own reports and no other line's: the next
+/// command after the turn-off is kept.
+#[test]
+fn the_next_line_after_a_line_that_was_left_out_is_kept() {
+    let (_temp, mut session) = session_on_disk();
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    report(&mut session, 1, "deploy --token s3cret", None);
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    let accepted = a_moment_after(resumed_at(&session));
+    report_at(&mut session, 2, "make install", None, accepted);
+    assert_eq!(
+        last_command(&session),
+        Some(("make install".to_owned(), None)),
+        "the line after a line that was left out is kept"
     );
 }
 

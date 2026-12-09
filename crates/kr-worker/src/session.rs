@@ -1252,7 +1252,7 @@ impl Session {
                 // out gives the facts nothing.
                 if !self
                     .command_records
-                    .leaves_out(params.prompt_generation, self.retains_content())
+                    .leaves_out_line(params.prompt_generation, self.retains_content())
                 {
                     self.description_facts.note_resolved(&params);
                 }
@@ -1424,25 +1424,25 @@ impl Session {
     /// A block arrives twice for one command: once when it starts, with no status, and once when
     /// it ends. The second replaces the first rather than joining it, so a reader sees one entry
     /// per command. While privacy mode is on no block is kept, and neither is the ending of a
-    /// command that began before or during it.
+    /// command that began before or during it, nor a block whose start the shell stamped before
+    /// this session resumed keeping records, whenever it arrives.
     ///
     /// A command that ends with a status other than nought is the attention store's to read, once,
     /// whether or not its block is kept: it is queued and written to the journal as the block that
     /// ends it is taken, and a block that ends a command already taken as ended is a repeat. What
     /// is queued is the status and nothing of the line.
     fn record_command_block(&mut self, block: kr_protocol::root::RootCommandBlockParams) {
-        // The place a command's directory and ending are decided. Whether the command is kept is
-        // decided first, and the description facts take the directory and the ending of a command
-        // that is kept, and never the command line.
-        let retaining = self.retains_content();
-        if !self
-            .command_records
-            .leaves_out(block.prompt_generation, retaining)
-        {
+        // The one place the block's fate is decided, before any store reads it: the description
+        // facts take the directory and the ending of a command that is kept, never the command
+        // line, and nothing of a command the records leave out.
+        let admission =
+            self.command_records
+                .admit(&block, self.retains_content(), kr_ipc::now_ms());
+        if admission == crate::command_records::Admission::Keep {
             let shell = self.root_identity().map(|identity| identity.pid.get());
             self.description_facts.note_command(&block, shell);
         }
-        if let Some(exit_status) = self.command_records.take(block, retaining) {
+        if let Some(exit_status) = self.command_records.take(block, admission) {
             self.command_failed(exit_status);
         }
     }
@@ -1478,6 +1478,14 @@ impl Session {
     #[cfg(feature = "testing")]
     pub fn feed_command_block(&mut self, block: kr_protocol::root::RootCommandBlockParams) {
         self.record_command_block(block);
+    }
+
+    /// Returns the moment this session last resumed keeping command records, for this host's own
+    /// tests. Compiled away in every shipped build.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub const fn command_records_resumed_at(&self) -> Option<kr_protocol::scalars::TimestampMs> {
+        self.command_records.resumed_at()
     }
 
     /// Takes the shell's question in front of a command, as its hook asks it, for this host's own
@@ -5243,6 +5251,9 @@ impl Session {
         }
         self.privacy = privacy;
         self.resume_retaining();
+        // Read here, after the cleanup and the journal's write and not with the reading above:
+        // a command the shell accepted while this was being applied is not one of the time after.
+        self.command_records.note_resumed(kr_ipc::now_ms());
         // Capture starts again from this moment, into a record of its own: nothing from before is
         // brought back.
         self.description_facts.release(generation);

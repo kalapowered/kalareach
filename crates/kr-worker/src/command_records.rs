@@ -9,34 +9,69 @@
 //!
 //! Enabling privacy mode removes every record at once, in the same step as every other
 //! subsystem's removal: [`CommandRecordsPrivacy`] is the subsystem the session drives. While
-//! privacy mode is on, and while a session cannot say whether it is, no record is kept. A command
-//! that was accepted before privacy mode turned on, or under it, is never kept by its ending
-//! either: retention starts again from the next command, and a record removed or left out is not
-//! rebuilt.
+//! privacy mode is on, and while a session cannot say whether it is, no record is kept.
 //!
-//! What is not content goes on. The shell's own counter of prompts is kept for the newest command
-//! taken, so that the foreground read still knows the line the shell runs, and for the newest
-//! command left out, so that the ending of that command is known for the one it is. A command that
-//! failed is queued for the attention store once, with its status and nothing of the line.
+//! A shell reports a command when the editor accepts it and again when it ends, and a report can
+//! reach the worker after the person turned privacy mode off. So the worker also notes the moment
+//! it resumed keeping records ([`CommandRecords::note_resumed`]), and keeps a command only when
+//! the shell stamped its start after that moment, and not later than the worker's own clock. A
+//! command accepted under privacy mode, or accepted before it turned on, is never kept, whenever
+//! its report arrives. A command that is left out is left out whole: its ending is left out too,
+//! whatever the clock says, and the stores that read a block are told nothing of it.
+//!
+//! What is not content goes on. The shell's own counter of prompts is kept for the newest line
+//! taken, kept or left out, together with whether its ending came and whether it was left out, so
+//! that the foreground read still knows the line the shell runs, and so that a command that failed
+//! is queued for the attention store once, with its status and nothing of the line.
+//!
+//! # Limits
+//!
+//! The shell stamps the start and the worker notes the moment, and both read the system's wall
+//! clock, which gives no order of its own. So:
+//!
+//! - A clock that steps back between a private command's stamp and the turn-off, while the
+//!   command's first report is still on its way, keeps the record of that one command.
+//! - A clock that steps back after the turn-off leaves out the commands of the span it stepped
+//!   over; their failures still reach the attention store.
+//! - Text typed ahead under privacy mode and accepted by the editor after the turn-off is a
+//!   command of the time after.
+//!
+//! A command accepted in the moment between the turn-off and the worker's resuming is left out.
 
 use std::collections::VecDeque;
 
 use kr_protocol::root::{PromptGeneration, RootCommandBlockParams};
-use kr_protocol::scalars::U64;
+use kr_protocol::scalars::{TimestampMs, U64};
 
 use crate::privacy::{
     Cancelled, Fenced, PrivacyGeneration, PrivacySubsystem, Removed, Unavailable,
 };
 
-/// The newest command whose record was left out.
-///
-/// The prompt generation is the shell's counter of prompts and holds no content.
+/// What the records do with one block, decided once by [`CommandRecords::admit`] before any store
+/// reads the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Withheld {
-    /// The prompt generation the command was accepted at.
+pub enum Admission {
+    /// The block is kept.
+    Keep,
+    /// The block is left out: no store keeps anything of it but the status of a failure.
+    LeaveOut,
+}
+
+/// The newest line the records have taken, kept or left out: numbers and marks, nothing of its text
+/// or its folder.
+///
+/// The slot knows one line, and rests on the premise that a shell reports one command at a time
+/// and in order, so only the newest line's reports are still to come. A shell whose counter of
+/// prompts starts again can bring a new line that looks like the slot's: if the slot's line was
+/// left out, that line's start, its end and its failure notice are left out with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Newest {
+    /// The prompt generation the line was accepted at.
     generation: PromptGeneration,
     /// Whether its ending has been taken.
     ended: bool,
+    /// Whether the line was left out, or its record was removed.
+    left_out: bool,
 }
 
 /// A session's command records, oldest first.
@@ -46,88 +81,132 @@ pub struct CommandRecords {
     /// ran in memory. What a reader of this needs is what happened recently, and the durable
     /// record of a command is its own.
     blocks: VecDeque<RootCommandBlockParams>,
-    /// The newest command that was removed or left out, so that its own ending is not kept.
-    withheld: Option<Withheld>,
-    /// The prompt generation of the newest command taken, kept or not: a number of the shell's own
-    /// counter, with no text and no folder, so that the line the shell runs is known while records
-    /// are not kept.
-    line: Option<PromptGeneration>,
+    /// The newest line taken, whether or not its record was kept.
+    newest: Option<Newest>,
+    /// The latest moment this session resumed keeping records, once it has resumed.
+    resumed_at: Option<TimestampMs>,
 }
 
 impl CommandRecords {
     /// The most records one session keeps.
     const RETAINED: usize = 64;
 
-    /// Takes one command block as the shell's hook reports it, and keeps it when `retaining`.
+    /// Notes that this session resumed keeping records at `at`: a command whose start is not after
+    /// it is left out.
+    ///
+    /// It only moves forward. A call with an earlier moment, as a clock that stepped back gives,
+    /// changes nothing.
+    pub fn note_resumed(&mut self, at: TimestampMs) {
+        self.resumed_at = Some(self.resumed_at.map_or(at, |held| held.max(at)));
+    }
+
+    /// Returns the moment this session last resumed keeping records, if it has.
+    #[must_use]
+    pub const fn resumed_at(&self) -> Option<TimestampMs> {
+        self.resumed_at
+    }
+
+    /// Decides whether the records keep `block`, which the caller reads at `now` by the worker's
+    /// clock and `retaining` says may be kept at all.
+    ///
+    /// A block is left out when records are not kept now, when it belongs to the newest line and
+    /// that line was left out, and, once this session has resumed keeping records, when its start
+    /// is not strictly after that moment or is later than `now`. A start of nought is before every
+    /// moment. Before the first resuming only the first two decide. The newest line's mark speaks
+    /// for that line alone: a block of any other line is judged by the clock, so the first command
+    /// after a line that was left out is kept.
+    #[must_use]
+    pub fn admit(
+        &self,
+        block: &RootCommandBlockParams,
+        retaining: bool,
+        now: TimestampMs,
+    ) -> Admission {
+        if self.leaves_out_line(block.prompt_generation, retaining) {
+            return Admission::LeaveOut;
+        }
+        match self.resumed_at {
+            Some(resumed_at) if block.started_at_ms <= resumed_at || block.started_at_ms > now => {
+                Admission::LeaveOut
+            }
+            _ => Admission::Keep,
+        }
+    }
+
+    /// Returns whether what the records know of the line accepted at `generation` leaves out a
+    /// report of it: records are not kept now, or the newest line taken is that line and it was
+    /// left out.
+    ///
+    /// A report with no start time, as the shell's question before a command runs, is judged by
+    /// this alone. The newest line's mark says nothing of another generation, and for it this
+    /// answers that it is not left out: the records cannot tell an older line from one whose start
+    /// is not taken yet, and the description facts drop by themselves a question about a line that
+    /// is already gone by, while one about a newer line shows only with its own block, which
+    /// [`Self::admit`] judges.
+    #[must_use]
+    pub fn leaves_out_line(&self, generation: PromptGeneration, retaining: bool) -> bool {
+        !retaining
+            || self
+                .newest
+                .is_some_and(|newest| newest.generation == generation && newest.left_out)
+    }
+
+    /// Takes one command block as the shell's hook reports it, as `admission` decides.
     ///
     /// A block arrives twice for one command: once when it starts, with no status, and once when
     /// it ends. The second replaces the first rather than joining it, so a reader sees one entry
-    /// per command. A block of a command that was left out or removed is left out as well, whether
-    /// or not records are kept now.
+    /// per command. Every block sets the newest line, kept or left out.
     ///
     /// Returns the status of a command that ended with one other than nought and whose ending was
     /// not taken before: the attention store reads it, once, whether or not the block is kept.
-    pub fn take(&mut self, block: RootCommandBlockParams, retaining: bool) -> Option<U64> {
+    pub fn take(&mut self, block: RootCommandBlockParams, admission: Admission) -> Option<U64> {
         let generation = block.prompt_generation;
         let failed = block.exit_status.0.filter(|status| status.get() != 0);
-        let of_withheld = self
-            .withheld
-            .filter(|withheld| withheld.generation == generation);
-        if self.leaves_out(generation, retaining) {
-            if of_withheld.is_none() {
-                self.line = Some(generation);
-            }
-            let repeated = of_withheld.is_some_and(|withheld| withheld.ended);
-            self.withheld = Some(Withheld {
+        let finished = block.finished();
+        if admission == Admission::LeaveOut {
+            let repeated = self
+                .newest
+                .is_some_and(|newest| newest.generation == generation && newest.ended);
+            self.newest = Some(Newest {
                 generation,
-                ended: repeated || block.finished(),
+                ended: repeated || finished,
+                left_out: true,
             });
             return failed.filter(|_| !repeated);
         }
-        // A command that is kept: the one that was left out is over.
-        self.withheld = None;
         let held = self
             .blocks
             .iter()
             .position(|held| held.prompt_generation == generation);
+        let repeated = held.is_some_and(|index| self.blocks[index].finished());
         if let Some(index) = held {
-            let repeated = self.blocks[index].finished();
             self.blocks[index] = block;
-            return failed.filter(|_| !repeated);
+        } else {
+            if self.blocks.len() == Self::RETAINED {
+                self.blocks.pop_front();
+            }
+            self.blocks.push_back(block);
         }
-        if self.blocks.len() == Self::RETAINED {
-            self.blocks.pop_front();
-        }
-        self.blocks.push_back(block);
-        self.line = Some(generation);
-        failed
+        self.newest = Some(Newest {
+            generation,
+            ended: finished,
+            left_out: false,
+        });
+        failed.filter(|_| !repeated)
     }
 
-    /// Returns whether the command accepted at `generation` is left out: records are not kept now,
-    /// or it is the command that was left out last.
-    ///
-    /// What a command that is left out reports goes to no other store either, so the caller asks
-    /// this before it hands a report to one.
-    #[must_use]
-    pub fn leaves_out(&self, generation: PromptGeneration, retaining: bool) -> bool {
-        !retaining
-            || self
-                .withheld
-                .is_some_and(|withheld| withheld.generation == generation)
-    }
-
-    /// Returns the record of the command that was accepted last.
+    /// Returns the record of the command that was accepted last and is kept.
     #[must_use]
     pub fn newest(&self) -> Option<&RootCommandBlockParams> {
         self.blocks.back()
     }
 
-    /// Returns the prompt generation of the newest command taken, whether or not its record was
+    /// Returns the prompt generation of the newest line taken, whether or not its record was
     /// kept: the line the shell is running, which the foreground read needs and which holds no
     /// content.
     #[must_use]
-    pub const fn line(&self) -> Option<PromptGeneration> {
-        self.line
+    pub fn line(&self) -> Option<PromptGeneration> {
+        self.newest.map(|newest| newest.generation)
     }
 
     /// Returns how many records are kept.
@@ -136,19 +215,16 @@ impl CommandRecords {
         self.blocks.len() as u64
     }
 
-    /// Removes every record, and remembers the newest one's command so that its ending is left
-    /// out when it arrives.
+    /// Removes every record, and marks the newest line as left out so that its ending is left out
+    /// when it arrives.
     fn remove(&mut self) -> Removed {
         let mut removed = Removed::default();
         for block in &self.blocks {
             removed.records += 1;
             removed.bytes += (block.command.len() + block.cwd.len()) as u64;
         }
-        if let Some(newest) = self.blocks.back() {
-            self.withheld = Some(Withheld {
-                generation: newest.prompt_generation,
-                ended: newest.finished(),
-            });
+        if let Some(newest) = self.newest.as_mut() {
+            newest.left_out = true;
         }
         self.blocks.clear();
         removed
@@ -196,5 +272,88 @@ impl PrivacySubsystem for CommandRecordsPrivacy<'_> {
 
     fn outstanding(&self) -> Result<u64, Unavailable> {
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::ids::SessionId;
+    use kr_protocol::root::CwdRevision;
+    use kr_protocol::scalars::{Nullable, Uuid};
+
+    use super::*;
+
+    /// A block of the line accepted at `generation`, stamped `started_at`, still running.
+    fn block(generation: u64, started_at: u64) -> RootCommandBlockParams {
+        RootCommandBlockParams {
+            session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+            prompt_generation: PromptGeneration::new(generation),
+            command: "make".to_owned(),
+            started_at_ms: TimestampMs::new(started_at),
+            duration_ms: Nullable(None),
+            exit_status: Nullable(None),
+            cwd: "/work".to_owned(),
+            cwd_revision: CwdRevision::new(1),
+        }
+    }
+
+    /// Whether a start of `started_at` is kept by a record that resumed at 1000, read at `now`.
+    fn kept_after_1000(started_at: u64, now: u64) -> bool {
+        let mut records = CommandRecords::default();
+        records.note_resumed(TimestampMs::new(1000));
+        records.admit(&block(1, started_at), true, TimestampMs::new(now)) == Admission::Keep
+    }
+
+    #[test]
+    fn a_start_is_kept_only_strictly_after_the_moment_and_not_after_the_clock() {
+        assert!(
+            !kept_after_1000(0, 2000),
+            "a start of nought is before every moment"
+        );
+        assert!(
+            !kept_after_1000(999, 2000),
+            "a start before the moment is left out"
+        );
+        assert!(
+            !kept_after_1000(1000, 2000),
+            "a start at the moment is left out"
+        );
+        assert!(
+            !kept_after_1000(2001, 2000),
+            "a start after the clock is left out"
+        );
+        assert!(
+            kept_after_1000(1001, 2000),
+            "the first start after the moment is kept"
+        );
+        assert!(kept_after_1000(2000, 2000), "a start at the clock is kept");
+    }
+
+    #[test]
+    fn before_the_first_resuming_the_clock_does_not_decide() {
+        let records = CommandRecords::default();
+        assert_eq!(
+            records.admit(&block(1, 0), true, TimestampMs::new(5)),
+            Admission::Keep
+        );
+        assert_eq!(
+            records.admit(&block(1, 50), true, TimestampMs::new(5)),
+            Admission::Keep
+        );
+    }
+
+    #[test]
+    fn the_moment_only_moves_forward() {
+        let mut records = CommandRecords::default();
+        records.note_resumed(TimestampMs::new(1000));
+        records.note_resumed(TimestampMs::new(500));
+        assert_eq!(records.resumed_at(), Some(TimestampMs::new(1000)));
+        assert_eq!(
+            records.admit(&block(1, 900), true, TimestampMs::new(2000)),
+            Admission::LeaveOut,
+            "a start between the two moments is still left out"
+        );
+        records.note_resumed(TimestampMs::new(1500));
+        assert_eq!(records.resumed_at(), Some(TimestampMs::new(1500)));
     }
 }

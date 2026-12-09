@@ -272,16 +272,46 @@ fn block_at(
     cwd: &str,
     status: Option<u64>,
 ) -> RootCommandBlockParams {
+    block_stamped(generation, command, cwd, status, 1)
+}
+
+/// A command block for the line accepted at prompt generation `generation`, which the shell
+/// stamped `started_at_ms`.
+fn block_stamped(
+    generation: u64,
+    command: &str,
+    cwd: &str,
+    status: Option<u64>,
+    started_at_ms: u64,
+) -> RootCommandBlockParams {
     RootCommandBlockParams {
         session_id: SessionId::new(Uuid::from_bytes([1; 16])),
         prompt_generation: PromptGeneration::new(generation),
         command: command.to_owned(),
-        started_at_ms: TimestampMs::new(1),
+        started_at_ms: TimestampMs::new(started_at_ms),
         duration_ms: Nullable(status.map(|_| DurationMs::new(1))),
         exit_status: Nullable(status.map(U64::new)),
         cwd: cwd.to_owned(),
         cwd_revision: CwdRevision::new(0),
     }
+}
+
+/// A start time after the moment the session resumed keeping command records, which the worker's
+/// clock has reached: waits, for at most five seconds, until the clock is past that moment.
+async fn a_moment_after_the_turn_off(host: &Host) -> u64 {
+    let instant = host
+        .runtime
+        .session()
+        .command_records_resumed_at()
+        .expect("the session noted the moment it resumed keeping command records");
+    for _ in 0..5_000 {
+        let now = kr_ipc::now_ms();
+        if now > instant {
+            return now.get();
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("the clock did not pass {instant:?} within five seconds");
 }
 
 /// Reports a command block to the session as the shell integration's hook does.
@@ -797,10 +827,15 @@ async fn privacy_mode_stops_capture_clears_the_record_and_tells_the_daemon() {
     assert!(still.private);
     assert_eq!(still.facts.0, None);
 
-    // Turned off: a record of its own, at the new generation, with nothing from before.
+    // Turned off: a record of its own, at the new generation, with nothing from before. The next
+    // line is a new one, which the shell stamps after the turn-off took effect.
     tell_privacy(&host, &mut authority, 2, false).await;
-    resolved(&host, 1, &["make"], &executable());
-    report(&host, block("make", "/home/a/after", None));
+    let accepted = a_moment_after_the_turn_off(&host).await;
+    resolved(&host, 2, &["make"], &executable());
+    report(
+        &host,
+        block_stamped(2, "make", "/home/a/after", None, accepted),
+    );
     let after = ask(&mut link, 4, 0, 0, Some(2)).await;
     assert!(!after.private);
     let facts = after.facts.0.expect("facts");
