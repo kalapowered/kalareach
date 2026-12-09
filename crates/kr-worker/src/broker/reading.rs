@@ -397,8 +397,14 @@ impl Reading {
         reading
     }
 
-    /// Returns true when a notification of `method` is one the core reads something out of: a
-    /// turn that started or ended, a conversation that ended, or a request that was cleared.
+    /// Returns true when a notification of `method` is one the stream's reader, which parses the
+    /// frame under the broker's lock, reads something out of: a turn that started or ended, a
+    /// conversation that ended, or a request that was cleared.
+    ///
+    /// The method of the agent's own words is not one. A table gives each method one role, and the
+    /// words' frame is parsed by the words' own reader, outside the lock: a method that is true here
+    /// would have every frame of it parsed under the lock as well, up to the frame's limit, for a
+    /// result nothing uses.
     #[must_use]
     pub fn reads_notification(&self, method: &UpstreamMethod) -> bool {
         [&self.turn_started, &self.turn_ended]
@@ -410,10 +416,6 @@ impl Reading {
                 .request_resolved
                 .as_ref()
                 .is_some_and(|(resolved, _)| resolved == method)
-            || self
-                .agent_message
-                .as_ref()
-                .is_some_and(|words| &words.method == method)
     }
 
     /// Returns the reading of a hand-made rich table, which spells each operation the table lists
@@ -459,6 +461,10 @@ impl Reading {
     }
 
     /// Returns true when the table says the core reads anything out of the stream.
+    ///
+    /// The agent's own words count here, though [`Self::reads_notification`] leaves their method
+    /// out: a table that only routes the words still says the core reads the stream, and the
+    /// evidence of service is renewed from it.
     #[must_use]
     pub fn reads_the_stream(&self) -> bool {
         !self.selections.is_empty()
@@ -496,5 +502,65 @@ impl Reading {
             .collect();
         entries.sort_by(|first, second| first.method.cmp(&second.method));
         entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::semantic::WordsPlaces;
+
+    fn path(name: &str) -> FieldPath {
+        FieldPath {
+            segments: vec![FieldSegment::Member {
+                name: name.to_owned(),
+            }],
+        }
+    }
+
+    fn method(name: &str) -> UpstreamMethod {
+        UpstreamMethod::new(name).expect("a method")
+    }
+
+    /// The method of the agent's own words is read by the words' own reader, outside the broker's
+    /// lock: the stream's reader, which parses a frame under it, takes no frame of that method.
+    /// The table still reads the stream, so the evidence of service is renewed from it.
+    #[test]
+    fn the_words_method_is_not_one_the_stream_reader_parses_under_the_lock() {
+        let words = method("item/completed");
+        let started = method("turn/started");
+        let reading = Reading {
+            turn_started: Some(TurnPlaces {
+                method: started.clone(),
+                thread: path("threadId"),
+                turn: path("turnId"),
+            }),
+            agent_message: Some(WordsRoute {
+                method: words.clone(),
+                when: Vec::new(),
+                places: WordsPlaces {
+                    thread: path("threadId"),
+                    message: path("itemId"),
+                    text: path("text"),
+                },
+            }),
+            ..Reading::default()
+        };
+        assert!(
+            !reading.reads_notification(&words),
+            "a frame of the words' method is not parsed by the stream's reader"
+        );
+        assert!(
+            reading.reads_notification(&started),
+            "a method the stream's reader does read still is"
+        );
+        let only_words = Reading {
+            turn_started: None,
+            ..reading
+        };
+        assert!(
+            only_words.reads_the_stream(),
+            "a table that only routes the words still reads the stream"
+        );
     }
 }
