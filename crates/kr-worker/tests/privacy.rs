@@ -2138,16 +2138,41 @@ fn a_command_accepted_while_the_turn_off_is_applied_is_left_out() {
     let instant = resumed_at(&session);
     assert!(
         instant.get() >= began.get() + 5,
-        "the turn-off took time, which this case rests on: began {began:?}, took effect {instant:?}"
+        "the moment follows the slowed write, which this case rests on: began {began:?}, \
+         resumed {instant:?}"
     );
 
-    // A command the shell stamped when the turn-off had taken effect, and not before.
-    report_at(&mut session, 1, "make", None, instant.get());
+    // A command the shell stamped inside the window, while the turn-off was being applied: after
+    // the moment the turn-off began and before the moment retention resumed.
+    let accepted = began.get() + (instant.get() - began.get()) / 2;
+    let session_id = session.summary().session_id;
+    report_at(&mut session, 1, "deploy --token s3cret", None, accepted);
+    session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
+        session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+        argv: vec!["deploy".to_owned()],
+        executable: std::env::current_exe()
+            .expect("this test's own executable")
+            .to_string_lossy()
+            .into_owned(),
+        interactive: true,
+        cwd: "/home/a/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+    report_at(&mut session, 1, "deploy --token s3cret", Some(0), accepted);
     assert_eq!(
         last_command(&session),
         None,
-        "a command stamped when the turn-off took effect is left out"
+        "a command stamped inside the window of the turn-off is left out, start and end"
     );
+    let facts = session
+        .description_facts()
+        .read(0, Some(2))
+        .facts
+        .expect("the facts are read");
+    assert_eq!(facts.application.0, None, "no program is named");
+    assert_eq!(facts.directory.0, None, "no directory is named");
+    assert_eq!(facts.completion.0, None, "and no ending is described");
 }
 
 /// KR-REQ-24.27: a start the worker's clock has not reached is not a usable start, and the command
