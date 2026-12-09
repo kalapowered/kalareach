@@ -9,8 +9,10 @@
 
 import { describe, expect, it } from 'vitest'
 
-// Where the worker names the kinds it records an observed history under.
+// Where the worker names the observed events it records, and the words each kind of history entry
+// carries on the wire.
 import bridge from '../../../crates/kr-worker/src/broker/bridge.rs?raw'
+import semantic from '../../../crates/kr-worker/src/broker/semantic.rs?raw'
 
 import { RENDERED_NODE_KINDS } from '../src/model/controls'
 import {
@@ -21,20 +23,50 @@ import {
 } from '../src/model/entry-label'
 
 /**
+ * The arms of one function of a Rust source, one per line: the function stands in the `impl` block
+ * that opens with `block`, and ends at the closing brace of its own indent.
+ */
+function armsOf(source: string, block: string, signature: string, what: string): string[] {
+  const scope = source.indexOf(block)
+  expect(scope, `the worker has \`${block}\``).toBeGreaterThanOrEqual(0)
+  const start = source.indexOf(signature, scope)
+  expect(start, `the worker names ${what} in \`${signature}\``).toBeGreaterThan(scope)
+  const end = source.indexOf('\n    }\n', start)
+  expect(end, `the function that names ${what} ends`).toBeGreaterThan(start)
+  const body = source.slice(start, end)
+  // Every arm answers on its own line, however it is spaced; an arm that does anything else would
+  // leave a kind this test cannot read, so there is none.
+  expect(body, `every arm that names ${what} answers on one line`).not.toMatch(/=>\s*\{/)
+  return body.split('\n').filter((line) => line.includes('=>'))
+}
+
+/**
  * The kinds the worker records an observed history under, read from where it names them, so a kind
- * the worker gains is a kind this test requires a label for.
+ * the worker gains is a kind this test requires a label for. `ObservedEvent::kind` names each kind
+ * by a `HistoryKind`, and `HistoryKind::as_str` holds the words that kind carries on the wire.
  */
 function recordedKinds(): string[] {
-  const start = bridge.indexOf('pub const fn kind(self)')
-  expect(start, 'the worker names its observed kinds in `ObservedEvent::kind`').toBeGreaterThan(0)
-  const body = bridge.slice(start, bridge.indexOf('\n    }\n', start))
-  // Every arm names its kind as a string, however it is spaced; an arm that does anything else
-  // would leave a kind this test cannot read, so there is none.
-  expect(body, 'every arm of `ObservedEvent::kind` is a plain string').not.toMatch(/=>\s*\{/)
-  const arms = body.split('\n').filter((line) => line.includes('=>'))
-  const kinds = [...body.matchAll(/=>\s*"([^"]+)"/g)].map((match) => match[1])
-  expect(kinds, 'a kind read for every arm').toHaveLength(arms.length)
-  return kinds
+  const wireArms = armsOf(semantic, 'impl HistoryKind {', 'pub const fn as_str(self)', 'a kind’s words')
+  const wire = [...wireArms.join('\n').matchAll(/Self::(\w+)\s*=>\s*"([^"]+)"/g)].map(
+    (match) => [match[1] ?? '', match[2] ?? ''] as const
+  )
+  expect(wire, 'a word read for every kind the worker names').toHaveLength(wireArms.length)
+  expect(wire.length, 'the worker names at least one kind in words').toBeGreaterThan(0)
+  const words = new Map(wire)
+
+  const arms = armsOf(bridge, 'impl ObservedEvent {', 'pub const fn kind(self)', 'its observed kinds')
+  const named = [...arms.join('\n').matchAll(/=>\s*HistoryKind::(\w+)/g)].map(
+    (match) => match[1] ?? ''
+  )
+  expect(named, 'a kind read for every arm').toHaveLength(arms.length)
+  expect(named.length, 'the worker records at least one observed kind').toBeGreaterThan(0)
+  return named.map((name) => {
+    const word = words.get(name)
+    if (word === undefined) {
+      throw new Error(`\`HistoryKind::${name}\` has no words in \`HistoryKind::as_str\``)
+    }
+    return word
+  })
 }
 
 /** What a person can read as words: a capital to begin, and none of an identifier's marks in it. */
