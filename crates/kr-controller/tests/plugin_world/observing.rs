@@ -242,10 +242,14 @@ pub struct Options {
     /// What the plugin host speaks and writes. Where its writer is open, the world tells the
     /// worker's lane the same, so that the session can replay.
     pub runtime: Runtime,
+    /// Whether the connector's table routes the agent's own words at the notification it lists
+    /// (`item/updated`), so that the frames of that notification are the words' route's.
+    pub routing_the_words: bool,
 }
 
 impl Options {
-    /// Held epoch, a shell that waits, a shipped runtime, and these bindings.
+    /// Held epoch, a shell that waits, a shipped runtime, no route of the agent's words, and these
+    /// bindings.
     pub fn with(bindings: Vec<Spec>) -> Self {
         Self {
             epoch: Epoch::Held,
@@ -253,6 +257,7 @@ impl Options {
             bindings,
             holding_compiles: false,
             runtime: Runtime::Shipped,
+            routing_the_words: false,
         }
     }
 }
@@ -429,13 +434,14 @@ fn connect(
     process: &ProcessStartIdentity,
     credential: [u8; 32],
     connection: u64,
+    routing_the_words: bool,
 ) -> Connection {
     let broker = hosted._service.broker();
     broker
         .pin_table(instance, installed(), table(), rich())
         .expect("the installed tables are pinned");
     broker
-        .pin_reading(instance, &package(), reading())
+        .pin_reading(instance, &package(), reading(routing_the_words))
         .expect("the reading is pinned");
     broker
         .open_native_connection(instance, &credential, process, &package(), "1")
@@ -697,9 +703,24 @@ impl Observing {
             written,
             owner,
             mut tasks,
-        } = connect(&hosted, instance(), &process, [9; 32], 1);
-        let second = second_wanted
-            .then(|| connect(&hosted, second_instance(), &second_process, [10; 32], 2));
+        } = connect(
+            &hosted,
+            instance(),
+            &process,
+            [9; 32],
+            1,
+            options.routing_the_words,
+        );
+        let second = second_wanted.then(|| {
+            connect(
+                &hosted,
+                second_instance(),
+                &second_process,
+                [10; 32],
+                2,
+                options.routing_the_words,
+            )
+        });
         // The worker's own link asks the daemon for the plugin runtime, registers each component
         // and feeds it, as it does for a package a person installed.
         tasks.push(tokio::spawn(kr_worker::plugin_runtime::link(
@@ -1487,8 +1508,9 @@ pub fn table() -> kr_protocol::gateway::DeclarativeTable {
     table
 }
 
-/// How the application reads the answer to an approval: the connector's decision response.
-fn reading() -> kr_worker::broker::reading::Reading {
+/// How the application reads the answer to an approval: the connector's decision response, and,
+/// where `routing_the_words`, the notification the table lists as the route of the agent's words.
+fn reading(routing_the_words: bool) -> kr_worker::broker::reading::Reading {
     let decision = |option: &str, label: &str| kr_protocol::broker::OfferedDecision {
         option_id: option.to_owned(),
         label: label.to_owned(),
@@ -1505,6 +1527,25 @@ fn reading() -> kr_worker::broker::reading::Reading {
             .collect(),
         offered: vec![decision("allow", "Allow"), decision("deny", "Deny")],
     });
+    if routing_the_words {
+        let place = |names: &[&str]| kr_plugin_sdk::connector::FieldPath {
+            segments: names
+                .iter()
+                .map(|name| kr_plugin_sdk::connector::FieldSegment::Member {
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+        };
+        reading.agent_message = Some(kr_worker::broker::reading::WordsRoute {
+            method: UpstreamMethod::new("item/updated").expect("a method"),
+            when: Vec::new(),
+            places: kr_worker::broker::semantic::WordsPlaces {
+                thread: place(&["params", "threadId"]),
+                message: place(&["params", "itemId"]),
+                text: place(&["params", "payload"]),
+            },
+        });
+    }
     reading
 }
 
