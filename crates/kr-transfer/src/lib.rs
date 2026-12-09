@@ -67,6 +67,7 @@ pub mod clock;
 pub mod download;
 pub mod error;
 pub mod filesystem;
+pub mod host_open;
 mod inheritance;
 pub mod preview;
 pub mod prompt_markers;
