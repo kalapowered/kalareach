@@ -24,6 +24,7 @@ use kr_protocol::glance::{
 use kr_protocol::ids::{ConnectionId, RequestId, SessionEpoch, SessionId};
 use kr_protocol::local::ForwardedRequest;
 use kr_protocol::method::{Method, MethodVersion};
+use kr_protocol::retained::{Level, RETAINED};
 use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable};
 use kr_protocol::session::DisplayNumber;
 
@@ -50,6 +51,8 @@ enum Mode {
     Stalled,
     /// With one entry that names another session.
     Another,
+    /// With the session's one entry in the state given, and the times that state may carry.
+    Says(GlanceState),
 }
 
 /// The forwarded reads a stand-in was sent, in the order they came.
@@ -92,6 +95,22 @@ fn glance_worker(
                             }
                             continue;
                         }
+                        // The daemon reads the session itself when a connection is opened for it.
+                        if let ControlFrame::Request(request) = &frame
+                            && request.method == Method::SessionRead.into()
+                        {
+                            let read = fake::read_result(identity.session_id());
+                            let answer = ControlFrame::Response(Response {
+                                request_id: request.request_id,
+                                outcome: Outcome::Ok(
+                                    ParamsValue::from_typed(&read).expect("encodes"),
+                                ),
+                            });
+                            if writer.write_message(&answer).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         let ControlFrame::ForwardedRead(read) = frame else {
                             continue;
                         };
@@ -105,16 +124,36 @@ fn glance_worker(
                             .expect("a glance's parameters");
                         let named = asked.session_ids[0];
                         let session_id = match mode {
-                            Mode::Working => named,
+                            Mode::Working | Mode::Says(_) => named,
                             Mode::Another => SessionId::new(kr_ipc::new_uuid()),
                             Mode::Stalled => continue,
+                        };
+                        let state = match mode {
+                            Mode::Says(state) => state,
+                            _ => GlanceState::Working,
+                        };
+                        let timed = |present: bool, ms: u64| {
+                            if present {
+                                Nullable::some(DurationMs::new(ms))
+                            } else {
+                                Nullable::null()
+                            }
                         };
                         let result = SessionGlanceResult {
                             sessions: vec![SessionGlanceEntry {
                                 session_id,
-                                state: GlanceState::Working,
-                                age_ms: Nullable::some(DurationMs::new(1_000)),
-                                stands_for_ms: Nullable::some(DurationMs::new(5_000)),
+                                state,
+                                age_ms: timed(
+                                    !matches!(
+                                        state,
+                                        GlanceState::Nothing | GlanceState::NotAvailable
+                                    ),
+                                    1_000,
+                                ),
+                                stands_for_ms: timed(
+                                    matches!(state, GlanceState::Working | GlanceState::NeedsYou),
+                                    5_000,
+                                ),
                             }],
                         };
                         let answer = ControlFrame::Response(Response {
@@ -144,6 +183,7 @@ async fn world(mode: Mode) -> (Silent, Seen) {
 async fn another_worker(
     world: &Silent,
     mode: Mode,
+    level: kr_protocol::retained::Level,
 ) -> (SessionId, Seen, tokio::task::JoinHandle<()>) {
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let environment = world._temp.environment();
@@ -183,7 +223,7 @@ async fn another_worker(
         .note_worker(session_id, false, None);
     world.controller.directory.lock().await.insert(
         crate::directory::KnownWorker {
-            level: kr_protocol::retained::Level::this(),
+            level,
             release: None,
             gateway_peer_check: None,
             descriptor,
@@ -317,7 +357,8 @@ async fn a_device_is_told_what_the_worker_of_a_session_its_grant_admits_answers(
 async fn a_session_the_grant_does_not_admit_has_no_entry_and_its_worker_is_never_asked() {
     tokio::time::timeout(CASE_DEADLINE, async {
         let (world, seen) = world(Mode::Working).await;
-        let (other, other_seen, other_serving) = another_worker(&world, Mode::Working).await;
+        let (other, other_seen, other_serving) =
+            another_worker(&world, Mode::Working, Level::this()).await;
         // A device whose grant sees the second session alone.
         let device = paired(&world.controller, 11, |grant| {
             grant.session_selector = kr_protocol::grant::SessionSelector::These {
@@ -437,7 +478,8 @@ async fn a_list_that_names_none_too_many_or_one_twice_is_refused() {
 async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_worker_has_no_entry() {
     tokio::time::timeout(CASE_DEADLINE, async {
         let (world, _seen) = world(Mode::Stalled).await;
-        let (wrong, _wrong_seen, wrong_serving) = another_worker(&world, Mode::Another).await;
+        let (wrong, _wrong_seen, wrong_serving) =
+            another_worker(&world, Mode::Another, Level::this()).await;
         let device = paired(&world.controller, 13, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let without = SessionId::new(kr_ipc::new_uuid());
@@ -499,6 +541,179 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
     })
     .await
     .expect("the case ends in time");
+}
+
+/// A worker whose level cannot read a glance is sent nothing and is told as not available, and the
+/// worker of this level beside it in the same call is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_whose_level_cannot_read_a_glance_is_sent_nothing() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, seen) = world(Mode::Working).await;
+        let (older, older_seen, older_serving) =
+            another_worker(&world, Mode::Working, Level::retained(&RETAINED[0])).await;
+        let device = paired(&world.controller, 16, |_| {});
+        let connection = super::RemoteConnection::for_test(&world.controller, device);
+        let request = glance_request(1, &[world.session_id, older]);
+        let answer = glance_within(&connection, &request, bounds(LONG, LONG)).await;
+        let states: Vec<_> = told(&answer)
+            .expect("answered")
+            .iter()
+            .map(|entry| entry.state)
+            .collect();
+        assert_eq!(
+            states,
+            vec![GlanceState::Working, GlanceState::NotAvailable]
+        );
+        assert_eq!(reads(&seen).len(), 1, "the worker of this level was asked");
+        assert_eq!(
+            reads(&older_seen).len(),
+            0,
+            "the older worker was sent nothing"
+        );
+        older_serving.abort();
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// Opens `connection` for `session_id`, or for the host where it is none.
+async fn open(connection: &super::RemoteConnection, session_id: Option<SessionId>) {
+    let request = Request {
+        request_id: RequestId::new(90),
+        method: Method::SessionOpen.into(),
+        method_version: MethodVersion::V1,
+        params: ParamsValue::from_typed(&kr_protocol::session::SessionOpenParams {
+            session_id: Nullable(session_id),
+            grant_id: Nullable::null(),
+        })
+        .expect("encodes"),
+    };
+    let answer = connection.read(&request).await;
+    assert!(
+        matches!(
+            &answer,
+            ControlFrame::Response(Response {
+                outcome: Outcome::Ok(_),
+                ..
+            })
+        ),
+        "the connection is opened: {answer:?}"
+    );
+}
+
+/// A connection scoped to one session is told of that session alone, and no other session's worker
+/// is asked; a connection scoped to the host is served the glance, which reaches workers over the
+/// daemon's own link and ties the connection to no session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_scoped_to_a_session_or_to_the_host_is_served_as_its_scope_says() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, seen) = world(Mode::Working).await;
+        let (other, other_seen, other_serving) =
+            another_worker(&world, Mode::Working, Level::this()).await;
+        let controller = &world.controller;
+        let scoped = super::RemoteConnection::for_test(controller, paired(controller, 17, |_| {}));
+        open(&scoped, Some(world.session_id)).await;
+        let answer = glance_within(
+            &scoped,
+            &glance_request(2, &[other, world.session_id]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        let entries = told(&answer).expect("answered");
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.session_id)
+                .collect::<Vec<_>>(),
+            vec![world.session_id],
+            "the session the connection serves, and no other"
+        );
+        assert_eq!(reads(&seen).len(), 1);
+        assert_eq!(
+            reads(&other_seen).len(),
+            0,
+            "another session's worker was never asked"
+        );
+
+        let hosted = super::RemoteConnection::for_test(controller, paired(controller, 18, |_| {}));
+        open(&hosted, None).await;
+        let answer = glance_within(&hosted, &glance_request(3, &[other]), bounds(LONG, LONG)).await;
+        assert_eq!(told(&answer).expect("answered").len(), 1);
+        assert_eq!(
+            reads(&other_seen).len(),
+            1,
+            "a host-scoped connection reaches the worker"
+        );
+        other_serving.abort();
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The members of the answer on the wire, read from the raw value and not through the type that
+/// would ignore one added: an entry holds exactly its session, its state and its two times, and a
+/// time that the state does not carry is null, never left out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_raw_members_of_an_entry_are_exactly_its_own_for_each_state() {
+    use kr_cbor::CanonicalValue;
+
+    for (mode, state, age_null, stands_null) in [
+        (Mode::Says(GlanceState::Working), "working", false, false),
+        (Mode::Says(GlanceState::NeedsYou), "needs_you", false, false),
+        (Mode::Says(GlanceState::Done), "done", false, true),
+        (Mode::Says(GlanceState::Nothing), "none", true, true),
+        (Mode::Stalled, "not_available", true, true),
+    ] {
+        tokio::time::timeout(CASE_DEADLINE, async {
+            let (world, _seen) = world(mode).await;
+            let device = paired(&world.controller, 19, |_| {});
+            let connection = super::RemoteConnection::for_test(&world.controller, device);
+            let request = glance_request(1, &[world.session_id]);
+            // Only a worker that never answers is held to the short bound.
+            let worker = if matches!(mode, Mode::Stalled) {
+                SHORT
+            } else {
+                LONG
+            };
+            let answer = glance_within(&connection, &request, bounds(worker, LONG)).await;
+            let ControlFrame::Response(Response {
+                outcome: Outcome::Ok(value),
+                ..
+            }) = &answer
+            else {
+                panic!("the read was not answered: {answer:?}");
+            };
+            let CanonicalValue::Map(top) = value.as_value() else {
+                panic!("the result is a map");
+            };
+            let Some(CanonicalValue::Array(sessions)) = top.get("sessions") else {
+                panic!("the result holds a list of sessions");
+            };
+            assert_eq!(top.len(), 1, "the result holds that list and nothing else");
+            let [CanonicalValue::Map(entry)] = sessions.as_slice() else {
+                panic!("one entry, a map");
+            };
+            let mut members: Vec<&str> = entry
+                .entries()
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            members.sort_unstable();
+            assert_eq!(members, ["age_ms", "session_id", "state", "stands_for_ms"]);
+            assert_eq!(
+                entry.get("state"),
+                Some(&CanonicalValue::Text(state.to_owned()))
+            );
+            let is_null = |name| matches!(entry.get(name), Some(CanonicalValue::Null));
+            assert_eq!(is_null("age_ms"), age_null, "{state}");
+            assert_eq!(is_null("stands_for_ms"), stands_null, "{state}");
+            world.serving.abort();
+        })
+        .await
+        .expect("the case ends in time");
+    }
 }
 
 /// The answer is written under the decision the call was made under: where the authority feed
