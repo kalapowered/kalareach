@@ -828,6 +828,8 @@ impl Following {
         self.sweep_signals(foreground);
         let Some(foreground) = foreground else {
             self.previous = None;
+            // What a program that has gone ran with, its arguments among them, is not kept.
+            self.ran = None;
             self.producer.observe_holder(Holder::Shell);
             return;
         };
