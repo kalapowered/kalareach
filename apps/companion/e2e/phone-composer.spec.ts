@@ -490,10 +490,13 @@ for (const phone of PHONES) {
       await expect(page.getByRole('group', { name: 'More terminal keys' })).toHaveCount(0)
     })
 
-    test('stops the running turn from the terminal view', async ({ page }) => {
+    test('stops the running turn from the tray of the terminal view', async ({ page }) => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      // Stop is the tray's first item: it is not in the page until the tray is open.
       const stop = page.getByTestId('composer-interrupt')
+      await expect(stop).toHaveCount(0)
+      await page.getByRole('button', { name: 'More keys and options' }).click()
       await expectInView(page, [stop])
       await expectTouchTarget(stop, phone.target)
       await stop.click()

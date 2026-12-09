@@ -32,8 +32,6 @@ interface Figures {
   readonly window: Box
 }
 
-const tenth = (value: number): number => Math.round(value * 10) / 10
-
 function read(page: Page): Promise<Figures> {
   return page.evaluate((): Figures => {
     const box = (element: Element | null): Box | null => {
@@ -66,7 +64,11 @@ function read(page: Page): Promise<Figures> {
       dock: box(document.querySelector('.ms-dock')),
       foot: box(document.querySelector('.m-session > .m-composer')),
       keyRow: box(document.querySelector('.ms-keys-row')),
-      keys: { all: keys.length, whole: whole.length, width: tenth(keys[0]?.getBoundingClientRect().width ?? 0) },
+      keys: {
+        all: keys.length,
+        whole: whole.length,
+        width: Math.round((keys[0]?.getBoundingClientRect().width ?? 0) * 10) / 10
+      },
       control: box(document.querySelector('.ms-control .switch-control')),
       bar: document.querySelector<HTMLElement>('.m-topbar')?.offsetHeight ?? null,
       told: told === null ? null : { columns: told.columns, rows: told.rows },

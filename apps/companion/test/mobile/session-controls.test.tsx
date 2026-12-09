@@ -183,9 +183,11 @@ describe("the phone's Stop", () => {
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
   })
 
-  it('is drawn in the terminal view only while the host says that the agent works', async () => {
+  it('is the first item of the terminal view’s tray, drawn only while the host says that the agent works', async () => {
     const { person } = await open()
     await onTerminal(person)
+    expect(screen.queryByTestId('composer-interrupt')).toBeNull()
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
     expect(screen.getByTestId('composer-interrupt')).toBeInTheDocument()
     cleanup()
 
@@ -193,6 +195,7 @@ describe("the phone's Stop", () => {
       host.controls.records.endTurn(SESSION_MAIN)
     })
     await onTerminal(idle.person)
+    await idle.person.click(screen.getByRole('button', { name: 'More keys and options' }))
     expect(screen.queryByTestId('composer-interrupt')).toBeNull()
   })
 })

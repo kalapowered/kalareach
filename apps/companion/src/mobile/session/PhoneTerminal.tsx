@@ -59,8 +59,8 @@ export function cellOf(probe: HTMLSpanElement | null): CellSize | null {
 const AT_REST: Point = { x: 0, y: 0 }
 
 /**
- * The session's cursor in its steady shape, over the cell it is in. The grid is the box it is placed
- * in, so the grid's own padding is where the first cell begins.
+ * The session's cursor in its steady shape, over the cell it is in. It is placed against the grid, so
+ * the grid's own padding is where the first cell begins.
  */
 function cursorStyle(cursor: PlacedCursor, cell: CellSize, palette: PaletteState): CSSProperties {
   const colour = cursorColourOf(palette)

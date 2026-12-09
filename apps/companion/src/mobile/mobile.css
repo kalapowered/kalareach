@@ -769,6 +769,31 @@
     4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
   );
   --view-floor: var(--terminal-floor);
+  /* The foot is fixed under the body, which takes what is left and is the one thing that scrolls. */
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+/*
+ * In the terminal view the page does not scroll: the bar, the body and the foot are fixed in the
+ * shell. Where the screen cannot hold the floor, the body scrolls, and it is kept at its end by the
+ * session (the program's last row stays in view); a finger cannot scroll it, since the screen owns
+ * the touch.
+ */
+.m-main:has(> .m-session[data-pane='terminal']) {
+  overflow: hidden;
+  padding-block: var(--gap-2) 0;
+}
+
+.m-session[data-pane='terminal'] > .ms-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: none;
+}
+
+.m-session[data-pane='terminal'] > .ms-body::-webkit-scrollbar {
+  display: none;
 }
 
 /*
@@ -1029,26 +1054,12 @@
 }
 
 /*
- * Under the terminal the composer scrolls when it holds more than the room it has, and it scrolls
- * from its bottom: the field's line stays in view above the keyboard, with the reason sending is
- * held back and then the terminal keys above it, and the bar above them is what goes out of view
- * first. Its room is never less than the field's line: one line of the field's type inside its
- * padding and border, and the platform's target at least, as the field is. The padding that lifts
- * it over a keyboard is added to that room. It comes to rest with the line at its bottom edge, so a
- * change above it that takes some of its room, text growing or a banner arriving, leaves the line
- * in view: an engine that keeps the top of what it shows would otherwise cut the line.
+ * Under the terminal the foot is fixed: it takes what its rows need and never scrolls, so a press on
+ * one of its controls ends on that control. The padding that carries the home indicator's inset, or
+ * lifts the foot over a keyboard, is the rule above and the same as in the conversation.
  */
 .m-session[data-pane='terminal'] > .m-composer {
-  display: flex;
-  flex-direction: column-reverse;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scroll-snap-type: y proximity;
   box-sizing: content-box;
-  min-block-size: max(
-    var(--target),
-    calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px)
-  );
 }
 
 /*

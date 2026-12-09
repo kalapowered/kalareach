@@ -137,6 +137,7 @@ import { useSessionSay } from '../session/announce'
 import { PhoneTerminal } from '../session/PhoneTerminal'
 import { TerminalDock } from '../session/TerminalDock'
 import { TerminalTray } from '../session/TerminalTray'
+import { keepEnd } from '../session/keep-end'
 import { useTellTerminalGrid, useTerminalGrid } from '../session/useTerminalGrid'
 import { useServed } from '../session/use-served'
 import { useSessionView } from '../session/view'
@@ -793,6 +794,13 @@ export function MobileSession({
   // The grid goes to the host whenever the terminal's surface comes to be drawn, when the zoom changes
   // and as the surface is resized.
   useTellTerminalGrid(grid, terminalShown, zoom, resize)
+  // Where the floor binds the body scrolls, and its end, where the program's last row is, stays in view.
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (body === null || pane !== 'terminal') return undefined
+    return keepEnd(body)
+  }, [pane])
 
   // The document measures how much of the screen a software keyboard covers (`--keyboard`). Under
   // the session there is already the shell's padding and its tab bar, which keeps clear of the
@@ -859,15 +867,19 @@ export function MobileSession({
         pending = { area: null, top: 0 }
       }
       // Only a field rests on the keyboard's edge. A press on a button takes the focus too, and a scroll
-      // of the page then would carry the button from under the finger before it lifts.
+      // of the page then would carry the button from under the finger before it lifts. In the terminal
+      // view no field is lifted: the foot rests on the keyboard by its own padding, and the body above
+      // it is the one thing that scrolls.
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
       if (
         covered > 0 &&
         shell !== null &&
         scroller !== null &&
+        element.getAttribute('data-pane') !== 'terminal' &&
         typing instanceof HTMLElement &&
         typing.matches('textarea, input') &&
+        !typing.hasAttribute('data-no-lift') &&
         typing.closest('.m-composer') !== null
       ) {
         let more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
@@ -1389,6 +1401,7 @@ export function MobileSession({
       <textarea
         ref={attach}
         data-program-keyboard=""
+        data-no-lift=""
         rows={1}
         aria-label="Type to the program"
         aria-describedby={keysHelpId}
@@ -1650,7 +1663,7 @@ export function MobileSession({
       data-composer={keyboardUp || lowRoom ? 'line' : undefined}
     >
       {/* The session's skeleton, the same in both views: the body holds the switch row, the notices and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
-      <div className="ms-body">
+      <div className="ms-body" ref={bodyRef}>
       <div className="ms-switch">
         {showsSwitch && view !== null ? (
           <ViewSwitch
@@ -1930,7 +1943,6 @@ export function MobileSession({
                 ) : null
               }
               thin={thinLine}
-              onConversation={showConversation}
               trayId={trayId}
               trayOpen={trayOpen}
               onTray={setTrayOpen}

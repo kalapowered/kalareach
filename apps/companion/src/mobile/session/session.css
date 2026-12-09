@@ -91,50 +91,14 @@
   min-block-size: auto;
 }
 
-/*
- * While a keyboard covers the session, or the window is a phone's made short by one, the dock lies
- * against the terminal. The gaps between the rows move into the rows themselves, so a row with
- * nothing in it takes no room. The view switch keeps its place and its size in every state: it is
- * not hidden here. All of this holds only where the dock stands: a terminal pane without it keeps
- * the gaps between its rows.
- */
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) {
-  row-gap: 0;
-}
-
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {
-  margin-block-start: var(--gap-3);
-}
-
+/* While a keyboard covers the session the dock lies against the terminal, and the reason beside the switch gives its line up. */
 .m-session[data-keyboard][data-pane='terminal'] .ms-dock {
   padding-block-start: 0;
 }
 
-/* The reason beside the switch gives its line up while a keyboard is up; the switch's description still holds it. */
+/* The switch's description still holds the reason. */
 .m-session[data-keyboard][data-pane='terminal'] .ms-control-reason {
   display: none;
-}
-
-.m-session[data-keyboard][data-pane='terminal'] .ms-view-back {
-  display: inline-grid;
-}
-
-@media (max-height: 530px) and (max-width: 480px) {
-  .m-session[data-pane='terminal']:has(.ms-dock) {
-    row-gap: 0;
-  }
-
-  .m-session[data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {
-    margin-block-start: var(--gap-3);
-  }
-
-  .m-session[data-pane='terminal'] .ms-dock {
-    padding-block-start: 0;
-  }
-
-  .m-session[data-pane='terminal'] .ms-view-back {
-    display: inline-grid;
-  }
 }
 
 /* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
@@ -609,55 +573,11 @@
 }
 
 /*
- * The words take the room the controls leave, and never less than the longest word of the label. Where that
- * does not fit beside the controls, Stop and the switch stand under the words at the row's end, whole: no part
- * of the row lies over another.
+ * The reason, where the host gives one (why this device cannot type, or that control is asked for),
+ * stands above the key row in one line that ends in an ellipsis where it is longer than the window.
  */
-.ms-control {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: var(--gap-3);
-  min-block-size: var(--target);
-}
-
-/* The way back to the conversation, drawn only where the view switch has no room. */
-.ms-view-back {
-  display: none;
-  flex: none;
-  place-items: center;
-  min-inline-size: var(--target);
-  min-block-size: var(--target);
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.ms-view-back:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.ms-control-words {
-  display: grid;
-  flex: 1 1 0;
-  min-inline-size: min-content;
-}
-
-.ms-control-label {
-  font-size: var(--text-body, 1rem);
-  font-weight: 600;
-  color: var(--text);
-}
-
-/* The reason takes the words' width and asks for none of its own: it is cut at their edge. */
 .ms-control-reason {
-  inline-size: 0;
-  min-inline-size: 100%;
+  margin: 0;
   overflow: hidden;
   font-size: var(--text-caption, 0.8125rem);
   color: var(--muted);
@@ -669,8 +589,38 @@
   display: none;
 }
 
-.ms-switch {
+/*
+ * The key row: the keys scroll sideways in their own part, and the control that opens the tray and
+ * the switch that takes control stand at its trailing end, whole in view at every width.
+ */
+.ms-keyrow {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+}
+
+.ms-keyrow > .ms-keys-row {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+/* The switch with its caption under it, at the least width the caption needs. */
+.ms-take {
+  display: grid;
   flex: none;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  min-inline-size: 64px;
+  min-block-size: var(--target);
+}
+
+.ms-take-label {
+  font-size: min(0.75rem, 12px);
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 /*
@@ -789,6 +739,11 @@
   max-block-size: min(60dvh, calc(var(--tray-room, 100dvh) - var(--gap-1)));
   margin-block-end: var(--gap-1);
   overflow-y: auto;
+}
+
+/* Stop is the tray's first item, at its own size, while the agent offers it. */
+.ms-tray-stop {
+  display: flex;
 }
 
 .ms-tray-body {

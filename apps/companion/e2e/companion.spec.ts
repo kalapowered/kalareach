@@ -2197,7 +2197,7 @@ test.describe('how the host presents a raw view', () => {
             document.elementFromPoint(px, py)?.closest('button, [role="switch"]') === control
           const rowTop = row.getBoundingClientRect().top
           const controls: { name: string; found: boolean }[] = []
-          for (const control of Array.from(dock.querySelectorAll<HTMLElement>('.ms-control button, .ms-keys-row button'))) {
+          for (const control of Array.from(dock.querySelectorAll<HTMLElement>('.ms-keyrow button'))) {
             const rect = control.getBoundingClientRect()
             const clip = control.closest('.ms-keys')?.getBoundingClientRect()
             const whole =
@@ -2312,20 +2312,17 @@ test.describe('how the host presents a raw view', () => {
 
   // KR-REQ-08.02, KR-REQ-13.12: the named limit of this screen with control taken. At 320 points wide
   // with the largest text and a keyboard up, 308 points (a screen of 568) or 460 (a screen of 720) are
-  // left to see, which hold neither the statement, the control row, the keys and the field together nor
-  // more than part of them. What holds there: the line of the field that holds the caret stands above
-  // the keyboard, the statement is said to a screen reader as before, the control row gives up only the
-  // reason beside the switch (which stays in the switch's description), and nothing is lost for good:
-  // the statement, the control that shows the
-  // conversation, the control row, the switch, the keys and the opener of the tray are each brought
-  // whole into view by a scroll of the page with the keyboard still up, and a hit test at each centre
-  // finds it. A part is brought into the room between the bar and the keyboard; one taller than that
-  // room is seen as far as the room holds, and each control inside it is whole.
+  // left to see, which hold neither the statement, the keys and the field together nor more than part
+  // of them. What holds there: the foot rests on the keyboard whole (the key row with the control that
+  // opens the tray and the switch, and the program's field), the page does not scroll, the body keeps
+  // its end in view, the statement is said to a screen reader as before and the reason beside the
+  // switch gives its line up and stays in the switch's description. What lies above the foot is out of
+  // view until the keyboard goes down.
   for (const screen of [
     { surface: 'ios', height: 568 },
     { surface: 'android', height: 720 }
   ] as const) {
-    test(`at 320 wide, the largest text and a keyboard up with control taken, the field's line stands in view and each part is reached by a scroll, ${screen.surface} ${String(screen.height)} high`, async ({
+    test(`at 320 wide, the largest text and a keyboard up with control taken, the foot rests on the keyboard whole and the body keeps its end, ${screen.surface} ${String(screen.height)} high`, async ({
       page
     }) => {
       const covered = 260
@@ -2337,8 +2334,8 @@ test.describe('how the host presents a raw view', () => {
       await takeControl(page)
       const field = page.getByLabel('Type to the program')
       await field.focus()
+      await expect(field).toBeFocused()
       await keyboard(page, covered)
-      await expectCaretInView(field, covered)
 
       // The statement is said to a screen reader whole, in the line that was mounted before it had words.
       const statement = page.getByTestId('terminal-presentation')
@@ -2353,40 +2350,47 @@ test.describe('how the host presents a raw view', () => {
       })
       expect(described, "the words that the switch's description holds").not.toBe('')
 
+      // The foot lies whole above the keyboard, and a touch at the centre of each part finds it.
       const parts: Array<[string, Locator]> = [
-        ['the statement', statement],
-        ['the control that shows the conversation', page.getByRole('button', { name: 'Show the conversation' })],
-        ['the control row', page.locator('.ms-control')],
         ['the switch', control],
         ['the keys', page.getByRole('group', { name: 'Terminal keys' })],
-        ['the opener of the tray', page.getByRole('button', { name: 'More keys and options' })]
+        ['the opener of the tray', page.getByRole('button', { name: 'More keys and options' })],
+        ['the program’s field', field]
       ]
       for (const [name, part] of parts) {
-        const seen = await bringAboveKeyboard(part, covered)
-        // A part is brought into the room that the page shows between the bar and the keyboard. A part taller
-        // than that room cannot be whole at once: the most that can be seen of it is what the room holds, and
-        // each control inside it is whole after a scroll of its own.
-        const most = Math.max(0, seen.height - seen.room)
-        expect(seen.lacking, `what of ${name} a person does not see after the scroll: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(most + 1)
-        expect(seen.found, `a hit test at the centre of ${name} finds it: ${JSON.stringify(seen)}`).toBe(true)
-        if (most > 1) {
-          const inside = part.locator(':scope > *:visible')
-          for (let each = 0; each < (await inside.count()); each += 1) {
-            const one = await bringAboveKeyboard(inside.nth(each), covered)
-            expect(one.lacking, `what of part ${String(each + 1)} of ${name} a person does not see after the scroll: ${JSON.stringify(one)}`).toBeLessThanOrEqual(1)
-            expect(one.found, `a hit test at the centre of part ${String(each + 1)} of ${name} finds it: ${JSON.stringify(one)}`).toBe(true)
-          }
-        }
+        await expect
+          .poll(
+            () =>
+              part.evaluate((node, room) => {
+                const box = node.getBoundingClientRect()
+                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+                return {
+                  above: box.bottom <= window.innerHeight - room + 1,
+                  inside: box.top >= 0 && box.left >= 0 && box.right <= window.innerWidth + 0.5,
+                  found: hit !== null && node.contains(hit)
+                }
+              }, covered),
+            { message: `${name} lies whole above the keyboard and a touch at its centre finds it` }
+          )
+          .toEqual({ above: true, inside: true, found: true })
       }
+      // The page does not scroll; the body is the one thing that does, and it rests at its end.
+      const rests = await page.evaluate(() => {
+        const body = document.querySelector<HTMLElement>('.ms-body')
+        return {
+          page: document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? -1,
+          body: body === null ? -1 : body.scrollHeight - body.clientHeight - body.scrollTop
+        }
+      })
+      expect(rests.page, 'the page does not scroll in the terminal view').toBe(0)
+      expect(rests.body, 'the body rests at its end').toBeLessThanOrEqual(1)
     })
   }
 
-  // KR-REQ-13.12: at 320 points wide with the largest text the switch, its words and Stop do not fit side by
-  // side. Where the label's longest word does not fit beside the controls, the words take the row's width and
-  // Stop and the switch stand under them at the row's end: no part of the row lies over another and each
-  // control is whole inside the row, with the keyboard down (the reason under the label) and up (the way back
-  // to the conversation beside it), with Stop and without it.
-  test('at 320 wide with the largest text no part of the control row lies over another, with the keyboard down and up, with Stop and without it', async ({
+  // KR-REQ-13.12: at 320 points wide with the largest text the keys, the control that opens the tray and
+  // the switch with its caption stand in one row: no part of the row lies over another and each part is
+  // whole inside the row, with the keyboard down and up.
+  test('at 320 wide with the largest text no part of the key row lies over another, with the keyboard down and up', async ({
     page
   }) => {
     const covered = 260
@@ -2397,19 +2401,16 @@ test.describe('how the host presents a raw view', () => {
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
     const field = page.getByLabel('Type to the program')
-    const stop = page.locator('.ms-control .ms-stop')
-    await expect(stop).toBeVisible()
     /** The parts of the row that are drawn, and where a part is out of the row or the screen or over another. */
     const look = (): Promise<{ seen: string[]; problems: string[] }> =>
       page.evaluate(() => {
-        const row = document.querySelector('.ms-control')
-        if (row === null) return { seen: [], problems: ['there is no control row'] }
+        const row = document.querySelector('.ms-keyrow')
+        if (row === null) return { seen: [], problems: ['there is no key row'] }
         const parts = [
-          ['the way back', '.ms-view-back'],
-          ['the label', '.ms-control-label'],
-          ['the reason', '.ms-control-reason'],
-          ['Stop', '.ms-stop'],
-          ['the switch', '.ms-switch']
+          ['the keys', '.ms-keys'],
+          ['the opener of the tray', '.ms-key-more'],
+          ['the switch', '.ms-take-switch'],
+          ['the caption', '.ms-take-label']
         ] as const
         const drawn = parts.flatMap(([name, selector]) => {
           const node = row.querySelector(selector)
@@ -2435,24 +2436,16 @@ test.describe('how the host presents a raw view', () => {
     for (const keyboardUp of [false, true]) {
       if (keyboardUp) {
         await field.focus()
+        await expect(field).toBeFocused()
         await keyboard(page, covered)
-        await expectCaretInView(field, covered)
       }
-      for (const withStop of [true, false]) {
-        await stop.evaluate((node, shown) => {
-          ;(node as HTMLElement).style.display = shown ? '' : 'none'
-        }, withStop)
-        const form = `with the keyboard ${keyboardUp ? 'up' : 'down'}, ${withStop ? 'with' : 'without'} Stop`
-        const read = await look()
-        expect(read.seen, `the parts of the row that are drawn ${form}`).toEqual(
-          expect.arrayContaining([...(keyboardUp ? ['the way back'] : []), 'the label', ...(withStop ? ['Stop'] : []), 'the switch'])
-        )
-        expect(read.problems, `where a part of the row lies over another or out of the row ${form}`).toEqual([])
-        if (keyboardUp && withStop) {
-          await bringAboveKeyboard(page.locator('.ms-control'), covered)
-          await still(page, 'control-row-13.12-ios-568-312')
-        }
-      }
+      const form = `with the keyboard ${keyboardUp ? 'up' : 'down'}`
+      const read = await look()
+      expect(read.seen, `the parts of the row that are drawn ${form}`).toEqual(
+        expect.arrayContaining(['the keys', 'the opener of the tray', 'the switch', 'the caption'])
+      )
+      expect(read.problems, `where a part of the row lies over another or out of the row ${form}`).toEqual([])
+      if (keyboardUp) await still(page, 'key-row-13.12-ios-568-312')
     }
   })
 
@@ -2504,100 +2497,6 @@ test.describe('how the host presents a raw view', () => {
       expect(read?.left ?? -1, 'it lies inside the window').toBeGreaterThanOrEqual(0)
       expect(read?.right ?? 1000, 'it lies inside the window').toBeLessThanOrEqual(320)
       expect(read?.hit, 'a hit test at its title finds it').toBe(true)
-    })
-  }
-
-  // KR-REQ-13.12: in every state of the terminal view one control that changes the view is in view and
-  // takes a finger: with the keyboard up, and on a window 320 by 480 with no keyboard, at the ordinary
-  // size, at 150 per cent and at the largest text, a hit test at the control's centre finds it, and a
-  // tap changes the view.
-  for (const { item: surface, size } of acrossSizes(['ios', 'android'] as const)) {
-    for (const where of [
-      { name: 'with the keyboard up', width: 320, height: 720, covered: 260 },
-      { name: 'on 320 by 480 with no keyboard', width: 320, height: 480, covered: 0 }
-    ]) {
-      test(`a finger can change the view ${where.name} on ${surface} at ${size.label}`, async ({ page }) => {
-        const target = surface === 'ios' ? 44 : 48
-        await withTextSize(page, size.percent)
-        await page.setViewportSize({ width: where.width, height: where.height })
-        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-        // The session opens on the chat where the host serves one, and its switch row stands in both views at every height.
-        await page.getByRole('tab', { name: 'Terminal' }).click()
-        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-        if (where.covered > 0) {
-          // A keyboard stands only for a text field: here the program's own, once the person has taken control.
-          await takeControl(page)
-          await page.getByLabel('Type to the program').focus()
-          await keyboard(page, where.covered)
-        }
-        const control = page.getByRole('button', { name: 'Show the conversation' })
-        // A person scrolls the session to bring the control above the keyboard: the page's own scroll
-        // only brings it into the window, which a keyboard covers the foot of.
-        await control.evaluate((node) => {
-          node.scrollIntoView({ block: 'center' })
-        })
-        const box = await control.boundingBox()
-        expect(box, 'the control is drawn').not.toBeNull()
-        expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
-        expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
-        const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-        const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-        expect(y, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
-        const found = await page.evaluate(
-          ([px, py]) => {
-            const hit = document.elementFromPoint(px, py)
-            return {
-              control: hit?.closest('[data-testid="show-conversation"]') !== null,
-              at: hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
-            }
-          },
-          [x, y] as const
-        )
-        expect(found.control, `what a hit test at its centre finds: ${found.at}, the centre at ${String(Math.round(y))}`).toBe(true)
-        await control.click()
-        await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
-        // And back: the conversation draws its tab row at every height.
-        await page.getByRole('tab', { name: 'Terminal' }).click()
-        await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
-      })
-    }
-  }
-
-  // KR-REQ-13.12: a press of a control never scrolls the page from under its own press. With the keyboard
-  // up, the control that shows the conversation takes the focus when it is pressed, and the page stays
-  // where it was until the finger lifts, so the press ends on the control and changes the view.
-  for (const surface of ['ios', 'android'] as const) {
-    test(`a press of the control that shows the conversation leaves the page where it was, with the keyboard up on ${surface}`, async ({
-      page
-    }) => {
-      await withTextSize(page, '312%')
-      await page.setViewportSize({ width: 320, height: 720 })
-      await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-      await page.getByRole('tab', { name: 'Terminal' }).click()
-      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      // A keyboard stands only for a text field: here the program's own, once the person has taken control.
-      await takeControl(page)
-      await page.getByLabel('Type to the program').focus()
-      await keyboard(page, 260)
-      const control = page.getByRole('button', { name: 'Show the conversation' })
-      const seen = await bringAboveKeyboard(control, 260)
-      expect(seen.found, `a hit test at the centre of the control finds it: ${JSON.stringify(seen)}`).toBe(true)
-      const box = await control.boundingBox()
-      expect(box, 'the control is drawn').not.toBeNull()
-      const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-      const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-      const placeOfPage = () =>
-        page.evaluate(() => ({
-          main: document.querySelector('.m-main')?.scrollTop ?? null,
-          document: document.scrollingElement?.scrollTop ?? null
-        }))
-      const before = await placeOfPage()
-      await page.mouse.move(x, y)
-      await page.mouse.down()
-      expect(await placeOfPage(), 'where the page is scrolled to while the control is held down').toEqual(before)
-      await page.mouse.up()
-      await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
     })
   }
 
