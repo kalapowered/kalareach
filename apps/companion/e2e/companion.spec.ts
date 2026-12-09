@@ -2256,8 +2256,9 @@ test.describe('how the host presents a raw view', () => {
         ).toEqual([])
 
         // The ring of a key's focus follows the line a person sees.
+        // Backwards from the switch, past the keys and the composer's controls that stand between (a bound of its own).
         await page.getByRole('switch', { name: 'Take control' }).focus()
-        for (let press = 0; press < 4; press += 1) {
+        for (let press = 0; press < 40; press += 1) {
           await page.keyboard.press(shiftTab(browserName))
           if (await opener.evaluate((node) => node === document.activeElement)) break
         }
