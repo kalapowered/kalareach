@@ -2356,6 +2356,31 @@ test.describe('how the host presents a raw view', () => {
       })
       expect(described, "the words that the switch's description holds").not.toBe('')
 
+      // What the places are, printed beside the checks below: the keyboard's top, the foot's parts and what a touch at the field finds.
+      const places = await page.evaluate((room) => {
+        const edges = (selector: string): { top: number; bottom: number } | null => {
+          const box = document.querySelector(selector)?.getBoundingClientRect()
+          return box === undefined ? null : { top: Math.round(box.top * 10) / 10, bottom: Math.round(box.bottom * 10) / 10 }
+        }
+        const fieldBox = document.querySelector('.ms-program textarea')?.getBoundingClientRect()
+        const hit = fieldBox === undefined ? null : document.elementFromPoint(fieldBox.left + fieldBox.width / 2, fieldBox.top + fieldBox.height / 2)
+        return {
+          keyboardTop: window.innerHeight - room,
+          innerHeight: window.innerHeight,
+          visualHeight: window.visualViewport?.height ?? null,
+          main: edges('.m-main'),
+          session: edges('.m-session'),
+          body: edges('.ms-body'),
+          foot: edges('.m-composer'),
+          statement: edges('.ms-thin-opener'),
+          keyrow: edges('.ms-keyrow'),
+          program: edges('.ms-program'),
+          field: edges('.ms-program textarea'),
+          hit: hit === null ? null : `${hit.tagName}.${String(hit.className)}`
+        }
+      }, covered)
+      console.log(`FOOT-PLACES ${test.info().project.name} ${screen.surface} ${String(screen.height)}: ${JSON.stringify(places)}`)
+
       // The foot lies whole above the keyboard, and a touch at the centre of each part finds it.
       const parts: Array<[string, Locator]> = [
         ['the switch', control],
