@@ -1,0 +1,559 @@
+//! `session.glance` as a paired device is served it.
+//!
+//! The device names sessions and is told what each is doing. The host decides the call under the
+//! device's pairing grant, tests each session against that grant's selectors, and asks only the
+//! workers of the sessions that pass, each over the daemon's own link with the device's envelope.
+//! The workers here are stand-ins on real endpoints that answer as each case says; each keeps the
+//! forwarded reads it was sent, so a case sees what reached a worker and what did not. Every case
+//! has a deadline of its own on the real clock, the stand-ins' bounds are injected at 100 ms, and
+//! every task a stand-in starts ends with it.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use kr_ipc::endpoint::Listener;
+use kr_ipc::framed::split;
+use kr_ipc::verify::WorkerIdentity;
+use kr_protocol::actor::ActorIngress;
+use kr_protocol::envelope::{ControlFrame, Outcome, ParamsValue, Request, Response};
+use kr_protocol::error::ErrorCode;
+use kr_protocol::frame::StreamKind;
+use kr_protocol::glance::{
+    GlanceState, SessionGlanceEntry, SessionGlanceParams, SessionGlanceResult,
+};
+use kr_protocol::ids::{ConnectionId, RequestId, SessionEpoch, SessionId};
+use kr_protocol::local::ForwardedRequest;
+use kr_protocol::method::{Method, MethodVersion};
+use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable};
+use kr_protocol::session::DisplayNumber;
+
+use super::glance::GlanceBounds;
+use super::write_boundary::Recording;
+use crate::service::a_close_a_worker_never_answers::{self as fake, Silent};
+
+/// How long a case may run in all, on the real clock. Nothing is decided by it: a case that does
+/// not end by itself is the one thing that runs it out.
+const CASE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The bound a case injects where it waits for a bound to end the read.
+const SHORT: Duration = Duration::from_millis(100);
+
+/// The bound of a read that is expected to be answered. It decides nothing.
+const LONG: Duration = Duration::from_secs(30);
+
+/// How a stand-in answers a forwarded glance.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// With the session's one entry, working.
+    Working,
+    /// Never.
+    Stalled,
+    /// With one entry that names another session.
+    Another,
+}
+
+/// The forwarded reads a stand-in was sent, in the order they came.
+type Seen = Arc<Mutex<Vec<ForwardedRequest>>>;
+
+/// An endpoint that proves itself as a worker and answers each forwarded glance as `mode` says.
+/// Every connection it accepts is a task of its own, which ends when the endpoint's task does.
+fn glance_worker(
+    mode: Mode,
+    seen: Seen,
+) -> impl FnOnce(Listener, Arc<WorkerIdentity>, String) -> tokio::task::JoinHandle<()> {
+    move |listener, identity, endpoint_text| {
+        tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            loop {
+                let Ok((connection, peer)) = listener.accept().await else {
+                    return;
+                };
+                let (identity, endpoint_text, seen) = (
+                    Arc::clone(&identity),
+                    endpoint_text.clone(),
+                    Arc::clone(&seen),
+                );
+                connections.spawn(async move {
+                    let (mut reader, mut writer) = split(connection, StreamKind::Control);
+                    let connection_id = ConnectionId::new(kr_ipc::new_uuid());
+                    while let Ok(frame) = reader.read_message::<ControlFrame>().await {
+                        if let Some(answers) = fake::handshake(
+                            &frame,
+                            &identity,
+                            &endpoint_text,
+                            connection_id,
+                            &peer,
+                            &CanonicalSet::new(),
+                        ) {
+                            for answer in answers {
+                                if writer.write_message(&answer).await.is_err() {
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
+                        let ControlFrame::ForwardedRead(read) = frame else {
+                            continue;
+                        };
+                        seen.lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push((*read).clone());
+                        let asked: SessionGlanceParams = read
+                            .request
+                            .params
+                            .to_typed()
+                            .expect("a glance's parameters");
+                        let named = asked.session_ids[0];
+                        let session_id = match mode {
+                            Mode::Working => named,
+                            Mode::Another => SessionId::new(kr_ipc::new_uuid()),
+                            Mode::Stalled => continue,
+                        };
+                        let result = SessionGlanceResult {
+                            sessions: vec![SessionGlanceEntry {
+                                session_id,
+                                state: GlanceState::Working,
+                                age_ms: Nullable::some(DurationMs::new(1_000)),
+                                stands_for_ms: Nullable::some(DurationMs::new(5_000)),
+                            }],
+                        };
+                        let answer = ControlFrame::Response(Response {
+                            request_id: read.request.request_id,
+                            outcome: Outcome::Ok(
+                                ParamsValue::from_typed(&result).expect("encodes"),
+                            ),
+                        });
+                        if writer.write_message(&answer).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        })
+    }
+}
+
+/// A daemon with one worker, a stand-in that answers as `mode` says.
+async fn world(mode: Mode) -> (Silent, Seen) {
+    let seen = Seen::default();
+    let world = fake::fake_world_reached(glance_worker(mode, Arc::clone(&seen))).await;
+    (world, seen)
+}
+
+/// A second worker for another session, in the same daemon.
+async fn another_worker(
+    world: &Silent,
+    mode: Mode,
+) -> (SessionId, Seen, tokio::task::JoinHandle<()>) {
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    let environment = world._temp.environment();
+    let endpoint = environment
+        .worker_endpoint(DisplayNumber::new(2))
+        .expect("an endpoint");
+    let identity = Arc::new(
+        WorkerIdentity::generate(
+            session_id,
+            SessionEpoch::V1,
+            kr_ipc::identity::boot_identity().expect("a boot identity"),
+            kr_ipc::identity::process_start_identity(std::process::id())
+                .expect("this process's start identity"),
+            kr_protocol::hello::PROTOCOL_VERSION,
+        )
+        .expect("generates a worker identity"),
+    );
+    let descriptor = kr_protocol::worker::WorkerDescriptor {
+        session_id,
+        session_epoch: SessionEpoch::V1,
+        environment_id: world.environment_id,
+        display_number: DisplayNumber::new(2),
+        boot_identity: identity.boot_identity().clone(),
+        process_start_identity: identity.process_start_identity().clone(),
+        protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
+        endpoint: endpoint.as_text(),
+        worker_public_key: *identity.public_key(),
+        worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+        published_at_ms: kr_ipc::now_ms(),
+    };
+    let seen = Seen::default();
+    let listener = Listener::bind(&endpoint).expect("binds the worker endpoint");
+    let serving = glance_worker(mode, Arc::clone(&seen))(listener, identity, endpoint.as_text());
+    world
+        .controller
+        .local_access
+        .note_worker(session_id, false, None);
+    world.controller.directory.lock().await.insert(
+        crate::directory::KnownWorker {
+            level: kr_protocol::retained::Level::this(),
+            release: None,
+            gateway_peer_check: None,
+            descriptor,
+            endpoint,
+        },
+        None,
+    );
+    (session_id, seen, serving)
+}
+
+/// A device committed to `controller`'s records, paired under the grant `shape` makes of one that
+/// sees every session and nothing else: `session.view`, no retained history and no expiry.
+fn paired(
+    controller: &crate::service::Controller,
+    byte: u8,
+    shape: impl FnOnce(&mut kr_protocol::grant::Grant),
+) -> crate::service::net::devices::DeviceRecord {
+    let revision = controller.policy().authority_revision();
+    let (mut grant, _) =
+        crate::service::net::tests::granted(kr_protocol::grant::GrantExpiry::Never, revision);
+    shape(&mut grant);
+    let device = crate::service::net::devices::DeviceRecord {
+        device_id: grant.recipient_device_id,
+        endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([byte; 32]),
+        device_key_revision: kr_protocol::ids::DeviceKeyRevision::new(1),
+        authorisation: kr_protocol::scalars::AuthorisationKey::from_bytes([byte; 32]),
+        stored_envelope: None,
+        notification_preview: None,
+        device_name: kr_protocol::pairing::DeviceName::new("A phone").expect("a name"),
+        platform: kr_protocol::pairing::DevicePlatform::Ios,
+        grant,
+        paired_at_ms: kr_protocol::scalars::TimestampMs::new(1),
+        revoked_at_ms: None,
+        committed_invitation_id: None,
+        expired_at_ms: None,
+    };
+    controller.devices().commit(&device).expect("paired");
+    device
+}
+
+/// One `session.glance` request naming `sessions`.
+fn glance_request(id: u64, sessions: &[SessionId]) -> Request {
+    Request {
+        request_id: RequestId::new(id),
+        method: Method::SessionGlance.into(),
+        method_version: MethodVersion::V1,
+        params: ParamsValue::from_typed(&SessionGlanceParams {
+            session_ids: sessions.to_vec(),
+        })
+        .expect("encodes"),
+    }
+}
+
+/// What the device is told: the entries of the answer, or the refusal's code.
+fn told(answer: &ControlFrame) -> Result<Vec<SessionGlanceEntry>, ErrorCode> {
+    match answer {
+        ControlFrame::Response(Response {
+            outcome: Outcome::Ok(value),
+            ..
+        }) => Ok(value
+            .to_typed::<SessionGlanceResult>()
+            .expect("a result of the declared shape")
+            .sessions),
+        ControlFrame::Response(Response {
+            outcome: Outcome::Error(error),
+            ..
+        }) => Err(error.code),
+        other => panic!("the read was not answered: {other:?}"),
+    }
+}
+
+/// Reads on `connection` within `bounds`, with the decision the answer was made under.
+async fn glance_within(
+    connection: &super::RemoteConnection,
+    request: &Request,
+    bounds: GlanceBounds,
+) -> ControlFrame {
+    let entry = Method::SessionGlance.entry();
+    let validated = connection.admitted_at().await.expect("admitted");
+    connection
+        .session_glance_within(request, entry, validated, &mut None, bounds)
+        .await
+}
+
+const fn bounds(worker: Duration, batch: Duration) -> GlanceBounds {
+    GlanceBounds { worker, batch }
+}
+
+fn reads(seen: &Seen) -> Vec<ForwardedRequest> {
+    seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// A device whose grant admits the session is told what the session's worker answered, and the
+/// worker was asked once, as that device: its envelope, its grant's history and the one session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_is_told_what_the_worker_of_a_session_its_grant_admits_answers() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, seen) = world(Mode::Working).await;
+        let device = paired(&world.controller, 10, |_| {});
+        let connection = super::RemoteConnection::for_test(&world.controller, device.clone());
+        let request = glance_request(1, &[world.session_id]);
+        let answer = glance_within(&connection, &request, bounds(LONG, LONG)).await;
+        let entries = told(&answer).expect("the read is answered");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].session_id, world.session_id);
+        assert_eq!(entries[0].state, GlanceState::Working);
+        assert_eq!(entries[0].age_ms, Nullable::some(DurationMs::new(1_000)));
+
+        let sent = reads(&seen);
+        assert_eq!(sent.len(), 1, "one worker, asked once");
+        assert_eq!(sent[0].request.method, Method::SessionGlance.into());
+        let asked: SessionGlanceParams = sent[0].request.params.to_typed().expect("parameters");
+        assert_eq!(asked.session_ids, vec![world.session_id]);
+        assert_eq!(sent[0].actor.ingress, ActorIngress::PairedDevice);
+        assert_eq!(sent[0].actor.device_id, Nullable::some(device.device_id));
+        assert_eq!(
+            sent[0].actor.grant_id,
+            Nullable::some(device.grant.grant_id)
+        );
+        assert_eq!(sent[0].history.as_ref(), Some(&device.grant.history));
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A session the grant's selectors do not admit has no entry, and nothing reaches its worker,
+/// whether the session is there with its worker or is not there at all: the two answers are the
+/// same bytes. The session the grant does admit is asked, which shows the worker is reachable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_the_grant_does_not_admit_has_no_entry_and_its_worker_is_never_asked() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, seen) = world(Mode::Working).await;
+        let (other, other_seen, other_serving) = another_worker(&world, Mode::Working).await;
+        // A device whose grant sees the second session alone.
+        let device = paired(&world.controller, 11, |grant| {
+            grant.session_selector = kr_protocol::grant::SessionSelector::These {
+                session_ids: [other].into_iter().collect(),
+            };
+        });
+        let connection = super::RemoteConnection::for_test(&world.controller, device);
+        let absent = SessionId::new(kr_ipc::new_uuid());
+
+        let admitted = glance_within(
+            &connection,
+            &glance_request(1, &[other]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(told(&admitted).expect("answered").len(), 1);
+        assert_eq!(
+            reads(&other_seen).len(),
+            1,
+            "the admitted session's worker was asked"
+        );
+
+        let denied_present = glance_within(
+            &connection,
+            &glance_request(2, &[world.session_id]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        let denied_absent = glance_within(
+            &connection,
+            &glance_request(2, &[absent]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(told(&denied_present), Ok(Vec::new()));
+        assert_eq!(
+            format!("{denied_present:?}"),
+            format!("{denied_absent:?}"),
+            "a denied session that is there and one that is not give the same answer"
+        );
+        assert_eq!(
+            reads(&seen).len(),
+            0,
+            "the worker of a session not admitted was never asked"
+        );
+
+        // The list keeps the order of the call and leaves the denied one out.
+        let mixed = glance_within(
+            &connection,
+            &glance_request(3, &[world.session_id, other, absent]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        let entries = told(&mixed).expect("answered");
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.session_id)
+                .collect::<Vec<_>>(),
+            vec![other]
+        );
+        assert_eq!(reads(&seen).len(), 0);
+        other_serving.abort();
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A list of no session, of more than sixty-four and with one named twice is refused as an invalid
+/// argument, and sixty-four pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_names_none_too_many_or_one_twice_is_refused() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, seen) = world(Mode::Working).await;
+        let device = paired(&world.controller, 12, |_| {});
+        let connection = super::RemoteConnection::for_test(&world.controller, device);
+        let many = |count: usize| -> Vec<SessionId> {
+            (0..count)
+                .map(|_| SessionId::new(kr_ipc::new_uuid()))
+                .collect()
+        };
+        let mut twice = many(2);
+        twice.push(twice[0]);
+        for (id, list) in [(1, Vec::new()), (2, many(65)), (3, twice)] {
+            let answer =
+                glance_within(&connection, &glance_request(id, &list), bounds(LONG, LONG)).await;
+            assert_eq!(
+                told(&answer),
+                Err(ErrorCode::InvalidArgument),
+                "{} sessions",
+                list.len()
+            );
+        }
+        let answer = glance_within(
+            &connection,
+            &glance_request(4, &many(64)),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            told(&answer),
+            Ok(Vec::new()),
+            "sixty-four sessions are within the limit"
+        );
+        assert_eq!(reads(&seen).len(), 0);
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A worker that is silent, one that names another session and a session with no worker are three
+/// different failures of a session the grant admits: the first two are told as not available
+/// under the worker's own bound, and the third has no entry. Neither refuses the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_worker_has_no_entry() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, _seen) = world(Mode::Stalled).await;
+        let (wrong, _wrong_seen, wrong_serving) = another_worker(&world, Mode::Another).await;
+        let device = paired(&world.controller, 13, |_| {});
+        let connection = super::RemoteConnection::for_test(&world.controller, device);
+        let without = SessionId::new(kr_ipc::new_uuid());
+        let answer = glance_within(
+            &connection,
+            &glance_request(1, &[world.session_id, wrong, without]),
+            bounds(SHORT, LONG),
+        )
+        .await;
+        let entries = told(&answer).expect("the call is answered");
+        assert_eq!(entries.len(), 2, "the session with no worker has no entry");
+        for (entry, session_id) in entries.iter().zip([world.session_id, wrong]) {
+            assert_eq!(
+                entry.session_id, session_id,
+                "the identifier is the request's own"
+            );
+            assert_eq!(entry.state, GlanceState::NotAvailable);
+            assert_eq!(entry.age_ms, Nullable::null());
+            assert_eq!(entry.stands_for_ms, Nullable::null());
+        }
+        wrong_serving.abort();
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The batch's bound ends a read on its own where the worker's bound is far off: a worker that
+/// is silent, and a lookup of a worker that waits on the directory, are told as not available.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, _seen) = world(Mode::Stalled).await;
+        let device = paired(&world.controller, 14, |_| {});
+        let connection = super::RemoteConnection::for_test(&world.controller, device);
+        let request = glance_request(1, &[world.session_id]);
+        let stalled = glance_within(&connection, &request, bounds(LONG, SHORT)).await;
+        assert_eq!(
+            told(&stalled)
+                .expect("answered")
+                .iter()
+                .map(|entry| entry.state)
+                .collect::<Vec<_>>(),
+            vec![GlanceState::NotAvailable]
+        );
+        // The directory held: the lookup inside the batch waits, and the batch's bound ends it.
+        let held = world.controller.directory.lock().await;
+        let lookup = glance_within(&connection, &request, bounds(LONG, SHORT)).await;
+        drop(held);
+        assert_eq!(
+            told(&lookup)
+                .expect("answered")
+                .iter()
+                .map(|entry| entry.state)
+                .collect::<Vec<_>>(),
+            vec![GlanceState::NotAvailable]
+        );
+        world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The answer is written under the decision the call was made under: where the authority feed
+/// refuses while the write waits, nothing of the answer goes, and a device that holds its
+/// registration to the end is written the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_is_written_under_its_decision_and_the_feeds_refusal_stops_it() {
+    for refuses in [false, true] {
+        tokio::time::timeout(CASE_DEADLINE, async {
+            let (world, _seen) = world(Mode::Working).await;
+            let controller = &world.controller;
+            let device = paired(controller, 15, |_| {});
+            let recording = Arc::new(Recording::default());
+            let connection = super::RemoteConnection::for_test_writing_to(
+                controller,
+                device,
+                Box::new(Arc::clone(&recording)),
+            );
+            let answered = connection
+                .answer_now(ControlFrame::Request(glance_request(
+                    1,
+                    &[world.session_id],
+                )))
+                .await
+                .expect("the read is answered");
+            assert!(
+                answered.asked.is_some(),
+                "the answer keeps the decision of the call"
+            );
+            let (arrived, go) = controller.pause_after_the_feed_is_read();
+            let writing = tokio::spawn(async move {
+                connection.write_answer(connection.output(), answered).await
+            });
+            tokio::task::spawn_blocking(move || arrived.recv_timeout(CASE_DEADLINE))
+                .await
+                .expect("the wait ends")
+                .expect("the writer reaches the place it is stopped at");
+            if refuses {
+                controller.raise_the_unverified_withdrawal_refusal().await;
+            }
+            go.send(()).expect("the writer goes on");
+            tokio::time::timeout(CASE_DEADLINE, writing)
+                .await
+                .expect("the write ends within the wait")
+                .expect("the write ends");
+            let frames = recording.frames();
+            assert_eq!(frames.len(), 1, "one frame is written");
+            assert_eq!(
+                told(&frames[0]).is_ok(),
+                !refuses,
+                "the answer goes unless the feed refused: {frames:?}"
+            );
+            world.serving.abort();
+        })
+        .await
+        .expect("the case ends in time");
+    }
+}

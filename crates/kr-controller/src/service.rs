@@ -129,6 +129,7 @@ use barrier::Reach;
 use capabilities::DesktopReading;
 use create::PendingCreate;
 use inhibition::DemandScan;
+pub(crate) use workers::ForwardedCall;
 use workers::{UNACCOUNTED_WORKER, WORKER_EXCHANGE};
 pub(crate) use workflow_sessions::{
     AtTheHostsOwnWorkflow, NodeSession, WorkflowAdmission, WorkflowClose, WorkflowCreate,

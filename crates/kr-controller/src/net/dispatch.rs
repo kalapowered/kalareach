@@ -62,6 +62,8 @@ use crate::given::is_definite;
 use crate::given::{after_the_outcome, outcome_not_shown};
 use crate::service::Controller;
 
+#[cfg(test)]
+mod a_glance_over_the_workers;
 mod acting;
 mod decision;
 pub(super) mod forwarding;

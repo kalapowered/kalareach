@@ -109,6 +109,11 @@ pub(super) enum DeviceRead {
     Held,
     /// `session.open`: scopes the connection and says under what ([`RemoteConnection::session_open`]).
     Opening,
+    /// `session.glance`: what each of several sessions is doing, read from the worker of each
+    /// session the grant's selectors admit over the daemon's own link, with the device's envelope
+    /// ([`RemoteConnection::session_glance`]). It notes no share and ties the connection to no
+    /// session.
+    Glance,
     /// `session.describe`: the session's name from the environment's metadata store, filtered for
     /// this device. Generated text is answered only when the grant's history reaches back to the
     /// session's start, because a description can summarise anything the session did.
@@ -190,7 +195,7 @@ impl DeviceRead {
             Method::UploadStatus => Self::UploadStatus,
             Method::SessionImages => Self::SessionImages,
             Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
-            Method::SessionGlance => Self::Refused(Unserved::Glance),
+            Method::SessionGlance => Self::Glance,
             _ if crate::catalogue::CatalogueModule::serves(method) => Self::Catalogue,
             _ if crate::attention::AttentionModule::serves(method) => Self::Attention,
             _ => return None,
@@ -214,8 +219,6 @@ pub(super) enum Unserved {
     /// `input.write` sent as a mutation. Raw input is an ordered stream with no action identity,
     /// so it travels as a request.
     RawInput,
-    /// `session.glance`, which this host does not yet read from its workers for a paired device.
-    Glance,
 }
 
 impl Unserved {
@@ -247,10 +250,6 @@ impl Unserved {
             Self::RawInput => ProtocolError::new(
                 ErrorCode::InvalidArgument,
                 format!("{name} is raw input: it travels as a request and carries no action"),
-            ),
-            Self::Glance => ProtocolError::new(
-                ErrorCode::UnsupportedCapability,
-                format!("{name} is not served to a paired device by this host"),
             ),
         }
     }
@@ -388,6 +387,11 @@ impl RemoteConnection {
         // decision cannot, and its answer may be that the share is over.
         if entry.method == Method::SessionOpen {
             return self.session_open(request, entry, asked).await;
+        }
+        // A glance decides its own call, and the sessions it names one by one: it names no one
+        // session for the generic decision to be made over.
+        if entry.method == Method::SessionGlance {
+            return self.session_glance(request, entry, validated, asked).await;
         }
         // An `action.read` that names an action only is decided over the session the action was
         // performed on, so what the decision carries at the write boundary is the authority over
@@ -742,6 +746,16 @@ impl RemoteConnection {
                     ProtocolError::new(
                         ErrorCode::InvalidArgument,
                         "session.open is answered before it is routed",
+                    ),
+                );
+            }
+            // Answered before the routes are read, so a request cannot arrive here.
+            DeviceRead::Glance => {
+                return failure(
+                    request.request_id,
+                    ProtocolError::new(
+                        ErrorCode::InvalidArgument,
+                        "session.glance is answered before it is routed",
                     ),
                 );
             }

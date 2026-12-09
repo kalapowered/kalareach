@@ -9,8 +9,11 @@
 //!   is refused as `INVALID_ARGUMENT`, a request that names the session under another grant as
 //!   `PERMISSION_DENIED`, and a request that names no session is decided under the pairing grant.
 //! * A **host scope** serves the host's own reads, decided under the pairing grant. It refuses
-//!   every decision under a share and every route that reaches a worker, as `INVALID_ARGUMENT`, so
-//!   no worker link and no share can end it. It ends with the pairing.
+//!   every decision under a share and every route that reaches a worker through the connection's
+//!   own link, as `INVALID_ARGUMENT`, so no worker link and no share can end it. `session.glance`
+//!   is the one read that reaches workers on such a connection: it goes over the daemon's own link
+//!   with the device's envelope, decided under the pairing grant, and notes no share. A host-scoped
+//!   connection ends with the pairing.
 //!
 //! The grant a connection is opened under decides what it may do with the session, as it does for
 //! any request, and `session.open` returns what that decision allows.

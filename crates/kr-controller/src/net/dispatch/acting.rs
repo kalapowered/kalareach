@@ -427,7 +427,7 @@ impl RemoteConnection {
     }
 
     /// Whether a grant's selectors admit this session in this environment.
-    fn admits(&self, grant: &Grant, session_id: SessionId) -> bool {
+    pub(super) fn admits(&self, grant: &Grant, session_id: SessionId) -> bool {
         grant
             .environment_selector
             .admits(self.controller.paths().environment_id())

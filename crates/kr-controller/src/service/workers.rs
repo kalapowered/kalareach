@@ -54,14 +54,6 @@ const TELL_BEFORE_PUBLISHING: std::time::Duration = std::time::Duration::from_se
 /// A read the host admitted for a caller, as it goes to one worker over the read link
 /// ([`Controller::forwarded_over_the_read_link`]): the method and its parameters, and what the
 /// worker needs to answer as that caller and no one else.
-// Removed with the handler of the first read that goes this way, which is the first caller.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no read goes over the read link as its caller yet"
-    )
-)]
 pub(crate) struct ForwardedCall<'a, P: ?Sized> {
     /// The method asked.
     pub(crate) method: Method,
@@ -77,13 +69,6 @@ pub(crate) struct ForwardedCall<'a, P: ?Sized> {
 }
 
 impl<P: serde::Serialize + Sync + ?Sized> ForwardedCall<'_, P> {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no read goes over the read link as its caller yet"
-        )
-    )]
     async fn send_over(
         &self,
         link: &mut BoundLink,
@@ -641,13 +626,6 @@ impl Controller {
     ///   or the path may have ended it since, one fresh link is opened and the read is sent again,
     ///   inside the same deadline. A fresh link that fails is not tried again.
     /// - An answer that does not read as `R` ends the link.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no read goes over the read link as its caller yet"
-        )
-    )]
     pub(crate) async fn forwarded_over_the_read_link<P, R>(
         self: &Arc<Self>,
         worker: &KnownWorker,
@@ -696,6 +674,11 @@ impl Controller {
         })
         .await
         .map_err(|_| ControllerError::supervision("the worker did not answer the read in time"))?
+    }
+
+    /// The worker this daemon holds for a session, as the directory has it now.
+    pub(crate) async fn known_worker(&self, session_id: SessionId) -> Option<KnownWorker> {
+        self.directory.lock().await.get(session_id).cloned()
     }
 
     /// The slot of this daemon's read link to a worker, made for a worker the directory holds, with
