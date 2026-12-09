@@ -135,6 +135,107 @@ test('holds the text of a sheet as it was when the sheet opened', async ({ page 
   await expect(sheet.getByText('A later thing the agent said.')).toHaveCount(0)
 })
 
+/** Where the pane is scrolled, and what lies in its first view. */
+function reading(page: Page): Promise<{ fromEnd: number; top: number; first: string; offset: number }> {
+  return page.locator('.m-pane').evaluate((pane) => {
+    const frame = pane.getBoundingClientRect().top + pane.clientTop
+    const rows = Array.from(pane.querySelectorAll<HTMLElement>('[data-row][data-id]'))
+    const row = rows.find((each) => each.getBoundingClientRect().bottom > frame)
+    return {
+      fromEnd: pane.scrollHeight - pane.scrollTop - pane.clientHeight,
+      top: pane.scrollTop,
+      first: row?.getAttribute('data-id') ?? '',
+      offset: (row?.getBoundingClientRect().top ?? 0) - frame
+    }
+  })
+}
+
+/** Gives the host's log `count` more messages, each its own entry. */
+function sayMany(page: Page, count: number, from = 1): Promise<void> {
+  return say(page, Array.from({ length: count }, (_, index) => ['message', `Entry ${String(from + index)} said.`] as const))
+}
+
+test('opens at the end of the conversation and follows it while the reader is there', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 120)
+  await expect(page.getByText('Entry 120 said.')).toBeVisible({ timeout: READ })
+  expect((await reading(page)).fromEnd, 'the end is in view').toBeLessThanOrEqual(8)
+  await sayMany(page, 10, 121)
+  await expect(page.getByText('Entry 130 said.')).toBeVisible({ timeout: READ })
+  expect((await reading(page)).fromEnd, 'the reader followed the end').toBeLessThanOrEqual(8)
+  await expect(page.getByRole('button', { name: 'New messages' })).toHaveCount(0)
+})
+
+test('keeps the first row in view in place when earlier rows load, and when a row arrives while the reader is above', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 200)
+  await expect(page.getByText('Entry 200 said.')).toBeVisible({ timeout: READ })
+  // To the head of the window, where the control for earlier rows stands.
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = 0
+  })
+  const earlier = page.getByRole('button', { name: 'Show earlier' })
+  await expect(earlier).toBeVisible()
+  const before = await reading(page)
+  await earlier.click()
+  await expect.poll(async () => (await reading(page)).first, { message: 'the same row is first in view' }).toBe(before.first)
+  const after = await reading(page)
+  expect(Math.abs(after.offset - before.offset), 'the row lies where it did, within one pixel').toBeLessThanOrEqual(1)
+
+  // A reader above the end is not moved by a row that arrives, and is told that there is one.
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  const reader = await reading(page)
+  await sayMany(page, 1, 201)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toBeVisible({ timeout: READ })
+  const kept = await reading(page)
+  expect(kept.first, 'the same row is first in view').toBe(reader.first)
+  expect(Math.abs(kept.offset - reader.offset), 'and lies where it did').toBeLessThanOrEqual(1)
+  await control.click()
+  await expect(control).toHaveCount(0)
+  expect((await reading(page)).fromEnd, 'the control takes the reader to the end').toBeLessThanOrEqual(8)
+})
+
+test('closes a sheet with the place kept, and with the focus on the pane where its opener is out of view', async ({ page }) => {
+  await open(page)
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
+  await say(page, [['message', paragraphs.join('\n\n')]])
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await row.getByRole('button', { name: 'Show all' }).click()
+  await expect(page.getByTestId('stream-sheet')).toBeVisible()
+  // The reader's place while the sheet is open, with the opener carried out of the pane's box by the script.
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = 0
+  })
+  const place = (await reading(page)).top
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
+  const focused = await page.evaluate(() => document.activeElement?.className ?? '')
+  expect(focused, 'the focus went to the pane').toContain('m-pane')
+  expect((await reading(page)).top, 'closing the sheet moved nothing').toBe(place)
+})
+
+test('closes a sheet whose opener has left the window with the focus on the pane', async ({ page }) => {
+  await open(page)
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Row ${String(index + 1)} of the long output.`)
+  await say(page, [['message', paragraphs.join('\n\n')]])
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await row.getByRole('button', { name: 'Show all' }).click()
+  await expect(page.getByTestId('stream-sheet')).toBeVisible()
+  // The agent goes on talking: the window follows the end, and the row with the opener leaves it.
+  await sayMany(page, 90)
+  await expect(page.getByText('Entry 90 said.')).toHaveCount(1, { timeout: READ })
+  await expect(page.locator('.m-node[data-row="message"]', { hasText: 'Row 1 of the long output.' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
+  const focused = await page.evaluate(() => document.activeElement?.className ?? '')
+  expect(focused, 'the focus went to the pane').toContain('m-pane')
+})
+
 /** Types `words` in the composer and presses Send. */
 async function sendWords(page: Page, words: string): Promise<void> {
   await page.getByLabel('Message this session').fill(words)

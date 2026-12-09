@@ -943,10 +943,11 @@ export function MobileSession({
   }, [])
 
   // Restoring the position happens after the view has drawn, which is the only moment the element
-  // is tall enough to be scrolled to where it was.
+  // is tall enough to be scrolled to where it was. The conversation holds its own place (the end, or a row
+  // and its offset), which a number of pixels cannot keep while rows come and change.
   useEffect(() => {
     const element = paneRef.current
-    if (!element) return
+    if (!element || pane === 'semantic') return
     element.scrollTop = positions.current[pane]
   }, [pane])
 

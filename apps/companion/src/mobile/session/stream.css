@@ -256,6 +256,60 @@
   font-weight: 700;
 }
 
+/* ---- Earlier rows, and rows that arrived while the person read above ---------------------------------- */
+
+.m-earlier-button {
+  align-self: center;
+  min-block-size: var(--target);
+  padding: 0 var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--accent);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.m-earlier-button:active {
+  background: var(--subtle);
+}
+
+.m-earlier-button:focus-visible,
+.m-new:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/*
+ * 'New messages' stands at the foot of the pane, over the rows, for as long as the person is away from
+ * the end. Its box has no height in the flow, so it takes no room from the rows and never moves them.
+ */
+.m-new-wrap {
+  position: sticky;
+  inset-block-end: var(--gap-3);
+  display: flex;
+  justify-content: center;
+  block-size: 0;
+  pointer-events: none;
+}
+
+.m-new {
+  margin-block-start: calc(-1 * var(--target));
+  min-block-size: var(--target);
+  padding: 0 var(--gap-4);
+  border: 0;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
 /* ---- The sheet that holds a whole entry --------------------------------------------------------------- */
 
 .m-sheet-text {

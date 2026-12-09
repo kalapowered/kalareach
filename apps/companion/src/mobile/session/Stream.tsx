@@ -14,9 +14,9 @@ import { Sheet } from '../../components/ui'
 import type { ConversationItem } from '../../model/conversation'
 import { renderMarkdown } from '../../markdown/render'
 import {
-  FIRST_VIEW,
   buildStream,
   phaseWords,
+  showEarlier,
   type Aim,
   type HostRow,
   type OwnRow,
@@ -24,6 +24,7 @@ import {
   type Row
 } from '../model/stream'
 import type { Keeper } from './stream-keeper'
+import { useReaderPlace } from './use-place'
 import './stream.css'
 
 /** No image has been imported: a renderer never fetches one on a person's behalf. */
@@ -68,11 +69,34 @@ export function Stream({
   readonly openLink: (url: string) => void
   readonly keeper: Keeper
 }): ReactNode {
-  const stream = useMemo(() => buildStream(items, sends, FIRST_VIEW, aim), [items, sends, aim])
+  const { view, setView } = keeper
+  const stream = useMemo(() => buildStream(items, sends, view, aim), [items, sends, view, aim])
   const root = useRef<HTMLDivElement | null>(null)
+  const scroller = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    scroller.current = root.current?.closest<HTMLElement>('.m-pane') ?? null
+  }, [])
   const opener = useRef<HTMLElement | null>(null)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const first = stream.rows[0]?.id ?? ''
+  const last = stream.rows.at(-1)?.id ?? ''
+  const { fresh, toEnd, hold } = useReaderPlace({
+    root,
+    keeper,
+    ids: stream.ids,
+    sendCount: sends.length,
+    rowsKey: `${String(stream.rows.length)}|${first}|${last}`
+  })
+  // What the person opens or shuts holds their place first: the row grows or shrinks under them, and the end does not
+  // pull the view away from what they asked to read.
+  const kept: Keeper = {
+    ...keeper,
+    toggle: (key) => {
+      hold()
+      keeper.toggle(key)
+    }
+  }
   const showAll = (from: HTMLElement, held: Snapshot) => {
     opener.current = from
     setSnapshot(held)
@@ -95,14 +119,38 @@ export function Stream({
             ))}
           </ul>
         ) : null}
+        {stream.earlier === 'more' ? (
+          <button
+            type="button"
+            className="m-earlier-button"
+            onClick={() => {
+              hold()
+              setView((current) => showEarlier(stream.ids, current))
+            }}
+          >
+            Show earlier
+          </button>
+        ) : null}
+        {stream.earlier === 'limit' ? (
+          <p className="m-caption" data-testid="earlier-limit">
+            Earlier messages stay on the computer.
+          </p>
+        ) : null}
         {stream.rows.length === 0
           ? emptyWords === null
             ? null
             : <p className="m-empty">{emptyWords}</p>
           : stream.rows.map((row) => (
-              <RowView key={row.id} row={row} keeper={keeper} openLink={openLink} showAll={showAll} />
+              <RowView key={row.id} row={row} keeper={kept} openLink={openLink} showAll={showAll} />
             ))}
       </div>
+      {fresh > 0 ? (
+        <div className="m-new-wrap">
+          <button type="button" className="m-new" onClick={toEnd}>
+            New messages
+          </button>
+        </div>
+      ) : null}
       <Sheet
         open={sheetOpen}
         title={snapshot?.title ?? 'Message'}
@@ -111,7 +159,8 @@ export function Stream({
           setSheetOpen(false)
         }}
         returnTo={opener}
-        focusWhenGone={() => root.current?.closest<HTMLElement>('.m-pane') ?? null}
+        returnWithin={scroller}
+        focusWhenGone={() => scroller.current}
       >
         <div className="m-sheet-text" data-testid="stream-sheet">
           {snapshot === null ? null : snapshot.markdown ? (
@@ -156,7 +205,7 @@ function OwnRowView({
 }): ReactNode {
   const words = phaseWords(row.phase)
   return (
-    <div className="m-own" data-row="own" data-own="" data-phase={row.phase}>
+    <div className="m-own" data-row="own" data-own="" data-id={row.id} data-phase={row.phase}>
       <div className="m-own-bubble">
         <span className="visually-hidden">You: </span>
         {row.text === '' ? (
@@ -200,7 +249,7 @@ function HostRowView({
   switch (row.kind) {
     case 'message':
       return (
-        <div className="m-node" data-kind={row.entryKind} data-row="message">
+        <div className="m-node" data-kind={row.entryKind} data-row="message" data-id={row.id}>
           <span className="visually-hidden">Agent: </span>
           <Clipped
             id={row.id}
@@ -219,7 +268,7 @@ function HostRowView({
       )
     case 'done':
       return (
-        <div className="m-node" data-kind={row.entryKind} data-row="done">
+        <div className="m-node" data-kind={row.entryKind} data-row="done" data-id={row.id}>
           <span className="m-done">Done</span>
         </div>
       )
@@ -235,7 +284,7 @@ function HostRowView({
         </>
       )
       return (
-        <div className="m-node" data-kind={row.entryKind} data-row="tool" data-failed={row.failed ? '' : undefined}>
+        <div className="m-node" data-kind={row.entryKind} data-row="tool" data-id={row.id} data-failed={row.failed ? '' : undefined}>
           {canOpen ? (
             <button
               type="button"
@@ -270,7 +319,7 @@ function HostRowView({
     }
     case 'quiet':
       return (
-        <div className="m-node" data-kind={row.entryKind} data-row="quiet">
+        <div className="m-node" data-kind={row.entryKind} data-row="quiet" data-id={row.id}>
           <p className="m-quiet-label">{row.label}</p>
           {row.text.trim() === '' ? null : (
             <Clipped
@@ -310,6 +359,9 @@ function Clipped({
   readonly children: ReactNode
 }): ReactNode {
   const box: RefObject<HTMLDivElement | null> = useRef(null)
+  const controls: RefObject<HTMLDivElement | null> = useRef(null)
+  // Set when the person shuts the row: its controls are then brought back into view, since the row has shrunk.
+  const closing = useRef(false)
   const more = keeper.opened.has(`${id}:more`)
   const [cut, setCut] = useState(false)
   useLayoutEffect(() => {
@@ -319,6 +371,17 @@ function Clipped({
       setCut(element.scrollHeight > element.clientHeight + 1)
     }
     measure()
+    if (!more && closing.current) {
+      closing.current = false
+      requestAnimationFrame(() => {
+        const pane = element.closest<HTMLElement>('.m-pane')
+        const own = controls.current?.getBoundingClientRect()
+        if (pane === null || own === undefined) return
+        const frame = pane.getBoundingClientRect()
+        if (own.bottom > frame.bottom) pane.scrollTop += own.bottom - frame.bottom
+        else if (own.top < frame.top) pane.scrollTop -= frame.top - own.top
+      })
+    }
     const watch = new ResizeObserver(measure)
     watch.observe(element)
     return () => {
@@ -331,7 +394,7 @@ function Clipped({
         {children}
       </div>
       {cut || more ? (
-        <div className="m-clip-controls">
+        <div className="m-clip-controls" ref={controls}>
           {more && cut ? (
             <button
               type="button"
@@ -348,6 +411,7 @@ function Clipped({
             className="m-more"
             aria-expanded={more}
             onClick={() => {
+              closing.current = more
               keeper.toggle(`${id}:more`)
             }}
           >

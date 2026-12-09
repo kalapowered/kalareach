@@ -1185,6 +1185,13 @@ export interface ModalSurfaceOptions {
    */
   readonly returnTo?: RefObject<HTMLElement | null>
   /**
+   * The scroller that holds the control named by `returnTo`. Where it is given, the focus goes back with
+   * no scroll at all, and only to a control that can be seen in that scroller's box: a control that is
+   * kept but lies out of the box, or has gone, sends the focus to `whenGone` instead, so that closing
+   * the surface never moves what the person was reading.
+   */
+  readonly returnWithin?: RefObject<HTMLElement | null>
+  /**
    * The parts of the page behind the surface that take no focus, no press and no reader while it is
    * open: the parts named, or `'page'` for all of it. All of it is everything outside the branch the
    * surface is in: what the surface's own parent holds (the surface and what belongs to it, as its
@@ -1355,6 +1362,13 @@ const SPACE_PRESSES = [
 
 /** Whether this web view has the `inert` attribute. Where it has not, the surface's own Tab cycle holds the keyboard. */
 export const INERT_SUPPORTED = typeof HTMLElement !== 'undefined' && 'inert' in HTMLElement.prototype
+
+/** Whether any of `element`'s box lies in the visible box of `scroller`. */
+function inBox(element: HTMLElement, scroller: HTMLElement): boolean {
+  const box = element.getBoundingClientRect()
+  const frame = scroller.getBoundingClientRect()
+  return box.bottom > frame.top && box.top < frame.bottom && box.right > frame.left && box.left < frame.right
+}
 
 /**
  * What a surface that opens over the screen does for the keyboard while it is mounted.
@@ -1528,11 +1542,14 @@ export function useModalSurface(
         // to the page's body as the surface is hidden. A control that has gone from the page since,
         // or cannot hold the focus now, leaves the focus to where the page says it goes then.
         const back = asked.returnTo.current
-        if (back !== null && back.isConnected) {
-          back.focus()
-          if (document.activeElement !== back) asked.whenGone?.()?.focus()
+        const within = asked.returnWithin?.current ?? null
+        // Where a scroller is named, the focus makes no scroll and goes only to a control that is in its box.
+        const quiet: FocusOptions | undefined = asked.returnWithin === undefined ? undefined : { preventScroll: true }
+        if (back !== null && back.isConnected && (asked.returnWithin === undefined || (within !== null && inBox(back, within)))) {
+          back.focus(quiet)
+          if (document.activeElement !== back) asked.whenGone?.()?.focus(quiet)
         } else {
-          ;(asked.whenGone?.() ?? restoreFocus.current)?.focus()
+          ;(asked.whenGone?.() ?? restoreFocus.current)?.focus(quiet)
         }
       }
     }
@@ -1573,7 +1590,8 @@ export function Sheet({
   footer,
   messageAt = 'foot',
   focusWhenGone,
-  returnTo
+  returnTo,
+  returnWithin
 }: {
   readonly open: boolean
   readonly title: string
@@ -1597,6 +1615,8 @@ export function Sheet({
   readonly focusWhenGone?: () => HTMLElement | null
   /** The control the focus goes to as the surface closes, in place of the one that had it as it opened. */
   readonly returnTo?: RefObject<HTMLElement | null>
+  /** The scroller that holds that control: the focus then goes back with no scroll, and only to a control seen in it. */
+  readonly returnWithin?: RefObject<HTMLElement | null>
 }): ReactNode {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
@@ -1716,6 +1736,7 @@ export function Sheet({
   useModalSurface(sheetRef, mounted, close, {
     whenGone: focusWhenGone,
     returnTo,
+    returnWithin,
     inactive: open ? 'page' : undefined,
     still: open
   })

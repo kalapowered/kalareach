@@ -749,6 +749,8 @@
 .m-pane {
   overflow-y: auto;
   overscroll-behavior-y: contain;
+  /* The conversation holds the reader's place by hand, in every engine: one engine's own anchoring must not hide a broken hold. */
+  overflow-anchor: none;
   min-block-size: 0;
   scrollbar-width: none;
 }
