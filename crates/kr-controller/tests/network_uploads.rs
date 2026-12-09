@@ -825,14 +825,19 @@ async fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> Poll<F::Ou
         .await
 }
 
-/// Writes `frame` to a stream the future owns, and gives the stream back with the result, so that a
-/// write that is pending holds the stream and the case can ask again.
-async fn write_owned(
+/// Writes `frames` one after the other to a stream the future owns, and gives the stream back with
+/// the first failure or `Ok`, so that a write that is pending holds the stream and the case can ask
+/// again.
+async fn write_all_owned(
     mut stream: DataStream,
-    frame: ControlFrame,
+    frames: Vec<ControlFrame>,
 ) -> (DataStream, kr_transport::Result<()>) {
-    let written = stream.write_message(&frame).await;
-    (stream, written)
+    for frame in &frames {
+        if let Err(error) = stream.write_message(frame).await {
+            return (stream, Err(error));
+        }
+    }
+    (stream, Ok(()))
 }
 
 /// How many bytes of the upload are staged and verified, read from the service.
@@ -1276,24 +1281,18 @@ async fn a_stalled_chunk_stream_leaves_the_upload_status_readable_with_its_bitma
         .expect("the first chunk is written");
     arrived(held).await;
 
-    // Further frames are written until a write is pending, by the sizes.
-    let mut idle = Some(stream);
-    let mut stalled = None;
-    for index in 1..4 {
-        let frame = chunk_frame(&host, &device.raw, transfer, &whole, index);
-        let mut write = Box::pin(write_owned(idle.take().expect("the stream"), frame));
-        match poll_once(&mut write).await {
-            Poll::Ready((stream, written)) => {
-                written.expect("a frame that fits the credit is written");
-                idle = Some(stream);
-            }
-            Poll::Pending => {
-                stalled = Some(write);
-                break;
-            }
-        }
-    }
-    let mut stalled = stalled.expect("a write is pending once the credit is spent");
+    // The held chunk is the first frame, and the host reads nothing more from the stream while it is
+    // held, so the credit the stream is given ends one window past that frame, whenever the
+    // host's updates arrive. The other three frames are one write: it carries more than that
+    // credit, so it cannot finish while the chunk is held, and it is pending at every poll.
+    let rest = (1..4)
+        .map(|index| chunk_frame(&host, &device.raw, transfer, &whole, index))
+        .collect();
+    let mut stalled = Box::pin(write_all_owned(stream, rest));
+    assert!(
+        matches!(poll_once(&mut stalled).await, Poll::Pending),
+        "a write past the credit is pending"
+    );
     let status = status_of(&device.raw, transfer).await;
     assert!(
         nothing_staged(&status),
