@@ -16,6 +16,9 @@
 //!   binding revision of the item are those the instance holds, and it honours privacy mode as
 //!   every entry does.
 //!
+//! Each takes a `WordsEntry`, which only the router of a qualified connector's stream makes
+//! (`crate::broker::words`), so a call from any other module of the broker does not compile.
+//!
 //! The words are kept as any entry is: bounded in bytes, cleared with the log, and never longer
 //! lived than the instance.
 
@@ -27,6 +30,7 @@ use super::{Exhausted, ObservedUnder, SemanticLog};
 use crate::broker::PackageIdentity;
 use crate::broker::gateway::member_at;
 use crate::broker::observation::PrivacyMark;
+use crate::broker::words::WordsEntry;
 
 /// The kind an agent's own words are recorded under.
 const MESSAGE_KIND: &str = kr_protocol::agent::AGENT_WORDS_KIND;
@@ -121,8 +125,9 @@ pub struct AgentWords {
 impl AgentWords {
     /// Reads an agent's words out of one frame of a qualified connector.
     ///
-    /// `instance`, `binding_revision` and `package` are the instance the frame arrived on, the
-    /// revision in force when it did, and the package whose connection carried it.
+    /// `entry` is what only the router of a qualified connector's stream makes, so that no other
+    /// call compiles. `instance`, `binding_revision` and `package` are the instance the frame
+    /// arrived on, the revision in force when it did, and the package whose connection carried it.
     ///
     /// Each place must hold a non-empty string, and the message's identity at most
     /// `MAX_UPSTREAM_MESSAGE_BYTES` bytes.
@@ -131,6 +136,7 @@ impl AgentWords {
     ///
     /// Returns [`NotWords`] naming what the frame lacks at the place the table gives.
     pub(in crate::broker) fn decode(
+        _entry: &WordsEntry,
         places: &WordsPlaces,
         frame: &serde_json::Value,
         instance: ApplicationInstanceId,
@@ -212,7 +218,9 @@ impl SemanticLog {
     /// Appends an agent's own words as an entry of the kind `message`, made under `under`, and
     /// returns its cursor.
     ///
-    /// `instance`, `conversation` and the revision in `under` are what the instance holds now. The
+    /// `entry` is what only the router of a qualified connector's stream makes, so that no other
+    /// call compiles. `instance`, `conversation` and the revision in `under` are what the instance
+    /// holds now. The
     /// words are written only when they are the item's own: its instance, its conversation and the
     /// binding revision it was read under, in a turn that is known, and once for each identity.
     /// `admitted` is the privacy mark taken where that turn started; the words are kept only when
@@ -225,8 +233,10 @@ impl SemanticLog {
     /// revision's, when no turn is known, when the log already holds the identity, when privacy
     /// mode changed since `admitted` (the entry number is taken and nothing is kept), or when the
     /// log has given its last entry number; nothing is recorded then.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::broker) fn append_agent_words(
         &mut self,
+        _entry: &WordsEntry,
         words: AgentWords,
         instance: ApplicationInstanceId,
         conversation: Option<&AgentThreadId>,
@@ -319,6 +329,7 @@ mod tests {
     use super::*;
     use crate::broker::observation::ObservationLane;
     use crate::broker::semantic::{HistoryKind, MAX_ENTRY_TEXT_BYTES};
+    use crate::broker::words::tests::an_entry;
 
     fn path(names: &[&str]) -> FieldPath {
         FieldPath {
@@ -378,6 +389,7 @@ mod tests {
     /// The words of one item of the frame above.
     fn words_of(instance: ApplicationInstanceId, item: &str, text: &str) -> AgentWords {
         AgentWords::decode(
+            &an_entry(),
             &places(),
             &frame_of(item, text),
             instance,
@@ -401,6 +413,7 @@ mod tests {
         let held = instance();
         let cursor = log
             .append_agent_words(
+                &an_entry(),
                 words(held, "I have read the file."),
                 held,
                 Some(&thread()),
@@ -428,6 +441,7 @@ mod tests {
                      conversation: Option<&AgentThreadId>,
                      number: u64| {
             log.append_agent_words(
+                &an_entry(),
                 words,
                 instance,
                 conversation,
@@ -465,7 +479,8 @@ mod tests {
     fn a_frame_that_lacks_a_place_is_not_words() {
         let held = instance();
         let decode = |frame: &serde_json::Value| {
-            AgentWords::decode(&places(), frame, held, revision(1), &package()).map(|_| ())
+            AgentWords::decode(&an_entry(), &places(), frame, held, revision(1), &package())
+                .map(|_| ())
         };
         assert_eq!(
             decode(&serde_json::json!({ "params": { "itemId": "m", "text": "x" } })),
@@ -525,6 +540,7 @@ mod tests {
         let held = instance();
         let write = |log: &mut SemanticLog, text: &str| {
             log.append_agent_words(
+                &an_entry(),
                 words_of(held, "m-bound", text),
                 held,
                 Some(&thread()),
@@ -565,6 +581,7 @@ mod tests {
         for number in 0..=MAX_MESSAGE_ENTRIES {
             let cursor = log
                 .append_agent_words(
+                    &an_entry(),
                     words_of(held, &format!("m-{number}"), "w"),
                     held,
                     Some(&thread()),
@@ -594,6 +611,7 @@ mod tests {
         for number in 0..=fits {
             let cursor = log
                 .append_agent_words(
+                    &an_entry(),
                     words_of(held, &format!("m-{number}"), &text),
                     held,
                     Some(&thread()),
@@ -619,6 +637,7 @@ mod tests {
         };
         let write = |log: &mut SemanticLog, item: &str, routed_by: &PackageIdentity| {
             let words = AgentWords::decode(
+                &an_entry(),
                 &places(),
                 &frame_of(item, "said"),
                 held,
@@ -627,6 +646,7 @@ mod tests {
             )
             .expect("words");
             log.append_agent_words(
+                &an_entry(),
                 words,
                 held,
                 Some(&thread()),
@@ -697,6 +717,7 @@ mod tests {
         let held = instance();
         let write = |log: &mut SemanticLog, item: &str, mark: PrivacyMark| {
             log.append_agent_words(
+                &an_entry(),
                 words_of(held, item, "said"),
                 held,
                 Some(&thread()),
@@ -730,6 +751,7 @@ mod tests {
         let held = instance();
         let write = |log: &mut SemanticLog, words: AgentWords, under: ObservedUnder| {
             log.append_agent_words(
+                &an_entry(),
                 words,
                 held,
                 Some(&thread()),
@@ -763,6 +785,7 @@ mod tests {
 
         // The same identifier in another conversation is another identity.
         let elsewhere = AgentWords::decode(
+            &an_entry(),
             &places(),
             &serde_json::json!({ "params": { "threadId": "t-2", "itemId": "m-1", "text": "c" } }),
             held,
@@ -772,6 +795,7 @@ mod tests {
         .expect("words");
         let other = AgentThreadId::new("t-2").expect("a thread");
         log.append_agent_words(
+            &an_entry(),
             elsewhere,
             held,
             Some(&other),
@@ -793,6 +817,7 @@ mod tests {
         let held = instance();
         let write = |log: &mut SemanticLog, item: &str, mark: PrivacyMark| {
             log.append_agent_words(
+                &an_entry(),
                 words_of(held, item, "said"),
                 held,
                 Some(&thread()),
@@ -835,6 +860,7 @@ mod tests {
         let (mut log, lane) = log();
         let held = instance();
         log.append_agent_words(
+            &an_entry(),
             words(held, "a private sentence"),
             held,
             Some(&thread()),
