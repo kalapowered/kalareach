@@ -50,24 +50,20 @@ async function openWithoutLiveScreen(page: Page): Promise<void> {
     [SESSION, SHARE] as const
   )
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  // The host serves the session's conversation, so it opens on Chat; the share has no live screen.
+  await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
   await expect(page.getByTestId('no-live-screen')).toBeVisible()
 }
 
 /**
- * Whether the tab row is collapsed, by the measure of the case at three window sizes (a box that is its
- * frame alone, which a touch at its centre goes through), and whether a touch at the centre of each tab
- * reaches that tab inside the room above any keyboard.
+ * Whether a touch at the centre of each choice of the switch reaches that choice inside the room above
+ * any keyboard.
  */
-function readTabRow(page: Page): Promise<{ collapsed: boolean; tabs: boolean[] }> {
+function readTabs(page: Page): Promise<boolean[]> {
   return page.evaluate(() => {
-    const row = document.querySelector('.m-session .segmented')
-    if (row === null) return { collapsed: true, tabs: [] }
-    const box = row.getBoundingClientRect()
-    const through = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-    const collapsed = box.width <= 12 && box.height <= 12 && (through === null || !row.contains(through))
     const room = window.visualViewport?.height ?? window.innerHeight
-    const tabs = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
+    return Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
       const frame = tab.getBoundingClientRect()
       const x = frame.left + frame.width / 2
       const y = frame.top + frame.height / 2
@@ -75,7 +71,6 @@ function readTabRow(page: Page): Promise<{ collapsed: boolean; tabs: boolean[] }
       const hit = document.elementFromPoint(x, y)
       return inside && hit !== null && tab.contains(hit)
     })
-    return { collapsed, tabs }
   })
 }
 
@@ -170,7 +165,7 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(await page.evaluate(() => window.krTestHost?.forgottenHosts.length)).toBe(0)
   })
 
-  test(`opens a session of the list on its terminal when no conversation is read from its agent, at 390 by 844, ${scheme}`, async ({
+  test(`opens a session of the list on its terminal alone when the host serves no conversation for it, at 390 by 844, ${scheme}`, async ({
     page
   }) => {
     await page.emulateMedia({ colorScheme: scheme })
@@ -190,88 +185,46 @@ for (const scheme of ['light', 'dark'] as const) {
 
     await row.click()
     await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-    await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
     await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+    // The terminal stands alone: with no conversation to choose, the session draws no switch.
+    await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
     await page.screenshot({ path: shot('session-opened', scheme) })
-
-    // The pane stays where it opened. The conversation is one tap away and says why nothing is sent.
-    await page.getByRole('tab', { name: 'Conversation' }).click()
-    await expect(page.getByText('No conversation to show for this session. Use the Terminal tab.')).toBeVisible()
-    await expect(
-      page.getByText('Messages from the phone do not reach this session. Use the Terminal tab.')
-    ).toBeVisible()
-    await page.screenshot({ path: shot('session-conversation', scheme) })
   })
 
-  // A terminal that is the first pane is told the room it has, and a way to change the view stays in
-  // view. Three checks: the tab row where the window has room for it, and on a short window (530 high or
-  // less, 480 wide or less) the dock's control, since the terminal's pane collapses the tab row there;
-  // the size that the phone told the host last fits the terminal and is not short of the room by two
-  // rows or more; and the surface clips what does not fit. The stand-in host makes no frame for a later
-  // told size, so the rows drawn in the page are not what these checks read.
+  // A terminal that is shown is told the room it has, and the switch between the views stays in view at
+  // every window size, a short one included. Two checks: a touch at the centre of each choice of the
+  // switch reaches it; and the size that the phone told the host last fits the terminal and is not short
+  // of the room by two rows or more, and the surface clips what does not fit. The stand-in host makes no
+  // frame for a later told size, so the rows drawn in the page are not what these checks read.
   for (const [width, height] of [
     [320, 480],
     [320, 568],
     [390, 844]
   ] as const) {
-    test(`opens a session on its terminal inside its room and keeps a way to change the view in view, ${String(width)} by ${String(height)}, ${scheme}`, async ({
+    test(`opens a session on its terminal inside its room and keeps the switch in view, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
       await page.emulateMedia({ colorScheme: scheme })
       await page.setViewportSize({ width, height })
       await page.goto('/harness.html?surface=ios&session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
+      // The host serves the session's conversation, so the screen opens on Chat and the terminal is one press away.
+      await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
-      if (height <= 530 && width <= 480) {
-        // The tab row is clipped and out of the flow: its box is its own frame (the padding and the border,
-        // which the collapse leaves) and a touch at the centre of that box reaches nothing of it. The dock's
-        // control stands inside the window and takes a touch.
-        await expect
-          .poll(
-            () =>
-              page.evaluate(() => {
-                const row = document.querySelector('.m-session .segmented')
-                if (row === null) return 'no tab row'
-                const box = row.getBoundingClientRect()
+      // Each choice of the switch is what a touch at its centre reaches.
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() =>
+              Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
+                const box = tab.getBoundingClientRect()
                 const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-                const framed = box.width <= 12 && box.height <= 12
-                return framed && (hit === null || !row.contains(hit)) ? 'collapsed' : 'drawn'
-              }),
-            { message: 'the tab row is collapsed on a short window' }
-          )
-          .toBe('collapsed')
-        await expect
-          .poll(
-            () =>
-              page.evaluate(() => {
-                const control = document.querySelector<HTMLElement>('[data-testid="show-conversation"]')
-                if (control === null) return 'no control'
-                const box = control.getBoundingClientRect()
-                const x = box.left + box.width / 2
-                const y = box.top + box.height / 2
-                const inside = box.width > 0 && box.height > 0 && x > 0 && x < window.innerWidth && y > 0 && y < window.innerHeight
-                const hit = document.elementFromPoint(x, y)
-                return inside && hit !== null && control.contains(hit) ? 'reached' : 'not reached'
-              }),
-            { message: 'a touch at the centre of the dock’s control reaches it, inside the window' }
-          )
-          .toBe('reached')
-      } else {
-        // Every tab is what a touch at its centre reaches.
-        await expect
-          .poll(
-            () =>
-              page.evaluate(() =>
-                Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
-                  const box = tab.getBoundingClientRect()
-                  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-                  return hit !== null && tab.contains(hit)
-                })
-              ),
-            { message: 'a touch at the centre of each tab reaches that tab' }
-          )
-          .toEqual([true, true, true])
-      }
+                return hit !== null && tab.contains(hit)
+              })
+            ),
+          { message: 'a touch at the centre of each choice reaches that choice' }
+        )
+        .toEqual([true, true])
       // The size that the phone told the host last fits its terminal, and is not short of the room by two
       // rows or more; and the surface clips what does not fit.
       await expect
@@ -302,14 +255,13 @@ for (const scheme of ['light', 'dark'] as const) {
     })
   }
 
-  // The dock's control is the way back only where the dock stands. A terminal pane with no live screen
-  // has none, so on a short window, with or without a keyboard, the tab row stays and the tab that the
-  // pane's sentence names is one press away.
+  // A terminal pane with no live screen has no dock, so on a short window, with or without a keyboard,
+  // the switch stays and the kept output is one press away, beside the sentence, and one press back.
   for (const [state, covered] of [
     ['', 0],
     [', under a keyboard', 200]
   ] as const) {
-    test(`keeps the tab row on a terminal pane with no live screen and changes the pane on a press of the tab it names, 320 by 480${state}, ${scheme}`, async ({
+    test(`keeps the switch on a terminal pane with no live screen and opens the output beside its sentence, 320 by 480${state}, ${scheme}`, async ({
       page
     }) => {
       await page.emulateMedia({ colorScheme: scheme })
@@ -334,20 +286,25 @@ for (const scheme of ['light', 'dark'] as const) {
       }
 
       const sentence = page.getByTestId('no-live-screen')
-      await expect(sentence).toContainText('Use the Output tab')
+      await expect(sentence).toContainText('This share does not include the live screen.')
       await expect(sentence).toBeInViewport()
       // No control of the dock stands.
       await expect(page.locator('.ms-dock')).toHaveCount(0)
-      await expect(page.getByTestId('show-conversation')).toHaveCount(0)
-      // The tab row is drawn, and a touch at the centre of each tab reaches it, inside the window.
+      // The switch is drawn, and a touch at the centre of each choice reaches it, inside the window.
       await expect
-        .poll(() => readTabRow(page), { message: 'the tab row is drawn and each tab is reached by a touch at its centre' })
-        .toEqual({ collapsed: false, tabs: [true, true, true] })
+        .poll(() => readTabs(page), { message: 'a touch at the centre of each choice reaches that choice' })
+        .toEqual([true, true])
+      // The way into the output stands beside the sentence and takes a touch at its centre.
+      const way = page.getByRole('button', { name: 'Open the output' })
+      await expect(way).toBeInViewport()
       await page.screenshot({ path: shot(`terminal-no-live-screen-320x480${covered > 0 ? '-keyboard' : ''}`, scheme) })
 
-      await page.getByRole('tab', { name: 'Output', exact: true }).click()
+      await way.click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'output')
-      await expect(page.getByRole('tab', { name: 'Output', exact: true })).toHaveAttribute('aria-selected', 'true')
+      // The one control over the output goes back to the sentence it came from.
+      await page.getByRole('button', { name: 'Close the output' }).click()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+      await expect(sentence).toBeVisible()
     })
   }
 }

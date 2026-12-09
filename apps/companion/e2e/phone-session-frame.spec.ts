@@ -120,3 +120,92 @@ test('the bar keeps one height whether a state is drawn under its title or not',
   const left = await bar.evaluate((element) => element.getBoundingClientRect().height)
   expect(left, 'the line under the title is kept where no state is drawn').toBeCloseTo(drawn, 0)
 })
+
+type Box = readonly [number, number, number, number]
+
+/** The rectangle of the first element that matches `selector`: left, top, width, height. */
+function rectangleOf(page: Page, selector: string): Promise<Box> {
+  return page.locator(selector).first().evaluate((element): Box => {
+    const box = element.getBoundingClientRect()
+    return [box.left, box.top, box.width, box.height]
+  })
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  test(`the switch is one node with one rectangle in both views, on ${surface}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await page.locator('.ms-body > .ms-switch').evaluate((slot) => {
+      ;(window as unknown as { krSwitch?: Element }).krSwitch = slot.firstElementChild ?? undefined
+    })
+    const inChat = await rectangleOf(page, '.ms-body > .ms-switch')
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    await expect.poll(() => rectangleOf(page, '.ms-body > .ms-switch'), { message: 'the row stands where it stood in Chat' }).toEqual(inChat)
+    const same = await page.evaluate(
+      () => document.querySelector('.ms-body > .ms-switch')?.firstElementChild === (window as unknown as { krSwitch?: Element }).krSwitch
+    )
+    expect(same, 'the row is not made again at a change of view').toBe(true)
+  })
+
+  test(`an arrow key changes the view and the focus stays on the switch, on ${surface}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+    const chat = page.getByRole('tab', { name: 'Chat' })
+    const terminal = page.getByRole('tab', { name: 'Terminal' })
+    await expect(chat).toHaveAttribute('aria-selected', 'true')
+    await chat.focus()
+    await expect(chat).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    await expect(terminal, 'the focus is on the choice that the arrow key chose').toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    await expect(chat).toBeFocused()
+  })
+}
+
+test('a slot with nothing in it takes no room: the view starts where the body starts', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  // A session in which no conversation is served: it has no switch, and with no notice the notices slot is empty too.
+  const working = await page.evaluate(() => {
+    const added = window.krTestHost?.addWorkingSession() ?? ''
+    document.dispatchEvent(new Event('visibilitychange'))
+    return added
+  })
+  expect(working).not.toBe('')
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  await page.locator(`.pl-row[data-session="${working}"]`).click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
+  const body = await rectangleOf(page, '.ms-body')
+  const view = await rectangleOf(page, '.ms-body > .ms-view')
+  expect(view[1] - body[1], 'the view starts at the top of the body').toBeCloseTo(0, 0)
+})
+
+test('the switch row is added late with no motion and the view that the route named stays', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.evaluate(() => {
+    const moved: string[] = []
+    ;(window as unknown as { krSwitchMotion?: string[] }).krSwitchMotion = moved
+    for (const kind of ['transitionrun', 'animationstart'] as const) {
+      document.addEventListener(
+        kind,
+        (event) => {
+          if (event.target instanceof Element && event.target.closest('.ms-switch') !== null) moved.push(kind)
+        },
+        true
+      )
+    }
+  })
+  await page.getByRole('button', { name: /^Open terminal/ }).first().click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  // The host's answer arrives after the route decided: the row is added and the terminal stays chosen.
+  await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  const motion = await page.evaluate(() => (window as unknown as { krSwitchMotion?: string[] }).krSwitchMotion ?? [])
+  expect(motion, 'no transition or animation starts on the switch row').toEqual([])
+})

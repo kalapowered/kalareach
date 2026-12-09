@@ -29,7 +29,6 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
       sessionId={sessionId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />

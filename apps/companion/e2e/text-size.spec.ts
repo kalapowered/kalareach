@@ -146,13 +146,13 @@ test.describe('the page follows the system text size', () => {
       page.getByText('Looking into why the reconnect test is flaky.')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const normal = (await line().boundingBox())?.height ?? 0
     expect(normal).toBeGreaterThan(0)
 
     await withSystemTextScale(page, LARGEST)
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const large = (await line().boundingBox())?.height ?? 0
     expect(large, 'a line of the conversation at the largest size').toBeGreaterThan(normal * 1.3)
     expect(await rootSize(page)).toBeCloseTo(16 * LARGEST, 1)
@@ -353,14 +353,14 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       'a session’s conversation',
       `&session=${SESSION}`,
       async (page) => {
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
       }
     ],
     [
       'a session after an action nobody knows the end of',
       `&session=${SESSION}`,
       async (page) => {
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         await page.evaluate(() => {
           window.krTestHost?.leaveNextSendUnconfirmed()
         })
@@ -496,7 +496,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.leaveNextSendUnconfirmed()
       })
@@ -789,7 +789,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.leaveNextSendUnconfirmed()
       })
@@ -869,7 +869,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await field.fill('hello there')
       const send = page.getByRole('button', { name: 'Send', exact: true })
@@ -1134,7 +1134,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles(FILE)
@@ -1196,7 +1196,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.locator('.m-shell')).toBeVisible()
       await page.clock.install()
       const opened = page.waitForEvent('filechooser')
@@ -1222,7 +1222,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1391,7 +1391,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           await withWideFace(page)
           await page.setViewportSize({ width, height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-          await page.getByRole('tab', { name: 'Conversation' }).click()
+          await page.getByRole('tab', { name: 'Chat' }).click()
           // A session has no tab bar: its foot carries the platform's inset.
           await expect(page.locator('.m-tabbar')).toHaveCount(0)
           const opened = page.waitForEvent('filechooser')
@@ -1517,7 +1517,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       await withWideFace(page)
       await page.setViewportSize({ width: 320, height: 568 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
@@ -1582,7 +1582,7 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       await withWideFace(page)
       await page.setViewportSize({ width, height })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
@@ -1879,7 +1879,7 @@ test.describe('a passing message and reduced motion', () => {
       })
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)

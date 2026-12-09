@@ -46,7 +46,6 @@ function OnSession({
       grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />
@@ -414,7 +413,7 @@ describe("the phone's Stop beside Send", () => {
     await screen.findByTestId('composer-interrupt')
     await settled()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     const stop = await screen.findByTestId('composer-interrupt')
     tap(stop)
     await quiet()
@@ -1403,7 +1402,7 @@ describe("the phone's composition guard after the field is drawn again", () => {
     const { person } = await open()
     const before = screen.getByLabelText<HTMLTextAreaElement>('Message this session')
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     const field = await screen.findByLabelText<HTMLTextAreaElement>('Message this session')
     expect(field).not.toBe(before)
 

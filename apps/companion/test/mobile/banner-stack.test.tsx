@@ -46,7 +46,6 @@ function OutOfContact(): ReactNode {
       grantId={SHARE}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={false}
       onBack={() => undefined}
     />

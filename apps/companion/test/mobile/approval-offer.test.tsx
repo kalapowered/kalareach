@@ -203,7 +203,7 @@ describe.each(PLATFORMS)('the %s inbox sheet of an approval that cannot be answe
 describe.each(PLATFORMS)('the %s session screen of an agent that asks for approvals in its terminal', (surface) => {
   /** The screen opens on its terminal, so the conversation is taken first. */
   const inConversation = async (): Promise<void> => {
-    await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
+    await userEvent.click(await screen.findByRole('tab', { name: 'Chat' }))
   }
   const notice = async () => {
     await inConversation()

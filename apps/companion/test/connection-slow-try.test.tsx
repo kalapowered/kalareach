@@ -91,8 +91,8 @@ async function outage(shell: keyof typeof SHELLS, marked: boolean): Promise<Run>
   const { port, controls } = fakeHost()
   const { open, line, beside, live } = SHELLS[shell]
   open(port)
-  // The phone opens the session on its terminal first; the screens compared here are the conversation's.
-  if (shell === 'phone') await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
+  // The phone opens the session on its chat once the host's answer is in; the screens compared here are the chat's.
+  if (shell === 'phone') await userEvent.click(await screen.findByRole('tab', { name: 'Chat' }))
   // A session's bar on the phone draws no connection line, so the phone's line stays empty throughout.
   await waitFor(() => {
     expect(line()?.textContent ?? '').toBe(live)

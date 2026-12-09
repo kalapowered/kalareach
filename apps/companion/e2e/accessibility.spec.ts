@@ -20,7 +20,7 @@ async function openSession(page: Page, surface: 'ios' | 'android', width = 390):
   await page.setViewportSize({ width, height: 844 })
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
   // A session opened with no pane named shows its terminal first.
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeVisible()
 }
 

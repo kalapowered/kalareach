@@ -26,6 +26,13 @@ import { overrunning, stopWrapping } from './layout'
  * over a button that has no tab index unless Option is held, so the case holds it there, as the walks of the other
  * specs do.
  */
+/** Opens the phone's retained output where the live screen stands: from the terminal, by the tray's item. */
+async function openPhoneOutput(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await page.getByRole('button', { name: 'More keys and options' }).click()
+  await page.getByTestId('tray-output').click()
+}
+
 function shiftTab(browserName: string): string {
   return `${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Shift+Tab`
 }
@@ -557,7 +564,7 @@ test.describe("a session's retained output", () => {
     }, MAIN)
     await page.getByRole('button', { name: 'Sessions' }).click()
     await page.getByTestId('session-row-1').click()
-    await page.getByRole('tab', { name: 'Output' }).click()
+    await openPhoneOutput(page)
     const scroll = page.getByTestId('output-scroll')
     await expect(scroll).toContainText('line 3999')
     await expect(scroll).toHaveAttribute('data-following', 'true')
@@ -592,9 +599,9 @@ test.describe("a session's retained output", () => {
     const kept = await reading(scroll)
 
     // To the conversation and back: the same page, the same distance from the top.
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     await page.getByTestId('conversation').waitFor()
-    await page.getByRole('tab', { name: 'Output' }).click()
+    await openPhoneOutput(page)
     await expect.poll(() => reading(scroll)).toEqual(kept)
     await page.screenshot({ path: shot(`output-13.15-${test.info().project.name}`) })
 
@@ -636,7 +643,7 @@ test.describe("a paired device's view of a session's retained output", () => {
     }, MAIN)
     await page.getByRole('button', { name: 'Sessions' }).click()
     await page.getByTestId('session-row-1').click()
-    await page.getByRole('tab', { name: 'Output' }).click()
+    await openPhoneOutput(page)
     const scroll = page.getByTestId('output-scroll')
     await expect(scroll).toContainText('line 3999')
 
@@ -682,7 +689,7 @@ test.describe('the semantic view', () => {
     await page.getByTestId('composer-input').fill('half a thought')
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await page.getByTestId('raw-terminal').waitFor()
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     await expect(page.getByTestId('composer-input')).toHaveValue('half a thought')
     await page.screenshot({ path: shot('conversation-13.03'), fullPage: true })
   })
@@ -1008,7 +1015,7 @@ test.describe('nothing claimed before the first answer', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await holdFirstConnectionRead(page)
     await page.goto('/harness.html?surface=ios&session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     await expect(page.getByLabel('Message this session')).toBeVisible()
     const connection = page.locator('.m-connection')
 
@@ -1701,7 +1708,7 @@ test.describe("the program's keyboard", () => {
     await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
     // The person puts the focus on another control of the screen before control ends, and the field
     // goes; what they chose is not taken from them.
-    await page.getByRole('tab', { name: 'Conversation' }).focus()
+    await page.getByRole('tab', { name: 'Chat' }).focus()
     await page.evaluate(() => {
       window.krTestHost?.terminalViews.at(-1)?.loseControl()
     })
@@ -1717,7 +1724,7 @@ test.describe("the program's keyboard", () => {
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=android&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     // The draft field stands on the conversation; the terminal view has none.
     const field = page.getByLabel('Message this session')
     await field.fill('ls')
@@ -1762,7 +1769,7 @@ test.describe("the program's keyboard", () => {
     }) => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       // The draft is written on the conversation, where the field stands; the terminal view has none.
       await page.getByLabel('Message this session').fill('a draft')
       await page.getByRole('tab', { name: 'Terminal' }).click()
@@ -1801,7 +1808,7 @@ test.describe("the program's keyboard", () => {
       // Control ends: the draft is on the conversation as it was.
       await page.getByRole('switch', { name: 'Take control' }).click()
       await expect(page.getByLabel('Type to the program')).toHaveCount(0)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.getByLabel('Message this session')).toHaveValue('a draft')
       expect(await programInputs(page)).toHaveLength(8)
     })
@@ -1873,7 +1880,7 @@ test.describe('how the host presents a raw view', () => {
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
       // The harness's setting applies to views opened after it, and the screen opens on its terminal:
       // the conversation is taken first, so that the terminal's view opens again under the setting.
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.presentTerminal('viewport', 'no_terminal_profile')
       })
@@ -1949,7 +1956,7 @@ test.describe('how the host presents a raw view', () => {
       await page.setViewportSize({ width, height })
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
       // The setting applies to views opened after it: take the conversation, set it, take the terminal.
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.presentTerminal('viewport', 'no_terminal_profile')
       })
@@ -2451,7 +2458,7 @@ test.describe('how the host presents a raw view', () => {
   // conversation and in the terminal, at the narrowest phone at the ordinary size, at 150 per cent and
   // at the largest text: its words are not cut at the end of a line, it lies inside the window, and a
   // hit test at its title finds it.
-  for (const { item: view, size } of acrossSizes(['Conversation', 'Terminal'] as const)) {
+  for (const { item: view, size } of acrossSizes(['Chat', 'Terminal'] as const)) {
     test(`the notice of lost contact stands first and whole in the ${view} view at 320 px at ${size.label}`, async ({
       page
     }) => {
@@ -2540,7 +2547,7 @@ test.describe('how the host presents a raw view', () => {
         )
         expect(found, 'what a hit test at its centre finds').toBe(true)
         await control.click()
-        await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+        await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
         // And back: the conversation draws its tab row at every height.
         await page.getByRole('tab', { name: 'Terminal' }).click()
         await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
@@ -2581,7 +2588,7 @@ test.describe('how the host presents a raw view', () => {
       await page.mouse.down()
       expect(await placeOfPage(), 'where the page is scrolled to while the control is held down').toEqual(before)
       await page.mouse.up()
-      await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
     })
   }
 
@@ -2644,7 +2651,7 @@ test.describe('how the host presents a raw view', () => {
     const line = page.getByTestId('terminal-waiting')
     await expect(line).toHaveText('Your computer did not confirm your message. Show the conversation.')
     await line.click()
-    await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   })
 
   // KR-REQ-13.12: with a keyboard up (a person types to the program), the thin line's link to a send that nobody
@@ -3000,7 +3007,7 @@ test.describe("the phone's room for its terminal", () => {
           await page.setViewportSize({ width: phone.width, height: phone.height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
           await expectTextSizeFromLoad(page, scale)
-          await page.getByRole('tab', { name: 'Conversation' }).click()
+          await page.getByRole('tab', { name: 'Chat' }).click()
           // The field stands on the conversation; the terminal view has none.
           const field = page.getByLabel('Message this session')
           await field.fill('ls -la')
@@ -3014,7 +3021,7 @@ test.describe("the phone's room for its terminal", () => {
           expect(await hiddenPart(field), 'the field is whole in view').toBeLessThanOrEqual(1)
           expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
           // On each view of the session, the conversation and then the terminal.
-          for (const view of ['Conversation', 'Terminal'] as const) {
+          for (const view of ['Chat', 'Terminal'] as const) {
             if (view === 'Terminal') {
               await page.getByRole('tab', { name: 'Terminal' }).click()
               await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
@@ -3070,7 +3077,7 @@ test.describe("the phone's room for its terminal", () => {
         await withTextSize(page, scale)
         await page.setViewportSize({ width: phone.width, height: phone.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         const field = page.getByLabel('Message this session')
         const send = page.getByRole('button', { name: 'Send', exact: true })
         const reason = page.locator('.m-composer .m-hint', { hasText: 'no confirmed outcome yet' })
@@ -3693,7 +3700,7 @@ test.describe("the phone's conversation", () => {
         page
       }) => {
         await onPhone(page, surface, seen, `&session=${SESSION_MAIN}`)
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         const stream = page.getByTestId('mobile-conversation')
         // The main session's agent has said five things so far.
         await expect(stream.locator('.m-node')).toHaveCount(5)
@@ -3750,7 +3757,7 @@ test.describe("the phone's conversation", () => {
       page
     }) => {
       await onPhone(page, surface, { width: 320, height: 720, scale: '200%' }, `&session=${SESSION_MAIN}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toHaveValue('')
       await expect
@@ -5827,7 +5834,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
         }) => {
           const move = await withViewport(page)
           await onPhone(page, surface, seen, `&session=${SESSION}`)
-          if (pane === 'conversation') await page.getByRole('tab', { name: 'Conversation' }).click()
+          if (pane === 'conversation') await page.getByRole('tab', { name: 'Chat' }).click()
           if (pane === 'terminal') {
             await page.getByRole('tab', { name: 'Terminal' }).click()
             await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
@@ -5947,7 +5954,7 @@ test.describe("the phone's settings over a live session", () => {
         page
       }) => {
         await onPhone(page, surface, seen, `&session=${SESSION}`)
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         const field = page.getByLabel('Message this session')
         await field.fill('a draft the sheet leaves alone')
         const settings = page.getByRole('button', { name: 'Settings' })
@@ -6035,7 +6042,7 @@ test.describe("the phone's settings over a live session", () => {
       page
     }) => {
       await onPhone(page, surface, { width: 390, height: 844, scale: '100%' }, `&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.getByRole('button', { name: 'Settings' }).click()
       await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
         timeout: PRESENTATION_DEADLINE
@@ -6070,9 +6077,9 @@ test.describe("the phone's retained output", () => {
         page
       }) => {
         await onPhone(page, surface, seen, `&session=${SESSION}`)
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         await page.getByLabel('Message this session').fill('a draft the output leaves alone')
-        await page.getByRole('tab', { name: 'Output' }).click()
+        await openPhoneOutput(page)
         const output = page.getByTestId('output-scroll')
         await expect(output).toContainText('finished 900 tests')
 
@@ -6100,7 +6107,7 @@ test.describe("the phone's retained output", () => {
         await expect(page.getByLabel('Message this session')).toBeHidden()
 
         // The conversation has its composer back, with what was typed in it.
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         await expect(page.getByLabel('Message this session')).toHaveValue('a draft the output leaves alone')
         await still(page, `phone-output-13.15-${surface}-${seen.width}`)
       })
@@ -6207,19 +6214,19 @@ test.describe('the harness control strip', () => {
   test("the harness strip's reset leaves no draft behind once the page has been reloaded", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const field = page.getByLabel('Message this session')
     await field.fill('a draft the reset must remove')
     await expect(field).toHaveValue('a draft the reset must remove')
     // The page writes what it holds as it goes, so a reset that only cleared the store would be undone.
     await page.locator('#kr-strip-toggle').click()
     await Promise.all([page.waitForEvent('load'), page.locator('#kr-strip-reset').click()])
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     await expect(page.getByLabel('Message this session')).toHaveValue('')
     // The reset is done once: what is typed after it is kept across another reload.
     await page.getByLabel('Message this session').fill('a draft written after')
     await page.reload()
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     await expect(page.getByLabel('Message this session')).toHaveValue('a draft written after')
   })
 })

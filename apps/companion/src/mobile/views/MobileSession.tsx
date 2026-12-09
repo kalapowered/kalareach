@@ -64,7 +64,7 @@ import {
 import type { ConversationItem } from '../../model/conversation'
 import { claimWasLost, keptEntry } from '../../model/draft-book'
 import { entryLabel, nodeKindLabel } from '../../model/entry-label'
-import { Badge, Banner, Button, Segmented } from '../../components/ui'
+import { Badge, Banner, Button } from '../../components/ui'
 import { StandingBanner } from '../../components/StandingBanner'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { isOver, rightsOf } from '../../model/openings'
@@ -151,6 +151,9 @@ import { fitField } from '../session/field-fit'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
 import { TerminalDock } from '../session/TerminalDock'
+import { useServed } from '../session/use-served'
+import { useSessionView } from '../session/view'
+import { ViewSwitch } from '../session/ViewSwitch'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
@@ -166,8 +169,8 @@ import { minimumTarget, type Surface } from '../platform'
 import { ApprovalOffer } from '../../views/Approvals'
 import { RetainedOutput } from '../../views/Output'
 
-/** Which of the three views is showing. */
-type Pane = 'semantic' | 'terminal' | 'output'
+/** What the view slot shows: a view, the kept output over it, or the sentence that stands until the first decision. */
+type Pane = 'semantic' | 'terminal' | 'output' | 'waiting'
 
 /** How long nothing about the keyboard or the page's pan has changed before the field's place is worked out once more. */
 const SETTLE_MS = 150
@@ -205,12 +208,12 @@ const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 /**
  * What the composer says where no agent's conversation is read from the session, in every state of
  * the session: the phone cannot tell whether an agent runs there, and the way on is the terminal, by
- * the tab that is always there.
+ * the switch's choice that is always there.
  */
-const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Use the Terminal tab.'
+const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
 
 /** What the conversation says in the same case, where it has nothing to show. */
-const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Use the Terminal tab.'
+const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Choose Terminal.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -260,11 +263,10 @@ export function MobileSession({
   readonly surface: Surface
   readonly lifecycle: Lifecycle
   /**
-   * The pane the screen opens on where the route into it names one. Where it names none, the
-   * conversation opens if the session's agent is bound when the screen is first drawn, and the
-   * terminal opens if it is not.
+   * The view the route into the screen names: only the terminal can be named. Where it names none,
+   * the first view is decided from what the host says (see `view.ts`).
    */
-  readonly initialPane?: Pane
+  readonly initialPane?: 'terminal'
   /** Opens the list of kept drafts, where the shell has one. */
   readonly onOpenKept?: () => void
   /** Goes back to the list of sessions. */
@@ -281,12 +283,6 @@ export function MobileSession({
   // The session's agent, read from its own worker while this screen is open, into the session's
   // own store: nothing of another session is ever shown under this one.
   const { state: session } = useSession(sessionId)
-  // The pane is chosen once, at the first drawing, and only the person changes it after that: a route
-  // that names a pane keeps it; otherwise the conversation opens where the agent's conversation is
-  // already read, and the terminal, which works for every session, where it is not or not yet.
-  const [pane, setPane] = useState<Pane>(
-    () => initialPane ?? (session.agent.binding === null ? 'terminal' : 'semantic')
-  )
   // The host opens the session for this screen, under the share it names or the pairing, and says
   // what it allows. Everything this screen asks about the session carries the opening's token.
   const { record: opened, retry } = useSessionOpening(sessionId, grantId)
@@ -302,7 +298,26 @@ export function MobileSession({
     () => ({ token: token ?? null, running: standingOpen }),
     [token, standingOpen]
   )
-  const { unread } = useSessionAgent(sessionId, { gate })
+  const { unread, answered: agentRead } = useSessionAgent(sessionId, { gate })
+  // Whether the host serves this session's conversation, read while the screen is open. The view is
+  // decided once, when that is settled, and only the person changes it after that: a route that
+  // names the terminal keeps it. While the line `served || bound` of `view.ts` stands, the first
+  // decision also waits for the agent's first read of this visit (or its failure), inside the
+  // same bound, so a session that is bound is not first drawn as a terminal.
+  const bound = session.agent.binding !== null
+  const served = useServed(
+    sessionId,
+    { token: gate.token, running: gate.running, over },
+    `${session.agent.instance ?? ''}|${session.agent.binding?.binding_revision ?? ''}`
+  )
+  const settled = over || (served.settled && (agentRead || served.waited))
+  const { view, showsSwitch, output, change, openOutput, closeOutput } = useSessionView(
+    initialPane,
+    served.served,
+    settled,
+    bound
+  )
+  const pane: Pane = output ? 'output' : (view ?? 'waiting')
   // The pictures the host lists for this session, read only while the person has the list open.
   const images = useSessionImages({ sessionId, token: token ?? null, running: standingOpen && !over })
   const read = session.loaded || unread !== null ? { refusal: unread } : null
@@ -431,7 +446,7 @@ export function MobileSession({
   const target = minimumTarget(surface)
   // One scroll position per view, kept across a switch: coming back to a view you were reading
   // halfway down and finding the top of it is losing your place.
-  const positions = useRef<Record<Pane, number>>({ semantic: 0, terminal: 0, output: 0 })
+  const positions = useRef<Record<Pane, number>>({ semantic: 0, terminal: 0, output: 0, waiting: 0 })
   const paneRef = useRef<HTMLDivElement | null>(null)
   useLinkPress(paneRef)
   useLinkFit(paneRef)
@@ -1551,9 +1566,24 @@ export function MobileSession({
   // line says so and a tap on it goes there. Where both stand, the one that is not known shows.
   const showConversation = () => {
     remember()
-    setPane('semantic')
+    change('semantic')
     paneRef.current?.focus({ preventScroll: true })
   }
+  // The way into the kept output where the view cannot be shown, and beside the ended terminal's reason.
+  // The pane takes the focus, so a keyboard is not left on a control that is no longer there.
+  const outputButton = (
+    <Button
+      data-testid="open-output"
+      onClick={() => {
+        remember()
+        openOutput()
+        paneRef.current?.focus({ preventScroll: true })
+      }}
+    >
+      Open the output
+    </Button>
+  )
+  const outputWay = <div className="ms-output-way">{outputButton}</div>
   const unconfirmed = waiting.some((each) => each.state === 'unknown')
   const notSent = waiting.some((each) => each.state === 'queued')
   const thinLine = (
@@ -1662,19 +1692,15 @@ export function MobileSession({
       {/* The session's skeleton, the same in both views: the body holds the switch row, the notices and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
       <div className="ms-body">
       <div className="ms-switch">
-        <Segmented
-          label="Session view"
-          value={pane}
-          onChange={(next) => {
-            remember()
-            setPane(next)
-          }}
-          options={[
-            { value: 'semantic', label: 'Conversation' },
-            { value: 'terminal', label: 'Terminal' },
-            { value: 'output', label: 'Output' }
-          ]}
-        />
+        {showsSwitch && view !== null ? (
+          <ViewSwitch
+            view={view}
+            onChange={(next) => {
+              remember()
+              change(next)
+            }}
+          />
+        ) : null}
       </div>
       <div className="ms-notices">
         <BannerStack lead={contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}>
@@ -1737,7 +1763,7 @@ export function MobileSession({
                 notice={approvalNotice}
                 onOpenTerminal={() => {
                   remember()
-                  setPane('terminal')
+                  change('terminal')
                 }}
               />
             )}
@@ -1798,16 +1824,40 @@ export function MobileSession({
           // What the session wrote, as the host keeps it: read as the desktop reads it, under this
           // screen's opening so the output is the grant's, and kept where the reader left it when
           // the view changes.
-          <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
+          <>
+            <div className="ms-output-close">
+              <Button
+                data-testid="close-output"
+                onClick={() => {
+                  remember()
+                  closeOutput()
+                  paneRef.current?.focus({ preventScroll: true })
+                }}
+              >
+                Close the output
+              </Button>
+            </div>
+            <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
+          </>
+        ) : pane === 'waiting' ? (
+          // Before the first decision: the one sentence, and the ways on that do not wait for it.
+          <div className="m-empty">
+            <p data-testid="terminal-unavailable">Reaching the session…</p>
+            {outputWay}
+          </div>
         ) : liveScreen === false ? (
-          <p className="m-empty" data-testid="no-live-screen">
-            This share does not include the live screen. Use the Output tab.
-          </p>
+          <div className="m-empty">
+            <p data-testid="no-live-screen">This share does not include the live screen.</p>
+            {outputWay}
+          </div>
         ) : !showsLiveScreen ? (
           // No view is attached until the host says the session is open, and none is once it is not.
-          <p className="m-empty" data-testid="terminal-unavailable">
-            {over ? 'The terminal is not shown: this session is no longer open here.' : 'Reaching the session…'}
-          </p>
+          <div className="m-empty">
+            <p data-testid="terminal-unavailable">
+              {over ? 'The terminal is not shown: this session is no longer open here.' : 'Reaching the session…'}
+            </p>
+            {outputWay}
+          </div>
         ) : (
           <>
             {terminal?.state === 'ended' ? (
@@ -1816,16 +1866,19 @@ export function MobileSession({
                 title="This terminal has ended"
                 detail={terminal.reason}
                 action={
-                  <Button
-                    id={attachAgainId}
-                    data-testid="attach-again"
-                    onClick={(event) => {
-                      attachAgain.press(event)
-                      again()
-                    }}
-                  >
-                    Attach again
-                  </Button>
+                  <>
+                    <Button
+                      id={attachAgainId}
+                      data-testid="attach-again"
+                      onClick={(event) => {
+                        attachAgain.press(event)
+                        again()
+                      }}
+                    >
+                      Attach again
+                    </Button>
+                    {outputButton}
+                  </>
                 }
               />
             ) : null}
@@ -1986,6 +2039,19 @@ export function MobileSession({
                         </span>
                       )}
                     </p>
+                  </div>
+                  <div className="ms-tray-line">
+                    <Button
+                      data-testid="tray-output"
+                      onClick={() => {
+                        remember()
+                        setTrayOpen(false)
+                        openOutput()
+                        paneRef.current?.focus({ preventScroll: true })
+                      }}
+                    >
+                      Output
+                    </Button>
                   </div>
                 </div>
               }

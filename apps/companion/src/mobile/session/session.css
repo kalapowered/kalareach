@@ -92,29 +92,14 @@
 }
 
 /*
- * While a keyboard covers the session, or the window is a phone's made short by one, the terminal
- * has the room above it: the view switch takes no room (it shows while a key has the focus on it, and
- * the dock's own control goes back to the conversation under a finger) and the dock lies against the
- * terminal. The gaps between the rows move into the rows themselves, so a row with nothing in it
- * takes no room. All of this holds only where the dock stands: a terminal pane without it (a share
- * with no live screen, a session not yet reached) has no control of its own to change the view, so it
- * keeps the view switch and the gaps between its rows.
+ * While a keyboard covers the session, or the window is a phone's made short by one, the dock lies
+ * against the terminal. The gaps between the rows move into the rows themselves, so a row with
+ * nothing in it takes no room. The view switch keeps its place and its size in every state: it is
+ * not hidden here. All of this holds only where the dock stands: a terminal pane without it keeps
+ * the gaps between its rows.
  */
 .m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) {
   row-gap: 0;
-}
-
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .segmented:not(:has(:focus-visible)) {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .ms-switch:not(:has(:focus-visible)) {
-  margin-block-end: 0;
 }
 
 .m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {
@@ -137,19 +122,6 @@
 @media (max-height: 530px) and (max-width: 480px) {
   .m-session[data-pane='terminal']:has(.ms-dock) {
     row-gap: 0;
-  }
-
-  .m-session[data-pane='terminal']:has(.ms-dock) .segmented:not(:has(:focus-visible)) {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .m-session[data-pane='terminal']:has(.ms-dock) .ms-switch:not(:has(:focus-visible)) {
-    margin-block-end: 0;
   }
 
   .m-session[data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {

@@ -64,15 +64,14 @@ function OnSession({
       grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={connected}
       onBack={onBack}
     />
   )
 }
 
-/** The session screen as a route that names no pane draws it, under the share `grantId`. */
-function OnFirstPane({ grantId }: { readonly grantId: string }): ReactNode {
+/** The session screen as a route that names the terminal draws it, under the share `grantId`. */
+function OnTerminal({ grantId }: { readonly grantId: string }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
@@ -81,6 +80,7 @@ function OnFirstPane({ grantId }: { readonly grantId: string }): ReactNode {
       surface="ios"
       lifecycle={lifecycle}
       connected={true}
+      initialPane="terminal"
       onBack={() => undefined}
     />
   )
@@ -259,13 +259,14 @@ describe('what a screen may do is what the host decided for its opening', () => 
     await screen.findByText(FIRST_ENTRY)
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     expect(await screen.findByTestId('no-live-screen')).toHaveTextContent(
-      'This share does not include the live screen. Use the Output tab.'
+      'This share does not include the live screen.'
     )
+    expect(screen.getByRole('button', { name: 'Open the output' })).toBeInTheDocument()
     expect(screen.queryByTestId('mobile-terminal')).toBeNull()
     expect(controls.terminalViews).toHaveLength(0)
   })
 
-  it('opens a share without the live screen on its terminal, with no pane named, and points to the Output tab', async () => {
+  it('opens a share without the live screen on its terminal, where the route names it, and offers the output beside the sentence', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     controls.standings.answerOpens(
@@ -274,19 +275,22 @@ describe('what a screen may do is what the host decided for its opening', () => 
     )
     render(
       <AppProvider port={port}>
-        <OnFirstPane grantId={SHARE} />
+        <OnTerminal grantId={SHARE} />
       </AppProvider>
     )
     expect(await screen.findByTestId('no-live-screen')).toHaveTextContent(
-      'This share does not include the live screen. Use the Output tab.'
+      'This share does not include the live screen.'
     )
-    expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.queryByTestId('mobile-conversation')).toBeNull()
-    // The pane does not move by itself; the tab the line names is one tap away.
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    // The view does not move by itself; the way into the output beside the sentence is one tap away, and
+    // the one control over the output goes back to the sentence.
+    await person.click(screen.getByRole('button', { name: 'Open the output' }))
     await waitFor(() => {
       expect(screen.queryByTestId('no-live-screen')).toBeNull()
     })
+    await person.click(screen.getByRole('button', { name: 'Close the output' }))
+    expect(await screen.findByTestId('no-live-screen')).toBeInTheDocument()
   })
 
   it('explains a terminal the share does not let the person type into, and takes control only with the right', async () => {

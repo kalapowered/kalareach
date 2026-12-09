@@ -53,7 +53,7 @@ const SCREENS: ReadonlyArray<{
     url: `/harness.html?surface=ios&session=${SESSION}`,
     title: 'Session',
     prepare: async (page) => {
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.getByTestId('mobile-conversation')).toBeVisible()
     }
   },

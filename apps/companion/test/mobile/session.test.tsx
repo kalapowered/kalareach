@@ -35,7 +35,6 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
       sessionId={sessionId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />
@@ -843,7 +842,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
     })
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     await waitFor(() => {
       expect(controls.terminalViews[0]?.closed).toBe(true)
     })
@@ -1371,7 +1370,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(firstLine()).toBe('$ echo earlier 12')
     })
     controls.holdTerminalViews()
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(2)
@@ -1446,7 +1445,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       // The return is made and the pane left in one turn, before native code can settle it.
       act(() => {
         fireEvent.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
-        fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+        fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
       })
       controls.holdTerminalViews()
       await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
@@ -1486,7 +1485,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         controls.terminalViews[0]?.end('The session closed.')
       })
       controls.holdTerminalViews()
-      await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+      await person.click(screen.getByRole('tab', { name: 'Chat' }))
       await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
       await waitFor(() => {
         expect(controls.terminalViews).toHaveLength(2)
@@ -2191,7 +2190,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         expect(screen.getByRole('switch', { name: 'Take control', checked: false }), String(elsewhere)).not.toHaveFocus()
         if (elsewhere) {
           // Put on another control and let go again, with no commit between.
-          const elsewhereControl = screen.getByRole('tab', { name: 'Conversation' })
+          const elsewhereControl = screen.getByRole('tab', { name: 'Chat' })
           elsewhereControl.focus()
           elsewhereControl.blur()
         }
@@ -2226,7 +2225,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await takeControl(person, controls)
     programKeyboard()?.focus()
     // A tap on a phone moves no focus to the button it taps: the view closes under the field.
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     await waitFor(() => {
       expect(programKeyboard()).toBeNull()
     })
@@ -2245,7 +2244,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
     await takeControl(person, controls)
     programKeyboard()?.focus()
-    const elsewhere = screen.getByRole('tab', { name: 'Conversation' })
+    const elsewhere = screen.getByRole('tab', { name: 'Chat' })
     elsewhere.focus()
     elsewhere.blur()
     expect(document.body).toHaveFocus()

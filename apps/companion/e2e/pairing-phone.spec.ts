@@ -310,7 +310,7 @@ for (const surface of ['ios', 'android'] as const) {
   test(`keeps the camera's status region in the accessibility tree while it is empty, on ${surface}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=${surface}&session=8a7b6c50-22bb-4c3d-8e4f-000000000101`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     await page.getByRole('button', { name: 'Attach a photo or file' }).click()
     const region = page.getByTestId('camera-notice')
     await expect(region).toBeEmpty()

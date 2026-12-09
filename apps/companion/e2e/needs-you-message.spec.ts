@@ -601,7 +601,7 @@ async function openSessionConversation(
   await withSystemTextScale(page, scale)
   await page.setViewportSize(screen)
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByLabel('Message this session')).toBeVisible()
   await settle(page)
 }
@@ -636,6 +636,47 @@ function gridsTold(page: Page): Promise<string[]> {
     (window.krTestHost?.terminalViews.at(-1)?.grids ?? []).map((each) => `${String(each.columns)}x${String(each.rows)}`)
   )
 }
+
+// The session's foot is the same node in both views, so a message that is held while the view changes
+// still rests above it and covers none of its controls.
+test('a message held across a change of view covers no control of the foot, on ios at the first screen', async ({
+  page
+}) => {
+  await openSessionConversation(page, 'ios', SESSION_SCREENS[0].screen, 1)
+  await fillTooLong(page)
+  await raiseOnSession(page)
+  const reading = (): Promise<{ gap: number; covered: string[] }> =>
+    page.evaluate(() => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const foot = document.querySelector('.m-session > .m-composer')
+      if (toast === null || foot === null) throw new Error('the message or the foot is not drawn')
+      const covered: string[] = []
+      const inside = foot.getBoundingClientRect()
+      for (const control of Array.from(foot.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+        const box = control.getBoundingClientRect()
+        if (box.width === 0 && box.height === 0) continue
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        if (y < inside.top || y > inside.bottom) continue
+        const at = document.elementFromPoint(x, y)
+        if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
+      }
+      return { gap: foot.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+    })
+  const before = await reading()
+  expect(before.gap, 'the message rests above the foot of the chat, in pixels').toBeGreaterThanOrEqual(-0.5)
+  expect(before.covered, 'controls of the chat’s foot with the message at their centre').toEqual([])
+
+  // The view changes by the keyboard, so the pointer stays on the message and the message stays held.
+  await page.getByRole('tab', { name: 'Chat' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.locator('.m-shell > .toast'), 'the message is held across the change').toContainText(TOO_LONG)
+  await settle(page)
+  const after = await reading()
+  expect(after.gap, 'the message rests above the foot of the terminal, in pixels').toBeGreaterThanOrEqual(-0.5)
+  expect(after.covered, 'controls of the terminal’s foot with the message at their centre').toEqual([])
+})
 
 for (const place of SESSION_SCREENS) {
   test(`the conversation keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
@@ -711,7 +752,7 @@ for (const place of SESSION_SCREENS) {
     }, PAIRED_RIGHTS)
     await page.getByRole('button', { name: /^Sessions/ }).click()
     await page.getByRole('button', { name: /Session 1/ }).click()
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     // A file is picked on the conversation and waits on the host.
     await page.getByRole('button', { name: 'Attach a photo or file' }).click()
     await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()

@@ -292,7 +292,7 @@ describe('a draft that came back is bound again when the host has said where it 
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
     await advance(0)
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     fireEvent.change(screen.getByLabelText('Message this session'), {
       target: { value: 'kept through two failed reads' }
     })
@@ -329,7 +329,7 @@ describe('a draft that came back is bound again when the host has said where it 
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
     await advance(0)
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     fireEvent.change(screen.getByLabelText('Message this session'), {
       target: { value: 'kept through two failed reads' }
     })
@@ -367,7 +367,7 @@ describe('a draft that came back is bound again when the host has said where it 
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
     render(shell(flaky, fakeStorage()))
     await advance(0)
-    fireEvent.click(screen.getByRole('tab', { name: 'Conversation' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     const field = (): HTMLElement => screen.getByLabelText('Message this session')
     const send = (): HTMLElement => screen.getByRole('button', { name: 'Send' })
 

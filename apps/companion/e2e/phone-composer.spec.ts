@@ -85,7 +85,7 @@ async function openSession(page: Page, phone: Phone): Promise<void> {
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
   // A session opened with no pane named shows its terminal first.
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   await expect(page.getByLabel('Message this session')).toBeVisible()
 }
@@ -652,7 +652,7 @@ for (const phone of [PHONES[1], PHONES[3]]) {
       // terminal's pane collapses the tab row, and the dock's control takes the conversation.
       await (where.height <= 530
         ? page.getByRole('button', { name: 'Show the conversation' })
-        : page.getByRole('tab', { name: 'Conversation' })
+        : page.getByRole('tab', { name: 'Chat' })
       ).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
@@ -750,7 +750,7 @@ for (const screen of [
       await atTextSize(page, percent)
       await page.setViewportSize({ width: 320, height: screen.height })
       await page.goto(`/harness.html?surface=${screen.surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       if (typed) {
@@ -795,7 +795,7 @@ for (const motion of ['reduce', 'no-preference'] as const) {
     await page.emulateMedia({ reducedMotion: motion })
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const field = page.getByLabel('Message this session')
     await expect(field).toBeVisible()
     await field.fill('use the other file')
@@ -1049,7 +1049,7 @@ for (const [size, percent] of SIZES) {
       await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: phone.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       await field.fill('use the other file')

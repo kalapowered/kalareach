@@ -70,8 +70,8 @@ async function openSession(
     )
   }
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-  // A session opened with no pane named shows its terminal first.
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  // A session opened with no pane named opens on Chat where the host serves its conversation, which it does for this one.
+  await page.getByRole('tab', { name: 'Chat' }).click()
 }
 
 function say(page: Page, standing: object): Promise<void> {
@@ -177,9 +177,8 @@ for (const size of SIZES) {
       await openSession(page, size.ratio, shareOf({ includes_live_screen: false }))
       await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await page.getByRole('tab', { name: 'Terminal' }).click()
-      await expect(page.getByTestId('no-live-screen')).toContainText(
-        'This share does not include the live screen. Use the Output tab.'
-      )
+      await expect(page.getByTestId('no-live-screen')).toContainText('This share does not include the live screen.')
+      await expect(page.getByRole('button', { name: 'Open the output' })).toBeVisible()
       await expect(page.getByTestId('mobile-terminal')).toHaveCount(0)
       await page.screenshot({
         path: screenshotPath(`kr-standing-no-screen-${info.project.name}-${size.name}`)

@@ -310,12 +310,12 @@ describe('the terminal keys and the two views (KR-REQ-13.17, 13.03)', () => {
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     const session = await screen.findByRole('button', { name: /Session 1/ })
     await person.click(session)
-    await person.click(await screen.findByRole('tab', { name: 'Conversation' }))
+    await person.click(await screen.findByRole('tab', { name: 'Chat' }))
 
     const composer = await screen.findByLabelText('Message this session')
     await person.type(composer, 'keep me')
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     expect(await screen.findByLabelText('Message this session')).toHaveValue('keep me')
   })
 
@@ -630,7 +630,7 @@ describe('one semantic interface on the desktop and the phones', () => {
           : await screen.findByRole('button', { name: /Session 1/ })
       )
       // A phone opens the session on its terminal first; the document is the conversation's.
-      if (surface !== 'desktop') await person.click(await screen.findByRole('tab', { name: 'Conversation' }))
+      if (surface !== 'desktop') await person.click(await screen.findByRole('tab', { name: 'Chat' }))
       expect(await screen.findByText('Looking into why the reconnect test is flaky.')).toBeInTheDocument()
       // The first paragraph of the Markdown node; its parent holds everything the renderer drew.
       const paragraph = await screen.findByText(/The test waits on a/)
@@ -1266,7 +1266,7 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     await waitFor(() => {
       expect(held.count).toBe(1)
     })
-    await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
+    await userEvent.click(await screen.findByRole('tab', { name: 'Chat' }))
     await screen.findByLabelText('Message this session')
 
     // A session's bar has no line about the connection: the screen says it, once, in its own notice.

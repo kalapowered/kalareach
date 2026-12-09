@@ -697,23 +697,23 @@
   min-inline-size: 0;
 }
 
-.ms-switch,
-.ms-notices {
+.ms-body > .ms-switch,
+.ms-body > .ms-notices {
   flex: none;
   min-inline-size: 0;
 }
 
 /* The switch is drawn only where it has something to show. */
-.ms-switch:empty {
+.ms-body > .ms-switch:empty {
   display: none;
 }
 
-.ms-switch {
+.ms-body > .ms-switch {
   margin-block-end: var(--gap-3);
 }
 
 /* The notices' stack stays in the page, with its live region, whether it shows a notice or not. */
-.ms-notices:has(> .ms-banners:not([data-count='0'])) {
+.ms-body > .ms-notices:has(> .ms-banners:not([data-count='0'])) {
   margin-block-end: var(--gap-3);
 }
 
@@ -724,17 +724,15 @@
 }
 
 /*
- * The switch between the conversation and the terminal: with text too large for its two choices to
- * sit side by side, each takes a line of its own, as wide as the switch, rather than run past the
- * screen's edge. At other sizes nothing changes.
+ * The switch between the chat and the terminal. Its words take the cap that the tab bar's labels
+ * take, so that the two choices sit side by side on one line at the largest text and the row keeps
+ * the height that it has at the default one.
  */
-.m-session .segmented {
-  flex-wrap: wrap;
-}
-
-.m-session .segmented button {
+.ms-body > .ms-switch .segmented button {
   flex: 1 1 auto;
   justify-content: center;
+  font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
+  white-space: nowrap;
 }
 
 /*
@@ -791,7 +789,7 @@
  * conversation comes back. With no foot to carry it, the session itself keeps clear of the home
  * indicator.
  */
-.m-session[data-pane='output'] {
+.m-session:is([data-pane='output'], [data-pane='waiting']) {
   grid-template-rows: minmax(0, 1fr);
   padding-block-end: var(--safe-bottom);
 }
@@ -813,8 +811,23 @@
   max-block-size: none;
 }
 
-.m-session[data-pane='output'] > .m-composer {
+.m-session:is([data-pane='output'], [data-pane='waiting']) > .m-composer {
   display: none;
+}
+
+/* The way into the kept output, under the sentence that stands where a view cannot be shown. */
+.ms-output-way {
+  display: flex;
+  justify-content: center;
+  margin-block-start: var(--gap-3);
+}
+
+/* The one control over the kept output, which goes back to where the person came from. */
+.ms-output-close {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding-block-end: var(--gap-2);
 }
 
 /* Streamed output never animates: text that fades in is text a person cannot read as it arrives. */
