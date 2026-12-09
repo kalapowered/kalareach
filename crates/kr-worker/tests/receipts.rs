@@ -3108,6 +3108,117 @@ async fn a_link_item_is_refused_from_any_other_program_and_while_privacy_mode_is
     );
 }
 
+/// What the receipt journal on disk holds of one receipt's two digests, read through a connection of
+/// its own: the payload's and the subject's.
+fn digests_on_disk(store: &std::path::Path, action_id: ActionId) -> (Vec<u8>, Option<Vec<u8>>) {
+    rusqlite::Connection::open_with_flags(
+        store,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .expect("opens the store")
+    .query_row(
+        "SELECT payload_digest, subject_digest FROM receipts WHERE action_id = ?1",
+        [action_id.get().as_bytes().as_slice()],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .expect("the receipt is on disk")
+}
+
+/// The address of a link item is in no byte of the receipt journal, and both digests of its receipt
+/// cover the request with its address emptied, as the envelope that is kept does: they are the
+/// digests of the redacted request and not those of the whole one, and the same action repeated
+/// with another address is that action again, answered with the first item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_items_address_is_in_no_byte_or_digest_of_its_receipt() {
+    let host = host().await;
+    bound_to_the_session(&host);
+    let mut client = cli(&host).await;
+    let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
+    let request = Sourced::Item.request(
+        &client,
+        &host,
+        &identity(&host, "in-the-journal"),
+        ParamsValue::empty(),
+    );
+    let action_id = request.action_id;
+    let params: kr_protocol::question::ItemCreateParams =
+        request.params.to_typed().expect("decodes");
+    let redacted = MutationRequest {
+        params: ParamsValue::from_typed(&params.redacted()).expect("encodes"),
+        ..request.clone()
+    };
+    let another = MutationRequest {
+        params: ParamsValue::from_typed(&kr_protocol::question::ItemCreateParams {
+            item: kr_protocol::question::ItemInput::Link {
+                address: "https://example.org/another-address".to_owned(),
+            },
+            ..params
+        })
+        .expect("encodes"),
+        ..request.clone()
+    };
+
+    let kept = Sourced::Item.kept(&request);
+    let first = send_mutation(&mut client, request.clone()).await;
+    assert!(
+        matches!(first, Outcome::Ok(_)),
+        "the link program's item is raised"
+    );
+
+    // What the journal keeps: the redacted envelope, and the digests of the redacted request.
+    assert_eq!(
+        host.service
+            .runtime()
+            .session()
+            .journal_mut()
+            .expect("a journal")
+            .read_intent(&caller, action_id)
+            .expect("readable"),
+        Some(kept),
+        "the envelope kept of the request holds no address"
+    );
+    let (payload, subject) = digests_on_disk(&host.journal_path, action_id);
+    let whole = kr_protocol::digest::mutation_digest(&request, &caller).expect("a digest");
+    let emptied = kr_protocol::digest::mutation_digest(&redacted, &caller).expect("a digest");
+    assert_ne!(whole, emptied, "the address is part of the whole request");
+    assert_eq!(
+        payload,
+        emptied.as_bytes().to_vec(),
+        "the payload digest covers the request with its address emptied"
+    );
+    assert_eq!(
+        subject,
+        Some(
+            kr_protocol::action::subject_digest(&redacted)
+                .expect("a digest")
+                .as_bytes()
+                .to_vec()
+        ),
+        "the subject digest covers the request with its address emptied"
+    );
+
+    // No byte of the journal or its write-ahead companions holds the address, or the host in it.
+    for suffix in ["", "-wal", "-shm"] {
+        let Ok(bytes) = std::fs::read(format!("{}{suffix}", host.journal_path.display())) else {
+            continue;
+        };
+        assert!(
+            !bytes
+                .windows(b"example.com".len())
+                .any(|window| window == b"example.com"),
+            "the address is on disk (in the file with suffix {suffix:?})"
+        );
+    }
+
+    // The same action with another address digests as the same request, so it is answered from the
+    // receipt and not refused as an identifier that was reused for another payload.
+    let repeated = send_mutation(&mut client, another).await;
+    assert!(
+        matches!(repeated, Outcome::Ok(_)),
+        "the action repeated with another address is answered with the first item"
+    );
+}
+
 /// A request of `method` that carries no parameters.
 fn malformed_request(client: &Client<impl Codec>, host: &Host, method: Method) -> MutationRequest {
     MutationRequest {
