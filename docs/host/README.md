@@ -5959,10 +5959,14 @@ the removal before it answers, so the answer says where it stands.
 
 The worker also removes the command records it keeps for a session (each holds the line a person
 typed, its directory, its times and its status) in the same step, and keeps none while privacy mode
-is on. `session.read` then answers a null `last_command_block`. The foreground read keeps only the
-number of the line the shell runs, so the adoption watch still has the answers the shell's question
-was given for it, and the answers given for the line before the turn-on are removed. After privacy
-mode is turned off the worker keeps a command only when the shell stamped its start after the
+is on. `session.read` then answers a null `last_command_block`. What the worker keeps in their place
+holds numbers and marks alone: the shell's counter of the newest line it took, whether that line
+ended and whether it was left out; no text and no folder. The foreground read is another thing. It
+gives the adoption watch the executable paths and the bypass values the shell's question was given
+for the line it runs, so a program adopted under privacy mode keeps its bypass, and the answers
+given for the line before the turn-on are removed at the turn-on. While the line is one the worker
+left out, and for as long as it is the line the shell runs, those answers name no program: a
+program is named by its image. After privacy mode is turned off the worker keeps a command only when the shell stamped its start after the
 moment the worker resumed keeping records, and not later than the worker's own clock. A command that
 began before privacy mode turned on, or under it, is therefore not kept by its start or its ending,
 however late either report comes, and the description facts take nothing of it: retention starts
@@ -6407,11 +6411,18 @@ what it removes is exactly the thing a person cannot check for themselves.
   the words that were typed, the flags the host added and the program's own argument vector. Privacy
   mode removes none of it, and the profile is read back when the session opens. The ledger is not one
   of the subsystems privacy mode takes through its steps.
-* **A retired command backend and a program that has gone keep what they ran with in memory.** The
-  typed words, the arguments, the directory and the executable of an integrated invocation stand in
-  the session's memory until the end of the next line, and the name and arguments of a program that
-  ran before the turn-on stand there until the foreground returns to the shell. Nothing serves them
-  and none is written to disk.
+* **A retired command backend, a program that has gone and the shell's answers keep what they ran
+  with in memory.** The typed words, the arguments, the directory and the executable of an
+  integrated invocation stand in the session's memory until the end of the next line. The worker's
+  reading of what the program in the foreground ran with (its process, its image, its arguments and
+  the command the shell answered for) stands until the foreground returns to the shell: it is built
+  only for a line the worker kept, so a program that ran before the turn-on leaves one that stays
+  through privacy mode until then, and a program started under privacy mode leaves none. The
+  executable paths and bypass values the shell's questions were given for the newest line (at most
+  sixteen) are kept for a line accepted under privacy mode too, until a question of another line
+  replaces them or the next turn-on removes them. Only the adoption watch reads the answers, for a
+  program's bypass, and only the worker's own naming of the foreground program reads the other; no
+  read of the session serves either, and none is written to disk.
 * **The files that mark a host's claim stay.** A claim is marked by an empty file in the state root
   whose name is a digest of a word of the conversation, taken from a typed command. Privacy mode
   removes none of them.
@@ -6431,6 +6442,10 @@ what it removes is exactly the thing a person cannot check for themselves.
   * Text typed ahead under privacy mode is left out where the editor accepts it before the worker
     has resumed keeping records, and is a command of the time after, and kept, where the editor
     accepts it later.
+  * A session that cannot read whether privacy mode is on keeps no record, and when the state is
+    read as off it notes no moment. A command accepted in that state whose first report arrives
+    after the state reads as off is kept; one whose first report arrived in that state stays out,
+    with its end.
 
 ## Session names and descriptions
 
@@ -7097,9 +7112,12 @@ written durably, and the daemon cannot see what the worker held queued. A comman
 twice if its report is repeated after sixty-four later commands have pushed its block out of
 the blocks the session holds, or after the worker started again, and a report that a command
 ended is missed when it has no start and reuses the prompt generation of a block the session
-holds as ended. While privacy mode is on, and after it has been turned on, the session holds no
-block, and remembers only the newest line it took, with whether that line ended and was left out: a
-repeated end of a command that is not the newest makes a second record. A release that does not know these kinds reads them as events
+holds as ended. A block that is left out (while privacy mode is on, in a state the session cannot
+read, or by the clock's rule after a turn-off) is remembered by one slot alone: the newest line the
+session took, with whether that line ended and was left out. The session holds blocks again after a
+turn-off. A repeated end of a left-out command that is not the newest line makes a second record,
+and a report that a command ended is missed when it has no start and reuses the number of the
+newest line after that line ended. A release that does not know these kinds reads them as events
 that raise nothing, and serves the text of an item this release raised from them with the line of
 identifiers before the words.
 
