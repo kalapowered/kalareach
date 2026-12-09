@@ -5,12 +5,14 @@
  * cells the surface shows.
  */
 
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
+
+import type { PaletteState } from '@kalareach/protocol'
 
 import type { TerminalRoom, TerminalScreen, TerminalWheel } from '../../host/port'
 import { stretchesOf, styleOf } from '../../terminal/cells'
-import { selectionRule } from '../../terminal/frame'
+import { cursorColourOf, placedCursor, selectionRule, type PlacedCursor } from '../../terminal/frame'
 import { cellUnder, dragRows, heldTurns, type TerminalCell } from '../../terminal/input'
 import { ZOOM_STEPS, type ViewMode } from '../../terminal/modes'
 import {
@@ -55,6 +57,30 @@ export function cellOf(probe: HTMLSpanElement | null): CellSize | null {
 
 /** The screen where it rests. */
 const AT_REST: Point = { x: 0, y: 0 }
+
+/**
+ * The session's cursor in its steady shape, over the cell it is in. The grid is the box it is placed
+ * in, so the grid's own padding is where the first cell begins.
+ */
+function cursorStyle(cursor: PlacedCursor, cell: CellSize, palette: PaletteState): CSSProperties {
+  const colour = cursorColourOf(palette)
+  const edge =
+    cursor.shape === 'underline'
+      ? { borderBottom: `2px solid ${colour}` }
+      : cursor.shape === 'bar'
+        ? { borderLeft: `2px solid ${colour}` }
+        : { border: `1px solid ${colour}` }
+  return {
+    position: 'absolute',
+    left: `calc(var(--gap-2) + ${String(cursor.column * cell.width)}px)`,
+    top: `calc(var(--gap-2) + ${String(cursor.line * cell.height)}px)`,
+    width: cell.width,
+    height: cell.height,
+    boxSizing: 'border-box',
+    pointerEvents: 'none',
+    ...edge
+  }
+}
 
 /** The session's screen, as cells drawn as text, zoomed by the pinch and moved by a drag in view mode. */
 export function PhoneTerminal({
@@ -252,6 +278,7 @@ export function PhoneTerminal({
   }
 
   const palette = screen?.palette
+  const cursor = screen === null ? null : placedCursor(screen)
   const gridName = useId()
   return (
     <div
@@ -425,6 +452,16 @@ export function PhoneTerminal({
                 </span>
               ))
             : null}
+          {cursor === null || cell === null || !palette ? null : (
+            <span
+              aria-hidden="true"
+              data-testid="terminal-cursor"
+              data-line={cursor.line}
+              data-column={cursor.column}
+              data-shape={cursor.shape}
+              style={cursorStyle(cursor, cell, palette)}
+            />
+          )}
         </pre>
       </div>
     </div>
