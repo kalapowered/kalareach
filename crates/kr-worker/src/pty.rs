@@ -1447,6 +1447,52 @@ mod tests {
         assert!(!pty.was_used(), "the terminal was never handed to a start");
     }
 
+    /// An expected chain that is empty is never the chain of what was opened, which holds at least
+    /// the directory itself: the start is refused as changed, and no shell starts.
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_chain_is_refused_as_changed() {
+        let host = kr_ipc::testing::TempHost::create();
+        let work = host.root().join("work");
+        std::fs::create_dir(&work).expect("the directory the shell is to start in");
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = work.display().to_string();
+        with_a_home_in(&mut command, &host);
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        pty.hold_the_start_to(Vec::new());
+        let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
+        assert!(refusal.is_some(), "the start went ahead");
+        let words = refusal.unwrap_or_default();
+        assert!(words.contains("changed"), "{words}");
+        assert!(!pty.was_used(), "the terminal was never handed to a start");
+    }
+
+    /// An expected chain that is shorter than the one the worker reads, with the same directories
+    /// from the start up, is refused as changed too: every directory above the start is held.
+    #[cfg(unix)]
+    #[test]
+    fn a_chain_shorter_than_the_one_read_is_refused_as_changed() {
+        let host = kr_ipc::testing::TempHost::create();
+        let work = host.root().join("work");
+        std::fs::create_dir(&work).expect("the directory the shell is to start in");
+        let mut expected = the_chain_of(&work);
+        expected.pop();
+        assert!(
+            !expected.is_empty(),
+            "the chain that is left names a directory"
+        );
+        let mut command = crate::testing::posix_script(": > ran-here");
+        command.cwd = work.display().to_string();
+        with_a_home_in(&mut command, &host);
+        let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
+        pty.hold_the_start_to(expected);
+        let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
+        assert!(refusal.is_some(), "the start went ahead");
+        let words = refusal.unwrap_or_default();
+        assert!(words.contains("changed"), "{words}");
+        assert!(!pty.was_used(), "the terminal was never handed to a start");
+    }
+
     /// A directory that does not open is refused with the words that say why, and the shell is not
     /// started in the home directory instead. The name is missing, is a file or may not be
     /// entered. For one missing name the chain expected is the home directory's own, so that a
