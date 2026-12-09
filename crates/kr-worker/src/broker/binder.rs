@@ -747,6 +747,7 @@ impl BrokerState {
                 .payload(kr_plugin_sdk::plugin::PayloadRole::Connector)
                 .map(|payload| Digest256::from_bytes(*payload.digest.as_bytes())),
             revocation_disabled: false,
+            revoked: false,
             component: crate::broker::component::bound_component(
                 package.component.0.as_ref(),
                 manifest,
@@ -979,14 +980,20 @@ impl BrokerState {
             // policy did to it.
             RevocationPolicy::WarnOnly => self.lift_revocation(binding_id),
             RevocationPolicy::DisableAtNextAdmission => {
-                if let Some(binding) = self.bindings.get_mut(&binding_id)
-                    && binding.rich_disabled.is_none()
-                {
-                    binding.rich_disabled = Some(reason.clone());
-                    binding.revocation_disabled = true;
+                if let Some(binding) = self.bindings.get_mut(&binding_id) {
+                    // The release's standing is the revocation's alone: a fault that disabled the
+                    // rich work before it neither keeps this from being set nor, later, clears it.
+                    binding.revoked = true;
+                    if binding.rich_disabled.is_none() {
+                        binding.rich_disabled = Some(reason.clone());
+                        binding.revocation_disabled = true;
+                    }
                 }
             }
             RevocationPolicy::DisableAtOnce => {
+                if let Some(binding) = self.bindings.get_mut(&binding_id) {
+                    binding.revoked = true;
+                }
                 self.end_at_next_boundary(binding_id, &reason);
             }
         }
@@ -1001,11 +1008,14 @@ impl BrokerState {
         }
     }
 
-    /// Lifts what a revocation disabled on one binding, and nothing a fault did.
+    /// Lifts what a revocation did to one binding, and nothing a fault did: the release stands
+    /// again, and the rich work a revocation disabled is enabled.
     fn lift_revocation(&mut self, binding_id: BrokerBindingId) {
-        if let Some(binding) = self.bindings.get_mut(&binding_id)
-            && binding.revocation_disabled
-        {
+        let Some(binding) = self.bindings.get_mut(&binding_id) else {
+            return;
+        };
+        binding.revoked = false;
+        if binding.revocation_disabled {
             binding.revocation_disabled = false;
             binding.rich_disabled = None;
         }

@@ -566,10 +566,11 @@ impl BrokerState {
     ///
     /// Two things hold together. The connection's pinned reading has the table's member that names
     /// the route; and a binding of exactly the connection's package is live on the instance, not
-    /// ending and not disabled by a revocation. A table alone says what a package claims, and a
-    /// package that is not bound, or is on its way out, has no standing to say where the agent's
-    /// words are. A rich capability that a component's fault disabled is no part of this: the
-    /// words come from the connector's table, not from the component.
+    /// ending and not revoked. A table alone says what a package claims, and a package that is
+    /// not bound, or is on its way out, or whose release stands revoked, has no standing to say
+    /// where the agent's words are. The revocation is read from a term of its own: a component's
+    /// fault, before or after it, neither gives a revoked release its standing back nor takes it
+    /// from one that has it. The words come from the connector's table, not from the component.
     pub(super) fn words_route_of(
         &self,
         application_instance_id: ApplicationInstanceId,
@@ -586,7 +587,7 @@ impl BrokerState {
                 binding.application_instance_id == application_instance_id
                     && binding.package() == package
                     && !binding.ending
-                    && !binding.revocation_disabled
+                    && !binding.revoked
             })
             .then_some((route, package))
     }

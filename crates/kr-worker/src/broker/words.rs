@@ -14,8 +14,8 @@
 //! * the frame came from the upstream end of the connection, after it was recorded and forwarded:
 //!   the one caller is the upstream receive path;
 //! * the connection's table declares the route, and a binding of exactly the connection's package
-//!   is live on the instance, neither ending nor disabled by a revocation (the one test that the
-//!   mark of service stands on too); this is read again before the write;
+//!   is live on the instance, neither ending nor revoked (the one test that the mark of service
+//!   stands on too); this is read again before the write;
 //! * the frame is within the native frame limit, is JSON, and meets the route's conditions;
 //! * the frame names, as non-empty strings, the thread, an identifier of at most 256 bytes, and
 //!   the text;

@@ -9496,8 +9496,10 @@ whole text (`agent_message`), the condition that picks the agent's message among
 reports, and the places of the thread, of the item's identifier and of the text. The host serves a
 session's conversation, and `agent.conversation` answers `served`, only where a connection reads a
 table that declares this member and a binding of exactly that connection's package is live on the
-instance, neither ending nor disabled by a revocation: a table says what its package claims, and a
-package that is not bound has no standing to say where the agent's words are. The worker keeps the
+instance, neither ending nor revoked, and a component's fault changes neither: a table says what its
+package claims, and a package that is not bound has no standing to say where the agent's words are.
+A release that stands revoked has none, before a fault or after it, until the revocation is lifted.
+The worker keeps the
 newest moment of such service in memory, renews it when an instance ends, and answers `served` after
 the end to a caller whose history reaches that moment. No table that ships with the host declares the
 member, so a session answers `absent` until a package that declares it is bound.
