@@ -1974,6 +1974,114 @@ async fn a_host_whose_index_cannot_be_read_asks_each_worker_until_the_whole_set_
     assert!(hosted.pending().await.is_empty());
 }
 
+/// A whole result that a computation made before an index became unreadable is carried by no frame
+/// sent after a partial one: it would clear what the host owes the worker, and the host would stop
+/// asking while the index still cannot be read. The computation of a pass stops at its package
+/// checks, the index is damaged, a list refresh computes a partial result and sends its frame, and
+/// the first computation is then let go: no frame that carries the whole set is sent, the worker
+/// is still owed one and is asked at the next pass; once the index reads again one whole frame is
+/// sent and nothing is owed. Every wait has its own bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_result_that_began_before_a_partial_one_is_carried_by_no_frame_after_it() {
+    use kr_controller::catalogue::TestingPoint;
+    use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
+    let hosted = Hosted::start().await;
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let frames = || controller.frames_sent();
+    let whole_frames = || controller.whole_frames_sent();
+    let ended = || !controller.admission_round_out(member);
+    passes(&hosted, 2).await;
+
+    // The first computation to reach its package checks, which is the pass that the limit's new
+    // revision asks for, holds there until the test lets it go.
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let first = std::sync::atomic::AtomicBool::new(true);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks
+            && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let _ = entered.lock().expect("the channel").send(());
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let passes_before = controller.passes_done();
+    let limit = {
+        let controller = Arc::clone(&controller);
+        tokio::spawn(async move {
+            controller
+                .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
+                    package_bytes: Nullable::some(1),
+                    ..ConfiguredEnrolmentBudgets::default()
+                }))
+                .await
+                .map(|_| ())
+        })
+    };
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the pass's computation is checking its packages");
+
+    // The index is damaged and a list refresh computes a partial result and sends its frame.
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let (whole_before, frames_before) = (whole_frames(), frames());
+    let listed = hosted.summary().await;
+    let (reason, _) = left_out(&listed);
+    assert_eq!(
+        reason,
+        wire::PluginLeftOutReason::Incomplete,
+        "the refresh met the index as it is"
+    );
+    assert!(frames() > frames_before, "the refresh sent its frame");
+    assert_eq!(
+        whole_frames(),
+        whole_before,
+        "the refresh's frame is partial"
+    );
+
+    // The first computation is let go: what it made before the damage is carried by no frame.
+    drop(release);
+    until("the pass runs to its end", || {
+        controller.passes_done() > passes_before
+    })
+    .await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before,
+        "no frame that carries the whole set was sent after the partial one while the index cannot be read"
+    );
+    let before = frames();
+    passes(&hosted, 1).await;
+    assert!(
+        frames() > before,
+        "the worker is still owed the whole set: the next pass asks it again"
+    );
+    until("no round is out", ended).await;
+
+    // The index reads again, with no new revision: one whole frame is sent, and then nothing is
+    // owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before + 1,
+        "one whole frame is sent once the index reads again"
+    );
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole frame cleared what was owed");
+    let _ = tokio::time::timeout(PATIENCE, limit)
+        .await
+        .expect("the limit's change ends");
+}
+
 /// Waits until the file `running` holds the process identifier of a stand-in program that has
 /// started, and returns it.
 async fn started_as(running: &Path) -> u32 {

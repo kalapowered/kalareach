@@ -433,6 +433,10 @@ struct SnapshotCache {
     held: Option<CachedSnapshot>,
 }
 
+/// How many times one call computes the admissions again because the result it made is out of
+/// date, before it gives no result.
+const SNAPSHOT_ATTEMPTS: usize = 3;
+
 /// One computed snapshot and what it was computed for.
 #[derive(Debug)]
 struct CachedSnapshot {
@@ -616,12 +620,34 @@ impl CatalogueModule {
     /// # Errors
     ///
     /// Returns `RESOURCE_UNAVAILABLE` when the catalogue stays busy or the computation runs past
-    /// `deadline`, and the refusal the catalogue decided when its records cannot be read.
+    /// `deadline`, and the refusal the catalogue decided when its records cannot be read. A whole
+    /// result whose computation began before a snapshot that holds a release back was recorded is
+    /// not given: the admissions are computed again, at most [`SNAPSHOT_ATTEMPTS`] times in one
+    /// call, and the caller then gets `RESOURCE_UNAVAILABLE` and no result; its round comes again
+    /// on the cadence.
     pub async fn snapshot_within(
         &self,
         live: &[kr_protocol::admission::LiveRelease],
         deadline: tokio::time::Instant,
     ) -> Answer<admissions::Snapshot> {
+        for _ in 0..SNAPSHOT_ATTEMPTS {
+            if let Some(snapshot) = self.snapshot_once(live, deadline).await? {
+                return Ok(snapshot);
+            }
+        }
+        Err(ProtocolError::new(
+            ErrorCode::ResourceUnavailable,
+            "the admissions were out of date each time they were computed, because an index could \
+             not be read meanwhile; the workers are asked again on the cadence",
+        ))
+    }
+
+    /// One computation of the admissions, or `None` where its whole result is out of date.
+    async fn snapshot_once(
+        &self,
+        live: &[kr_protocol::admission::LiveRelease],
+        deadline: tokio::time::Instant,
+    ) -> Answer<Option<admissions::Snapshot>> {
         enum First {
             Cached(admissions::Snapshot),
             /// A plan, and the cache's epoch when the computation began.
@@ -667,7 +693,7 @@ impl CatalogueModule {
             .map_err(|error| {
                 ProtocolError::new(ErrorCode::StorageUnavailable, error.to_string())
             })?? {
-            First::Cached(snapshot) => return Ok(snapshot),
+            First::Cached(snapshot) => return Ok(Some(snapshot)),
             First::Planned(planned, began) => (*planned, began),
         };
         let revision = planned.revision();
@@ -676,35 +702,42 @@ impl CatalogueModule {
         let hook = self.testing_hook();
         #[cfg(feature = "testing")]
         let carried = Arc::clone(&self.policies_carried);
-        let second = tokio::task::spawn_blocking(move || -> Answer<admissions::Snapshot> {
-            #[cfg(feature = "testing")]
-            if let Some(hook) = hook {
-                (hook.0)(TestingPoint::PackageChecks);
-            }
-            let snapshot = planned.complete().map_err(ProtocolError::from)?;
-            #[cfg(feature = "testing")]
-            carried
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(snapshot.policy);
-            let mut cache = snapshots
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if snapshot.is_partial() {
-                // What the cache holds says what an index held before it could not be read, and
-                // must not be served when the same releases are asked for again.
-                cache.epoch = cache.epoch.saturating_add(1);
-                cache.held = None;
-            } else if cache.epoch == began {
-                cache.held = Some(CachedSnapshot {
-                    revision,
-                    live: key,
-                    snapshot: snapshot.clone(),
-                });
-            }
-            drop(cache);
-            Ok(snapshot)
-        });
+        let second =
+            tokio::task::spawn_blocking(move || -> Answer<Option<admissions::Snapshot>> {
+                #[cfg(feature = "testing")]
+                if let Some(hook) = hook {
+                    (hook.0)(TestingPoint::PackageChecks);
+                }
+                let snapshot = planned.complete().map_err(ProtocolError::from)?;
+                #[cfg(feature = "testing")]
+                carried
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(snapshot.policy);
+                let mut cache = snapshots
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if snapshot.is_partial() {
+                    // What the cache holds says what an index held before it could not be read, and
+                    // must not be served when the same releases are asked for again.
+                    cache.epoch = cache.epoch.saturating_add(1);
+                    cache.held = None;
+                } else if cache.epoch == began {
+                    cache.held = Some(CachedSnapshot {
+                        revision,
+                        live: key,
+                        snapshot: snapshot.clone(),
+                    });
+                } else {
+                    // A whole result that began before a snapshot holding a release back was
+                    // recorded says what an index held before it could not be read: no frame
+                    // may carry it, or the worker would take it for the whole set and the host
+                    // would stop asking for it.
+                    return Ok(None);
+                }
+                drop(cache);
+                Ok(Some(snapshot))
+            });
         tokio::time::timeout_at(deadline, second)
             .await
             .map_err(|_| busy())?
