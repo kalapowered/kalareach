@@ -3529,11 +3529,17 @@ async fn a_script_started_under_privacy_mode_is_named_by_its_image() {
         &producer,
         &Setup::foreground(&started, Vec::new()),
     );
+    // The shell holds the terminal between the two readings, so no earlier name stands in the
+    // second.
+    following.look(None);
+    producer.settle();
     let under_privacy = look_until_named(&mut following, &producer, &private);
     assert_eq!(
         under_privacy, image,
         "under privacy mode the script is named by its image"
     );
+    following.look(None);
+    producer.settle();
 
     // The script still holds the terminal after privacy mode is off: the line was left out, so
     // its answer still names nothing.
