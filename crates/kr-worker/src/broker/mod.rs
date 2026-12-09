@@ -2270,7 +2270,9 @@ impl Broker {
         let tap = self
             .observation
             .wants_native()
-            .then(|| state.observation_tap(connection, forwarded, resource.as_ref()))
+            .then(|| {
+                state.observation_tap(connection, forwarded, resource.as_ref(), &self.observation)
+            })
             .flatten();
         drop(state);
         self.offer_upstream(tap, frame, now);
