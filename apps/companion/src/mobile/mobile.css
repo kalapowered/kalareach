@@ -181,21 +181,25 @@
   font-size: var(--sb-state-size);
 }
 
-/* The number of things that wait for the person stands over the way back's corner, as the tab bar's badge does. */
+/*
+ * The number of things that wait for the person stands over the way back's corner, as the tab bar's
+ * badge does. It stands above the arrow's top and its type is capped as the state's under the title
+ * is, so a number that grows with the text or has three characters never covers the arrow.
+ */
 .m-back {
   position: relative;
 }
 
 .m-back-mark {
   position: absolute;
-  inset-block-start: 1px;
+  inset-block-end: calc(50% + 7px);
   inset-inline-end: -3px;
   min-inline-size: 1.4167em;
   padding-inline: 0.3333em;
   border-radius: 999px;
   background: var(--danger);
   color: var(--primary-text);
-  font-size: calc(var(--chrome-unit) * 0.75);
+  font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
   font-weight: 700;
   line-height: 1.4167;
   text-align: center;

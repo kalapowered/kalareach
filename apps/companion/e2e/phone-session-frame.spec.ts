@@ -47,6 +47,18 @@ for (const surface of ['ios', 'android'] as const) {
           expect(control.height, `${name} is as tall as a target`).toBeGreaterThanOrEqual(TARGET[surface] - 0.5)
         }
         await expect(page.getByRole('button', { name: /^Back to sessions/ })).toBeVisible()
+
+        // The count on the way back stands clear of the arrow's strokes, whatever the text size.
+        await expect(page.getByTestId('waiting-mark')).toBeVisible()
+        const clear = await page.evaluate(() => {
+          const mark = document.querySelector('[data-testid="waiting-mark"]')
+          const stroke = document.querySelector('.m-topbar .m-back svg path')
+          if (mark === null || stroke === null) return null
+          const a = mark.getBoundingClientRect()
+          const b = stroke.getBoundingClientRect()
+          return a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom
+        })
+        expect(clear, 'the count on the way back stands clear of the arrow').toBe(true)
       })
     }
   }
