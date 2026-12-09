@@ -15,7 +15,8 @@
 //!   the one caller is the upstream receive path;
 //! * the connection's table declares the route, and a binding of exactly the connection's package
 //!   is live on the instance, neither ending nor revoked (the one test that the mark of service
-//!   stands on too); this is read again before the write;
+//!   stands on too); the connection is still the instance's own, and this is read again before the
+//!   write;
 //! * the frame is within the native frame limit, is JSON, and meets the route's conditions;
 //! * the frame names, as non-empty strings, the thread, an identifier of at most 256 bytes, and
 //!   the text;
@@ -161,12 +162,7 @@ impl BrokerState {
             .instance_of(connection)
             .ok_or(NoLine::NotQualified)?;
         // The frame is read on the connection the qualification was read on.
-        if self
-            .gateway
-            .native_connection_of(instance)
-            .map(|held| held.connection)
-            != Some(connection)
-        {
+        if !self.is_the_native_connection(instance, connection) {
             return Err(NoLine::NotQualified);
         }
         let (route, package) = self.words_route_of(instance).ok_or(NoLine::NotQualified)?;
@@ -183,12 +179,34 @@ impl BrokerState {
         })
     }
 
+    /// Returns true when `connection` is the native connection the instance has now: the one its
+    /// qualification is read on. An instance can take a new connection, and a frame of the old one
+    /// then says nothing of the new one's table.
+    fn is_the_native_connection(
+        &self,
+        instance: ApplicationInstanceId,
+        connection: GatewayConnectionId,
+    ) -> bool {
+        self.gateway
+            .native_connection_of(instance)
+            .map(|held| held.connection)
+            == Some(connection)
+    }
+
     /// Checks everything once more and writes the words, under the lock.
     ///
-    /// What was read before is not trusted: the qualification, the thread the instance is bound
-    /// to, the revision, the turn and its privacy mark are those of this moment.
-    fn write_words(&mut self, words: AgentWords, now: TimestampMs) -> Result<(), NoLine> {
+    /// What was read before is not trusted: the connection, the qualification, the thread the
+    /// instance is bound to, the revision, the turn and its privacy mark are those of this moment.
+    fn write_words(
+        &mut self,
+        connection: GatewayConnectionId,
+        words: AgentWords,
+        now: TimestampMs,
+    ) -> Result<(), NoLine> {
         let instance_id = words.instance();
+        if !self.is_the_native_connection(instance_id, connection) {
+            return Err(NoLine::NotQualified);
+        }
         match self.words_route_of(instance_id) {
             Some((_, package)) if &package == words.package() => {}
             _ => return Err(NoLine::NotQualified),
@@ -260,7 +278,23 @@ impl Broker {
         frame: &[u8],
         now: TimestampMs,
     ) {
-        if let Err(reason) = self.write_agent_words(connection, frame, now) {
+        if let Err(reason) = self.write_agent_words(connection, frame, now, || ()) {
+            self.state().count_no_line(reason);
+        }
+    }
+
+    /// Reads one frame as [`Self::read_agent_words`] does, and runs `between` after the frame is
+    /// decoded and before the write checks again: the one place where the instance can change
+    /// under a frame that is already read. For this host's own tests, which change it there.
+    #[cfg(feature = "testing")]
+    pub fn read_agent_words_with_a_change_between(
+        &self,
+        connection: GatewayConnectionId,
+        frame: &[u8],
+        now: TimestampMs,
+        between: impl FnOnce(),
+    ) {
+        if let Err(reason) = self.write_agent_words(connection, frame, now, between) {
             self.state().count_no_line(reason);
         }
     }
@@ -270,6 +304,7 @@ impl Broker {
         connection: GatewayConnectionId,
         frame: &[u8],
         now: TimestampMs,
+        between: impl FnOnce(),
     ) -> Result<(), NoLine> {
         // The limit holds before anything reads the frame.
         if frame.len() > MAX_NATIVE_FRAME_BYTES {
@@ -290,7 +325,8 @@ impl Broker {
             &start.package,
         )
         .map_err(NoLine::from)?;
-        self.state().write_words(words, now)
+        between();
+        self.state().write_words(connection, words, now)
     }
 
     /// Returns how many frames of the words' route gave no line for one reason.

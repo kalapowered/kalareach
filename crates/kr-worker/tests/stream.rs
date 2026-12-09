@@ -5404,6 +5404,46 @@ async fn a_revoked_release_has_no_standing_to_say_which_words_are_the_agents() {
     assert_eq!(world.words(), vec!["Standing.".to_owned()]);
 }
 
+/// A frame that was read on one connection is not written once the instance has taken another:
+/// the write checks the connection again, as the first look does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_read_on_a_connection_are_not_written_after_the_instance_took_a_new_one() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let connector = InstalledConnector::read(world.source.clone()).expect("the package is read");
+    let frame = item_completed("thread-1", "i-1", "agentMessage", "Moved.");
+    world.broker.read_agent_words_with_a_change_between(
+        world.connection,
+        frame.as_bytes(),
+        NOW,
+        || {
+            // The frame is read and decoded; the connection it came on goes, and the instance
+            // takes a new one on the same table.
+            world.broker.close_connection(world.connection);
+            let tables = world
+                .broker
+                .pin_compiled(instance(), &connector, &executable())
+                .expect("the compiled tables are pinned");
+            world
+                .broker
+                .open_native_connection(
+                    instance(),
+                    &[9; 32],
+                    &process(),
+                    &connector.plugin_id(),
+                    &tables.protocol_version,
+                )
+                .expect("a new native connection opens");
+        },
+    );
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "a frame of the old connection writes no line under the new one"
+    );
+    assert_eq!(world.no_line(NoLine::NotQualified), 1);
+}
+
 /// The state of a release its repository revoked.
 fn revoked_release(
     package: &kr_protocol::admission::AdmittedPackage,
