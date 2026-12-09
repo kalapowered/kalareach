@@ -5200,6 +5200,64 @@ async fn words_of_a_turn_that_crossed_a_change_of_privacy_mode_are_not_kept() {
     assert_eq!(world.words(), vec!["Kept.".to_owned()]);
 }
 
+/// A second start frame of the turn that already runs keeps the turn's first mark of privacy mode
+/// and adds no entry of its own: a turn that crossed a change keeps no words, and a start of
+/// another turn takes a mark of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_start_of_a_turn_keeps_the_marks_of_its_first_start() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let lane = world.broker.observation();
+    let starts = |world: &World| {
+        world
+            .history()
+            .into_iter()
+            .filter(|(kind, ..)| kind == "turn.started")
+            .count()
+    };
+    assert_eq!(starts(&world), 1);
+
+    // Privacy mode on and off again, then the same turn starts a second time.
+    lane.set_private(true);
+    lane.set_private(false);
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    assert_eq!(
+        starts(&world),
+        1,
+        "a start of the turn that already runs adds no entry"
+    );
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "Crossed.",
+        ))
+        .await;
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "the turn crossed a change of privacy mode, whatever a repeated start said"
+    );
+    assert_eq!(world.no_line(NoLine::PrivacyChanged), 1);
+
+    // A start of another turn takes a mark of its own, and so does a repeat of that one.
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    assert_eq!(starts(&world), 2);
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    assert_eq!(starts(&world), 2);
+    world
+        .server_says(&item_completed("thread-1", "i-2", "agentMessage", "Kept."))
+        .await;
+    assert_eq!(world.words(), vec!["Kept.".to_owned()]);
+}
+
 /// The route is the connector's claim and a binding is its standing: where the release is revoked,
 /// its frames give no line, and where the revocation no longer stands they do again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

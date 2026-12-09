@@ -921,6 +921,17 @@ impl Broker {
                 continue;
             };
             if started {
+                // A start that names the turn already running, under the mark taken where that
+                // turn began, changes neither the mark nor the history: the turn's words are held
+                // to where privacy mode stood at its first start, never at a later repeat of it.
+                if instance.turn_id.as_ref() == Some(&turn)
+                    && instance
+                        .turn_privacy
+                        .as_ref()
+                        .is_some_and(|(marked, _)| marked == &turn)
+                {
+                    continue;
+                }
                 let text = turn.to_string();
                 instance.turn_privacy = Some((turn.clone(), privacy));
                 instance.turn_id = Some(turn);
