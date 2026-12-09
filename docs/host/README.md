@@ -9515,13 +9515,19 @@ instance's own history, under the same rights, filters and privacy hold as the e
 only when it is the agent's message by the table's condition (a person's message, a command's
 output, a reasoning item and a tool's result are not); it names the instance's bound thread under
 the binding revision in force, with no selection open or unknown; it belongs to a turn whose start
-the stream reported, and privacy mode has not changed since that start; and no entry of the same
-identity (the instance, the thread and the connector's identifier for the item) is held. A longer
+the stream reported, and privacy mode has not changed since that start (a second start frame of the
+turn that runs changes neither that mark nor the history); it is written on the connection that
+qualified it; and no entry of the same identity (the instance, the thread and the connector's
+identifier for the item) is held. Each kept line keeps in memory the package whose table routed it,
+which is on no wire and in no answer, and which goes with the line. A longer
 message keeps its start, cut at a character boundary, with the count of bytes left out. The worker
 keeps at most 1,024 such entries and 4 MiB of their text for one instance, the oldest go first and
 the history says where it begins. Every other frame of the route leaves a fixed reason and a count
 and no text. The words go nowhere else: no notice, no journal, no description fact, and not into the
-default context of a voice call.
+default context of a voice call. The kept words are served to no component. The notification they
+come from is offered, as every frame the table lists is, to a component of the package whose table
+routes it and to no component of another package; while privacy mode is on it is offered marked as
+made in it and nothing of it is kept for a replay.
 
 What the stream says of the conversation and the turn is also history of the instance, which
 `agent.snapshot` serves: a `thread.started` entry when the binding takes a thread, a `thread.ended`
