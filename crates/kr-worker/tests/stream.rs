@@ -5520,37 +5520,43 @@ async fn a_revoked_release_has_no_standing_to_say_which_words_are_the_agents() {
 }
 
 /// A frame that was read on one connection is not written once the instance has taken another:
-/// the write checks the connection again, as the first look does.
+/// the write checks the connection again, as the first look does. The frame goes through the
+/// owner's own upstream path and waits at the pause the case owns, after it is decoded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn words_read_on_a_connection_are_not_written_after_the_instance_took_a_new_one() {
     use kr_worker::broker::words::NoLine;
     let world = World::in_a_turn().await;
     let connector = InstalledConnector::read(world.source.clone()).expect("the package is read");
     let frame = item_completed("thread-1", "i-1", "agentMessage", "Moved.");
-    world.broker.read_agent_words_with_a_change_between(
-        world.connection,
-        frame.as_bytes(),
-        NOW,
-        || {
-            // The frame is read and decoded; the connection it came on goes, and the instance
-            // takes a new one on the same table.
-            world.broker.close_connection(world.connection);
-            let tables = world
-                .broker
-                .pin_compiled(instance(), &connector, &executable())
-                .expect("the compiled tables are pinned");
-            world
-                .broker
-                .open_native_connection(
-                    instance(),
-                    &[9; 32],
-                    &process(),
-                    &connector.plugin_id(),
-                    &tables.protocol_version,
-                )
-                .expect("a new native connection opens");
-        },
-    );
+    let (arrived, release) = world.broker.pause_before_a_words_write();
+    let owner = Arc::clone(&world.owner);
+    let carrying = tokio::spawn(async move { owner.from_upstream(frame.as_bytes(), NOW).await });
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(std::time::Duration::from_secs(30)))
+        .await
+        .expect("the wait ends")
+        .expect("the frame reaches the pause once it is decoded");
+
+    // The connection the frame came on goes, and the instance takes a new one on the same table.
+    world.broker.close_connection(world.connection);
+    let tables = world
+        .broker
+        .pin_compiled(instance(), &connector, &executable())
+        .expect("the compiled tables are pinned");
+    world
+        .broker
+        .open_native_connection(
+            instance(),
+            &[9; 32],
+            &process(),
+            &connector.plugin_id(),
+            &tables.protocol_version,
+        )
+        .expect("a new native connection opens");
+    release.send(()).expect("the frame is let go");
+    carrying
+        .await
+        .expect("the task ends")
+        .expect("the frame is carried");
     assert_eq!(
         world.words(),
         Vec::<String>::new(),

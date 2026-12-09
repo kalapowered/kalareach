@@ -279,24 +279,43 @@ impl Broker {
         frame: &[u8],
         now: TimestampMs,
     ) {
-        if let Err(reason) = self.write_agent_words(connection, frame, now, || ()) {
+        if let Err(reason) = self.write_agent_words(connection, frame, now) {
             self.state().count_no_line(reason);
         }
     }
 
-    /// Reads one frame as [`Self::read_agent_words`] does, and runs `between` after the frame is
-    /// decoded and before the write checks again: the one place where the instance can change
-    /// under a frame that is already read. For this host's own tests, which change it there.
+    /// Stops the next frame of the words' route after it is decoded and before the write checks
+    /// again, on the thread that reads it, for this host's own tests: the one place where the
+    /// instance can change under a frame that is already read.
+    ///
+    /// Returns the end that says a frame has arrived there and the end that lets it go on. It takes
+    /// no frame and returns no word, and the frame goes through the upstream's own receive path to
+    /// get there: nothing here makes an agent's words or writes them. It is compiled away in every
+    /// shipped build.
     #[cfg(feature = "testing")]
-    pub fn read_agent_words_with_a_change_between(
+    pub fn pause_before_a_words_write(
         &self,
-        connection: GatewayConnectionId,
-        frame: &[u8],
-        now: TimestampMs,
-        between: impl FnOnce(),
-    ) {
-        if let Err(reason) = self.write_agent_words(connection, frame, now, between) {
-            self.state().count_no_line(reason);
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (arrived, watch) = std::sync::mpsc::channel();
+        let (release, go) = std::sync::mpsc::channel();
+        *self
+            .words_pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((arrived, go));
+        (watch, release)
+    }
+
+    /// Waits, blocking this thread, at an armed pause before a write of the words.
+    #[cfg(feature = "testing")]
+    fn at_words_pause(&self) {
+        let armed = self
+            .words_pause
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some((arrived, go)) = armed {
+            let _ = arrived.send(());
+            let _ = go.recv();
         }
     }
 
@@ -305,7 +324,6 @@ impl Broker {
         connection: GatewayConnectionId,
         frame: &[u8],
         now: TimestampMs,
-        between: impl FnOnce(),
     ) -> Result<(), NoLine> {
         // The limit holds before anything reads the frame.
         if frame.len() > MAX_NATIVE_FRAME_BYTES {
@@ -326,7 +344,8 @@ impl Broker {
             &start.package,
         )
         .map_err(NoLine::from)?;
-        between();
+        #[cfg(feature = "testing")]
+        self.at_words_pause();
         self.state().write_words(connection, words, now)
     }
 

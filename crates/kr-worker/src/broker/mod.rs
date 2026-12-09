@@ -1100,6 +1100,11 @@ pub struct Broker {
     /// Compiled away in every shipped build.
     #[cfg(feature = "testing")]
     queued_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Where this host's own tests stop the next frame of the words' route after it was decoded and
+    /// before it is written. It carries no frame and no word: two channels of `()`. Compiled away in
+    /// every shipped build.
+    #[cfg(feature = "testing")]
+    words_pause: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
 }
 
 /// The two ends of one armed pause: what says the recovery arrived, and what lets it go on.
@@ -1263,6 +1268,8 @@ impl Broker {
             held_clock: Mutex::new(None),
             #[cfg(feature = "testing")]
             queued_pause: Mutex::new(None),
+            #[cfg(feature = "testing")]
+            words_pause: Mutex::new(None),
         })
     }
 
