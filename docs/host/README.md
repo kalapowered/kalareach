@@ -5966,12 +5966,13 @@ gives the adoption watch the executable paths and the bypass values the shell's 
 for the line it runs, so a program adopted under privacy mode keeps its bypass, and the answers
 given for the line before the turn-on are removed at the turn-on. While the line is one the worker
 left out, and for as long as it is the line the shell runs, those answers name no program: a
-program is named by its image. After privacy mode is turned off the worker keeps a command only when the shell stamped its start after the
-moment the worker resumed keeping records, and not later than the worker's own clock. A command that
-began before privacy mode turned on, or under it, is therefore not kept by its start or its ending,
-however late either report comes, and the description facts take nothing of it: retention starts
-again with the next command. A command that fails under privacy mode still reaches the attention
-store with its status and nothing of its line or directory.
+program is named by its image. After privacy mode is turned off the worker keeps a command only when
+the shell stamped its start after the moment the worker resumed keeping records, and not later than
+the worker's own clock. A command that began before privacy mode turned on, or under it, is
+therefore not kept by its start or its ending, however late either report comes, and the
+description facts take nothing of it: retention starts again with the next command. A command that
+fails under privacy mode still reaches the attention store with its status and nothing of its line
+or directory.
 
 Creating a new session in privacy mode doesn't wait for a tick. The daemon records the new session's
 obligation before it asks for the worker. That write waits for whatever holds the record, a change
