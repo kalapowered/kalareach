@@ -1,6 +1,6 @@
 {
   "shell": "bash",
-  "integration_version": "1",
+  "integration_version": "2",
   "editor_abi": "readline-8.3",
   "mailbox_mechanism": "idle_reader_mailbox",
   "pre_eof_mechanism": "native_hook",

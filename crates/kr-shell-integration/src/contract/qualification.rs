@@ -516,6 +516,22 @@ pub const fn qualify(kind: ShellKind, abi: &BridgeAbi) -> Result<(), Qualificati
     Ok(())
 }
 
+/// The first integration version whose bridge refuses a launch of the word `command` that a
+/// function or an alias of its shell would change.
+pub const COMMAND_CHECK_FROM_INTEGRATION_VERSION: u64 = 2;
+
+/// Says whether a package that declares `version` as its integration version has that check.
+///
+/// A package states the check by the version it declares, and the worker already holds the version
+/// of the bridge it registered. A version that is not a whole number is read as one without the
+/// check, since a worker must not say of a package what it cannot read in it.
+#[must_use]
+pub fn integration_refuses_a_shadowed_command(version: &str) -> bool {
+    version
+        .parse::<u64>()
+        .is_ok_and(|number| number >= COMMAND_CHECK_FROM_INTEGRATION_VERSION)
+}
+
 /// Where the reader took the character from.
 ///
 /// It matters because Readline returns pending and macro input without consulting the character
@@ -917,6 +933,25 @@ mod tests {
     #[test]
     fn an_empty_primary_prompt_in_the_managed_editor_is_eligible() {
         assert!(detach_eligibility(&condition()).is_eligible());
+    }
+
+    #[test]
+    fn a_package_has_the_command_check_from_its_second_integration_version() {
+        for (version, has_it) in [
+            ("1", false),
+            ("2", true),
+            ("10", true),
+            ("", false),
+            ("x", false),
+            ("2.1", false),
+            ("-2", false),
+        ] {
+            assert_eq!(
+                integration_refuses_a_shadowed_command(version),
+                has_it,
+                "version {version:?}"
+            );
+        }
     }
 
     #[test]

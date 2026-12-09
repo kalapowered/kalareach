@@ -1199,6 +1199,13 @@ pub struct ShellLaunchSurfaceResult {
     pub shell: Nullable<LaunchShell>,
     /// What the host has an agent package for, by command.
     pub offers: Vec<LaunchOffer>,
+    /// Whether the session's shell bridge refuses a launch of the word `command` that a function
+    /// or an alias of its shell would change, so that a launch of this kind starts the program it
+    /// names or nothing. False where the bridge does not state the check, and where the session has
+    /// no managed bridge. It is absent from the wire when false, so an answer reads as one of a
+    /// worker that has no such member.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refuses_shadowed_command: bool,
 }
 
 /// The `shell.launch.surface.changed` attachment event: what `shell.launch.surface` would have

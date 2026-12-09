@@ -228,6 +228,12 @@ shell's name and the commands the host offers. The answer is advice. A launch qu
 generation and the buffer revision the read named, and the worker and the reader refuse a quote
 that went stale before anything is typed.
 
+The answer also says, in `refuses_shadowed_command`, whether the session's bridge refuses a launch
+of `command` that a function or an alias of its shell would change. The worker reads it from the
+integration version the bridge declared at its handshake (version 2 or later has the check), so a
+bridge of an earlier version and a session with no managed bridge state nothing, and the member is
+then absent.
+
 How the connection stands to the input is a fact about that connection. A connection that holds an
 attachment with the input lease reads `held_here`, which is the only connection a launch is
 accepted from. Any other reads `held_elsewhere` while somebody holds the lease and `free` while

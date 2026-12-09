@@ -23,7 +23,9 @@ use kr_protocol::root::{
 use kr_protocol::scalars::Nullable;
 use kr_protocol::session::{SessionRoot, SessionState, ShellMode};
 use kr_shell_integration::contract::fence::LaunchStanding;
-use kr_shell_integration::contract::qualification::ShellKind;
+use kr_shell_integration::contract::qualification::{
+    ShellKind, integration_refuses_a_shadowed_command,
+};
 
 use crate::input_domain::{InputDomain, InputShared};
 use crate::session::Session;
@@ -149,12 +151,18 @@ pub(crate) fn answer(
             .or_else(|| shell_of_program(&session.config().shell.program))
     };
     let LaunchView { editor, input } = seen.with_owner(owns);
+    // The bridge states the check by the integration version it declared at its handshake, and the
+    // session keeps that registration; a session with no managed bridge states nothing.
+    let refuses_shadowed_command = session.root_integration().is_some_and(|registered| {
+        integration_refuses_a_shadowed_command(&registered.shell.integration_version)
+    });
     ShellLaunchSurfaceResult {
         session_id: facts.session_id,
         editor,
         input,
         shell: Nullable(shell),
         offers,
+        refuses_shadowed_command,
     }
 }
 

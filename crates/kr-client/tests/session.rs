@@ -591,6 +591,7 @@ fn launch_surface() -> kr_protocol::root::ShellLaunchSurfaceResult {
         input: kr_protocol::root::LaunchInput::Free,
         shell: Nullable::some(kr_protocol::root::LaunchShell::Sh),
         offers: Vec::new(),
+        refuses_shadowed_command: false,
     }
 }
 

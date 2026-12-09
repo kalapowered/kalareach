@@ -1,6 +1,6 @@
 {
   "shell": "fish",
-  "integration_version": "1",
+  "integration_version": "2",
   "editor_abi": "fish-reader-4.9",
   "mailbox_mechanism": "reader_event_bridge",
   "pre_eof_mechanism": "named_reader_binding",

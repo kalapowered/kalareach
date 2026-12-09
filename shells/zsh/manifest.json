@@ -1,6 +1,6 @@
 {
   "shell": "zsh",
-  "integration_version": "1",
+  "integration_version": "2",
   "editor_abi": "zle-5.9.2",
   "mailbox_mechanism": "key_sequence_boundary_mailbox",
   "pre_eof_mechanism": "native_hook",

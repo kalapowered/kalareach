@@ -548,6 +548,13 @@ refused again until the function or the alias is gone, so the caller is told `SH
 word as typed, so the Fish reader asks nothing. A launch whose first word is any other word is installed
 as it always was, whatever the shell's tables hold, and so is a command the caller quoted itself.
 
+A package states that its reader has this check by declaring integration version 2 or later in its
+handshake, and the worker's `shell.launch.surface` answer carries that as one fact,
+`refuses_shadowed_command`, which is absent from the answer when false. A package of an earlier
+version installs a launch as it always did and states nothing. A worker built before the fact still
+accepts a package that declares version 2, because the handshake expects the version the package's
+own record names, and it states nothing of the check.
+
 The PowerShell reader also gives `buffer_not_empty` for an argument vector whose first word names no
 application, or that names a batch program and would not reach it as named, because it has no line
 to install. It gives `editor_left` for a launch it reads while its editor is not reading, before a

@@ -286,6 +286,108 @@ fn read_only_metadata_is_reachable_only_from_read_results() {
     }
 }
 
+/// A launch surface of a session whose bridge does not state the check.
+fn a_launch_surface() -> kr_protocol::root::ShellLaunchSurfaceResult {
+    use kr_protocol::root::{LaunchEditor, LaunchInput, LaunchShell, LaunchUnverified};
+
+    kr_protocol::root::ShellLaunchSurfaceResult {
+        session_id: kr_protocol::ids::SessionId::new(Uuid::from_bytes([5; 16])),
+        editor: LaunchEditor::Unverified {
+            reason: LaunchUnverified::StockShell,
+        },
+        input: LaunchInput::Free,
+        shell: Nullable::some(LaunchShell::Zsh),
+        offers: Vec::new(),
+        refuses_shadowed_command: false,
+    }
+}
+
+/// The launch surface as the 0.78 package defined it: five members and the read-only metadata
+/// marker, which makes its reader leave out a member it does not know.
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[schemars(extend("x-kalareach-read-only-metadata" = true))]
+struct EarlierLaunchSurface {
+    session_id: kr_protocol::ids::SessionId,
+    editor: kr_protocol::root::LaunchEditor,
+    input: kr_protocol::root::LaunchInput,
+    shell: Nullable<kr_protocol::root::LaunchShell>,
+    offers: Vec<kr_protocol::root::LaunchOffer>,
+}
+
+/// KR-REQ-13.11: a reader built from the 0.78 package reads the answer of a worker that states the
+/// check, as it read an answer before, and a reader built with the statement reads the answer of a
+/// worker built before it as one that states nothing.
+#[test]
+fn a_reader_before_the_launch_surface_statement_and_a_worker_before_it_still_agree() {
+    let mut stated = a_launch_surface();
+    stated.refuses_shadowed_command = true;
+    let answer = ParamsValue::from_typed(&stated).expect("an answer");
+    let earlier: EarlierLaunchSurface = answer
+        .to_typed()
+        .expect("a reader built before the statement reads the answer");
+    assert_eq!(earlier.session_id, stated.session_id);
+    assert_eq!(earlier.editor, stated.editor);
+    assert_eq!(earlier.input, stated.input);
+    assert_eq!(earlier.shell, stated.shell);
+    assert_eq!(earlier.offers, stated.offers);
+
+    let answer = ParamsValue::from_typed(&earlier).expect("an answer of a worker built before");
+    let read: kr_protocol::root::ShellLaunchSurfaceResult = answer
+        .to_typed()
+        .expect("a reader built with the statement reads an answer without it");
+    assert_eq!(read, a_launch_surface());
+    assert!(!read.refuses_shadowed_command);
+}
+
+/// KR-REQ-13.11: the statement that a shell bridge refuses a launch of `command` that its shell's
+/// own tables would change is an optional member of the launch surface, an object that stays open
+/// to readers built before it: it is not required, a false statement is left out of the answer, and
+/// an answer without it reads as false.
+#[test]
+fn the_launch_surface_statement_is_optional_and_left_out_when_false() {
+    use kr_protocol::root::ShellLaunchSurfaceResult;
+
+    let bundle = kr_protocol::schema::protocol_schema();
+    let surface = &bundle["$defs"]["ShellLaunchSurfaceResult"];
+    assert!(
+        surface["properties"]["refuses_shadowed_command"].is_object(),
+        "the schema names the member"
+    );
+    let required: Vec<&str> = surface["required"]
+        .as_array()
+        .expect("required members")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        !required.contains(&"refuses_shadowed_command"),
+        "an answer of a worker built before the member is still whole: {required:?}"
+    );
+    assert_ne!(
+        surface["additionalProperties"],
+        Value::Bool(false),
+        "a reader built before the member is not closed against it"
+    );
+    assert_eq!(surface[READ_ONLY_METADATA], Value::Bool(true));
+
+    let mut result = a_launch_surface();
+    let without = serde_json::to_value(&result).expect("encodes");
+    assert!(
+        without.get("refuses_shadowed_command").is_none(),
+        "a false statement is not written: {without}"
+    );
+    let read: ShellLaunchSurfaceResult =
+        serde_json::from_value(without).expect("an answer without the member reads");
+    assert_eq!(read, result);
+
+    result.refuses_shadowed_command = true;
+    let stated = serde_json::to_value(&result).expect("encodes");
+    assert_eq!(stated["refuses_shadowed_command"], Value::Bool(true));
+    let read: ShellLaunchSurfaceResult =
+        serde_json::from_value(stated).expect("an answer with the member reads");
+    assert!(read.refuses_shadowed_command);
+}
+
 /// KR-REQ-23.14: an extension identifier is two or more dot-separated lower-case segments, which is
 /// what tells its member from a field.
 #[test]

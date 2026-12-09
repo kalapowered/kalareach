@@ -4194,6 +4194,7 @@ fn a_surface_held_here(
             label: "Claude Code".to_owned(),
             command: LaunchCommand::Arguments(vec!["claude".to_owned()]),
         }],
+        refuses_shadowed_command: false,
     }
 }
 

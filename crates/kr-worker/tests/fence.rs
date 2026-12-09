@@ -572,6 +572,8 @@ struct Bridging {
     fence_hold: Option<FenceHold>,
     /// The editor ABI the reference shell's hello declares. The worker supports `zle-5.9`.
     hello_abi: &'static str,
+    /// The integration version the reference shell's hello declares, which the worker supports.
+    hello_integration_version: &'static str,
     /// The continuous clock the terminal's writer reads to decide whether the authority of what it
     /// writes has ended.
     shared_clock: Arc<dyn kr_ipc::clock::SharedClock>,
@@ -585,6 +587,7 @@ impl Bridging {
             clock: Arc::new(kr_transport::clock::ManualClock::new()),
             fence_hold: None,
             hello_abi: "zle-5.9",
+            hello_integration_version: "1",
             shared_clock: Arc::new(kr_ipc::clock::SystemSharedClock),
         }
     }
@@ -652,7 +655,7 @@ async fn wired_built(
         // expects on its endpoint.
         root_process: process.clone(),
         supported_editor_abis: vec!["zle-5.9".to_owned()],
-        supported_integration_versions: vec!["1".to_owned()],
+        supported_integration_versions: vec![bridging.hello_integration_version.to_owned()],
         launched_package: None,
         already_registered: false,
         gesture: EofGesture::default(),
@@ -667,7 +670,8 @@ async fn wired_built(
     }
     let bridge_task = tokio::spawn(server.serve());
 
-    let declared = ReferenceShell::new(ShellKind::Zsh, "/bin/cat", "5.9", bridging.hello_abi);
+    let declared = ReferenceShell::new(ShellKind::Zsh, "/bin/cat", "5.9", bridging.hello_abi)
+        .declaring_integration_version(bridging.hello_integration_version);
     let hello =
         qualified_hello(&declared, session_id, &address, process, &secret).expect("a hello");
     let (mut bridge, outcome) =
@@ -10194,6 +10198,64 @@ async fn kept_result_of(
     .to_typed()
     .expect("decodes");
     read.result.0.expect("the launch's result is kept")
+}
+
+/// KR-REQ-13.11: the launch surface says that the session's shell bridge refuses a launch of
+/// `command` that a function or an alias would change only where the bridge declares the version
+/// that has that check. A bridge of an earlier version states nothing, and then the answer has the
+/// members it had at the 0.78 package; a bridge that states the check adds one member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_launch_surface_states_the_command_check_of_a_bridge_that_declares_it() {
+    for (version, states) in [("1", false), ("2", true)] {
+        let wired = wired_built(
+            ShellMode::Managed,
+            true,
+            Bridging {
+                hello_integration_version: version,
+                ..Bridging::on_a_clock_of_its_own()
+            },
+            |_| {},
+        )
+        .await;
+        let mut client = surface_client(&wired).await;
+        let answer = client
+            .request(
+                Method::ShellLaunchSurface,
+                &kr_protocol::root::ShellLaunchSurfaceParams {
+                    session_id: wired.session_id,
+                },
+            )
+            .await
+            .expect("reaches the worker")
+            .expect("reads");
+
+        let mut members: Vec<&str> = answer
+            .as_value()
+            .as_map()
+            .expect("an answer is a map")
+            .entries()
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        members.sort_unstable();
+        let mut expected = vec!["editor", "input", "offers", "session_id", "shell"];
+        if states {
+            expected.push("refuses_shadowed_command");
+            expected.sort_unstable();
+        }
+        assert_eq!(
+            members, expected,
+            "version {version}: the members on the wire"
+        );
+
+        let surface: kr_protocol::root::ShellLaunchSurfaceResult =
+            answer.to_typed().expect("decodes");
+        assert_eq!(
+            surface.refuses_shadowed_command, states,
+            "version {version}: what the answer states"
+        );
+        wired.close().await;
+    }
 }
 
 /// KR-REQ-12.09: the answer to a launch keeps the shape a reader built from the 0.78 package reads,

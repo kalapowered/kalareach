@@ -486,10 +486,12 @@ pub struct ReferenceShell {
     pub upstream_version: String,
     /// The editor ABI revision the reader patch was built against.
     pub editor_abi: String,
+    /// The integration version the package declares.
+    pub integration_version: String,
 }
 
 impl ReferenceShell {
-    /// Names one reference package.
+    /// Names one reference package, which declares the reference integration version.
     #[must_use]
     pub fn new(
         kind: ShellKind,
@@ -502,7 +504,15 @@ impl ReferenceShell {
             executable: executable.into(),
             upstream_version: upstream_version.into(),
             editor_abi: editor_abi.into(),
+            integration_version: REFERENCE_INTEGRATION_VERSION.to_owned(),
         }
+    }
+
+    /// Returns this package declaring `version` as its integration version.
+    #[must_use]
+    pub fn declaring_integration_version(mut self, version: impl Into<String>) -> Self {
+        self.integration_version = version.into();
+        self
     }
 
     /// Returns the identity a hello carries.
@@ -513,7 +523,7 @@ impl ReferenceShell {
             executable: self.executable.clone(),
             upstream_version: self.upstream_version.clone(),
             editor_abi: self.editor_abi.clone(),
-            integration_version: REFERENCE_INTEGRATION_VERSION.to_owned(),
+            integration_version: self.integration_version.clone(),
             patches: vec![PatchRevision {
                 name: format!("{}-reader-mailbox", self.kind),
                 upstream_revision: self.upstream_version.clone(),
@@ -549,7 +559,7 @@ pub fn qualified_hello(
         session_id,
         address,
         &shell_process,
-        REFERENCE_INTEGRATION_VERSION,
+        &shell.integration_version,
     )?;
     Ok(BridgeHello {
         protocol: BRIDGE_PROTOCOL.to_owned(),
