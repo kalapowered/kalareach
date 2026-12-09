@@ -26,39 +26,40 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /**
  * The observation's own seam. The session's bar reads the session too, with the same call and the
  * same arguments, so a count of the host's reads or a failure armed on them cannot say whose they
- * are. The observation is told apart where it starts: each start is counted, and its reads can be
- * made to go through a port of the case's own.
+ * are. The observation is told apart where it starts: each start is counted, and `inside` is true
+ * while it makes its first call, which it makes before it first waits.
  */
-const observation = vi.hoisted(() => ({
-  started: [] as string[],
-  through: null as ((port: HostPort) => HostPort) | null
-}))
+const observation = vi.hoisted(() => ({ started: [] as string[], inside: false }))
 
 vi.mock('../../src/mobile/model/rebind', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/mobile/model/rebind')>()
   return {
     ...actual,
     observeSession: (...given: Parameters<typeof actual.observeSession>) => {
-      const [port, sessionId, wanted, answers] = given
-      observation.started.push(sessionId)
-      return actual.observeSession(observation.through?.(port) ?? port, sessionId, wanted, answers)
+      observation.started.push(given[1])
+      observation.inside = true
+      try {
+        return actual.observeSession(...given)
+      } finally {
+        observation.inside = false
+      }
     }
   }
 })
 
-/** The observation's reads of a session fail the first `times` times, as a host out of reach does. */
-function observationUnreachableAtFirst(times: number): void {
+/** A port whose read of a session fails the first `times` times the observation makes it, as a host out of reach does. */
+function observationUnreachableAtFirst(port: HostPort, times: number): HostPort {
   let failures = 0
-  observation.through = (port) => ({
+  return {
     ...port,
     sessionRead: (params) => {
-      if (failures < times) {
+      if (observation.inside && failures < times) {
         failures += 1
         return Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
       }
       return port.sessionRead(params)
     }
-  })
+  }
 }
 
 /** A storage that behaves like the device's own, so a test can restart the application over it. */
@@ -171,7 +172,6 @@ function shell(port: HostPort, storage: Storage) {
 afterEach(() => {
   cleanup()
   observation.started.length = 0
-  observation.through = null
   vi.useRealTimers()
   window.history.replaceState(null, '', '/')
 })
@@ -328,12 +328,12 @@ describe('a draft that came back is bound again when the host has said where it 
     const { port, controls } = fakeHost()
     // The observation's first two reads fail. The bar's reads of the session answer, and are not
     // counted: what is counted is each time the observation asks.
-    observationUnreachableAtFirst(2)
+    const flaky = observationUnreachableAtFirst(port, 2)
     const asked = observation.started
     // The session is opened by its address, and the page is written to and queried without waiting:
     // on a clock held still there is no turn on which a wait could end.
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
-    render(shell(port, fakeStorage()))
+    render(shell(flaky, fakeStorage()))
     await advance(0)
     fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     fireEvent.change(screen.getByLabelText('Message this session'), {
@@ -368,10 +368,10 @@ describe('a draft that came back is bound again when the host has said where it 
   it('says the draft is kept and waits for the next check while contact holds, and does not say contact is lost', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     const { port } = fakeHost()
-    observationUnreachableAtFirst(2)
+    const flaky = observationUnreachableAtFirst(port, 2)
     const asked = observation.started
     window.history.replaceState(null, '', `?session=${SESSION_MAIN}`)
-    render(shell(port, fakeStorage()))
+    render(shell(flaky, fakeStorage()))
     await advance(0)
     fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
     fireEvent.change(screen.getByLabelText('Message this session'), {
