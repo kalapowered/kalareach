@@ -1871,6 +1871,9 @@ test.describe('how the host presents a raw view', () => {
       await inTheme(page, theme)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      // The harness's setting applies to views opened after it, and the screen opens on its terminal:
+      // the conversation is taken first, so that the terminal's view opens again under the setting.
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       await page.evaluate(() => {
         window.krTestHost?.presentTerminal('viewport', 'no_terminal_profile')
       })
@@ -1945,6 +1948,8 @@ test.describe('how the host presents a raw view', () => {
       await withTextSize(page, size.percent)
       await page.setViewportSize({ width, height })
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      // The setting applies to views opened after it: take the conversation, set it, take the terminal.
+      await page.getByRole('tab', { name: 'Conversation' }).click()
       await page.evaluate(() => {
         window.krTestHost?.presentTerminal('viewport', 'no_terminal_profile')
       })
