@@ -1441,7 +1441,7 @@ fn a_binding_made_to_the_package_that_remains_stays_when_its_rival_returns() {
         ..fixture::Shape::gemini_cli(&[])
     });
     let both = || vec![testing::admitted(&one), testing::admitted(&two)];
-    let adopt = |number: u8, process: u32| {
+    let adopt = |number: u8, process: u64| {
         worker
             .broker
             .adopt_instance(
