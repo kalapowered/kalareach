@@ -332,20 +332,25 @@
 /*
  * 'New messages' stands at the foot of the pane, over the rows, for as long as the person is away from
  * the end. Its box has no height in the flow, so it takes no room from the rows and never moves them.
+ * The control stands on the foot of that box and grows upward where its words wrap at the largest text:
+ * a box that is as high as the foot of the pane's room would cut them.
  */
 .m-new-wrap {
   position: sticky;
   inset-block-end: var(--gap-3);
   display: flex;
   justify-content: center;
+  align-items: flex-end;
   block-size: 0;
   pointer-events: none;
 }
 
 .m-new {
-  margin-block-start: calc(-1 * var(--target));
   min-block-size: var(--target);
-  padding: 0 var(--gap-4);
+  max-inline-size: 100%;
+  padding: var(--gap-1) var(--gap-4);
+  text-align: center;
+  overflow-wrap: anywhere;
   border: 0;
   border-radius: 999px;
   background: var(--primary);

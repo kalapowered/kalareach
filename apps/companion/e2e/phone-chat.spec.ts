@@ -667,6 +667,30 @@ test('draws the labels of the quiet rows, of a tool and of a turn’s end whole 
   expect(cut, 'every label lies whole inside the pane').toEqual([])
 })
 
+test('draws the control for new messages whole at 320 points and the largest text', async ({ page }) => {
+  await withSystemTextScale(page, TEXTS[1]?.scale ?? 1)
+  await open(page, { width: 320, height: 568 })
+  await sayMany(page, 60)
+  await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await frames(page)
+  await sayMany(page, 1, 61)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toBeVisible({ timeout: READ })
+  const drawn = await control.evaluate((button) => {
+    const box = button.getBoundingClientRect()
+    const frame = (button.closest('.m-pane') ?? document.body).getBoundingClientRect()
+    return {
+      cut: button.scrollHeight > button.clientHeight + 1 || button.scrollWidth > button.clientWidth + 1,
+      inside: box.top >= frame.top - 1 && box.bottom <= frame.bottom + 1 && box.left >= frame.left - 1 && box.right <= frame.right + 1
+    }
+  })
+  expect(drawn.cut, 'its words lie whole inside its box').toBe(false)
+  expect(drawn.inside, 'and the control lies inside the pane').toBe(true)
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {
