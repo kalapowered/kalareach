@@ -60,9 +60,7 @@ import {
   type ComposerAction,
   type ComposerOffers
 } from '../../model/agent'
-import type { ConversationItem } from '../../model/conversation'
 import { claimWasLost, keptEntry } from '../../model/draft-book'
-import { entryLabel, nodeKindLabel } from '../../model/entry-label'
 import { Badge, Banner, Button } from '../../components/ui'
 import { StandingBanner } from '../../components/StandingBanner'
 import { TechnicalWord } from '../../components/TechnicalWord'
@@ -132,6 +130,7 @@ import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
+import { Stream } from '../session/Stream'
 import { tapKey } from '../session/key-send'
 import { useSessionSay } from '../session/announce'
 import { PhoneTerminal } from '../session/PhoneTerminal'
@@ -166,23 +165,6 @@ const SETTLE_MS = 150
 
 /** The most, in pixels, that the field may lie from the keyboard's top before the lift is added to. */
 const LIFT_STOPS_WITHIN = 1
-
-/** One node as the phone holds it. */
-interface ReadNode {
-  readonly id: string
-  /** What the node is called, in words. */
-  readonly role: string
-  /** The kind's identifier, which is data on the node and never a word on the screen. */
-  readonly kind: string
-  readonly text: string
-  /** True when the text is Markdown the allowlisted renderer draws. */
-  readonly markdown?: boolean
-  /** True when the text is made of technical words, paths here, that break at their separators. */
-  readonly technical?: boolean
-}
-
-/** No image has been imported: a renderer never fetches one on a person's behalf. */
-const NO_IMAGES: ReadonlyMap<string, string> = new Map()
 
 /** What a submission of an interrupt is called where it is listed: it carries no text of its own. */
 const INTERRUPT_LABEL = 'Interrupt the turn'
@@ -315,9 +297,13 @@ export function MobileSession({
   // The pictures the host lists for this session, read only while the person has the list open.
   const images = useSessionImages({ sessionId, token: token ?? null, running: standingOpen && !over })
   const read = session.loaded || unread !== null ? { refusal: unread } : null
-  const nodes = useMemo(
-    () => session.conversation.nodes.slice(-80).map(readNode),
-    [session.conversation.nodes]
+  const openLink = useCallback(
+    (url: string) => {
+      ask(() => port.openExternal(url)).catch((failure: unknown) => {
+        say(failureMessage(failure), 'danger')
+      })
+    },
+    [port, say]
   )
   const [zoom, setZoom] = useState(ZOOM_DEFAULT_INDEX)
   const [latch, setLatch] = useState<Latch>(NO_LATCH)
@@ -1788,70 +1774,37 @@ export function MobileSession({
 
       <div className="m-pane ms-view" ref={paneRef} tabIndex={-1} onScroll={remember}>
         {pane === 'semantic' ? (
-          <div className="m-stream" data-testid="mobile-conversation">
-            {standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
-            {approvalNotice === null ? null : (
-              <ApprovalOffer
-                notice={approvalNotice}
-                onOpenTerminal={() => {
-                  remember()
-                  change('terminal')
-                }}
-              />
-            )}
-            {historyNotes.length > 0 ? (
-              <ul className="m-notes" data-testid="history-notes">
-                {historyNotes.map((note) => (
-                  <li key={note}>{note}</li>
-                ))}
-              </ul>
-            ) : null}
-            {read !== null && read.refusal !== null ? (
-              <Banner
-                tone="warning"
-                title="This conversation could not be read"
-                detail={read.refusal}
-              />
-            ) : null}
-            {nodes.length === 0 ? (
-              read !== null && read.refusal !== null ? null : (
-                // Before the first answer the conversation is being read, which is not the same as
-                // empty: the view says which it knows.
-                <p className="m-empty">
-                  {read
-                    ? liveBinding === null
-                      ? NO_BINDING_PANE_WORDS
-                      : 'Nothing in this conversation yet.'
-                    : over
-                      ? 'None of this conversation was read.'
-                      : 'Reading the conversation…'}
-                </p>
+          <Stream
+            items={session.conversation.nodes}
+            notes={historyNotes}
+            panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
+            approval={
+              approvalNotice === null ? null : (
+                <ApprovalOffer
+                  notice={approvalNotice}
+                  onOpenTerminal={() => {
+                    remember()
+                    change('terminal')
+                  }}
+                />
               )
-            ) : (
-              nodes.map((node) => (
-                <div key={node.id} className="m-node" data-kind={node.kind}>
-                  <p className="m-node-role">{node.role}</p>
-                  {node.markdown ? (
-                    // The same allowlisted renderer the desktop window uses: an element tree from
-                    // a parser's tokens, never a string of markup.
-                    <div>
-                      {renderMarkdown(node.text, {
-                        openLink: (url) => {
-                          ask(() => port.openExternal(url)).catch((failure: unknown) => {
-                            say(failureMessage(failure), 'danger')
-                          })
-                        },
-                        importImage: () => undefined,
-                        importedImages: NO_IMAGES
-                      })}
-                    </div>
-                  ) : (
-                    <p>{node.technical === true ? <TechnicalWord text={node.text} /> : node.text}</p>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
+            }
+            refusal={read === null ? null : read.refusal}
+            // Before the first answer the conversation is being read, which is not the same as
+            // empty: the view says which it knows.
+            emptyWords={
+              read !== null && read.refusal !== null
+                ? null
+                : read
+                  ? liveBinding === null
+                    ? NO_BINDING_PANE_WORDS
+                    : 'Nothing in this conversation yet.'
+                  : over
+                    ? 'None of this conversation was read.'
+                    : 'Reading the conversation…'
+            }
+            openLink={openLink}
+          />
         ) : pane === 'output' ? (
           // What the session wrote, as the host keeps it: read as the desktop reads it, under this
           // screen's opening so the output is the grant's, and kept where the reader left it when
