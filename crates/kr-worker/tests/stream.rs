@@ -5369,6 +5369,100 @@ async fn a_repeated_start_of_a_turn_keeps_the_marks_of_its_first_start() {
     assert_eq!(world.words(), vec!["Kept.".to_owned()]);
 }
 
+/// A turn that is started again after its end takes the mark of its first start: a turn that
+/// crossed a change of privacy mode keeps no words, whatever a later start of it says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_started_again_after_its_end_keeps_the_mark_of_its_first_start() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let lane = world.broker.observation();
+
+    // The turn crosses a change of privacy mode, ends, and starts again.
+    lane.set_private(true);
+    lane.set_private(false);
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Again."))
+        .await;
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "the second start of the turn took the mark of its first, which privacy mode has crossed"
+    );
+    assert_eq!(world.no_line(NoLine::PrivacyChanged), 1);
+}
+
+/// A turn that is started again after another turn started takes the mark of its first start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_started_again_after_another_turn_keeps_the_mark_of_its_first_start() {
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let lane = world.broker.observation();
+
+    // The turn crosses a change of privacy mode, another turn starts, and the first starts again.
+    lane.set_private(true);
+    lane.set_private(false);
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Back."))
+        .await;
+    assert_eq!(
+        world.words(),
+        Vec::<String>::new(),
+        "the turn that started again took the mark of its first start, which privacy mode has \
+         crossed"
+    );
+    assert_eq!(world.no_line(NoLine::PrivacyChanged), 1);
+
+    // The turn that started after the change has a mark of its own and keeps its words.
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-2", "agentMessage", "Kept."))
+        .await;
+    assert_eq!(world.words(), vec!["Kept.".to_owned()]);
+}
+
+/// The control: a turn that met no change of privacy mode is written after its end and a start
+/// again, and after another turn's start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_met_no_change_is_written_after_a_start_again() {
+    let world = World::in_a_turn().await;
+
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Again."))
+        .await;
+    assert_eq!(world.words(), vec!["Again.".to_owned()]);
+
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-2", "agentMessage", "Back."))
+        .await;
+    assert_eq!(world.words(), vec!["Again.".to_owned(), "Back.".to_owned()]);
+}
+
 /// The route is the connector's claim and a binding is its standing: where the release is revoked,
 /// its frames give no line, and where the revocation no longer stands they do again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -69,7 +69,7 @@
 //! A permit admitted before any of this happened is checked again when it is taken: see
 //! [`Broker::take_mutation`](crate::broker::Broker::take_mutation).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use kr_protocol::broker::{
     InstanceCapabilityIdentity, InstanceCapabilityRecord, InstanceCapabilityState,
@@ -86,6 +86,7 @@ use crate::broker::connectors::DECISION_SCHEMA;
 use crate::broker::error::{BrokerError, Result};
 use crate::broker::gateway::{identifier_of, member_at};
 use crate::broker::ledger::TransitionCause;
+use crate::broker::observation::PrivacyMark;
 use crate::broker::reading::{RequestReading, WordsRoute};
 use crate::broker::semantic::HistoryKind;
 use crate::broker::{
@@ -104,6 +105,55 @@ const SELECTION_IN_FLIGHT: &str = "the terminal has asked to change its conversa
 const SELECTION_UNKNOWN: &str = "what became of the terminal's last request to change its \
                                  conversation is unknown, so which conversation it is in is \
                                  unknown";
+
+/// How many turns an instance keeps the first mark of privacy mode for: the newest 64 turns of its
+/// binding. The record is a bound on memory. When a turn is recorded for the first time and 64 are
+/// kept, the OLDEST record falls out: a 65th turn leaves the first one unrecorded, and a start of
+/// that first turn after it is a first start again, which takes the mark of that moment.
+pub(super) const TURN_MARKS_KEPT: usize = 64;
+
+/// Where privacy mode stood at the first start of each of an instance's newest turns: the mark
+/// that the words of a turn are held to.
+///
+/// A turn's mark is taken where its start is first seen on the stream and is never replaced. Every
+/// later start of the turn takes the recorded mark, whatever stood between: a repeat right after
+/// it, the turn's end, or the start of another turn. Where the turn is not recorded (it never
+/// started on this stream, or its record fell out) it has no mark and its words are not kept.
+///
+/// The record holds [`TURN_MARKS_KEPT`] turns. It ends where the binding ends, in
+/// `BrokerState::advance_binding`, where the instance's conversation changes or goes (the turn
+/// that ran is then dropped), and it goes with the instance when the instance ends. A turn's end
+/// does not clear it, and neither does the report of a turn's end from another source
+/// (`Broker::set_turn`): a start of the turn that follows is held to the first mark.
+#[derive(Debug, Default)]
+pub(super) struct TurnMarks(VecDeque<(AgentTurnId, PrivacyMark)>);
+
+impl TurnMarks {
+    /// Returns the mark taken at the first start of `turn`, where it is recorded.
+    pub(super) fn of(&self, turn: &AgentTurnId) -> Option<PrivacyMark> {
+        self.0
+            .iter()
+            .find(|(held, _)| held == turn)
+            .map(|(_, mark)| *mark)
+    }
+
+    /// Records `now` as the mark of `turn`'s first start, unless the turn is recorded already: the
+    /// mark that stands is never replaced. The oldest record falls out where the record is full.
+    pub(super) fn first_start(&mut self, turn: &AgentTurnId, now: PrivacyMark) {
+        if self.of(turn).is_some() {
+            return;
+        }
+        if self.0.len() >= TURN_MARKS_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((turn.clone(), now));
+    }
+
+    /// Forgets every turn: the binding the marks were taken under has ended.
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+}
 
 /// What a request of the terminal's that is still open is, as far as the broker's reading goes.
 #[derive(Clone, Debug)]
@@ -937,18 +987,17 @@ impl Broker {
             };
             if started {
                 // A start that names the turn already running, under the mark taken where that
-                // turn began, changes neither the mark nor the history: the turn's words are held
-                // to where privacy mode stood at its first start, never at a later repeat of it.
+                // turn began, changes neither the mark nor the history. Every other start of a
+                // turn that is recorded takes the recorded mark, whatever stood between (the
+                // turn's end, another turn's start): the turn's words are held to where privacy
+                // mode stood at its first start, never at a later one.
                 if instance.turn_id.as_ref() == Some(&turn)
-                    && instance
-                        .turn_privacy
-                        .as_ref()
-                        .is_some_and(|(marked, _)| marked == &turn)
+                    && instance.turn_marks.of(&turn).is_some()
                 {
                     continue;
                 }
                 let text = turn.to_string();
-                instance.turn_privacy = Some((turn.clone(), privacy));
+                instance.turn_marks.first_start(&turn, privacy);
                 instance.turn_id = Some(turn);
                 instance.note(HistoryKind::TurnStarted, &text, now);
                 state.component_changes.notify_one();
@@ -1147,6 +1196,61 @@ impl BrokerState {
             TransitionCause::Upstream,
             None,
             OnStoreFault::CarryOn,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::observation::ObservationLane;
+
+    fn turn(number: usize) -> AgentTurnId {
+        AgentTurnId::new(format!("turn-{number}")).expect("a turn identifier")
+    }
+
+    /// The record keeps the newest 64 turns: the 65th takes the oldest one out, and a turn that
+    /// is recorded keeps the mark of its first start.
+    #[test]
+    fn the_record_of_first_marks_keeps_the_newest_64_turns_and_never_replaces_a_mark() {
+        let lane = ObservationLane::new();
+        let first = lane.privacy_mark();
+        lane.set_private(true);
+        let later = lane.privacy_mark();
+        assert_ne!(first, later, "the two moments carry different marks");
+
+        let mut marks = TurnMarks::default();
+        marks.first_start(&turn(0), first);
+        for number in 1..TURN_MARKS_KEPT {
+            marks.first_start(&turn(number), later);
+        }
+        assert_eq!(marks.0.len(), TURN_MARKS_KEPT);
+        marks.first_start(&turn(0), later);
+        assert_eq!(
+            marks.of(&turn(0)),
+            Some(first),
+            "a later start of a recorded turn takes the mark of its first start"
+        );
+
+        marks.first_start(&turn(TURN_MARKS_KEPT), later);
+        assert_eq!(
+            marks.0.len(),
+            TURN_MARKS_KEPT,
+            "the record stays at its bound"
+        );
+        assert_eq!(
+            marks.of(&turn(0)),
+            None,
+            "the 65th turn took the oldest out"
+        );
+        assert_eq!(marks.of(&turn(1)), Some(later));
+        assert_eq!(marks.of(&turn(TURN_MARKS_KEPT)), Some(later));
+
+        marks.clear();
+        assert_eq!(
+            marks.of(&turn(1)),
+            None,
+            "an ended binding leaves no record"
         );
     }
 }

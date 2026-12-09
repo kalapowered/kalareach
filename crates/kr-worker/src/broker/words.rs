@@ -219,12 +219,12 @@ impl BrokerState {
         if instance.thread_unread.is_some() || instance.stream.reason().is_some() {
             return Err(NoLine::SelectionUnsettled);
         }
-        // The privacy mark is that of the turn that is running, where its start was seen here.
+        // The privacy mark is that of the turn that is running, taken where its first start was
+        // seen here.
         let Some(admitted) = instance
-            .turn_privacy
+            .turn_id
             .as_ref()
-            .filter(|(turn, _)| instance.turn_id.as_ref() == Some(turn))
-            .map(|(_, mark)| *mark)
+            .and_then(|turn| instance.turn_marks.of(turn))
         else {
             return Err(NoLine::NoKnownTurn);
         };

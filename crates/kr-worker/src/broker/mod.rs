@@ -414,12 +414,13 @@ pub struct Instance {
     pub thread_id: Option<AgentThreadId>,
     /// The turn currently running, where one is.
     pub turn_id: Option<AgentTurnId>,
-    /// Where privacy mode stood when the stream said that turn began, for the turn it names.
+    /// Where privacy mode stood when the stream first said each of the newest turns began.
     ///
-    /// The agent's words of that turn are kept only when privacy mode has not changed since, as an
-    /// entry a hook reported is. A turn that something else reported has none, and its words are
-    /// not kept.
-    turn_privacy: Option<(AgentTurnId, crate::broker::observation::PrivacyMark)>,
+    /// The agent's words of a turn are kept only when privacy mode has not changed since, as an
+    /// entry a hook reported is. A turn that something else reported, or whose record fell out,
+    /// has none, and its words are not kept. See [`stream::TurnMarks`] for what the record keeps and
+    /// where it ends.
+    turn_marks: stream::TurnMarks,
     /// How this instance is integrated.
     pub mode: IntegrationMode,
     /// The profile it was launched under.
@@ -4682,6 +4683,8 @@ impl BrokerState {
             AgentBindingRevision::new(instance.binding_revision.get().saturating_add(1));
         instance.thread_id = thread_id;
         instance.turn_id = None;
+        // The marks were taken under the binding that ends here.
+        instance.turn_marks.clear();
         instance.advance_generation();
         let revision = instance.binding_revision;
         // What a component is told about its bound execution has changed.
@@ -5156,7 +5159,7 @@ impl BrokerState {
                 source_generation: SourceGeneration::new(1),
                 thread_id: None,
                 turn_id: None,
-                turn_privacy: None,
+                turn_marks: stream::TurnMarks::default(),
                 mode,
                 profile_id,
                 rich_suspension: None,
