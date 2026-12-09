@@ -888,8 +888,13 @@
   padding-block-end: var(--gap-2);
 }
 
-/* Streamed output never animates: text that fades in is text a person cannot read as it arrives. */
-.m-stream * {
+/*
+ * Streamed output never animates: text that fades in is text a person cannot read as it arrives. The one
+ * thing under the stream that is not the host's text is the person's own message, whose row carries
+ * `data-own`: it and what it holds are the only part this rule leaves alone, and its one fade is
+ * declared with the stream's own rows.
+ */
+.m-stream *:not([data-own], [data-own] *) {
   transition: none !important;
   animation: none !important;
 }

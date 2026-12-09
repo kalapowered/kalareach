@@ -242,6 +242,34 @@ async function sendWords(page: Page, words: string): Promise<void> {
   await page.getByRole('button', { name: 'Send', exact: true }).click()
 }
 
+test('starts no animation or transition on or around a host row, and one fade on the person’s own message', async ({ page }) => {
+  await open(page)
+  // The record of every start, kept by the page from here on: a later read of what is running would miss one that has ended.
+  await page.evaluate(() => {
+    const starts: string[] = []
+    Object.assign(window, { streamStarts: starts })
+    const note = (event: Event, kind: string) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const inside = target.closest('.m-stream') !== null || target.matches('.m-pane')
+      if (inside) starts.push(`${kind} ${(event as AnimationEvent).animationName || (event as TransitionEvent).propertyName} on ${target.className}`)
+    }
+    document.addEventListener('animationstart', (event) => note(event, 'animation'), true)
+    document.addEventListener('transitionrun', (event) => note(event, 'transition'), true)
+  })
+  const starts = () => page.evaluate(() => (window as unknown as { streamStarts: string[] }).streamStarts)
+  // Host rows arrive and one of them is opened: nothing starts.
+  await say(page, [['message', 'First words.'], ['tool.finished', 'one line']])
+  await expect(page.getByText('First words.')).toBeVisible({ timeout: READ })
+  await page.getByRole('button', { name: /Tool finished.*one line/ }).click()
+  await expect(page.locator('.m-body')).toHaveCount(1)
+  expect(await starts(), 'nothing of the host’s moves or fades').toEqual([])
+  // The person's own message fades in once.
+  await sendWords(page, 'Keep going.')
+  await expect(page.locator('.m-own', { hasText: 'Keep going.' })).toBeVisible()
+  await expect.poll(starts).toEqual(['animation m-own-in on m-own-bubble'])
+})
+
 test('shows a send that the host holds as sending, and says nothing of it once the host did it', async ({ page }) => {
   await open(page)
   const held = await page.evaluate(() => {

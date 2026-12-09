@@ -85,6 +85,47 @@
   overflow-wrap: anywhere;
 }
 
+/*
+ * The one fade of the stream: the person's own message, as it first stands among the rows (160 ms). It
+ * runs for a message sent by a press or a touch and never for one sent from the keyboard, and never where
+ * the person asked for less motion. Nothing the host wrote fades.
+ */
+@keyframes m-own-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.m-own-bubble[data-fresh] {
+  animation: m-own-in var(--state) var(--ease-out);
+}
+
+/* The control that says rows have arrived fades in the same way, under the same two conditions. */
+@keyframes m-new-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.m-new[data-fade] {
+  animation: m-new-in var(--state) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-own-bubble[data-fresh],
+  .m-new[data-fade] {
+    animation: none;
+  }
+}
+
 .m-own-files {
   margin: var(--gap-1) 0 0;
   font-size: 0.8125rem;

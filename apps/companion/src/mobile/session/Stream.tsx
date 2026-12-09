@@ -88,6 +88,38 @@ export function Stream({
     sendCount: sends.length,
     rowsKey: `${String(stream.rows.length)}|${first}|${last}`
   })
+  // The person's own message fades in once, where it first stands, for a press or a touch and never for a key: whether the
+  // last input was a key is read as the rows change, not while drawing.
+  const typed = useRef(false)
+  useLayoutEffect(() => {
+    const key = () => {
+      typed.current = true
+    }
+    const pointer = () => {
+      typed.current = false
+    }
+    document.addEventListener('keydown', key, true)
+    document.addEventListener('pointerdown', pointer, true)
+    return () => {
+      document.removeEventListener('keydown', key, true)
+      document.removeEventListener('pointerdown', pointer, true)
+    }
+  }, [])
+  const seen = useRef<Set<string> | null>(null)
+  const [fading, setFading] = useState<ReadonlySet<string>>(new Set())
+  useLayoutEffect(() => {
+    const own = stream.rows.flatMap((row) => (row.kind === 'own' ? [row.id] : []))
+    const known = seen.current
+    seen.current = new Set([...(known ?? []), ...own])
+    if (known === null) return
+    const added = own.filter((id) => !known.has(id))
+    if (added.length > 0 && !typed.current) setFading((current) => new Set([...current, ...added]))
+  }, [stream.rows])
+  const control = useRef<HTMLButtonElement | null>(null)
+  const showsNew = fresh > 0
+  useLayoutEffect(() => {
+    if (showsNew && !typed.current) control.current?.setAttribute('data-fade', '')
+  }, [showsNew])
   // What the person opens or shuts holds their place first: the row grows or shrinks under them, and the end does not
   // pull the view away from what they asked to read.
   const kept: Keeper = {
@@ -141,12 +173,26 @@ export function Stream({
             ? null
             : <p className="m-empty">{emptyWords}</p>
           : stream.rows.map((row) => (
-              <RowView key={row.id} row={row} keeper={kept} openLink={openLink} showAll={showAll} />
+              <RowView
+                key={row.id}
+                row={row}
+                keeper={kept}
+                openLink={openLink}
+                showAll={showAll}
+                fading={fading.has(row.id)}
+                faded={() => {
+                  setFading((current) => {
+                    const next = new Set(current)
+                    next.delete(row.id)
+                    return next
+                  })
+                }}
+              />
             ))}
       </div>
       {fresh > 0 ? (
         <div className="m-new-wrap">
-          <button type="button" className="m-new" onClick={toEnd}>
+          <button type="button" className="m-new" ref={control} onClick={toEnd}>
             New messages
           </button>
         </div>
@@ -179,14 +225,19 @@ function RowView({
   row,
   keeper,
   openLink,
-  showAll
+  showAll,
+  fading,
+  faded
 }: {
   readonly row: Row
   readonly keeper: Keeper
   readonly openLink: (url: string) => void
   readonly showAll: (from: HTMLElement, held: Snapshot) => void
+  /** Whether the row is the person's own and first stands here, so that it fades in. */
+  readonly fading: boolean
+  readonly faded: () => void
 }): ReactNode {
-  if (row.kind === 'own') return <OwnRowView row={row} keeper={keeper} showAll={showAll} />
+  if (row.kind === 'own') return <OwnRowView row={row} keeper={keeper} showAll={showAll} fading={fading} faded={faded} />
   return <HostRowView row={row} keeper={keeper} openLink={openLink} showAll={showAll} />
 }
 
@@ -197,16 +248,20 @@ function RowView({
 function OwnRowView({
   row,
   keeper,
-  showAll
+  showAll,
+  fading,
+  faded
 }: {
   readonly row: OwnRow
   readonly keeper: Keeper
   readonly showAll: (from: HTMLElement, held: Snapshot) => void
+  readonly fading: boolean
+  readonly faded: () => void
 }): ReactNode {
   const words = phaseWords(row.phase)
   return (
     <div className="m-own" data-row="own" data-own="" data-id={row.id} data-phase={row.phase}>
-      <div className="m-own-bubble">
+      <div className="m-own-bubble" data-fresh={fading ? '' : undefined} onAnimationEnd={faded}>
         <span className="visually-hidden">You: </span>
         {row.text === '' ? (
           <p className="m-pre">Sent with files.</p>
