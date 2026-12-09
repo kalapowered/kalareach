@@ -17,14 +17,15 @@ use kr_shell_integration::contract::requests::{
 use super::commands::{Probes, a_session_with_probes_and};
 use super::*;
 
+/// A program that prints each argument it was given between angle brackets.
+const ARGUMENT_PRINTER: &str =
+    "#!/bin/sh\nfor argument in \"$@\"; do printf '<%s>' \"$argument\"; done\nprintf '\\n'\n";
+
 /// Writes a program into the session's home that prints each argument it was given between angle
 /// brackets, and returns its path.
 fn argument_printer(session: &Session) -> PathBuf {
     let program = session.home().join("show-arguments");
-    kr_ipc::testing::place_script(
-        &program,
-        "#!/bin/sh\nfor argument in \"$@\"; do printf '<%s>' \"$argument\"; done\nprintf '\\n'\n",
-    );
+    kr_ipc::testing::place_script(&program, ARGUMENT_PRINTER);
     program
 }
 
@@ -420,6 +421,338 @@ pub fn a_launch_of_a_name_only_a_lookup_hook_answers_is_refused(kind: ShellKind)
                 "the launch after the refusal did not run:\n{}",
                 session.terminal_output()
             );
+        },
+    );
+}
+
+/// The reason the reader gives for a launch of `command` that a function or an alias of the
+/// person's own shell would change.
+const SHADOWED: LaunchRejectionReason = LaunchRejectionReason::BufferNotEmpty;
+
+/// A session at its first prompt that has had `definitions` typed into it, as functions and
+/// aliases of the person's own, so that the next prompt is the one a launch is made at.
+///
+/// `definitions` is one command list that the shell's `&&` can join to what follows it, so that a
+/// definition the shell refuses is a failed line and not a marker that was printed all the same.
+fn a_session_holding(kind: ShellKind, package: &Package, definitions: &str) -> Session {
+    let mut session = Session::start(package);
+    session.first_prompt();
+    session.forget_events();
+    assert!(session.answered("kr-ready"));
+    let line = format!("{definitions} && {}", print_assembled(kind, "kr-defined"));
+    assert!(
+        session.run(&line, "kr-defined"),
+        "the shell did not take the definitions:\n{}",
+        session.terminal_output()
+    );
+    session
+}
+
+/// Says that a refused launch left the reader as it was: the rejection reports the prompt and the
+/// buffer the launch was made against, and the same fence then takes a launch that runs.
+fn the_refusal_left_the_reader_as_it_was(
+    session: &mut Session,
+    enter: &RootEditorEnterParams,
+    fence: &EditorFence,
+    refused: &LaunchDecision,
+    transaction_seed: u8,
+) {
+    let LaunchDecision::Rejected(rejection) = refused else {
+        panic!("a launch that was not refused: {refused:?}");
+    };
+    assert_eq!(
+        rejection.buffer_revision, enter.editor.buffer_revision,
+        "the refusal changed the buffer: {refused:?}"
+    );
+    assert_eq!(
+        rejection.prompt_generation, enter.prompt_generation,
+        "the refusal changed the prompt: {refused:?}"
+    );
+    let before = session.written();
+    let decision = launch_vector_at(
+        session,
+        enter,
+        fence,
+        ["printf", "%s|", "five", "six"].map(str::to_owned).to_vec(),
+        transaction_seed,
+    );
+    assert!(
+        matches!(decision, LaunchDecision::Accepted(_)),
+        "the refusal left something in the editor: {decision:?}"
+    );
+    session.nudge();
+    session.expect_event("command_accepted", |event| {
+        matches!(event, BridgeEvent::CommandAccepted(_))
+    });
+    assert!(
+        session.drew_after(before, "five|six|", REPLY).was_drawn(),
+        "the launch after the refusal did not run:\n{}",
+        session.terminal_output()
+    );
+}
+
+/// KR-REQ-23.54: a launch of `command` is refused where a function of that name stands in the
+/// builtin's place, and installs nothing.
+///
+/// A quoted word at the start of a line is still looked up as a command, and a function is found
+/// before a builtin, so the person's own function would run in the place of the program the caller
+/// asked the builtin to run. The shell's own function table says so, and the reader asks it.
+pub fn a_launch_of_command_is_refused_where_a_function_has_its_name(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_a_function_has_its_name",
+        || {
+            let package = Package::built(kind);
+            let mut session = a_session_holding(
+                kind,
+                &package,
+                "command() { printf '%s%s\\n' 'kr-shadow-' 'ran'; }",
+            );
+
+            let (enter, fence) = session.fenced_prompt(70);
+            let decision = launch_vector_at(
+                &mut session,
+                &enter,
+                &fence,
+                ["command", "printf", "%s|", "one"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                0xb1,
+            );
+            assert_eq!(
+                decision.rejection(),
+                Some(SHADOWED),
+                "a function named command runs in the builtin's place, so nothing should have \
+                 been installed: {decision:?}"
+            );
+            the_refusal_left_the_reader_as_it_was(&mut session, &enter, &fence, &decision, 0xb2);
+            assert!(
+                !session.terminal_output().contains("kr-shadow-ran"),
+                "the function ran in the place of the builtin:\n{}",
+                session.terminal_output()
+            );
+        },
+    );
+}
+
+/// KR-REQ-23.54: in Zsh a launch of `command` is refused where an alias holds the word as the line
+/// writes it, and installs nothing.
+///
+/// The line writes `command` in single quotes, and the lexer looks an alias up by the text of a
+/// word with its quotes on, so an alias that the person made for the quoted form is replaced into
+/// the line. The alias of the bare word is not: it never reaches a quoted one.
+pub fn a_launch_of_command_is_refused_where_an_alias_has_its_quoted_form(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_an_alias_has_its_quoted_form",
+        || {
+            let package = Package::built(kind);
+            let mut session = a_session_holding(
+                kind,
+                &package,
+                r#"alias "'command'"="printf '%s%s\n' 'kr-alias-' 'ran'; :""#,
+            );
+
+            let (enter, fence) = session.fenced_prompt(71);
+            let decision = launch_vector_at(
+                &mut session,
+                &enter,
+                &fence,
+                ["command", "printf", "%s|", "one"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                0xb3,
+            );
+            assert_eq!(
+                decision.rejection(),
+                Some(SHADOWED),
+                "an alias of the quoted word is replaced into the line, so nothing should have \
+                 been installed: {decision:?}"
+            );
+            the_refusal_left_the_reader_as_it_was(&mut session, &enter, &fence, &decision, 0xb4);
+            assert!(
+                !session.terminal_output().contains("kr-alias-ran"),
+                "the alias ran in the place of the builtin:\n{}",
+                session.terminal_output()
+            );
+        },
+    );
+}
+
+/// KR-REQ-23.54: in Zsh a launch of `command` is refused where a global alias holds a later word as
+/// the line writes it, and installs nothing.
+///
+/// A global alias is replaced in any place of a line, so a word of the program's own arguments that
+/// the person has made one for would reach the program as other text.
+pub fn a_launch_of_command_is_refused_where_a_global_alias_has_a_quoted_word(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_a_global_alias_has_a_quoted_word",
+        || {
+            let package = Package::built(kind);
+            let mut session = a_session_holding(
+                kind,
+                &package,
+                r#"alias -g "'kr-global-word'"="kr-replaced""#,
+            );
+
+            let (enter, fence) = session.fenced_prompt(72);
+            let decision = launch_vector_at(
+                &mut session,
+                &enter,
+                &fence,
+                ["command", "printf", "%s|", "kr-global-word"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                0xb5,
+            );
+            assert_eq!(
+                decision.rejection(),
+                Some(SHADOWED),
+                "a global alias of a quoted word is replaced into the line, so nothing should \
+                 have been installed: {decision:?}"
+            );
+            the_refusal_left_the_reader_as_it_was(&mut session, &enter, &fence, &decision, 0xb6);
+            assert!(
+                !session.terminal_output().contains("kr-replaced|"),
+                "the global alias was replaced into the line:\n{}",
+                session.terminal_output()
+            );
+        },
+    );
+}
+
+/// KR-REQ-23.54: a launch of `command` in a shell with nothing in its way is installed as the
+/// caller wrote it, and the program gets every word after its name, flags included.
+pub fn a_launch_of_command_with_nothing_in_its_way_is_installed_as_written(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_with_nothing_in_its_way_is_installed_as_written",
+        || {
+            let package = Package::built(kind);
+            let mut session = Session::start(&package);
+            session.first_prompt();
+            session.forget_events();
+            assert!(session.answered("kr-ready"));
+
+            let program = argument_printer(&session);
+            let vector: Vec<String> = [
+                "command",
+                told(&program).as_str(),
+                "--resume",
+                "--model",
+                "kr-x",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            let before = session.written();
+            let decision = launch_vector(&mut session, vector.clone(), 73, 0xb7);
+            let LaunchDecision::Accepted(accepted) = &decision else {
+                panic!("an empty fenced prompt refused a launch of command: {decision:?}");
+            };
+            assert_eq!(
+                accepted.installed,
+                LaunchCommand::Arguments(vector),
+                "the reader installed another command than the one it was asked for"
+            );
+            session.nudge();
+            session.expect_event("command_accepted", |event| {
+                matches!(event, BridgeEvent::CommandAccepted(_))
+            });
+            assert!(
+                session
+                    .drew_after(before, "<--resume><--model><kr-x>", REPLY)
+                    .was_drawn(),
+                "the program did not get the words the caller named:\n{}",
+                session.terminal_output()
+            );
+        },
+    );
+}
+
+/// The abbreviations a person's own Fish configuration can hold, one of each kind for each place a
+/// word can stand in: a plain word, a pattern, and a function, in command position and anywhere.
+/// Every replacement spells its marker out of pieces, so the marker is on the screen only where
+/// something ran. `BIN` is the folder that holds the programs the abbreviations are named after.
+const FISH_ABBREVIATIONS: &str = r#"set -gx PATH 'BIN' $PATH; function kr_abbr_first; echo "printf '%s%s\n' 'abbr-' 'function'"; end; function kr_abbr_later; echo "(printf '%s%s' 'abbr-' 'function-later')"; end; abbr -a kr-plain "printf '%s%s\n' 'abbr-' 'plain'"; abbr -a kr-regex --regex '^kr-regex$' "printf '%s%s\n' 'abbr-' 'regex'"; abbr -a kr-function-first --regex '^kr-function$' --function kr_abbr_first; abbr -a --position anywhere kr-later "(printf '%s%s' 'abbr-' 'later')"; abbr -a kr-regex-later --position anywhere --regex '^kr-rx-[0-9]+$' "(printf '%s%s' 'abbr-' 'regex-later')"; abbr -a kr-function-later --position anywhere --regex '^kr-fn-[0-9]+$' --function kr_abbr_later"#;
+
+/// KR-REQ-23.54: in Fish an abbreviation never changes a word of a launch, whether it names the
+/// word plainly, by a pattern or by a function, and whether it expands in command position or in
+/// any place.
+///
+/// The reader writes every word in single quotes, and an abbreviation expands the word as typed. The
+/// control is the same abbreviations typed at the prompt, which expand, so that a launch that shows
+/// the programs' own output has not been left alone for want of an abbreviation that works.
+pub fn an_abbreviation_never_changes_a_quoted_word_of_a_launch(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "an_abbreviation_never_changes_a_quoted_word_of_a_launch",
+        || {
+            let package = Package::built(kind);
+            let mut session = Session::start(&package);
+            session.first_prompt();
+            session.forget_events();
+            assert!(session.answered("kr-ready"));
+
+            let home = std::fs::canonicalize(session.home()).expect("the session's home");
+            let bin = home.join("kr-abbreviated-bin");
+            std::fs::create_dir_all(&bin).expect("a folder for the programs");
+            for name in ["kr-plain", "kr-regex", "kr-function"] {
+                kr_ipc::testing::place_script(&bin.join(name), ARGUMENT_PRINTER);
+            }
+            let definitions = FISH_ABBREVIATIONS.replace("BIN", &told(&bin));
+            let line = format!("{definitions}; {}", print_assembled(kind, "kr-defined"));
+            assert!(
+                session.run(&line, "kr-defined"),
+                "the shell did not take the abbreviations:\n{}",
+                session.terminal_output()
+            );
+            for (typed, marker) in [
+                ("kr-plain", "abbr-plain"),
+                ("kr-regex", "abbr-regex"),
+                ("kr-function", "abbr-function"),
+                (
+                    "printf '%s|' kr-later kr-rx-1 kr-fn-1",
+                    "abbr-later|abbr-regex-later|abbr-function-later|",
+                ),
+            ] {
+                assert!(
+                    session.run(typed, marker),
+                    "the abbreviation did not expand where it was typed ({typed}):\n{}",
+                    session.terminal_output()
+                );
+            }
+
+            for (program, prompt_seed, transaction_seed) in [
+                ("kr-plain", 75, 0xb8),
+                ("kr-regex", 76, 0xb9),
+                ("kr-function", 77, 0xba),
+            ] {
+                let before = session.written();
+                let decision = launch_vector(
+                    &mut session,
+                    [program, "kr-later", "kr-rx-1", "kr-fn-1"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                    prompt_seed,
+                    transaction_seed,
+                );
+                assert!(
+                    matches!(decision, LaunchDecision::Accepted(_)),
+                    "an empty fenced prompt refused a launch of {program}: {decision:?}"
+                );
+                session.nudge();
+                session.expect_event("command_accepted", |event| {
+                    matches!(event, BridgeEvent::CommandAccepted(_))
+                });
+                assert!(
+                    session
+                        .drew_after(before, "<kr-later><kr-rx-1><kr-fn-1>", REPLY)
+                        .was_drawn(),
+                    "an abbreviation changed a word of the launch of {program}:\n{}",
+                    session.terminal_output()
+                );
+            }
         },
     );
 }

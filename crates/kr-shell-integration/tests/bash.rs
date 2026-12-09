@@ -439,6 +439,20 @@ fn a_launch_passes_every_word_it_is_given() {
     shellpkg::a_launch_passes_every_word_it_is_given(BASH);
 }
 
+/// KR-REQ-23.54
+#[test]
+#[ignore = "drives this tree's built Bash package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_launch_of_command_with_nothing_in_its_way_is_installed_as_written() {
+    shellpkg::a_launch_of_command_with_nothing_in_its_way_is_installed_as_written(BASH);
+}
+
+/// KR-REQ-23.54
+#[test]
+#[ignore = "drives this tree's built Bash package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_launch_of_command_is_refused_where_a_function_has_its_name() {
+    shellpkg::a_launch_of_command_is_refused_where_a_function_has_its_name(BASH);
+}
+
 /// KR-REQ-13.11
 #[test]
 #[ignore = "drives this tree's built Bash package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
