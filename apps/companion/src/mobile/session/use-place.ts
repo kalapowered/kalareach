@@ -67,6 +67,10 @@ export function useReaderPlace({
   useLayoutEffect(() => {
     latest.current = { ids, following }
   })
+  // Where the page itself last put the pane. The scroll event that follows is the page's own: it tells nothing of the
+  // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
+  // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
+  const put = useRef<number | null>(null)
 
   /** Takes the place down, and has the window stop at the row that is first now. */
   const hold = () => {
@@ -91,7 +95,7 @@ export function useReaderPlace({
     const element = root.current
     const pane = paneOf(element)
     if (element === null || pane === null) return
-    settle(element, pane, following, keeper)
+    settle(element, pane, following, keeper, put)
   }, [root, rowsKey, following, keeper])
 
   // A change of size anywhere in the stream (a row above that grew, the pane that a keyboard shrank) puts the place back.
@@ -100,7 +104,7 @@ export function useReaderPlace({
     const pane = paneOf(element)
     if (element === null || pane === null) return
     const watch = new ResizeObserver(() => {
-      settle(element, pane, latest.current.following, keeper)
+      settle(element, pane, latest.current.following, keeper, put)
     })
     watch.observe(pane)
     watch.observe(element)
@@ -118,6 +122,9 @@ export function useReaderPlace({
     if (element === null || pane === null) return
     let frame = 0
     const onScroll = () => {
+      const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
+      put.current = null
+      if (ours) return
       const end = atTheEnd(pane)
       if (end && !latest.current.following) {
         setView((current) => unpin(current))
@@ -170,14 +177,21 @@ export function useReaderPlace({
   return { fresh: following ? 0 : Math.max(0, ids.length - known), toEnd, hold }
 }
 
-/** Puts the reader where they were: at the end, or with the row they held at the offset they held it. */
-function settle(root: HTMLElement, pane: HTMLElement, following: boolean, keeper: Keeper): void {
+/**
+ * Puts the reader where they were: at the end, or with the row they held at the offset they held it. Where it moves the
+ * pane it notes in `put` where the pane stands, for the scroll event that follows.
+ */
+function settle(root: HTMLElement, pane: HTMLElement, following: boolean, keeper: Keeper, put: { current: number | null }): void {
   if (following) {
     pane.scrollTop = pane.scrollHeight
+    put.current = pane.scrollTop
     return
   }
   const anchor = keeper.getAnchor()
   if (anchor === null) return
   const delta = scrollFor(anchor, placed(root), topOf(pane))
-  if (delta !== null && Math.abs(delta) >= 0.5) pane.scrollTop += delta
+  if (delta !== null && Math.abs(delta) >= 0.5) {
+    pane.scrollTop += delta
+    put.current = pane.scrollTop
+  }
 }
