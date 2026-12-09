@@ -274,10 +274,16 @@ impl World {
             .expect("the answer is carried");
     }
 
-    /// The server says something of its own.
+    /// The server says something of its own, at the test world's one early moment.
     async fn server_says(&self, frame: &str) {
+        self.server_says_at(frame, NOW).await;
+    }
+
+    /// The server says something of its own, as it arrives at `at`: the time the host stamps what
+    /// it writes of it with.
+    async fn server_says_at(&self, frame: &str, at: TimestampMs) {
         self.owner
-            .from_upstream(frame.as_bytes(), NOW)
+            .from_upstream(frame.as_bytes(), at)
             .await
             .expect("the frame is carried");
     }
@@ -4601,8 +4607,13 @@ async fn a_session_stays_served_when_its_connection_closes_before_its_agent_ends
     let world = World::in_a_turn().await;
     let first_moment = kr_ipc::now_ms();
     clock_passes(first_moment).await;
+    // The line is said at a real moment, after the first one, so that a caller whose history
+    // begins at the first moment reaches it.
     world
-        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Said."))
+        .server_says_at(
+            &item_completed("thread-1", "i-1", "agentMessage", "Said."),
+            kr_ipc::now_ms(),
+        )
         .await;
     assert_eq!(world.words(), vec!["Said.".to_owned()]);
     let after_the_line = kr_ipc::now_ms();
@@ -4630,6 +4641,45 @@ async fn a_session_stays_served_when_its_connection_closes_before_its_agent_ends
     );
 }
 
+/// A line that arrives with a time after the connection's close moves the mark of service to its
+/// own time: a caller whose history begins between the close and the line is told of service and
+/// holds the line. The case supplies the times, as a wall clock that stepped back would have made
+/// the close earlier than the line: without the write's own move of the mark, the answer is that
+/// nothing was served while the line is readable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_line_written_after_the_close_moves_the_mark_to_its_own_time() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let world = World::in_a_turn().await;
+    let hour = 3_600_000;
+    let later = TimestampMs::new(kr_ipc::now_ms().get() + hour);
+    world
+        .server_says_at(
+            &item_completed("thread-1", "i-1", "agentMessage", "Said."),
+            later,
+        )
+        .await;
+    assert_eq!(world.words(), vec!["Said.".to_owned()]);
+
+    world.broker.close_connection(world.connection);
+    let between = history_from(kr_ipc::now_ms().get() + hour / 2);
+    assert_eq!(
+        conversation_of(&world, &between),
+        Served,
+        "the line came after the close, and a caller whose history begins before the line is told \
+         of service"
+    );
+    assert_eq!(
+        world.words_for(&between),
+        vec!["Said.".to_owned()],
+        "the same caller's history holds the line"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(later.get() + 1)),
+        Absent,
+        "a caller whose history begins after the line is told of none"
+    );
+}
+
 /// The binding of the routing package ends while the agent runs, because the snapshot `ending`
 /// makes of its package says so. A caller whose history begins after the last line the agent said,
 /// and before the binding ended, is told of service.
@@ -4641,8 +4691,13 @@ async fn a_session_stays_served_when_a_snapshot_ends_its_binding(
     let package = testing::admitted(&world.source);
     let first_moment = kr_ipc::now_ms();
     clock_passes(first_moment).await;
+    // The line is said at a real moment, after the first one, so that a caller whose history
+    // begins at the first moment reaches it.
     world
-        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Said."))
+        .server_says_at(
+            &item_completed("thread-1", "i-1", "agentMessage", "Said."),
+            kr_ipc::now_ms(),
+        )
         .await;
     assert_eq!(world.words(), vec!["Said.".to_owned()]);
     let after_the_line = kr_ipc::now_ms();
@@ -4718,6 +4773,23 @@ impl World {
             .into_iter()
             .filter(|(kind, ..)| kind == "message")
             .map(|(_, text, ..)| text)
+            .collect()
+    }
+
+    /// The words that a replay of the instance's history gives a reader of `filter`.
+    fn words_for(&self, filter: &kr_worker::history_filter::HistoryFilter) -> Vec<String> {
+        self.broker
+            .replay(
+                instance(),
+                None,
+                filter,
+                kr_protocol::semantic::MAX_SEMANTIC_SNAPSHOT_BYTES,
+            )
+            .expect("the history replays")
+            .entries
+            .into_iter()
+            .filter(|entry| entry.kind == "message")
+            .map(|entry| entry.text)
             .collect()
     }
 
