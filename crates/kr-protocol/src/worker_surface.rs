@@ -41,6 +41,7 @@ use crate::attachment::{
     SessionAttachParams, SessionAttachResult, SessionDetachParams, SessionDetachResult,
     TerminalGeometryTransferParams, TerminalResizeParams,
 };
+use crate::glance::{SessionGlanceParams, SessionGlanceResult};
 use crate::identity::{BridgeFrame, BridgeHello, BridgeHelloAck};
 use crate::input::{
     InputAcquireParams, InputAcquireResult, InputInterruptParams, InputLeaseResult,
@@ -187,6 +188,7 @@ fn table() -> Vec<ServedMethod> {
     vec![
         // The reads, and the keystrokes a client sends as requests.
         method::<SessionReadParams, SessionReadResult>(Method::SessionRead),
+        method::<SessionGlanceParams, SessionGlanceResult>(Method::SessionGlance),
         method::<SessionScreenPreviewParams, SessionScreenPreviewResult>(
             Method::SessionScreenPreview,
         ),

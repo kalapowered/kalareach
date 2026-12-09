@@ -145,6 +145,7 @@ pub mod error;
 pub mod extension;
 pub mod frame;
 pub mod gateway;
+pub mod glance;
 pub mod grant;
 pub mod hello;
 pub mod host_account;

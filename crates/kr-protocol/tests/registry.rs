@@ -1120,6 +1120,7 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             EffectClass::Read,
             MethodGroup::StateRecovery,
         ),
+        ("session.glance", EffectClass::Read, MethodGroup::Sessions),
     ];
     for (name, effect, group) in phone {
         let entry = lookup(name).unwrap_or_else(|| panic!("{name} is missing from the registry"));
@@ -1170,6 +1171,30 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         conversation.capability, instances.capability,
         "the answer needs no capability, since it is asked before one exists"
     );
+
+    // What each session of a phone's list is doing is read in one call, by a paired device alone:
+    // no local caller, workflow or plugin has a door that decides it. It is read under
+    // session.view, over the same selectors a session is created under, narrowed to the grant's
+    // history, and it is decided as things stand when it answers.
+    let glance = lookup("session.glance").expect("listed");
+    assert_eq!(
+        glance.ingress,
+        &[ActorIngress::PairedDevice],
+        "only a paired device reads the glance"
+    );
+    assert_eq!(
+        glance.required_rights,
+        &[RequiredRight::right(ActionRight::SessionView)],
+        "the glance is read under session.view and nothing else"
+    );
+    assert_eq!(
+        glance.resource_selectors,
+        lookup("session.create").expect("listed").resource_selectors,
+        "a session and an environment are the selectors the glance is decided under"
+    );
+    assert_eq!(glance.history_filter, HistoryFilter::GrantLowerBound);
+    assert_eq!(glance.freshness, FreshnessRequirement::CurrentAuthority);
+    assert_eq!(glance.capability, instances.capability);
 
     // The launch surface is a read under session.view, so a viewer who may not type reads the same
     // state as one who may. It shows what the live screen shows and no more.

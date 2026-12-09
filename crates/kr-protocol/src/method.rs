@@ -1104,6 +1104,15 @@ methods! {
           opened for the host, serves the host's own reads and no worker; the answer carries the \
           rights the host decided the open with, or says the share has ended.";
 
+    SessionGlance = "session.glance", Sessions,
+    effect: Read, ingress: [PairedDevice], rights: [req(SessionView)],
+    selectors: [Environment, Session],
+    history: GrantLowerBound, capability: NO_CAPABILITY, freshness: CurrentAuthority,
+    confirmation: None, idempotency: READ,
+    doc: "Read what each of up to 64 sessions is doing, for a paired device's list: working, \
+          needs a person, done or none, and since when. The answer holds states and times and \
+          no word of an agent, and it leaves out a session the caller may not read.";
+
     SessionClose = "session.close", Sessions,
     effect: Write, ingress: [LocalIpc, PairedDevice, Workflow], rights: [req(SessionClose)],
     selectors: [Session],

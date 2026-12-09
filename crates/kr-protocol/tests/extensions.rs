@@ -240,6 +240,8 @@ fn read_only_metadata_is_reachable_only_from_read_results() {
             "HostInfoResult",
             "HostPrivacyState",
             "LaunchOffer",
+            "SessionGlanceEntry",
+            "SessionGlanceResult",
             "SessionImage",
             "SessionImagesResult",
             "ShellLaunchCommandsListResult",

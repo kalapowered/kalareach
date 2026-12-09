@@ -190,6 +190,7 @@ impl DeviceRead {
             Method::UploadStatus => Self::UploadStatus,
             Method::SessionImages => Self::SessionImages,
             Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
+            Method::SessionGlance => Self::Refused(Unserved::Glance),
             _ if crate::catalogue::CatalogueModule::serves(method) => Self::Catalogue,
             _ if crate::attention::AttentionModule::serves(method) => Self::Attention,
             _ => return None,
@@ -213,6 +214,8 @@ pub(super) enum Unserved {
     /// `input.write` sent as a mutation. Raw input is an ordered stream with no action identity,
     /// so it travels as a request.
     RawInput,
+    /// `session.glance`, which this host does not yet read from its workers for a paired device.
+    Glance,
 }
 
 impl Unserved {
@@ -244,6 +247,10 @@ impl Unserved {
             Self::RawInput => ProtocolError::new(
                 ErrorCode::InvalidArgument,
                 format!("{name} is raw input: it travels as a request and carries no action"),
+            ),
+            Self::Glance => ProtocolError::new(
+                ErrorCode::UnsupportedCapability,
+                format!("{name} is not served to a paired device by this host"),
             ),
         }
     }

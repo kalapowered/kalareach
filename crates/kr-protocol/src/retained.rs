@@ -86,6 +86,8 @@ pub const SURFACE_ROOTS: &[&str] = &[
     "QuestionReadResult",
     "ReceiptResponse",
     "SessionCloseResult",
+    "SessionGlanceParams",
+    "SessionGlanceResult",
     "SessionReadParams",
     "SessionReadResult",
     "SessionScreenPreviewParams",
@@ -231,6 +233,7 @@ pub fn host_problems(level: CompatibilityLevel, recorded: &[&str], served: &[&st
 pub const fn params_root(method: Method) -> Option<&'static str> {
     match method {
         Method::SessionRead => Some("SessionReadParams"),
+        Method::SessionGlance => Some("SessionGlanceParams"),
         Method::SessionScreenPreview => Some("SessionScreenPreviewParams"),
         Method::QuestionRead => Some("QuestionReadParams"),
         Method::AgentApprovalInspect => Some("AgentApprovalInspectParams"),
@@ -567,6 +570,24 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  level, so it refuses a worker of this build at the hello and is never sent a \
                  page that carries the row, and the level's writer refuses such a page rather \
                  than send it.",
+        },
+        Compatible {
+            at: "SessionGlanceParams",
+            reason: "The parameters of a read that the daemon makes of a worker only when the \
+                 level that worker stated carries the method. A worker of the retained level \
+                 has no row for it, so the daemon sends it no frame, and the level's surface has \
+                 no definition to write the parameters with: the level's writer refuses them by \
+                 name. The retained level's daemon does not retain this build's level, so it \
+                 refuses a worker of this build at the hello and never sends the read.",
+        },
+        Compatible {
+            at: "SessionGlanceResult",
+            reason: "The answer to a read that the daemon makes of a worker only when the level \
+                 that worker stated carries the method. A worker of the retained level has no \
+                 row for it and never writes the answer, and the level's surface has no \
+                 definition to read one with, so a frame that carries it is refused as outside \
+                 the level. This build's worker writes it only to the daemon that started it, \
+                 which is of this build's level.",
         },
         Compatible {
             at: "SessionReadResult.held",

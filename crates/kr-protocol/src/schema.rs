@@ -120,6 +120,7 @@ use crate::envelope::{ControlFrame, MutationRequest, Notification, Request, Resp
 use crate::error::ProtocolError;
 use crate::frame::StreamHeader;
 use crate::gateway::{DeclarativeTable, EvidenceGap, PendingResource, RichMethodTable};
+use crate::glance::{SessionGlanceParams, SessionGlanceResult};
 use crate::grant::Grant;
 use crate::hello::{ActionWindow, ClientOffer, ConnectReply, HelloReply, HostSelection};
 use crate::host_account::{
@@ -662,6 +663,8 @@ pub fn protocol_schema() -> Value {
         "session_description_setup" => DescriptionSetup,
         "session_detach_params" => SessionDetachParams,
         "session_detach_result" => SessionDetachResult,
+        "session_glance_params" => SessionGlanceParams,
+        "session_glance_result" => SessionGlanceResult,
         "session_list_params" => SessionListParams,
         "session_list_result" => SessionListResult,
         "session_open_params" => SessionOpenParams,
