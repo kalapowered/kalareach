@@ -689,16 +689,20 @@ async fn an_answer_is_not_taken_once_its_record_ended_though_a_new_record_holds_
     let first = host.owner.clone().expect("the host's owner device");
     let signer = Signer::OwnerDevice(&owner);
     let mut client = host.client().await;
+    // One grant for the confirmation and for the invitation: the grant's expiry reads the wall
+    // clock, and the host binds an answer to the digest of the exact grant it confirmed, so two
+    // builds that straddle a millisecond name two different invitations.
+    let grant = rights();
     let subject = || ConfirmationSubject::IssueInvitation {
         mode: InviteModeKind::Direct,
         rendezvous_origin: Nullable::null(),
         grant_kind: InviteGrantKind::SessionInvitation,
-        proposed_grant: rights(),
+        proposed_grant: grant.clone(),
     };
     let invite = PairInviteParams {
         mode: InviteMode::Direct,
         grant_kind: InviteGrantKind::SessionInvitation,
-        proposed_grant: rights(),
+        proposed_grant: grant.clone(),
     };
 
     // The owner device answers; nothing spends the answer yet.
@@ -788,10 +792,12 @@ async fn a_proof_completed_again_is_still_spent_only_under_the_record_that_answe
     let first = host.owner.clone().expect("the host's owner device");
     let signer = Signer::OwnerDevice(&owner);
     let mut client = host.client().await;
+    // One grant for the confirmation and for the invitation, as in the case above.
+    let grant = rights();
     let invite = PairInviteParams {
         mode: InviteMode::Direct,
         grant_kind: InviteGrantKind::SessionInvitation,
-        proposed_grant: rights(),
+        proposed_grant: grant.clone(),
     };
 
     let challenge = calls::request(
@@ -801,7 +807,7 @@ async fn a_proof_completed_again_is_still_spent_only_under_the_record_that_answe
             mode: InviteModeKind::Direct,
             rendezvous_origin: Nullable::null(),
             grant_kind: InviteGrantKind::SessionInvitation,
-            proposed_grant: rights(),
+            proposed_grant: grant,
         },
     )
     .await
