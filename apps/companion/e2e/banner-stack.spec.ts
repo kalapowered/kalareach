@@ -22,6 +22,13 @@ const PHONES = [
 
 type Phone = (typeof PHONES)[number]
 
+/** The text sizes of the round's cases: the ordinary one, 150 per cent and the largest. */
+const SIZES = [
+  ['the ordinary text size', '100%'],
+  ['150 per cent text', '150%'],
+  ['the largest text', '312%']
+] as const
+
 /** The words of the notice of the restart, as the phone writes them. */
 const TITLE = 'Started'
 const DETAIL = '1 action with no confirmed outcome. Nothing was sent again.'
@@ -72,7 +79,7 @@ async function openStack(page: Page): Promise<void> {
   await expect(page.locator('.ms-banners')).toHaveAttribute('data-open', '')
 }
 
-/** Where the notice's detail starts, against its title: read from the drawn boxes. */
+/** Where the notice's detail starts, against its title: read from what is drawn. */
 async function titleAndDetail(notice: Locator) {
   return notice.evaluate((node) => {
     const words = node.querySelector<HTMLElement>('.spacer')
@@ -102,6 +109,24 @@ async function titleAndDetail(notice: Locator) {
   })
 }
 
+/** How a control's word is drawn: in how many lines, how wide it is against the room the control leaves it, and whether the control lies inside its notice. */
+async function wordOf(control: Locator) {
+  return control.evaluate((node) => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    const word = range.getBoundingClientRect()
+    const box = node.getBoundingClientRect()
+    const notice = node.closest('.banner')?.getBoundingClientRect() ?? box
+    const style = getComputedStyle(node)
+    const room = node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+    return {
+      lines: range.getClientRects().length,
+      short: word.width - room,
+      outside: Math.max(notice.left - box.left, box.right - notice.right)
+    }
+  })
+}
+
 for (const phone of PHONES) {
   // A title and its detail are two words: in the one-line form the text that a copy takes and the line
   // that is drawn hold a space between them, and the form with the title on a line of its own is as it was.
@@ -121,4 +146,21 @@ for (const phone of PHONES) {
     expect(block?.below ?? -99, 'the detail stands under the title').toBeGreaterThanOrEqual(-1)
     expect(Math.abs(block?.indent ?? 99), 'the detail starts where the title starts: no space is drawn before it').toBeLessThanOrEqual(1)
   })
+
+  // A control keeps its word: at every text size, in the one-line form and in the open form, Dismiss is
+  // drawn in one line, as wide as its word needs, inside its notice. The words beside it give way.
+  for (const [sizeName, size] of SIZES) {
+    for (const form of ['one-line', 'open'] as const) {
+      test(`the Dismiss control keeps its word whole in one line in the ${form} form, on ${phone.label} at ${sizeName}`, async ({
+        page
+      }) => {
+        await openWithNotices(page, phone, size)
+        if (form === 'open') await openStack(page)
+        const read = await wordOf(restartNotice(page).getByRole('button', { name: 'Dismiss' }))
+        expect(read.lines, 'the lines its word is drawn in').toBe(1)
+        expect(read.short, 'how far its word is wider than the room its box leaves').toBeLessThanOrEqual(0.5)
+        expect(read.outside, 'how far its box lies outside its notice').toBeLessThanOrEqual(0.5)
+      })
+    }
+  }
 }

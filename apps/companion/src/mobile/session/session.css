@@ -13,14 +13,14 @@
  * announced. The stack marks each notice after the first that has something to show.
  */
 .ms-banners {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   column-gap: var(--gap-2);
 }
 
 .ms-banners-lead {
-  grid-column: 1 / -1;
+  flex: 1 1 100%;
   min-inline-size: 0;
 }
 
@@ -28,9 +28,16 @@
   margin-block-end: var(--gap-1);
 }
 
+/*
+ * The list takes the line, and the control that shows the rest stands at its end while the list keeps
+ * ten rems of room (its basis: a measure that follows the text size). Where the text is too large for
+ * that, the control goes under the list, at the line's end, and the list keeps the whole width: a
+ * column beside the control would leave a notice less room than a control in it needs for its word.
+ */
 .ms-banners-list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  flex: 1 1 10rem;
   gap: var(--gap-1);
   min-inline-size: 0;
 }
@@ -39,11 +46,12 @@
   display: none;
 }
 
-.ms-banners:not([data-open]) .ms-banners-list .banner {
-  flex-wrap: nowrap;
-}
-
+/*
+ * In one line the words keep five rems at least, and a control in the notice goes to a line of its own
+ * under them where it does not fit beside them: the words give way, and the control keeps its word.
+ */
 .ms-banners:not([data-open]) .ms-banners-list .banner > .spacer {
+  flex: 1 1 5rem;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -60,6 +68,8 @@
 }
 
 .ms-banners-toggle {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
   min-block-size: var(--target);
   padding-inline: var(--gap-2);
   border: 0;

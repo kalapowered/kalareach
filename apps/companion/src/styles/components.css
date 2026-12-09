@@ -969,6 +969,15 @@ textarea::placeholder {
 }
 
 /*
+ * A control in a banner keeps each of its words whole: a label that needs a second line wraps between
+ * its words. The words beside it give way: the row wraps, so a control that does not fit moves to a
+ * line of its own.
+ */
+.banner > .btn {
+  overflow-wrap: normal;
+}
+
+/*
  * The banner a session screen shows when its opening is over arrives with a change of opacity, and
  * nothing else moves. The keyboard rule in the base styles has it arrive at once after a key.
  */
