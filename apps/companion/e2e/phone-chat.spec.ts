@@ -76,8 +76,8 @@ test('opens a tool row in place to its text and shuts it again', async ({ page }
   await open(page)
   await say(page, [['tool.finished', 'read_file src/main.rs\nthe second line of the output']])
   await expect(page.getByRole('button', { name: /Tool finished.*read_file src\/main\.rs/ })).toBeVisible({ timeout: READ })
-  // Opened, the head no longer shows the line that previewed the text, so it is found by its place and not by its name.
-  const head = page.locator('.m-node[data-row="tool"] > button.m-head')
+  // Opened, the head no longer shows the line that previewed the text, so it is found by the row it belongs to and not by its name.
+  const head = page.locator('.m-node[data-row="tool"]', { hasText: 'src/main.rs' }).locator('> button.m-head')
   await expect(head).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByText('the second line of the output')).toHaveCount(0)
   await head.click()
@@ -125,6 +125,9 @@ test('holds the text of a sheet as it was when the sheet opened', async ({ page 
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Part ${String(index + 1)} of it.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
+  // The page reads the log every second and a half: the row is the last one only once it has arrived, and the seeded
+  // message before it has a Show more of its own.
+  await expect(page.getByText('Part 70 of it.')).toHaveCount(1, { timeout: READ })
   const row = page.locator('.m-node[data-row="message"]').last()
   await row.getByRole('button', { name: 'Show more' }).click()
   await row.getByRole('button', { name: 'Show all' }).click()
@@ -150,6 +153,21 @@ function reading(page: Page): Promise<{ fromEnd: number; top: number; first: str
       offset: (row?.getBoundingClientRect().top ?? 0) - frame
     }
   })
+}
+
+/** How far the top of the row with this identity lies below the pane's top, or null where the row is not drawn. */
+function offsetOf(page: Page, id: string): Promise<number | null> {
+  return page.locator('.m-pane').evaluate((pane, wanted) => {
+    const row = Array.from(pane.querySelectorAll<HTMLElement>('[data-row][data-id]')).find((each) => each.getAttribute('data-id') === wanted)
+    return row === undefined ? null : row.getBoundingClientRect().top - (pane.getBoundingClientRect().top + pane.clientTop)
+  }, id)
+}
+
+/** Waits for two frames: a scroll that a script made has been heard, and what the page did with it is done. */
+function frames(page: Page): Promise<void> {
+  return page.evaluate(
+    () => new Promise<void>((resolve) => { requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) }) })
+  )
 }
 
 /** Gives the host's log `count` more messages, each its own entry. */
@@ -178,13 +196,19 @@ test('keeps the first row in view in place when earlier rows load, and when a ro
   })
   const earlier = page.getByRole('button', { name: 'Show earlier' })
   await expect(earlier).toBeVisible()
+  await frames(page)
   const before = await reading(page)
   await earlier.click()
+  // The rows that load stand above the row that was first, in the room that the head of the list held: the row itself lies where it did.
   await expect
-    .poll(async () => (await reading(page)).first, { message: `the same row is first in view (it was ${JSON.stringify(before)})` })
-    .toBe(before.first)
-  const after = await reading(page)
-  expect(Math.abs(after.offset - before.offset), `the row lies where it did, within one pixel (${JSON.stringify([before, after])})`).toBeLessThanOrEqual(1)
+    .poll(
+      async () => {
+        const now = await offsetOf(page, before.first)
+        return now === null ? Number.POSITIVE_INFINITY : Math.abs(now - before.offset)
+      },
+      { message: `the row that was first lies where it did, within one pixel (it was ${JSON.stringify(before)})` }
+    )
+    .toBeLessThanOrEqual(1)
 
   // A reader above the end is not moved by a row that arrives, and is told that there is one.
   await page.locator('.m-pane').evaluate((pane) => {
@@ -206,6 +230,7 @@ test('closes a sheet with the focus on the pane where its opener is still drawn 
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
+  await expect(page.getByText('Line 70 of the long output.')).toHaveCount(1, { timeout: READ })
   const row = page.locator('.m-node[data-row="message"]').last()
   await row.getByRole('button', { name: 'Show more' }).click()
   await row.getByRole('button', { name: 'Show all' }).click()
@@ -233,6 +258,7 @@ test('closes a sheet whose opener has left the window with the focus on the pane
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Row ${String(index + 1)} of the long output.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
+  await expect(page.getByText('Row 70 of the long output.')).toHaveCount(1, { timeout: READ })
   const row = page.locator('.m-node[data-row="message"]').last()
   await row.getByRole('button', { name: 'Show more' }).click()
   await row.getByRole('button', { name: 'Show all' }).click()
@@ -548,6 +574,8 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
+  // The row is the last one only once the page has read the log: the seeded message before it has a Show more of its own.
+  await expect(page.getByText('Line 70 of the long output.')).toHaveCount(1, { timeout: READ })
   const row = page.locator('.m-node[data-row="message"]').last()
   await row.getByRole('button', { name: 'Show more' }).click()
   const opener = row.getByRole('button', { name: 'Show all' })
@@ -597,6 +625,8 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   await page.locator('.m-pane').evaluate((pane) => {
     pane.scrollTop = pane.scrollHeight / 2
   })
+  // The stream takes the place it was moved to when it has heard the scroll: that is read after two frames, not at once.
+  await frames(page)
   const before = await reading(page)
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
@@ -607,8 +637,9 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible()
   const after = await reading(page)
-  expect(after.first, `the same row is first in view (${JSON.stringify([before, after])})`).toBe(before.first)
-  expect(Math.abs(after.offset - before.offset), 'and lies where it did, within one pixel').toBeLessThanOrEqual(1)
+  const held = await offsetOf(page, before.first)
+  expect(held, `the row that was first is drawn (${JSON.stringify([before, after])})`).not.toBeNull()
+  expect(Math.abs((held ?? Number.POSITIVE_INFINITY) - before.offset), `and lies where it did, within one pixel (${JSON.stringify([before, after])})`).toBeLessThanOrEqual(1)
 })
 
 test('draws the labels of the quiet rows, of a tool and of a turn’s end whole at 320 points and the largest text', async ({ page }) => {
