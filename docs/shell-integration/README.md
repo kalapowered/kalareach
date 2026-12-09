@@ -531,6 +531,22 @@ named. The reason decides what the caller is told:
 | `buffer_not_empty`, `buffer_revision_mismatch`, `prompt_generation_mismatch`, `cwd_revision_mismatch` | `DRAFT_CONFLICT` |
 | `confirmation_lost` | `OUTCOME_UNKNOWN` |
 | `session_closing` | `SESSION_CLOSED` |
+| `function_shadows_launch_word`, `alias_shadows_launch_word`, `global_alias_shadows_launch_word` | `SHELL_INTEGRATION_UNSUPPORTED` |
+
+A launch whose first word is `command` is the caller's way to say "run the program of this name",
+and the Bash, Zsh and Fish readers ask the shell's own tables before they install it. Bash and Zsh
+refuse it where a function of that name would run in the builtin's place
+(`function_shadows_launch_word`). Zsh also refuses it where an alias holds the first word as the line
+writes it, quotes included (`alias_shadows_launch_word`), or a global alias holds any later word as the
+line writes it (`global_alias_shadows_launch_word`). Zsh looks an alias up by a word with its quotes on,
+and a global alias is replaced in any place of a line. Zsh suffix aliases are not asked: one is looked
+up for the first word alone, and `command` holds no dot. The check runs after the reader's own checks
+above and before anything is built, so a refused launch installs nothing, types nothing and leaves the
+buffer and the prompt as they were. The shell's own configuration decides it, and the same launch is
+refused again until the function or the alias is gone, so the caller is told `SHELL_INTEGRATION_UNSUPPORTED`
+(stop, and fix the configuration). Fish takes no function named `command`, and an abbreviation expands a
+word as typed, so the Fish reader asks nothing. A launch whose first word is any other word is installed
+as it always was, whatever the shell's tables hold, and so is a command the caller quoted itself.
 
 The PowerShell reader also gives `buffer_not_empty` for an argument vector whose first word names no
 application, or that names a batch program and would not reach it as named, because it has no line

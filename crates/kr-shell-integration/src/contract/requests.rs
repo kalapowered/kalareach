@@ -154,6 +154,24 @@ pub enum LaunchRejectionReason {
     ConfirmationLost,
     /// The session is closing and installs nothing.
     SessionClosing,
+    /// A function of the shell has the name of the line's first word, so it would run in the
+    /// program's place.
+    ///
+    /// The shell's own state refuses the launch, and the same launch is refused again until the
+    /// function is gone.
+    FunctionShadowsLaunchWord,
+    /// An alias of the shell holds the first word as the line writes it, so the line would be
+    /// replaced.
+    ///
+    /// The shell's own state refuses the launch, and the same launch is refused again until the
+    /// alias is gone.
+    AliasShadowsLaunchWord,
+    /// A global alias of the shell holds a word of the line as the line writes it, so the line
+    /// would be replaced.
+    ///
+    /// The shell's own state refuses the launch, and the same launch is refused again until the
+    /// alias is gone.
+    GlobalAliasShadowsLaunchWord,
 }
 
 impl LaunchRejectionReason {
@@ -173,6 +191,9 @@ impl LaunchRejectionReason {
         Self::Revoked,
         Self::ConfirmationLost,
         Self::SessionClosing,
+        Self::FunctionShadowsLaunchWord,
+        Self::AliasShadowsLaunchWord,
+        Self::GlobalAliasShadowsLaunchWord,
     ];
 
     /// Returns the stable wire string.
@@ -192,6 +213,9 @@ impl LaunchRejectionReason {
             Self::Revoked => "revoked",
             Self::ConfirmationLost => "confirmation_lost",
             Self::SessionClosing => "session_closing",
+            Self::FunctionShadowsLaunchWord => "function_shadows_launch_word",
+            Self::AliasShadowsLaunchWord => "alias_shadows_launch_word",
+            Self::GlobalAliasShadowsLaunchWord => "global_alias_shadows_launch_word",
         }
     }
 
@@ -219,6 +243,12 @@ impl LaunchRejectionReason {
             | Self::PromptGenerationMismatch
             | Self::CwdRevisionMismatch => ErrorCode::DraftConflict,
             Self::SessionClosing => ErrorCode::SessionClosed,
+            // The shell's own configuration refuses the launch and the same launch is refused
+            // again, so the caller is told what it is told for a shell that cannot do the
+            // operation: stop, and the configuration is what changes.
+            Self::FunctionShadowsLaunchWord
+            | Self::AliasShadowsLaunchWord
+            | Self::GlobalAliasShadowsLaunchWord => ErrorCode::ShellIntegrationUnsupported,
         }
     }
 }
@@ -431,6 +461,22 @@ mod tests {
             LaunchRejectionReason::ConfirmationLost.code(),
             ErrorCode::OutcomeUnknown
         );
+    }
+
+    #[test]
+    fn a_launch_the_shells_own_tables_would_change_is_refused_as_unsupported_not_as_a_draft() {
+        for reason in [
+            LaunchRejectionReason::FunctionShadowsLaunchWord,
+            LaunchRejectionReason::AliasShadowsLaunchWord,
+            LaunchRejectionReason::GlobalAliasShadowsLaunchWord,
+        ] {
+            assert_eq!(
+                reason.code(),
+                ErrorCode::ShellIntegrationUnsupported,
+                "{}",
+                reason.as_str()
+            );
+        }
     }
 
     #[test]

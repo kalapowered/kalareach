@@ -425,10 +425,6 @@ pub fn a_launch_of_a_name_only_a_lookup_hook_answers_is_refused(kind: ShellKind)
     );
 }
 
-/// The reason the reader gives for a launch of `command` that a function or an alias of the
-/// person's own shell would change.
-const SHADOWED: LaunchRejectionReason = LaunchRejectionReason::BufferNotEmpty;
-
 /// A session at its first prompt that has had `definitions` typed into it, as functions and
 /// aliases of the person's own, so that the next prompt is the one a launch is made at.
 ///
@@ -521,7 +517,7 @@ pub fn a_launch_of_command_is_refused_where_a_function_has_its_name(kind: ShellK
             );
             assert_eq!(
                 decision.rejection(),
-                Some(SHADOWED),
+                Some(LaunchRejectionReason::FunctionShadowsLaunchWord),
                 "a function named command runs in the builtin's place, so nothing should have \
                  been installed: {decision:?}"
             );
@@ -565,7 +561,7 @@ pub fn a_launch_of_command_is_refused_where_an_alias_has_its_quoted_form(kind: S
             );
             assert_eq!(
                 decision.rejection(),
-                Some(SHADOWED),
+                Some(LaunchRejectionReason::AliasShadowsLaunchWord),
                 "an alias of the quoted word is replaced into the line, so nothing should have \
                  been installed: {decision:?}"
             );
@@ -608,7 +604,7 @@ pub fn a_launch_of_command_is_refused_where_a_global_alias_has_a_quoted_word(kin
             );
             assert_eq!(
                 decision.rejection(),
-                Some(SHADOWED),
+                Some(LaunchRejectionReason::GlobalAliasShadowsLaunchWord),
                 "a global alias of a quoted word is replaced into the line, so nothing should \
                  have been installed: {decision:?}"
             );

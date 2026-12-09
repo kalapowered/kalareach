@@ -1853,11 +1853,11 @@ static const char *const kr_table_reasons[] = {
     /* KR_WORD_FREE: nothing refuses it. */
     NULL,
     /* KR_WORD_FUNCTION */
-    "buffer_not_empty",
+    "function_shadows_launch_word",
     /* KR_WORD_ALIAS */
-    "buffer_not_empty",
+    "alias_shadows_launch_word",
     /* KR_WORD_GLOBAL_ALIAS */
-    "buffer_not_empty",
+    "global_alias_shadows_launch_word",
 };
 
 /*

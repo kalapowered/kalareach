@@ -4584,6 +4584,9 @@ fn driven_here(kind: ShellKind, reason: LaunchRejectionReason) -> bool {
             | LaunchRejectionReason::BufferRevisionMismatch
             | LaunchRejectionReason::BufferNotEmpty
             | LaunchRejectionReason::QueuedPriorInput
+            | LaunchRejectionReason::FunctionShadowsLaunchWord
+            | LaunchRejectionReason::AliasShadowsLaunchWord
+            | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
     )
 }
 
@@ -4600,6 +4603,20 @@ fn not_reachable_here(kind: ShellKind, reason: LaunchRejectionReason) -> Option<
         // the person has started is answered there rather than while they are still typing.
         LaunchRejectionReason::BufferNotEmpty if dialect(kind).answers_at_the_next_step => {
             Some("this editor answers at its next boundary once the person has typed")
+        }
+        // Fish takes no function named `command`, and PowerShell writes the application's own path
+        // where a function would be found first, so neither asks a function table.
+        LaunchRejectionReason::FunctionShadowsLaunchWord
+            if matches!(kind, ShellKind::Fish | ShellKind::PowerShell) =>
+        {
+            Some("this shell asks no function table of the line's first word")
+        }
+        // Only Zsh looks an alias up by a word with its quotes on, so only its reader asks.
+        LaunchRejectionReason::AliasShadowsLaunchWord
+        | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
+            if kind != ShellKind::Zsh =>
+        {
+            Some("this shell holds no alias for a quoted word")
         }
         _ => None,
     }

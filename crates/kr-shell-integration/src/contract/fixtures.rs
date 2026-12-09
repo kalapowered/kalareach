@@ -4455,11 +4455,15 @@ mod tests {
             }
         }
         for reason in LaunchRejectionReason::ALL {
-            // These two are the reader's own decisions, which the worker passes on as it passes
+            // These are the reader's own decisions, which the worker passes on as it passes
             // every decision the reader makes; the real readers' case drives each of them.
             if matches!(
                 reason,
-                LaunchRejectionReason::BufferNotEmpty | LaunchRejectionReason::CwdRevisionMismatch
+                LaunchRejectionReason::BufferNotEmpty
+                    | LaunchRejectionReason::CwdRevisionMismatch
+                    | LaunchRejectionReason::FunctionShadowsLaunchWord
+                    | LaunchRejectionReason::AliasShadowsLaunchWord
+                    | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
             ) {
                 continue;
             }
