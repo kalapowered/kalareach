@@ -174,6 +174,7 @@ fn identities_of(reads: impl IntoIterator<Item = io::Result<VolumeId>>) -> (Vec<
 #[cfg(any(test, target_os = "linux"))]
 mod mountinfo {
     use std::collections::BTreeMap;
+    use std::ffi::{OsStr, OsString};
     use std::io;
     use std::path::{Path, PathBuf};
 
@@ -204,6 +205,43 @@ mod mountinfo {
                 })
             })
             .collect()
+    }
+
+    /// The mounts in the text of the kernel's table, and whether the table was read whole: a text
+    /// that reached `limit` bytes was cut, and one with a line that [`parse_mounts`] cannot read was
+    /// read in part. Neither proves anything of a mount that is not on the table.
+    pub(super) fn mounts_of(text: &str, limit: u64) -> (Vec<Mount>, bool) {
+        let mounts = parse_mounts(text);
+        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        let whole = (text.len() as u64) < limit && mounts.len() == lines;
+        (mounts, whole)
+    }
+
+    /// The identity of each device that a file system's UUID names, by the device's own path, and
+    /// whether every link was followed. `names` are the names in the system's directory of UUIDs,
+    /// and `follow` gives the device that the link of a name leads to. A name that is no identity is
+    /// skipped and its link is not followed. A link to a device that is gone names no volume, and a
+    /// link that could not be followed for another reason may name one that is mounted, so the table
+    /// is read in part.
+    pub(super) fn devices_named(
+        names: impl IntoIterator<Item = OsString>,
+        follow: impl Fn(&OsStr) -> io::Result<PathBuf>,
+    ) -> (BTreeMap<PathBuf, VolumeId>, bool) {
+        let mut found = BTreeMap::new();
+        let mut every_link_followed = true;
+        for name in names {
+            let Some(identity) = name.to_str().and_then(VolumeId::new) else {
+                continue;
+            };
+            match follow(&name) {
+                Ok(device) => {
+                    found.insert(device, identity);
+                }
+                Err(error) if has_no_identity(&error) => {}
+                Err(_) => every_link_followed = false,
+            }
+        }
+        (found, every_link_followed)
     }
 
     /// The mount that a folder is on: the one whose identifier is `id`, the mount identifier that
@@ -389,6 +427,72 @@ mod mountinfo {
             );
             assert_eq!(volumes.len(), 1, "what was read stays");
         }
+
+        #[test]
+        fn a_table_text_that_reached_its_limit_or_has_a_line_that_cannot_be_read_is_not_whole() {
+            let good = "36 35 98:7 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw\n\
+                        \n\
+                        37 36 0:30 / /tmp rw - tmpfs tmpfs rw\n";
+            let size = good.len() as u64;
+            let (mounts, whole) = mounts_of(good, size + 1);
+            assert_eq!(mounts.len(), 2);
+            assert!(
+                whole,
+                "control: a text below the limit with a line for each mount, and a blank one, is whole"
+            );
+
+            // The reader stops at the limit, so a text as long as the limit may have been cut.
+            let (mounts, whole) = mounts_of(good, size);
+            assert_eq!(mounts.len(), 2, "what was read stays");
+            assert!(!whole, "a text that reached the limit was cut");
+
+            // A line that this module cannot read is a mount that the table may not show.
+            let (mounts, whole) = mounts_of(TABLE, 1 << 20);
+            assert_eq!(mounts.len(), 2, "the lines that can be read stay");
+            assert!(
+                !whole,
+                "a line that cannot be read leaves the table in part"
+            );
+        }
+
+        #[test]
+        fn a_link_that_cannot_be_followed_leaves_the_table_in_part_and_one_to_a_gone_device_does_not()
+         {
+            const FOLLOWED: &str = "3f2a-9c01";
+            const GONE: &str = "7e4a-1c99";
+            const REFUSED: &str = "beef-0001";
+            let follow = |name: &OsStr| -> io::Result<PathBuf> {
+                match name.to_str() {
+                    Some(FOLLOWED) => Ok(PathBuf::from("/dev/sda1")),
+                    Some(GONE) => Err(io::Error::from(io::ErrorKind::NotFound)),
+                    Some(REFUSED) => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                    other => panic!("a name that is no identity was followed: {other:?}"),
+                }
+            };
+            let names = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+
+            // A name that is no identity is skipped and never followed, and a link to a device
+            // that is gone names no volume and leaves nothing out of the table.
+            let (named, whole) = devices_named(names(&[FOLLOWED, GONE, "not an identity"]), follow);
+            assert!(
+                whole,
+                "control: a gone device and a name that is no identity leave the table whole"
+            );
+            assert_eq!(
+                named.get(Path::new("/dev/sda1")),
+                VolumeId::new(FOLLOWED).as_ref(),
+                "the device of a followed link is named by its identity"
+            );
+            assert_eq!(named.len(), 1, "the gone device names nothing");
+
+            // A link that could not be followed for another reason may name a mounted volume.
+            let (named, whole) = devices_named(names(&[FOLLOWED, REFUSED]), follow);
+            assert!(
+                !whole,
+                "a link that could not be followed leaves the table in part"
+            );
+            assert_eq!(named.len(), 1, "what was read stays");
+        }
     }
 }
 
@@ -409,39 +513,25 @@ mod platform {
     /// More than any table of mounts holds.
     const MOUNTS_LIMIT: u64 = 4 * 1024 * 1024;
 
-    /// The mounts of the kernel's table, and whether the table was read whole: one that reached
-    /// the limit was cut, and one with a line that this module cannot read was read in part.
+    /// The mounts of the kernel's table, and whether the table was read whole.
     fn read_mounts() -> io::Result<(Vec<Mount>, bool)> {
         let mut text = String::new();
         std::fs::File::open(MOUNTS)?
             .take(MOUNTS_LIMIT)
             .read_to_string(&mut text)?;
-        let mounts = mountinfo::parse_mounts(&text);
-        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
-        let whole = text.len() as u64 != MOUNTS_LIMIT && mounts.len() == lines;
-        Ok((mounts, whole))
+        Ok(mountinfo::mounts_of(&text, MOUNTS_LIMIT))
     }
 
     /// The identity of each device that a file system's UUID names, by the device's own path, and
-    /// whether every link was followed: a link to a device that is gone names no volume, and a link
-    /// that could not be followed for another reason may name one that is mounted.
+    /// whether every link was followed.
     fn by_device() -> io::Result<(BTreeMap<PathBuf, VolumeId>, bool)> {
-        let mut found = BTreeMap::new();
-        let mut every_link_followed = true;
+        let mut names = Vec::new();
         for entry in std::fs::read_dir(BY_UUID)? {
-            let entry = entry?;
-            let Some(identity) = entry.file_name().to_str().and_then(VolumeId::new) else {
-                continue;
-            };
-            match std::fs::canonicalize(entry.path()) {
-                Ok(device) => {
-                    found.insert(device, identity);
-                }
-                Err(error) if super::has_no_identity(&error) => {}
-                Err(_) => every_link_followed = false,
-            }
+            names.push(entry?.file_name());
         }
-        Ok((found, every_link_followed))
+        Ok(mountinfo::devices_named(names, |name| {
+            std::fs::canonicalize(Path::new(BY_UUID).join(name))
+        }))
     }
 
     /// The path of the device that a mount names as its source.
