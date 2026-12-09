@@ -672,6 +672,45 @@ fn a_row_of_another_boot_ends_by_its_wall_time_and_is_never_renewed() {
 }
 
 #[test]
+fn a_row_read_after_the_host_lost_its_boot_is_never_renewed() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let begun = begun(&harness, &mut offer);
+    let expiry = facts(&harness, begun.transfer_id).expires_at_ms;
+    harness.clock.lose_boot();
+    harness.clock.set(START_MS + 10 * MINUTE);
+    assert!(
+        chunk(&harness, begun.transfer_id, 0).is_ok(),
+        "the wall time has not passed"
+    );
+    assert_eq!(
+        facts(&harness, begun.transfer_id).expires_at_ms,
+        expiry,
+        "a row read with no boot is not renewed"
+    );
+    harness.clock.set(START_MS + 16 * MINUTE);
+    assert!(chunk(&harness, begun.transfer_id, 0).is_err());
+}
+
+#[test]
+fn a_row_made_while_the_host_cannot_vouch_for_its_boot_ends_by_its_wall_time_alone() {
+    let harness = harness_with_a_small_cap();
+    harness.clock.lose_boot();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let begun = begun(&harness, &mut offer);
+    let expiry = facts(&harness, begun.transfer_id).expires_at_ms;
+    harness.clock.set(START_MS + 10 * MINUTE);
+    assert!(chunk(&harness, begun.transfer_id, 0).is_ok());
+    assert_eq!(
+        facts(&harness, begun.transfer_id).expires_at_ms,
+        expiry,
+        "a row with no boot time is not renewed"
+    );
+    harness.clock.set(START_MS + 16 * MINUTE);
+    assert!(chunk(&harness, begun.transfer_id, 0).is_err());
+}
+
+#[test]
 fn a_resumed_begin_extends_the_idle_life() {
     let harness = harness_with_a_small_cap();
     let mut offer = offer_of(&harness, &pattern(1000));
