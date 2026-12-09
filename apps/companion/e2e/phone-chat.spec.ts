@@ -585,6 +585,8 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
     const place = await reading(page)
     await opener.click()
     await expect(page.getByTestId('stream-sheet')).toBeVisible()
+    // The sheet is still arriving when the engine first calls it visible: the grip is taken where a person would take it, once it is there.
+    await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: READ })
     if (how === 'button') {
       await page.getByRole('button', { name: 'Close message' }).click()
     } else {
@@ -594,10 +596,11 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
       const x = grip.x + grip.width / 2
       await page.mouse.move(x, grip.y + grip.height / 2)
       await page.mouse.down()
-      await page.mouse.move(x, grip.y + 600, { steps: 12 })
+      await page.mouse.move(x, grip.y + 120, { steps: 6 })
+      await page.mouse.move(x, grip.y + 420, { steps: 6 })
       await page.mouse.up()
     }
-    await expect(page.getByTestId('stream-sheet')).toHaveCount(0, { timeout: READ })
+    await expect(page.getByTestId('stream-sheet'), `the sheet is gone after the ${how}`).toHaveCount(0, { timeout: READ })
     const back = await reading(page)
     expect(Math.abs(back.top - place.top), `closing by the ${how} moved nothing (${JSON.stringify([place, back])})`).toBeLessThanOrEqual(1)
     const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
