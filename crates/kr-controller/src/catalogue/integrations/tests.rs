@@ -837,10 +837,14 @@ fn two_packages_integrating_one_command_are_reported_as_a_conflict() {
 
 /// Of two packages that integrate one command, one that a snapshot holds back (the index of its
 /// catalogue cannot be read) leaves the other the only one to integrate it: it is reported as an
-/// integration, not as a conflict. The control: with both, each is reported as a conflict.
+/// integration, not as a conflict, and a readable package of another command is reported as it was.
+/// The control: with all three, the two of one command are each reported as a conflict. The
+/// resolution does not stay: at the first whole frame, which the one reader reads after the
+/// partial one, the two are in conflict again.
 #[test]
 fn a_package_whose_rival_for_a_command_is_held_back_is_not_in_conflict() {
     let store = Store::new("conflict-survivor");
+    let held = || store.admitted(&fixture::Shape::qoder_cli(), |_| {});
     let rival = || {
         store.admitted(
             &fixture::Shape {
@@ -850,24 +854,45 @@ fn a_package_whose_rival_for_a_command_is_held_back_is_not_in_conflict() {
             |_| {},
         )
     };
-    let both = Integrations::new().read(&[
-        store.admitted(&fixture::Shape::qoder_cli(), |_| {}),
-        rival(),
-    ]);
-    let reports = report(Some(&both), &[], &[], &able(Vec::new())).reports;
-    assert_eq!(reports.len(), 2);
-    assert!(
-        reports
-            .iter()
-            .all(|reported| reported.state == CommandIntegrationState::Conflict),
-        "the control: {reports:?}"
+    let other = || store.admitted(&fixture::Shape::gemini_cli(&[]), |_| {});
+    let reader = Integrations::new();
+    let states = |packages: &[AdmittedPackage]| {
+        let reading = reader.read(packages);
+        report(Some(&reading), &[], &[], &able(Vec::new()))
+            .reports
+            .into_iter()
+            .map(|reported| (reported.plugin_id, reported.state))
+            .collect::<Vec<_>>()
+    };
+    let conflict = |name: &str| {
+        (
+            format!("kalareach/{name}"),
+            CommandIntegrationState::Conflict,
+        )
+    };
+    let apart = |name: &str| (format!("kalareach/{name}"), CommandIntegrationState::Off);
+
+    // The reports come in package order.
+    let whole = states(&[held(), rival(), other()]);
+    assert_eq!(
+        whole,
+        [
+            conflict("another-qoder"),
+            apart("gemini-cli"),
+            conflict("qoder-cli")
+        ],
+        "the control: the two of one command are in conflict"
     );
 
-    let alone = Integrations::new().read(&[rival()]);
-    let reports = report(Some(&alone), &[], &[], &able(Vec::new())).reports;
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    assert_ne!(reports[0].state, CommandIntegrationState::Conflict);
-    assert_eq!(reports[0].command.0.as_deref(), Some("qodercli"));
+    let partial = states(&[rival(), other()]);
+    assert_eq!(
+        partial,
+        [apart("another-qoder"), apart("gemini-cli")],
+        "the package that remains is no conflict, and the other command is as it was"
+    );
+
+    let again = states(&[held(), rival(), other()]);
+    assert_eq!(again, whole, "the first whole frame refuses both again");
 }
 
 /// KR-REQ-07.45: the check is not applicable with no integration anywhere, passes while every

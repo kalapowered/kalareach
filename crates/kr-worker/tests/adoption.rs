@@ -1109,6 +1109,79 @@ fn a_tie_is_resolved_to_the_package_that_remains_when_the_other_is_held_back() {
     );
 }
 
+/// A package of one root and two of another that recognise one program tie, because packages of
+/// two roots are not ranked by what they say of the program's version. A snapshot that holds the
+/// first back, because the index of its catalogue cannot be read, leaves the two of one root, and
+/// the one that covers the version takes the program from the one that refuses it. The next whole
+/// snapshot holds the three again, and they tie as they did.
+#[test]
+fn a_tie_across_two_roots_is_decided_among_the_two_that_remain_when_the_other_is_held_back() {
+    let setup = Setup::with(fixture::COMMAND, |store, bin| {
+        let program = bin.join(fixture::COMMAND);
+        vec![
+            Claim::new("held").package(store, &program),
+            Claim::new("covers")
+                .range(">=3.0.0, <4.0.0")
+                .named("3.0.0")
+                .package(store, &program),
+            Claim::new("refuses")
+                .range(">=1.0.0, <2.0.0")
+                .named("3.0.0")
+                .package(store, &program),
+        ]
+    });
+    // The snapshot hands over the packages `indexes` names, the first of them through a root of
+    // its own.
+    let hand_over = |round: u64, indexes: &[usize]| {
+        let packages = indexes
+            .iter()
+            .map(|index| {
+                let mut package = testing::admitted(&setup.packages[*index]);
+                if *index == 0 {
+                    package.origin.enrolment_key = "another-root".to_owned();
+                }
+                package
+            })
+            .collect();
+        let _ = testing::admit(
+            &setup.admissions,
+            &setup.sources,
+            &setup.broker,
+            packages,
+            round,
+        );
+    };
+    let tied_names = || {
+        let mut names = tied(&decision(&setup)).expect("the packages tie");
+        names.sort();
+        names
+    };
+    let all_three = [
+        "kalareach/covers".to_owned(),
+        "kalareach/held".to_owned(),
+        "kalareach/refuses".to_owned(),
+    ];
+
+    hand_over(2, &[0, 1, 2]);
+    assert_eq!(
+        tied_names(),
+        all_three,
+        "the control: with the three, two roots are in play and the claims about the version rank nothing"
+    );
+    hand_over(3, &[1, 2]);
+    assert_eq!(
+        selected(&decision(&setup)).as_deref(),
+        Some("kalareach/covers"),
+        "of the two that remain, the one that covers the version"
+    );
+    hand_over(4, &[0, 1, 2]);
+    assert_eq!(
+        tied_names(),
+        all_three,
+        "the whole snapshot holds the three again, and they tie as they did"
+    );
+}
+
 /// A package of another publisher takes no program from a package that names it, while that
 /// package is admitted. Where a snapshot holds the first back, the two of the other publisher that
 /// remain are one publisher's choice, and the one whose rule names the installation location takes

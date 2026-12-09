@@ -60,6 +60,12 @@ mod generations;
 /// none of these is timed by the product itself.
 const PATIENCE: Duration = Duration::from_secs(40);
 
+/// How long a case may hold the daemon's own pass inside its computation before the pass's bound
+/// (five seconds, which the product sets and a case cannot lengthen) may have ended that
+/// computation. A case that holds it longer fails with its own words and does not run the
+/// sequence it names.
+const HOLD_WITHIN_PASS_BOUND: Duration = Duration::from_secs(3);
+
 /// The variable that makes a placed copy of this binary a program a person starts in a session:
 /// it sleeps for as many seconds as it names.
 const STAND_IN: &str = "KR_BINDING_STAND_IN";
@@ -2036,6 +2042,7 @@ async fn a_whole_result_that_began_before_a_partial_one_is_carried_by_no_frame_a
         .await
         .expect("the wait ends")
         .expect("the pass's computation is checking its packages");
+    let held_since = std::time::Instant::now();
 
     // The index is damaged and a list refresh computes a partial result and sends its frame.
     let documents = index_documents(&hosted.tree.environment());
@@ -2056,6 +2063,12 @@ async fn a_whole_result_that_began_before_a_partial_one_is_carried_by_no_frame_a
     );
 
     // The first computation is let go: what it made before the damage is carried by no frame.
+    assert!(
+        held_since.elapsed() < HOLD_WITHIN_PASS_BOUND,
+        "the pass was held for {:?}, so its own bound may have ended its computation before it \
+         was let go and the case did not run the sequence it names",
+        held_since.elapsed()
+    );
     drop(release);
     until("the pass runs to its end", || {
         controller.passes_done() > passes_before
