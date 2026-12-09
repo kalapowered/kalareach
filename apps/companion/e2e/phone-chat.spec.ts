@@ -343,6 +343,48 @@ test('stands a send after the row it followed, and what the agent says next afte
   expect(order[at - 1] ?? '', 'what stood before it is the seeded notification').toContain('Codex asks to run')
 })
 
+/** The words of every live region of the page, paragraph by paragraph: the announcers' regions, and each status or alert outside them. */
+function spoken(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const words: string[] = []
+    for (const region of document.querySelectorAll('[data-announcements]')) {
+      for (const paragraph of region.querySelectorAll('p')) words.push(paragraph.textContent?.trim() ?? '')
+    }
+    for (const region of document.querySelectorAll('[role="status"], [role="alert"]')) {
+      if (region.closest('[data-announcements]') === null) words.push(region.textContent?.trim() ?? '')
+    }
+    return words.filter((each) => each !== '')
+  })
+}
+
+test('says a new message from the agent once, in fixed words and never in the agent’s own', async ({ page }) => {
+  await open(page)
+  const phrase = 'New message from the agent.'
+  expect(await spoken(page), 'what the first read held is not news').not.toContain(phrase)
+  await say(page, [['message', 'The migration finished.'], ['message', 'Now the tests run.']])
+  await expect(page.getByText('Now the tests run.')).toBeVisible({ timeout: READ })
+  await expect.poll(async () => (await spoken(page)).filter((each) => each === phrase).length, { timeout: READ }).toBe(1)
+  const heard = await spoken(page)
+  expect(heard.filter((each) => each.includes('New message')), 'one paragraph in every live region').toHaveLength(1)
+  expect(heard.join(' ')).not.toContain('The migration finished.')
+  // The rows of the stream are not live: they hold the words, the page says the fact.
+  await expect(page.locator('.m-stream :is([aria-live], [role="status"], [role="alert"])')).toHaveCount(0)
+})
+
+test('says a send that the host refused once, by the passing message of the send alone', async ({ page }) => {
+  await open(page)
+  await page.evaluate((session) => {
+    window.krTestHost?.records.suspend(session, 'The agent is waiting for a decision.')
+  }, SESSION)
+  await sendWords(page, 'Go on.')
+  const mine = page.locator('.m-own', { hasText: 'Go on.' })
+  await expect(mine).toHaveAttribute('data-phase', 'refused', { timeout: READ })
+  await expect.poll(async () => (await spoken(page)).filter((each) => /refused/i.test(each)).length, { timeout: READ }).toBe(1)
+  const heard = await spoken(page)
+  expect(heard.filter((each) => /not sent|refused/i.test(each)), 'one paragraph in every live region').toHaveLength(1)
+  expect(heard).not.toContain('Your message was not sent.')
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {

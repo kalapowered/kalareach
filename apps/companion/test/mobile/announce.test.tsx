@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render } from '@testing-library/react'
 
 import { Announcer, AnnouncementScope } from '../../src/components/announcements'
-import { SESSION_FACTS, useSayNewKeys, useSessionSay } from '../../src/mobile/session/announce'
+import { SESSION_FACTS, useSayNewKeys, useSayNewReply, useSayUnsent, useSessionSay } from '../../src/mobile/session/announce'
+import type { InputState } from '../../src/model/receipts'
 
 afterEach(() => {
   cleanup()
@@ -90,5 +91,97 @@ describe('what a session says of what waits for the person', () => {
     view.rerender(draw(['inbox|b']))
     expect(say).toHaveBeenCalledTimes(1)
     expect(said()).toEqual([SESSION_FACTS['waiting-new']])
+  })
+})
+
+function Replies({ newest, ready }: { readonly newest: string | null; readonly ready: boolean }): ReactNode {
+  useSayNewReply(newest, ready)
+  return null
+}
+
+const replies = (newest: string | null, ready = true): ReactNode => (
+  <AnnouncementScope>
+    <Replies newest={newest} ready={ready} />
+  </AnnouncementScope>
+)
+
+describe('what a session says of the agent’s messages', () => {
+  it('says_nothing_before_the_read_has_answered_or_for_what_its_first_answer_holds', () => {
+    const view = render(replies(null, false))
+    view.rerender(replies('a', false))
+    expect(said()).toEqual([])
+    view.rerender(replies('b', true))
+    expect(said()).toEqual([])
+  })
+
+  it('says_one_paragraph_for_new_messages_however_many_arrive_together', () => {
+    const view = render(replies('a'))
+    view.rerender(replies('d'))
+    expect(said()).toEqual([SESSION_FACTS['reply-new']])
+    view.rerender(replies('e'))
+    expect(said()).toEqual([SESSION_FACTS['reply-new']])
+  })
+
+  it('says_nothing_while_the_newest_message_is_the_same_one', () => {
+    const view = render(replies('a'))
+    view.rerender(replies('a'))
+    view.rerender(replies('a'))
+    expect(said()).toEqual([])
+  })
+
+  it('says_the_first_message_that_comes_after_a_read_that_held_none', () => {
+    const view = render(replies(null))
+    view.rerender(replies('a'))
+    expect(said()).toEqual([SESSION_FACTS['reply-new']])
+  })
+})
+
+type Sends = Parameters<typeof useSayUnsent>[0]
+
+function Unsent({ sends }: { readonly sends: Sends }): ReactNode {
+  useSayUnsent(sends)
+  return null
+}
+
+const sendOf = (localId: string, state: InputState): Sends[number] => ({
+  localId,
+  state,
+  shown: { after: null, files: false, queued: false }
+})
+
+const unsent = (...sends: Sends): ReactNode => (
+  <AnnouncementScope>
+    <Unsent sends={sends} />
+  </AnnouncementScope>
+)
+
+describe('what a session says of a message that was not sent', () => {
+  it('says_nothing_for_the_sends_that_stand_at_the_first_drawing', () => {
+    render(unsent(sendOf('a', 'refused'), sendOf('b', 'unknown')))
+    expect(said()).toEqual([])
+  })
+
+  it('says_one_paragraph_when_a_held_send_is_refused', () => {
+    const view = render(unsent(sendOf('a', 'sent')))
+    view.rerender(unsent(sendOf('a', 'not_taken')))
+    expect(said()).toEqual([SESSION_FACTS['send-refused']])
+  })
+
+  it('says_that_nobody_can_say_what_became_of_a_held_send_whose_outcome_is_lost', () => {
+    const view = render(unsent(sendOf('a', 'sent')))
+    view.rerender(unsent(sendOf('a', 'unknown')))
+    expect(said()).toEqual([SESSION_FACTS['send-unknown']])
+  })
+
+  it('says_nothing_for_a_send_that_was_never_held_here_or_that_was_done', () => {
+    const view = render(unsent(sendOf('a', 'queued'), sendOf('b', 'sent')))
+    view.rerender(unsent(sendOf('a', 'refused'), sendOf('b', 'applied')))
+    expect(said()).toEqual([])
+  })
+
+  it('says_one_paragraph_for_two_held_sends_that_fail_together', () => {
+    const view = render(unsent(sendOf('a', 'sent'), sendOf('b', 'sent')))
+    view.rerender(unsent(sendOf('a', 'rejected'), sendOf('b', 'unknown')))
+    expect(said()).toEqual([SESSION_FACTS['send-refused']])
   })
 })

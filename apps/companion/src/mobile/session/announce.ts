@@ -11,6 +11,7 @@ import { useCallback, useEffect, useId, useRef } from 'react'
 
 import { useAnnouncer } from '../../components/announcements'
 import { useNeedsYouKeys } from '../model/needs-you-reader'
+import { phaseOf, type OwnSend } from '../model/stream'
 import { newKeys } from '../model/waiting-keys'
 
 /** The facts a session says, and the fixed words for each. */
@@ -18,7 +19,10 @@ export const SESSION_FACTS = {
   'control-taken': 'You have control of the terminal.',
   'control-ended': 'Control of the terminal ended.',
   'input-held': 'Your input was not sent.',
-  'waiting-new': 'Something new needs you.'
+  'waiting-new': 'Something new needs you.',
+  'reply-new': 'New message from the agent.',
+  'send-refused': 'Your message was not sent.',
+  'send-unknown': 'Not sure your message was sent.'
 } as const
 
 export type SessionFact = keyof typeof SESSION_FACTS
@@ -79,4 +83,47 @@ export function useSayNewKeys(keys: readonly string[] | null): void {
     before.current = keys
     if (fresh.length > 0) say(SESSION_FACTS['waiting-new'])
   }, [keys, say])
+}
+
+/**
+ * Says that the agent has a new message, once, whatever view the person is on. `newest` is the
+ * identity of the last message of the host's log; a log that gains several at once says it once, and
+ * a log that gains older entries at its start says nothing. What the conversation held when it was
+ * first read is the baseline: `ready` says that the read has answered, so the first answer is not news.
+ */
+export function useSayNewReply(newest: string | null, ready: boolean): void {
+  const say = useSpeech()
+  const before = useRef<{ readonly newest: string | null } | null>(null)
+  useEffect(() => {
+    if (!ready) return
+    const was = before.current
+    before.current = { newest }
+    if (was === null || newest === null || newest === was.newest) return
+    say(SESSION_FACTS['reply-new'])
+  }, [newest, ready, say])
+}
+
+/**
+ * Says that a send the host had held did not come to be done, once. A refusal that answers the press
+ * itself is said by the passing message that the composer shows, which is its one speaker; this says
+ * what nothing else does: the later word that a held send was refused, or that nobody can say what
+ * became of it. The sends that stand when the screen first draws, and a send that was never held
+ * here, say nothing.
+ */
+export function useSayUnsent(sends: readonly Pick<OwnSend, 'localId' | 'state' | 'shown'>[]): void {
+  const say = useSpeech()
+  const before = useRef<ReadonlyMap<string, string> | null>(null)
+  useEffect(() => {
+    const now = new Map(sends.map((send) => [send.localId, phaseOf(send)]))
+    const was = before.current
+    before.current = now
+    if (was === null) return
+    let fact: SessionFact | null = null
+    for (const [id, phase] of now) {
+      if (was.get(id) !== 'held') continue
+      if (phase === 'refused') fact = 'send-refused'
+      else if (phase === 'unknown' && fact === null) fact = 'send-unknown'
+    }
+    if (fact !== null) say(SESSION_FACTS[fact])
+  }, [sends, say])
 }

@@ -132,7 +132,7 @@ import { SendControl, createPressRecord, type Role, type SendAction } from '../s
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
 import { tapKey } from '../session/key-send'
-import { useSessionSay } from '../session/announce'
+import { useSayNewReply, useSayUnsent, useSessionSay } from '../session/announce'
 import { PhoneTerminal } from '../session/PhoneTerminal'
 import { TerminalDock } from '../session/TerminalDock'
 import { TerminalTray } from '../session/TerminalTray'
@@ -145,7 +145,7 @@ import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
-import { lastRowOf } from '../model/stream'
+import { lastReplyOf, lastRowOf } from '../model/stream'
 import { captionOf, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
 import { lostWords, statusLineOf } from '../model/terminal-status'
@@ -306,6 +306,9 @@ export function MobileSession({
   const keeper = useStreamKeeper()
   // The last row of the host's log: where a send that is made now stands among the rows.
   const lastRow = lastRowOf(session.conversation.nodes)
+  // A new message from the agent is said once, here and not by the stream, so that it is said while the
+  // terminal is shown too: the words that stand on the screen for it are not live.
+  useSayNewReply(lastReplyOf(session.conversation.nodes), read !== null)
   const openLink = useCallback(
     (url: string) => {
       ask(() => port.openExternal(url)).catch((failure: unknown) => {
@@ -1235,6 +1238,9 @@ export function MobileSession({
   const mine = lifecycle.state.submissions.filter((submission) =>
     isForSession(submission.localId, sessionId)
   )
+  // A send the host had held that did not come to be done is said once; a refusal at the press is said by
+  // the passing message of the send path.
+  useSayUnsent(mine)
   // An action the host never confirmed is asked about, so it ends even though nothing here hears
   // the host's events.
   const submissionsNow = useRef(mine)

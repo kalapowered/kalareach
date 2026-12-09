@@ -17,6 +17,7 @@ import {
   buildStream,
   earlierOf,
   hostRowOf,
+  lastReplyOf,
   lastRowOf,
   phaseOf,
   phaseWords,
@@ -98,6 +99,13 @@ describe('the host’s entries as rows', () => {
 
   it('draws no row for the host’s mark that a turn was dropped', () => {
     expect(hostRowOf(entry(10, 'turn.dropped', 'The turn was dropped'))).toBeNull()
+  })
+
+  it('finds the agent’s newest message, and none where the log holds no message', () => {
+    const items = [entry(1), entry(2, 'tool.finished'), entry(3), entry(4, 'turn.ended'), entry(5, 'notification')]
+    expect(lastReplyOf(items)).toBe(items[2]?.id)
+    expect(lastReplyOf([entry(6, 'turn.ended'), entry(7, 'turn.started')])).toBeNull()
+    expect(lastReplyOf([])).toBeNull()
   })
 
   it('counts a turn’s marks toward no row, no window figure and no place a send follows', () => {

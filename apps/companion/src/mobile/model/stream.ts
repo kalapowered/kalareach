@@ -110,6 +110,17 @@ export function lastRowOf(items: readonly ConversationItem[]): string | null {
   return null
 }
 
+/** The last message that the agent wrote in the host's log, or null where it holds none. */
+export function lastReplyOf(items: readonly ConversationItem[]): string | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item === undefined) continue
+    const row = hostRowOf(item)
+    if (row?.kind === 'message') return row.id
+  }
+  return null
+}
+
 /* ---- This device's own sends --------------------------------------------------------------------- */
 
 /** Where an own send stands: what the phone has been told of it, and nothing more. */
