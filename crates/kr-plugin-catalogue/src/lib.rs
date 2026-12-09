@@ -542,6 +542,23 @@ impl Catalogue {
         })
     }
 
+    /// Whether the enrolment named `id` is the tester catalogue's, the one whose repository sync is
+    /// refused: it has the tester mark, or its present root names a key of the tester set this
+    /// build knows. False for an enrolment the owner made, for the shipped catalogue and for one
+    /// that is not enrolled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+    pub fn is_the_tester_catalogue(&self, id: &RepositoryId) -> CatalogueResult<bool> {
+        self.db.read(|records| {
+            let Some(enrolled) = records.enrolment(id)? else {
+                return Ok(false);
+            };
+            tester::bound_to_the_tester_catalogue(&self.trust, records, &enrolled.key)
+        })
+    }
+
     /// Replaces the transport repositories are fetched through.
     pub fn set_transport(&mut self, transport: Arc<dyn tough::Transport + Send + Sync>) {
         self.transport = transport;

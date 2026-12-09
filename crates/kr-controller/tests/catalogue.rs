@@ -5756,6 +5756,10 @@ mod native_bridges {
         assert_eq!(honoured.len(), 1, "{honoured:?}");
         assert!(!honoured[0].tester_not_trusted, "{honoured:?}");
         assert!(!honoured[0].detail.contains(said), "{honoured:?}");
+        assert!(
+            honoured[0].tester && !honoured[0].index_unread,
+            "the repository the seed made under the tester root is the tester catalogue: {honoured:?}"
+        );
 
         restarted(&mut host, &site);
         let evidence = host
@@ -5765,6 +5769,7 @@ mod native_bridges {
             .expect("readable");
         assert_eq!(evidence.len(), 1, "{evidence:?}");
         assert!(evidence[0].tester_not_trusted, "{evidence:?}");
+        assert!(evidence[0].tester, "{evidence:?}");
         assert!(evidence[0].degraded, "it is a warning: {evidence:?}");
         assert_eq!(evidence[0].detail.matches(said).count(), 1, "{evidence:?}");
         // The package's own line says it too, for `plugin.list`; the doctor leaves that one out.
