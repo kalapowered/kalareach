@@ -613,6 +613,54 @@ async fn a_sync_whose_enrolment_is_marked_while_it_fetches_is_refused_at_its_com
     );
 }
 
+/// The daemon's start goes on after a failed settle only where the build has no tester set and the
+/// store holds no tester mark. A build that has the set, over a store at the format before the
+/// mark, whose settle fails on a seed setting that does not parse, is not let go on: it answers
+/// that the store can hold standing, so the start stops. The control: the same store read by a
+/// build with no tester set can hold none. The controller's suite has the case of a store at the
+/// marked format; the daemon's start cannot be given a tester set in a test, so this case is at the
+/// catalogue.
+#[tokio::test]
+async fn a_build_with_a_tester_set_is_not_let_go_on_after_a_failed_settle() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    let connection =
+        rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
+            .expect("the records open");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .expect("a bound on the wait for the records");
+    connection
+        .execute(
+            "INSERT INTO settings (name, value) VALUES ('seeded:not a key', 'development')",
+            [],
+        )
+        .expect("a setting this build cannot parse");
+    drop(connection);
+    let owner = kr_plugin_catalogue::Owner::acting();
+
+    catalogue.trust_as(no_tester_set());
+    assert!(
+        catalogue.settle_tester_standing(&owner).is_err(),
+        "the setting cannot be settled"
+    );
+    assert!(
+        catalogue.holds_no_tester_standing().expect("readable"),
+        "the control: a build with no tester set over a store with no mark can hold no standing"
+    );
+
+    catalogue.trust_as(tester_trust_of(&generation));
+    assert!(
+        catalogue.settle_tester_standing(&owner).is_err(),
+        "the setting cannot be settled"
+    );
+    assert!(
+        !catalogue.holds_no_tester_standing().expect("readable"),
+        "a build with a tester set is not let go on over a store that cannot be settled"
+    );
+}
+
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
 /// not trust, is left out; the same store read by a build with no tester set is as it was.
 #[tokio::test]
