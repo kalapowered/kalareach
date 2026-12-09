@@ -424,6 +424,30 @@ describe('the sheet of the attach choices', () => {
     )
   }
 
+  /** Who holds the focus, in words: `named` for `expected`, and for anything else what it is. */
+  function heldBy(expected: HTMLElement, named: string): string {
+    const active = document.activeElement
+    if (active === expected) return named
+    if (active === null || active === document.body) return 'the page body'
+    if (active.getAttribute('data-testid') === 'field') return 'the file field'
+    return `${active.tagName.toLowerCase()} ${JSON.stringify(active.getAttribute('aria-label') ?? active.textContent)}`
+  }
+
+  /**
+   * Waits until the focus has come to `expected`. The sheet gives the focus back in the cleanup of an effect,
+   * which runs as a task of its own after the commit that takes its dialog from the page, so a case that reads
+   * the focus as soon as it sees the dialog gone can read it in between. The state is waited for, with a bound,
+   * and where the focus does not come the failure names what holds it at the end.
+   */
+  async function focusComesTo(expected: HTMLElement, named: string): Promise<void> {
+    await waitFor(
+      () => {
+        expect(heldBy(expected, named), 'what holds the focus once the sheet is gone').toBe(named)
+      },
+      { timeout: 2_000 }
+    )
+  }
+
   it('opens only on a press of its control, takes the focus from the field and holds the file field in the page', () => {
     const left: string[] = []
     render(<Attach left={left} />)
@@ -448,7 +472,7 @@ describe('the sheet of the attach choices', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
-    expect(toggle).toHaveFocus()
+    await focusComesTo(toggle, 'its control')
   })
 
   it('is shut in the drawing that shows another session, and the focus does not go back to its control', async () => {
@@ -466,7 +490,7 @@ describe('the sheet of the attach choices', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
-    expect(screen.getByText('where the focus goes')).toHaveFocus()
+    await focusComesTo(screen.getByText('where the focus goes'), 'the line the page names')
 
     // It stays shut where the first session is shown again.
     view.rerender(<Attach left={left} session="one" />)
