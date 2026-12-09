@@ -85,6 +85,8 @@ for (const screen of SCREENS) {
       await page.setViewportSize({ width: screen.width, height: screen.height })
       await withSystemTextScale(page, text.scale)
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+      // The host serves the session's conversation, so the session opens on Chat: the terminal is one tap away.
+      await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
       const figures = await read(page)
