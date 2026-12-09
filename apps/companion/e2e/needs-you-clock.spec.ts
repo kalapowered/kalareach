@@ -14,7 +14,7 @@ import { expect, test, type Page } from './page-errors'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
-import { pressIn, type Form } from './answer-press'
+import { pressIn, showAnswer, type Form } from './answer-press'
 import { TAP } from './tap'
 
 const APPROVAL = 'attention.pending_approval'
@@ -601,9 +601,14 @@ test('the end of a lock on the request: a press inside the time sends nothing, a
       }
     }
   })
-  // The answers take a press only after they have stood still: the first press waits for the sheet's own state, and
-  // a press that did not reach the host says what the sheet's refusal line read.
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  // The answers take a press only after they have stood still, by two clocks: the sheet's own state (`data-settled`)
+  // and each answer's own watch of its place, which a move that no listed cause names starts again and which the
+  // state does not show. The first press waits until the answer has stood still for longer than the settle time, and
+  // for the state; where the answer moved on the way, the case says where. A press that did not reach the host says
+  // what the sheet's refusal line read.
+  const allow = page.locator('.approval-pair [data-option]').last()
+  const shown = await showAnswer(page, allow)
+  if (shown.moves.length > 0) console.log(`ANSWER-MOVED before the first press, as time since the wait began: ${shown.moves.join('; ')}`)
   await pressAllow(page)
   try {
     await expect.poll(() => sent(page), { message: 'the first press reached the host' }).toBe(1)

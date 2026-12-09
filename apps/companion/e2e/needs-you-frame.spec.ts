@@ -9,7 +9,7 @@ import { platform } from 'node:os'
 import { expect, test, type Locator, type Page } from './page-errors'
 import type { PendingResource } from '@kalareach/protocol'
 
-import { bringIntoView, formOf, noteForm, pressAnswer, pressBy, pressIn, spareOf } from './answer-press'
+import { bringIntoView, formOf, noteForm, pressAnswer, pressBy, pressIn, showAnswer, spareOf } from './answer-press'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { defineSeenRoom, NOT_SCROLLED, type SeenRoom } from './seen-room'
@@ -789,8 +789,9 @@ test('a press at the place of Next request, at once after it, answers nothing of
   ).toBe(true)
   await page.waitForTimeout(200)
   expect(await answersGiven(page), 'the second press answered nothing of the request that came').toHaveLength(given)
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  await page.locator('[data-testid="needs-you-foot"] [data-option]').first().click()
+  const answerAfter = page.locator('[data-testid="needs-you-foot"] [data-option]').first()
+  await showAnswer(page, answerAfter)
+  await answerAfter.click()
   await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the answers stood still answers' }).toBe(given + 1)
 })
 
@@ -835,7 +836,7 @@ test('answers that come back with Try again take no press at once, and one that 
   )
   expect(await formOf(page), "the sheet was in the form 'fits' when the press came").toBe('fits')
   expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await showAnswer(page, answerOnShow)
   await pressIn(page, answerOnShow, 'fits')
   await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the time answers, once' }).toBe(1)
 })
@@ -1403,7 +1404,7 @@ test('answers that come back after their request ended and returned take no pres
   )
   expect(await formOf(page), "the sheet was in the form 'fits' when the press came").toBe('fits')
   expect(await answersGiven(page), 'a press inside the time answered nothing').toHaveLength(0)
-  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await showAnswer(page, answerOnShow)
   await pressIn(page, answerOnShow, 'fits')
   await expect.poll(async () => (await answersGiven(page)).length, { message: 'a press after the time answers, once' }).toBe(1)
 })
