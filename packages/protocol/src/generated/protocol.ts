@@ -32656,6 +32656,14 @@ export interface ShellLaunchSurfaceResult {
    */
   offers: LaunchOffer[]
   /**
+   * Whether the session's shell bridge refuses a launch of the word `command` that a function
+   * or an alias of its shell would change, so that a launch of this kind starts the program it
+   * names or nothing. False where the bridge does not state the check, and where the session has
+   * no managed bridge. It is absent from the wire when false, so an answer reads as one of a
+   * worker that has no such member.
+   */
+  refuses_shadowed_command?: boolean
+  /**
    * One KalaReach terminal session.
    */
   session_id: string
