@@ -202,49 +202,64 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "Question",
-        digest: "3aa1e4ef5f21843cfe2aca8a275c812ca2f0674f61b848dd59302a23d20a4198",
+        digest: "ed8ca93d4278def3f187bd53273a0d285ff63856e49bc8eaee0d458c3549bccf",
         reason: "A member that is null, and absent from the wire, for every question but a quiet \
-                 link item, which no worker of the retained level writes, so this build's daemon \
-                 reads that level's questions as before. This build's worker writes the member of \
-                 an item in its events and stored records with the address null, and gives the \
-                 address only in the answer to a read by an owner device whose connection offered \
-                 the item capability, which no earlier build offers: every other reader is \
-                 answered as for an identifier nobody holds, so no reader of the retained level is \
-                 given an item. The retained level's daemon does not retain this build's level, so \
-                 it exchanges nothing but the hello with this build's worker.",
+                 item, which no worker of the retained level writes, so this build's daemon reads \
+                 that level's questions as before. This build's worker writes the member of an \
+                 item in its events and stored records with the address or the name null, and \
+                 gives the address or the name only in the answer to a read by an owner device \
+                 whose connection offered the capability of the item's form, which no earlier \
+                 build offers: every other reader is answered as for an identifier nobody holds, \
+                 so no reader of the retained level is given an item of either form. The retained \
+                 level's daemon does not retain this build's level, so it exchanges nothing but \
+                 the hello with this build's worker.",
     },
     Same {
         root: "AttentionQuestionRecord",
-        digest: "19d78fea416b4fbd170ab4079dabf06b4bd694396e612589c95e923382040638",
-        reason: "A member that is absent from the wire unless the question is a quiet link item. A \
-                 worker of the retained level never writes it, so this build's daemon reads that \
-                 level's records as before. This build's worker sets it in the record of every \
-                 item, and the record goes only to the daemon that holds the worker, which turns \
-                 it into an entry of the inbox; no device is sent the record. The retained \
-                 level's daemon does not retain this build's level, so it never reads a record \
-                 that carries the member.",
+        digest: "4f2d07ebc7466c0d0ddad0e25fe3495f7aa46eeafeea54e6b6d6c5e743250c4c",
+        reason: "A member that is absent from the wire unless the question is a quiet item, and a \
+                 second that names the item's form, absent unless the daemon asked for it. A \
+                 worker of the retained level never writes either, so this build's daemon reads \
+                 that level's records as before. This build's worker sets the first in the \
+                 record of every item, and the second only for a daemon that asked, which asks \
+                 only a worker that states `forwarded.offer/1`; the record goes only to the \
+                 daemon that holds the worker, which turns it into an entry of the inbox; no \
+                 device is sent the record. The retained level's daemon does not retain this \
+                 build's level, so it never reads a record that carries either member.",
+    },
+    Same {
+        root: "AttentionSourcesRequest",
+        digest: "ff9a0aaabaae9d727b5491222f3c55651642313aa0bd89fc8a40cad70d393b03",
+        reason: "A member that is absent from the wire unless it is true. This build's daemon \
+                 writes it only to a worker that states `forwarded.offer/1`, which a worker of \
+                 the retained level does not, so that worker is sent the request byte for byte \
+                 as it reads it. A worker of this build reads an absent member as false and \
+                 names no form. The retained level's daemon does not retain this build's level, \
+                 so it never sends a request that carries the member to a worker of this build.",
     },
     Same {
         root: "ForwardedMutation",
-        digest: "f098cb1b7e061d72504b71ead8c0fb75918f4e4a583a4dffe75f2f12e0480977",
-        reason: "A member that is absent from the wire unless it is true. This build's daemon \
-                 sets it only when the caller is an owner device whose connection offered the \
-                 item capability and the worker states `forwarded.item-reach/1`, which a worker \
-                 of the retained level does not, so every frame to that level is byte for byte \
-                 what that level reads. The retained level's daemon does not retain this build's \
-                 level, so it never sends a frame that carries the member to a worker of this \
-                 build.",
+        digest: "5d5082371805eb0108bb2fc8fe5a01d84561154d12aae17d65e7410153c80c4d",
+        reason: "Two members, each absent from the wire unless it is true. This build's daemon \
+                 sets the first only when the caller is an owner device whose connection offered \
+                 the item capability and the worker states `forwarded.item-reach/1`, and the \
+                 second only when the connection offered the capability of the file form and the \
+                 worker states `forwarded.offer/1`. A worker of the retained level states \
+                 neither, so every frame to that level is byte for byte what that level reads. \
+                 The retained level's daemon does not retain this build's level, so it never \
+                 sends a frame that carries either member to a worker of this build.",
     },
     Same {
         root: "ForwardedRequest",
-        digest: "009d061e836592e4c6819b92a8a141a50f540d0c897f1499641989c38fafe2ba",
-        reason: "A member that is absent from the wire unless it is true. This build's daemon \
-                 sets it only when the caller is an owner device whose connection offered the \
-                 item capability and the worker states `forwarded.item-reach/1`, which a worker \
-                 of the retained level does not, so every frame to that level is byte for byte \
-                 what that level reads. The retained level's daemon does not retain this build's \
-                 level, so it never sends a frame that carries the member to a worker of this \
-                 build.",
+        digest: "db82fb6b64e2dcf4ea91966be5d6aed2a6e1d112e2155514f881f5b1fce776cf",
+        reason: "Two members, each absent from the wire unless it is true. This build's daemon \
+                 sets the first only when the caller is an owner device whose connection offered \
+                 the item capability and the worker states `forwarded.item-reach/1`, and the \
+                 second only when the connection offered the capability of the file form and the \
+                 worker states `forwarded.offer/1`. A worker of the retained level states \
+                 neither, so every frame to that level is byte for byte what that level reads. \
+                 The retained level's daemon does not retain this build's level, so it never \
+                 sends a frame that carries either member to a worker of this build.",
     },
 ];
 
