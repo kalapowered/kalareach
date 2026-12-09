@@ -121,3 +121,161 @@ test.describe('the cursor', () => {
     })
   }
 })
+
+/** How many inputs the stand-in host's view has been sent, and what kind each one is. */
+function inputs(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window.krTestHost?.terminalViews.at(-1)?.inputs ?? []).slice(0, 200).map((input) => input.kind))
+}
+
+/** Lets the page run the tasks that follow an event: a send one task later is in the host's log by then. */
+function afterTasks(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        setTimeout(() => {
+          setTimeout(done, 0)
+        }, 0)
+      })
+  )
+}
+
+/** Takes control through the switch, as a person does, and waits until the host has granted it. */
+async function takeControl(page: Page): Promise<void> {
+  await page.getByRole('switch', { name: 'Take control' }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+}
+
+test.describe('what reaches the program', () => {
+  // A mutant that lets one input through without control puts one input in the stand-in's log, and each
+  // case reads that log with a bound of 200 entries.
+  for (const state of ['watched', 'revoked', 'ended'] as const) {
+    test(`nothing is sent without control, by a key of the row or of the tray, ${state}`, async ({ page }) => {
+      await openTerminal(page, 390, 844)
+      if (state === 'revoked') {
+        await takeControl(page)
+        await page.evaluate(() => {
+          window.krTestHost?.terminalViews.at(-1)?.loseControl()
+        })
+        await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+      }
+      if (state === 'ended') {
+        await page.evaluate(() => {
+          window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
+        })
+        await expect(page.getByText('This terminal has ended')).toBeVisible()
+      }
+      const before = await inputs(page)
+      expect(before.length, 'what the host had been sent before any press').toBe(0)
+      if (state !== 'ended') await page.getByRole('button', { name: 'More keys and options' }).click()
+      const keys = page.locator('.ms-key:not(.ms-key-more)')
+      const count = Math.min(await keys.count(), 30)
+      expect(count, 'the keys that are drawn').toBeGreaterThan(0)
+      for (let each = 0; each < count; each += 1) {
+        const key = keys.nth(each)
+        await expect(key).toBeDisabled()
+        await key.dispatchEvent('click')
+      }
+      await afterTasks(page)
+      expect((await inputs(page)).length, 'what the host was sent by the keys').toBe(0)
+    })
+  }
+
+  test('nothing is sent by a press whose control ends before its release', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const key = page.getByRole('button', { name: 'Escape' })
+    const box = await key.boundingBox()
+    expect(box).not.toBeNull()
+    await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2)
+    await page.mouse.down()
+    await page.evaluate(() => {
+      window.krTestHost?.terminalViews.at(-1)?.loseControl()
+    })
+    await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+    await page.mouse.up()
+    await afterTasks(page)
+    expect((await inputs(page)).filter((kind) => kind === 'key').length, 'the keys the host was sent').toBe(0)
+  })
+
+  test('no tap, no focus change and no change of layout asks for control', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const asked = () =>
+      page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state ?? 'no view')
+    expect(await asked()).toBe('watching')
+    const surface = page.getByTestId('mobile-terminal')
+    await surface.click()
+    await page.getByRole('button', { name: 'Escape' }).focus()
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await afterTasks(page)
+    expect(await asked(), 'what the view says of control after taps, a focus change and two turns').toBe('watching')
+  })
+
+  test('a one-finger drag with control still turns the program’s wheel', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const box = await page.getByTestId('mobile-terminal').boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const top = (box?.y ?? 0) + 60
+    await page.mouse.move(x, top)
+    await page.mouse.down()
+    for (let step = 1; step <= 6; step += 1) await page.mouse.move(x, top + step * 30)
+    await page.mouse.up()
+    await expect.poll(() => inputs(page).then((kinds) => kinds.filter((kind) => kind === 'wheel').length)).toBeGreaterThan(0)
+  })
+
+  test('a composition that ends and is left in one task sends nothing, and one that ends in the field sends once', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    await field.focus()
+    await expect(field).toBeFocused()
+    // The end of a composition, then the blur, in one task: nothing is sent.
+    await field.evaluate((node) => {
+      node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+      node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'left' }))
+      ;(node as HTMLElement).blur()
+    })
+    await afterTasks(page)
+    expect((await inputs(page)).filter((kind) => kind === 'text').length, 'text sent for a composition that was left').toBe(0)
+    // A composition that ends in the field that has the focus: sent once.
+    await field.focus()
+    await expect(field).toBeFocused()
+    await field.evaluate((node) => {
+      node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+      node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'kept' }))
+    })
+    await expect.poll(() => inputs(page).then((kinds) => kinds.filter((kind) => kind === 'text').length)).toBe(1)
+  })
+
+  test('the size told to the host is the size that fits the room, and the lines drawn are not more than it', async ({
+    page
+  }) => {
+    await openTerminal(page, 320, 568)
+    const read = () =>
+      page.evaluate(() => {
+        const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+        const grid = document.querySelector<HTMLElement>('.m-terminal-grid')
+        const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
+        if (surface === null || grid === null || told === undefined) return null
+        const style = getComputedStyle(grid)
+        const pitch = parseFloat(style.lineHeight)
+        const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+        const room = surface.clientHeight
+        const takes = (rows: number): number => rows * pitch + padding
+        return {
+          fits: takes(told.rows) <= room + 1 && takes(told.rows + 1) > room,
+          told: told.rows,
+          drawn: document.querySelectorAll('[data-testid="mobile-terminal-line"]').length
+        }
+      })
+    await expect.poll(() => read().then((seen) => seen?.fits)).toBe(true)
+    const seen = await read()
+    expect(seen?.drawn ?? 1000, 'the lines drawn against the rows told').toBeLessThanOrEqual(seen?.told ?? 0)
+  })
+})

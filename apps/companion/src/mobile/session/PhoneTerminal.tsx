@@ -58,6 +58,9 @@ export function cellOf(probe: HTMLSpanElement | null): CellSize | null {
 /** The screen where it rests. */
 const AT_REST: Point = { x: 0, y: 0 }
 
+/** How far, in pixels, a finger may move and still have tapped. */
+const TAP_REACH = 10
+
 /**
  * The session's cursor in its steady shape, over the cell it is in. It is placed against the grid, so
  * the grid's own padding is where the first cell begins.
@@ -98,7 +101,8 @@ export function PhoneTerminal({
   onZoom,
   controlling,
   programWheel,
-  onProgramWheel
+  onProgramWheel,
+  onTap
 }: {
   readonly screen: TerminalScreen | null
   readonly busy: boolean
@@ -120,6 +124,8 @@ export function PhoneTerminal({
   readonly programWheel: TerminalWheel | null
   /** Turns the program's wheel `turns` times at the session's cell `at`. */
   readonly onProgramWheel: (at: TerminalCell, turns: number) => void
+  /** A tap (a press and release within a few pixels) while the view controls the program: it shows or hides the keyboard. It sends nothing and asks for nothing. */
+  readonly onTap: () => void
 }): ReactNode {
   // The fingers down in the gesture in progress, each where it is now. An event of any other finger
   // belongs to no gesture and is ignored.
@@ -137,6 +143,9 @@ export function PhoneTerminal({
   // The pinch in progress: the zoom step it began at and how far apart the fingers were. While it
   // lasts the screen is scaled with the fingers, and the zoom takes the step nearest where they end.
   const pinching = useRef<{ zoom: number; spread: number } | null>(null)
+  // The one finger that may still be a tap: where it went down. A second finger or a move past the
+  // tap's reach ends the chance.
+  const tapping = useRef<{ pointer: number; x: number; y: number } | null>(null)
   // One cell in pixels, measured once laid out at each zoom and screen, for drawing the shift.
   const [cell, setCell] = useState<CellSize | null>(null)
   useLayoutEffect(() => {
@@ -267,6 +276,7 @@ export function PhoneTerminal({
   /** A finger the browser took away: it ends what it was doing and sends nothing. */
   const forget = (pointer: number) => {
     if (!pointers.current.delete(pointer)) return
+    if (tapping.current?.pointer === pointer) tapping.current = null
     rebase()
     if (dragging.current?.pointer === pointer) dropDrag()
     if (turning.current?.pointer === pointer) turning.current = null
@@ -306,6 +316,8 @@ export function PhoneTerminal({
         event.currentTarget.setPointerCapture(event.pointerId)
         pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
         rebase()
+        tapping.current =
+          pointers.current.size === 1 ? { pointer: event.pointerId, x: event.clientX, y: event.clientY } : null
         // One finger in view mode drags the window, and one in control mode turns the program's
         // wheel; a second one ends either and pinches.
         const at = { x: event.clientX, y: event.clientY }
@@ -324,6 +336,10 @@ export function PhoneTerminal({
       onPointerMove={(event) => {
         if (!pointers.current.has(event.pointerId)) return
         pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+        const maybe = tapping.current
+        if (maybe !== null && Math.hypot(event.clientX - maybe.x, event.clientY - maybe.y) > TAP_REACH) {
+          tapping.current = null
+        }
         const pinch = pinching.current
         if (pinch !== null) {
           const [first, second] = [...pointers.current.values()]
@@ -375,6 +391,10 @@ export function PhoneTerminal({
         // again from the fingers still down. Keeping the old one makes the next gesture jump by
         // whatever the lifted finger had travelled.
         rebase()
+        // A tap with control shows or hides the program's keyboard; without control it does nothing.
+        const wasTap = tapping.current?.pointer === event.pointerId
+        tapping.current = null
+        if (wasTap && mode === 'control' && controlling) onTap()
         const held = dragging.current
         if (held?.pointer === event.pointerId) {
           // A lifted finger sends only the cells rounding adds.

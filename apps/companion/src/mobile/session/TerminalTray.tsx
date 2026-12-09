@@ -37,7 +37,9 @@ export function TerminalTray({
   attaching,
   presented,
   sentenceRef,
-  onOutput
+  onOutput,
+  keyboardUp,
+  onHideKeyboard
 }: {
   /** The zoom's step. */
   readonly zoom: number
@@ -60,6 +62,10 @@ export function TerminalTray({
   readonly sentenceRef: RefObject<HTMLSpanElement | null>
   /** Opens the kept output. */
   readonly onOutput: () => void
+  /** Whether a software keyboard is up. */
+  readonly keyboardUp: boolean
+  /** Lowers the keyboard: the field gives up the focus. */
+  readonly onHideKeyboard: () => void
 }): ReactNode {
   return (
     <div className="ms-tray-body">
@@ -122,6 +128,11 @@ export function TerminalTray({
         </p>
       </div>
       <div className="ms-tray-line">
+        {keyboardUp ? (
+          <Button data-testid="tray-hide-keyboard" onClick={onHideKeyboard}>
+            Hide keyboard
+          </Button>
+        ) : null}
         <Button data-testid="tray-output" onClick={onOutput}>
           Output
         </Button>

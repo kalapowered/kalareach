@@ -772,13 +772,19 @@ export function MobileSession({
     const now = takeLatch()
     return { control: holds(now, 'ctrl'), alt: holds(now, 'alt') }
   }, [takeLatch])
-  const { attach, composing } = useProgramKeyboard({
+  // A composition is sent only where it ends in the field that still has the focus under the control it
+  // began with; any way out of the screen, and the tray opening or closing, drops what is open.
+  const { attach, composing, toggle, drop } = useProgramKeyboard({
     controlTake,
     toProgram,
     refuse,
     apple: surface === 'ios',
-    latched
+    latched,
+    dropLeftComposition: true
   })
+  useEffect(() => {
+    drop()
+  }, [pane, trayOpen, drop])
   const terminalAttachmentSummary =
     terminal !== null && terminal.state !== 'ended' ? terminal.attachment : null
   const presented =
@@ -1871,6 +1877,7 @@ export function MobileSession({
                 setZoom((index) => zoomBy(index, steps))
               }}
               controlling={controlling}
+              onTap={toggle}
               programWheel={frame?.wheel ?? null}
               onProgramWheel={(at, turns) => {
                 toProgram({
@@ -1963,6 +1970,8 @@ export function MobileSession({
                   attaching={terminal === null}
                   presented={presented}
                   sentenceRef={sentenceRef}
+                  keyboardUp={keyboardUp}
+                  onHideKeyboard={leaveField}
                   onOutput={() => {
                     remember()
                     setTrayOpen(false)

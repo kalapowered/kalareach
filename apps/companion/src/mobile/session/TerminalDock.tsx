@@ -110,17 +110,22 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
-  // Escape closes the tray and gives the focus back to the control that opened it.
+  // Escape closes the tray and nothing else: the tray takes the key before the program's field would
+  // send it to the program. The focus goes back to the control that opened the tray only where it was
+  // inside the tray; a field that has it keeps it, and the keyboard stays up.
   useEffect(() => {
     if (!trayOpen) return undefined
     const close = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      const inside = dock.current?.querySelector('.ms-tray')?.contains(document.activeElement) ?? false
       onTray(false)
-      more.current?.focus()
+      if (inside) more.current?.focus()
     }
-    document.addEventListener('keydown', close)
+    document.addEventListener('keydown', close, true)
     return () => {
-      document.removeEventListener('keydown', close)
+      document.removeEventListener('keydown', close, true)
     }
   }, [trayOpen, onTray])
 
