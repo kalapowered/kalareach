@@ -2144,10 +2144,11 @@ impl Host {
             .join(program.file_name())
     }
 
-    /// A place of this test's own in the tree.
+    /// A place of this test's own in the tree, for the owner alone whatever the run's file mode
+    /// mask is: the product refuses a folder on the way to a unit that a group can write.
     fn scratch(&self, name: &str) -> PathBuf {
         let path = self.tree.root().join(name);
-        std::fs::create_dir_all(&path).expect("a scratch directory");
+        kr_ipc::paths::create_dir_all_owner_only(&path).expect("a scratch directory");
         path
     }
 
