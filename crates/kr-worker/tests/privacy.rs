@@ -2135,16 +2135,20 @@ fn a_command_accepted_while_the_turn_off_is_applied_is_left_out() {
     session
         .disable_privacy(PrivacyGeneration::new(2))
         .expect("disables");
-    let instant = resumed_at(&session);
+    // The case's own reading of how long the call took, not the moment the code under test noted.
+    let returned = kr_ipc::now_ms();
     assert!(
-        instant.get() >= began.get() + 5,
-        "the moment follows the slowed write, which this case rests on: began {began:?}, \
-         resumed {instant:?}"
+        returned.get() >= began.get() + 5,
+        "the turn-off took at least five milliseconds, which this case rests on: began {began:?}, \
+         returned {returned:?}"
     );
 
-    // A command the shell stamped inside the window, while the turn-off was being applied: after
-    // the moment the turn-off began and before the moment retention resumed.
-    let accepted = began.get() + (instant.get() - began.get()) / 2;
+    // A command the shell stamped inside the window, while the turn-off was being applied: two
+    // milliseconds after the case read `began`, a value the case owns. The code samples its
+    // moment at the top of the turn-off, within microseconds of `began`, which is `began` or
+    // `began + 1`, so a moment read there is before this stamp; the moment read where retention
+    // resumes is after the slowed write, past this stamp.
+    let accepted = began.get() + 2;
     let session_id = session.summary().session_id;
     report_at(&mut session, 1, "deploy --token s3cret", None, accepted);
     session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
@@ -2173,6 +2177,14 @@ fn a_command_accepted_while_the_turn_off_is_applied_is_left_out() {
     assert_eq!(facts.application.0, None, "no program is named");
     assert_eq!(facts.directory.0, None, "no directory is named");
     assert_eq!(facts.completion.0, None, "and no ending is described");
+
+    // Last: the moment the worker noted lies at or after the stamp, which is why the command is
+    // left out.
+    let instant = resumed_at(&session);
+    assert!(
+        instant.get() >= accepted,
+        "the moment follows the stamp: stamped {accepted}, resumed {instant:?}"
+    );
 }
 
 /// KR-REQ-24.27: a start the worker's clock has not reached is not a usable start, and the command
