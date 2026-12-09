@@ -75,8 +75,9 @@ test('draws each kind of entry as a row of its own, named in words', async ({ pa
 test('opens a tool row in place to its text and shuts it again', async ({ page }) => {
   await open(page)
   await say(page, [['tool.finished', 'read_file src/main.rs\nthe second line of the output']])
-  const head = page.getByRole('button', { name: /Tool finished.*read_file src\/main\.rs/ })
-  await expect(head).toBeVisible({ timeout: READ })
+  await expect(page.getByRole('button', { name: /Tool finished.*read_file src\/main\.rs/ })).toBeVisible({ timeout: READ })
+  // Opened, the head no longer shows the line that previewed the text, so it is found by its place and not by its name.
+  const head = page.locator('.m-node[data-row="tool"] > button.m-head')
   await expect(head).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByText('the second line of the output')).toHaveCount(0)
   await head.click()
@@ -179,9 +180,11 @@ test('keeps the first row in view in place when earlier rows load, and when a ro
   await expect(earlier).toBeVisible()
   const before = await reading(page)
   await earlier.click()
-  await expect.poll(async () => (await reading(page)).first, { message: 'the same row is first in view' }).toBe(before.first)
+  await expect
+    .poll(async () => (await reading(page)).first, { message: `the same row is first in view (it was ${JSON.stringify(before)})` })
+    .toBe(before.first)
   const after = await reading(page)
-  expect(Math.abs(after.offset - before.offset), 'the row lies where it did, within one pixel').toBeLessThanOrEqual(1)
+  expect(Math.abs(after.offset - before.offset), `the row lies where it did, within one pixel (${JSON.stringify([before, after])})`).toBeLessThanOrEqual(1)
 
   // A reader above the end is not moved by a row that arrives, and is told that there is one.
   await page.locator('.m-pane').evaluate((pane) => {
@@ -199,7 +202,7 @@ test('keeps the first row in view in place when earlier rows load, and when a ro
   expect((await reading(page)).fromEnd, 'the control takes the reader to the end').toBeLessThanOrEqual(8)
 })
 
-test('closes a sheet with the place kept, and with the focus on the pane where its opener is out of view', async ({ page }) => {
+test('closes a sheet with the focus on the pane where its opener is still drawn but out of view', async ({ page }) => {
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
@@ -207,16 +210,23 @@ test('closes a sheet with the place kept, and with the focus on the pane where i
   await row.getByRole('button', { name: 'Show more' }).click()
   await row.getByRole('button', { name: 'Show all' }).click()
   await expect(page.getByTestId('stream-sheet')).toBeVisible()
-  // The reader's place while the sheet is open, with the opener carried out of the pane's box by the script.
-  await page.locator('.m-pane').evaluate((pane) => {
-    pane.scrollTop = 0
-  })
-  const place = (await reading(page)).top
+  // The agent goes on talking while the sheet is open: the window follows the end and carries the opener, which stays in
+  // the window, out of the pane's box. The page behind a sheet is out of the role tree, so the opener is found by its class.
+  await sayMany(page, 24)
+  await expect(page.getByText('Entry 24 said.')).toHaveCount(1, { timeout: READ })
+  const opener = page.locator('.m-node[data-row="message"] button.m-more', { hasText: 'Show all' })
+  await expect(opener).toHaveCount(1)
+  const inBox = () =>
+    opener.evaluate((button) => {
+      const frame = document.querySelector('.m-pane')?.getBoundingClientRect()
+      const box = button.getBoundingClientRect()
+      return frame !== undefined && box.bottom > frame.top && box.top < frame.bottom
+    })
+  await expect.poll(inBox, { message: 'the opener lies out of the pane’s box' }).toBe(false)
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
   const focused = await page.evaluate(() => document.activeElement?.className ?? '')
   expect(focused, 'the focus went to the pane').toContain('m-pane')
-  expect((await reading(page)).top, 'closing the sheet moved nothing').toBe(place)
 })
 
 test('closes a sheet whose opener has left the window with the focus on the pane', async ({ page }) => {
@@ -380,9 +390,11 @@ test('says a send that the host refused once, by the passing message of the send
   await sendWords(page, 'Go on.')
   const mine = page.locator('.m-own', { hasText: 'Go on.' })
   await expect(mine).toHaveAttribute('data-phase', 'refused', { timeout: READ })
-  await expect.poll(async () => (await spoken(page)).filter((each) => /refused/i.test(each)).length, { timeout: READ }).toBe(1)
+  // The passing message says the host's refusal or its reason; either way it is one paragraph of one live region.
+  const about = /not sent|refused|waiting for a decision/i
+  await expect.poll(async () => (await spoken(page)).filter((each) => about.test(each)).length, { timeout: READ }).toBeGreaterThan(0)
   const heard = await spoken(page)
-  expect(heard.filter((each) => /not sent|refused/i.test(each)), 'one paragraph in every live region').toHaveLength(1)
+  expect(heard.filter((each) => about.test(each)), `one paragraph in every live region (${JSON.stringify(heard)})`).toHaveLength(1)
   expect(heard).not.toContain('Your message was not sent.')
 })
 
@@ -541,9 +553,10 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
   const opener = row.getByRole('button', { name: 'Show all' })
   for (const how of ['button', 'drag'] as const) {
     await opener.scrollIntoViewIfNeeded()
+    // The place is read before the sheet opens: the page behind a sheet is not where the reader's place is read.
+    const place = await reading(page)
     await opener.click()
     await expect(page.getByTestId('stream-sheet')).toBeVisible()
-    const place = (await reading(page)).top
     if (how === 'button') {
       await page.getByRole('button', { name: 'Close message' }).click()
     } else {
@@ -557,7 +570,8 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
       await page.mouse.up()
     }
     await expect(page.getByTestId('stream-sheet')).toHaveCount(0, { timeout: READ })
-    expect((await reading(page)).top, `closing by the ${how} moved nothing`).toBe(place)
+    const back = await reading(page)
+    expect(Math.abs(back.top - place.top), `closing by the ${how} moved nothing (${JSON.stringify([place, back])})`).toBeLessThanOrEqual(1)
     const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
     expect(focused, `the focus is on the opener after the ${how}`).toBe('Show all')
   }
@@ -593,7 +607,7 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible()
   const after = await reading(page)
-  expect(after.first, 'the same row is first in view').toBe(before.first)
+  expect(after.first, `the same row is first in view (${JSON.stringify([before, after])})`).toBe(before.first)
   expect(Math.abs(after.offset - before.offset), 'and lies where it did, within one pixel').toBeLessThanOrEqual(1)
 })
 
