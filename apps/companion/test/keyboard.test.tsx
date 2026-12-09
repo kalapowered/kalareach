@@ -93,7 +93,8 @@ function Harness({
         />
       ) : null}
       <span data-testid="composing">{composing ?? 'none'}</span>
-      <button type="button" data-testid="leave" onClick={drop}>
+      {/* Pressed by script or by pointer only: out of the tab order, so the order of the cases that move the focus holds. */}
+      <button type="button" tabIndex={-1} data-testid="leave" onClick={drop}>
         Leave
       </button>
       {alone ? null : (
