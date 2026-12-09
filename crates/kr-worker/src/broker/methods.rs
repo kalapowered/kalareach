@@ -1571,7 +1571,7 @@ impl Broker {
     /// later is not told of service from before it. The host owner's own authority has no bound.
     /// The mark is the broker's own memory. It moves forward where service is proven (the
     /// evidence is renewed, a line is written) and before each change that ends it (the
-    /// connection closes, a binding ends, is revoked or is forgotten, the instance ends), so that
+    /// connection closes, a binding ends or is revoked, the instance ends), so that
     /// the answer stays `Served` after the instance ends for a caller whose history reaches that
     /// moment, and the end leaves the mark where it is.
     #[must_use]

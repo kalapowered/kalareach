@@ -15,16 +15,17 @@
 //! * the frame came from the upstream end of the connection, after it was recorded and forwarded:
 //!   the one caller is the upstream receive path;
 //! * the connection's table declares the route, and a binding of exactly the connection's package
-//!   is live on the instance, neither ending nor revoked (the one test that the mark of service
-//!   stands on too); the connection is still the instance's own, and this is read again before the
-//!   write;
+//!   is live on the instance, neither ending nor revoked under a policy that disables a revoked
+//!   release (the policy that only warns leaves it its standing; the one test that the mark of
+//!   service stands on too); the connection is still the instance's own, and this is read again
+//!   before the write;
 //! * the frame is within the native frame limit, is JSON, and meets the route's conditions;
 //! * the frame names, as non-empty strings, the thread, an identifier of at most 256 bytes, and
 //!   the text;
 //! * the thread is the instance's bound thread under the binding revision in force, and no
 //!   selection is open or unknown;
 //! * the instance runs a turn whose start was seen on this stream, and privacy mode has not
-//!   changed since;
+//!   changed since the turn's first start (a later start of the turn takes the first mark);
 //! * the log holds no words of the same identity.
 //!
 //! Every other frame of the route gives no line and leaves a fixed reason and a count
@@ -45,8 +46,8 @@
 //!
 //! The stream's reader, which parses a frame under the lock, takes no frame of the words' method
 //! ([`crate::broker::reading::Reading::reads_notification`] is false for it). The receive path
-//! classifies every frame of a connection under the lock, up to the native frame limit, for this
-//! method as for every other.
+//! parses every frame of a connection under the lock (a whole parse and a count of member names),
+//! up to the native frame limit, for this method as for every other.
 
 use std::collections::BTreeMap;
 
@@ -74,7 +75,7 @@ pub(in crate::broker) struct WordsEntry(());
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NoLine {
     /// The connection's table does not qualify now: no route, no binding of exactly its package,
-    /// an ending binding or a revoked release.
+    /// an ending binding or a release revoked under a policy that disables it.
     NotQualified,
     /// The frame is longer than a native frame may be.
     FrameTooLong,

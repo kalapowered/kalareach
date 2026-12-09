@@ -9496,9 +9496,11 @@ whole text (`agent_message`), the condition that picks the agent's message among
 reports, and the places of the thread, of the item's identifier and of the text. The host serves a
 session's conversation, and `agent.conversation` answers `served`, only where a connection reads a
 table that declares this member and a binding of exactly that connection's package is live on the
-instance, neither ending nor revoked, and a component's fault changes neither: a table says what its
-package claims, and a package that is not bound has no standing to say where the agent's words are.
-A release that stands revoked has none, before a fault or after it, until the revocation is lifted.
+instance, neither ending nor revoked under a policy that disables a revoked release, and a
+component's fault changes neither: a table says what its package claims, and a package that is not
+bound has no standing to say where the agent's words are. A release that stands revoked under a
+policy that disables it has none, before a fault or after it, until the revocation is lifted; under
+the policy that only warns, a revoked release keeps its standing.
 The worker keeps the newest moment of such service in memory. It moves that moment forward where
 service is shown (a line is written) and before each change that ends it (the connection closes, the
 binding ends or is revoked, the instance ends), and answers `served` after the end to a caller whose
@@ -9507,18 +9509,20 @@ answers `absent` until a package that declares it is bound.
 
 Where a connection's table declares the member, the worker reads each frame of that notification
 that the upstream sends, after the frame was recorded and forwarded. The method is tested and the
-frame parsed outside the broker's lock, which is taken only to check and to write; the stream's
-reader, which parses under the lock, takes no frame of this method. The path that receives a
-connection's frames classifies each one under the lock, up to the native frame limit, whatever its
-method. A frame becomes one entry of the kind `message` in the
+frame parsed for its words outside the broker's lock, which is taken only to check and to write;
+the stream's reader, which parses under the lock, takes no frame of this method. The path that
+receives a connection's frames parses each one under the lock, as it did before this member, up to
+the native frame limit, whatever its method. A frame becomes one entry of the kind `message` in the
 instance's own history, under the same rights, filters and privacy hold as the entries beside it,
 only when it is the agent's message by the table's condition (a person's message, a command's
 output, a reasoning item and a tool's result are not); it names the instance's bound thread under
 the binding revision in force, with no selection open or unknown; it belongs to a turn whose start
-the stream reported, and privacy mode has not changed since that start (a second start frame of the
-turn that runs changes neither that mark nor the history); it is written on the connection that
-qualified it; and no entry of the same identity (the instance, the thread and the connector's
-identifier for the item) is held. Each kept line keeps in memory the package whose table routed it,
+the stream reported, and privacy mode has not changed since the turn's first start (every later
+start of that turn, right after it, after its end or after another turn's start, takes the mark of
+the first; the worker keeps the first marks of the newest 64 turns of a binding, and the oldest
+falls out when a 65th is recorded); it is written on the connection that qualified it; and no entry
+of the same identity (the instance, the thread and the connector's identifier for the item) is
+held. Each kept line keeps in memory the package whose table routed it,
 which is on no wire and in no answer, and which goes with the line. A longer
 message keeps its start, cut at a character boundary, with the count of bytes left out. The worker
 keeps at most 1,024 such entries and 4 MiB of their text for one instance, the oldest go first and
@@ -9526,8 +9530,13 @@ the history says where it begins. Every other frame of the route leaves a fixed 
 and no text. The words go nowhere else: no notice, no journal, no description fact, and not into the
 default context of a voice call. The kept words are served to no component. The notification they
 come from is offered, as every frame the table lists is, to a component of the package whose table
-routes it and to no component of another package; while privacy mode is on it is offered marked as
-made in it and nothing of it is kept for a replay.
+routes it and to no component of another package. A binding of any package that holds the terminal
+stream sees the words on the terminal, as the terminal shows them. While privacy mode is on, or
+where the turn that runs crossed a change of it, the frame of this route is private: the worker
+marks the binding of each component it is offered to as handed something made in privacy mode (the
+mark is on the binding; the event that the component gets carries none), and nothing of the frame is
+kept for a replay, where the window keeps a hole for it. Any other frame of the upstream keeps the
+rule of privacy mode now.
 
 What the stream says of the conversation and the turn is also history of the instance, which
 `agent.snapshot` serves: a `thread.started` entry when the binding takes a thread, a `thread.ended`
