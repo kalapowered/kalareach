@@ -658,6 +658,12 @@
   line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
 }
 
+/* With a keyboard up the foot has the room of the keys and the program's field, so the statement keeps to one line at any size of text. */
+.m-session[data-keyboard] .ms-thin-opener-words {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
 .ms-thin-opener:focus-visible {
   outline: none;
 }
