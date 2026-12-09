@@ -801,7 +801,9 @@ pub struct PrivacyMark {
 }
 
 /// The queue of what the worker has to offer, and the views of what each binding has missed.
-#[derive(Debug)]
+///
+/// Its `Debug` says where privacy mode stands and what is wanted, and never an entry: an entry
+/// holds a frame's bytes, and a frame of the agent's own words holds its text.
 pub struct ObservationLane {
     inner: guard::Guarded,
     wake: tokio::sync::Notify,
@@ -853,6 +855,19 @@ pub struct ObservationLane {
     pause: Mutex<Option<Arc<PauseState>>>,
     #[cfg(feature = "testing")]
     held_pushes: Mutex<Option<Vec<(NativeFrame, u64)>>>,
+}
+
+impl std::fmt::Debug for ObservationLane {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObservationLane")
+            .field("private", &self.is_private())
+            .field("privacy_epoch", &self.privacy_epoch())
+            .field("native_wanted", &self.wants_native())
+            .field("terminal_wanted", &self.wants_terminal())
+            .field("capturing", &self.is_capturing())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The two halves of a hold on the pump, for this host's own tests: a signal that the pump has
