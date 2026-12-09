@@ -661,6 +661,59 @@ async fn a_build_with_a_tester_set_is_not_let_go_on_after_a_failed_settle() {
     );
 }
 
+/// The owner's removal of a package does not wait on a read of the enrolment's record that it did
+/// not make before: in a build that has a tester set, the record of an enrolment the development
+/// seed made cannot be read, and the removal still goes through, with its release retired.
+#[tokio::test]
+async fn the_removal_of_a_package_goes_through_where_its_enrolments_record_cannot_be_read() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let generation = adapter(home.path()).await;
+    let mut catalogue = offline(home.path());
+    let outcome = catalogue
+        .seed(
+            &seed_bundle(&generation),
+            environment(),
+            RepositoryBudgets::defaults(),
+        )
+        .await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    let installation = catalogue
+        .installation(environment(), &plugin())
+        .expect("records")
+        .expect("installed");
+    drop(catalogue);
+    let connection =
+        rusqlite::Connection::open(home.path().join("catalogue").join("catalogue.sqlite3"))
+            .expect("the records open");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .expect("a bound on the wait for the records");
+    connection
+        .execute("UPDATE enrolments SET kind = 'not a kind'", [])
+        .expect("a record this build cannot read");
+    drop(connection);
+
+    let release = LiveRelease {
+        package_digest: installation.package_digest,
+        ..earlier_release(&installation)
+    };
+    let mut catalogue = holding(home.path(), vec![release]);
+    catalogue.trust_as(another_tester_set());
+    let removed = catalogue.uninstall(environment(), &plugin());
+    assert!(
+        removed.is_ok(),
+        "the removal goes through over a record it cannot read: {:?}",
+        removed.as_ref().err()
+    );
+    assert!(
+        catalogue
+            .installation(environment(), &plugin())
+            .expect("records")
+            .is_none(),
+        "the package is removed"
+    );
+}
+
 /// In a build WITH a tester set, an enrolment the development seed made, whose root the build does
 /// not trust, is left out; the same store read by a build with no tester set is as it was.
 #[tokio::test]
