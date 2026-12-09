@@ -16,8 +16,10 @@
 //! it resumed keeping records ([`CommandRecords::note_resumed`]), and keeps a command only when
 //! the shell stamped its start after that moment, and not later than the worker's own clock. A
 //! command accepted under privacy mode, or accepted before it turned on, is never kept, whenever
-//! its report arrives. A command that is left out is left out whole: its ending is left out too,
-//! whatever the clock says, and the stores that read a block are told nothing of it.
+//! its report arrives, where the clock does not step back. A command that is left out is left out
+//! whole: its ending is left out too, whatever the clock says, and the stores that read a block
+//! take nothing of it but the status of a failure. The one exception is the ending of a start that
+//! was kept, taken while the worker's clock is behind its stamp (limit b below).
 //!
 //! What is not content goes on. The shell's own counter of prompts is kept for the newest line
 //! taken, kept or left out, together with whether its ending came and whether it was left out, so
@@ -26,17 +28,28 @@
 //!
 //! # Limits
 //!
-//! The shell stamps the start and the worker notes the moment, and both read the system's wall
-//! clock, which gives no order of its own. So:
+//! The shell stamps a command's start where its editor accepts the line. The worker reads its own
+//! clock where it resumes keeping records ([`CommandRecords::note_resumed`]) and where it takes
+//! each block ([`CommandRecords::admit`]). Both are the system's wall clock, which gives no order
+//! of its own. So:
 //!
-//! - A clock that steps back between a private command's stamp and the turn-off, while the
-//!   command's first report is still on its way, keeps the record of that one command.
-//! - A clock that steps back after the turn-off leaves out the commands of the span it stepped
-//!   over; their failures still reach the attention store.
-//! - Text typed ahead under privacy mode and accepted by the editor after the turn-off is a
-//!   command of the time after.
+//! - (a) A private command whose stamp lies after the moment because the clock stepped back
+//!   between its stamp and the turn-off is kept only if the worker's clock has passed that stamp
+//!   again when its first report is taken. Otherwise it is left out and its line is marked, so
+//!   that its ending is left out too. Several such commands can be kept when their first reports
+//!   are on their way together.
+//! - (b) A report taken while the worker's clock is behind its stamp is left out. That includes
+//!   the ending of a start that was kept: the record then has no status, and the description
+//!   facts keep the folder of the command with no completion. A failure still reaches the
+//!   attention store.
+//! - (c) The moment only moves forward, so a moment noted on a clock that ran ahead keeps every
+//!   later command out until the clock passes it.
+//! - (d) Text typed ahead under privacy mode is left out where the editor accepts it before the
+//!   worker has resumed keeping records, and is a command of the time after, kept, where the
+//!   editor accepts it later.
 //!
-//! A command accepted in the moment between the turn-off and the worker's resuming is left out.
+//! The span between the turn-off and the worker's resuming is the time the worker takes to apply
+//! it. A command the shell accepts in that span is left out.
 
 use std::collections::VecDeque;
 
@@ -299,7 +312,7 @@ impl PrivacySubsystem for CommandRecordsPrivacy<'_> {
 mod tests {
     use kr_protocol::ids::SessionId;
     use kr_protocol::root::CwdRevision;
-    use kr_protocol::scalars::{Nullable, Uuid};
+    use kr_protocol::scalars::{DurationMs, Nullable, Uuid};
 
     use super::*;
 
@@ -347,6 +360,58 @@ mod tests {
             "the first start after the moment is kept"
         );
         assert!(kept_after_1000(2000, 2000), "a start at the clock is kept");
+    }
+
+    /// The ending, with `status`, of the command `block` made, stamped as its start was.
+    fn ended(started: &RootCommandBlockParams, status: u64) -> RootCommandBlockParams {
+        RootCommandBlockParams {
+            duration_ms: Nullable(Some(DurationMs::new(1))),
+            exit_status: Nullable(Some(U64::new(status))),
+            ..started.clone()
+        }
+    }
+
+    #[test]
+    fn an_end_taken_while_the_clock_is_behind_its_stamp_is_left_out_and_the_kept_start_stays() {
+        let mut records = CommandRecords::default();
+        records.note_resumed(TimestampMs::new(1000));
+        // The start is taken with the clock at 2000 and is kept.
+        let start = block(7, 1500);
+        let admission = records.admit(&start, true, TimestampMs::new(2000));
+        assert_eq!(admission, Admission::Keep, "the start is after the moment");
+        assert_eq!(records.take(start.clone(), admission), None);
+
+        // The clock stepped back: its end, which carries the start's stamp, is taken at 1400.
+        let end = ended(&start, 3);
+        let admission = records.admit(&end, true, TimestampMs::new(1400));
+        assert_eq!(
+            admission,
+            Admission::LeaveOut,
+            "a report taken while the clock is behind its stamp is left out"
+        );
+        assert_eq!(
+            records.take(end, admission),
+            Some(U64::new(3)),
+            "the failure still goes to the attention store, once"
+        );
+
+        // What is kept is the start alone, with no status, and its line is marked left out.
+        assert_eq!(records.retained(), 1);
+        let kept = records.newest().expect("the start is kept");
+        assert_eq!(kept.exit_status.0, None, "nothing of the end is kept");
+        assert_eq!(kept.started_at_ms, TimestampMs::new(1500));
+        assert!(records.line_left_out(), "the line is marked");
+        assert_eq!(records.line(), Some(PromptGeneration::new(7)));
+
+        // The end taken again, with the clock past the stamp again, stays out by the mark.
+        let again = ended(&start, 3);
+        let admission = records.admit(&again, true, TimestampMs::new(2500));
+        assert_eq!(admission, Admission::LeaveOut, "the mark keeps it out");
+        assert_eq!(
+            records.take(again, admission),
+            None,
+            "and it is no second notice"
+        );
     }
 
     #[test]

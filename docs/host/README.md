@@ -6415,14 +6415,22 @@ what it removes is exactly the thing a person cannot check for themselves.
 * **The files that mark a host's claim stay.** A claim is marked by an empty file in the state root
   whose name is a digest of a word of the conversation, taken from a typed command. Privacy mode
   removes none of them.
-* **The boundary of the command records is one clock read twice.** The shell stamps a command's
-  start when its editor accepts the line, and the worker notes the moment it resumed keeping
-  records; both read the system's wall clock, which gives no order of its own. A clock that steps
-  back between a private command's stamp and the turn-off, while the command's first report is
-  still on its way, keeps the record of that one command. A clock that steps back after the
-  turn-off leaves out the commands of the span it stepped over, though their failures still reach
-  the attention store. Text typed ahead under privacy mode and accepted by the editor after the
-  turn-off is a command of the time after, and is kept.
+* **The boundary of the command records is the system's wall clock, read twice.** The shell stamps
+  a command's start where its editor accepts the line. The worker reads its own clock where it
+  resumes keeping records, which takes it a short while after a turn-off begins, and where it takes
+  each report. The wall clock gives no order of its own, so where it steps back:
+  * A private command whose stamp lies after the moment the worker resumed, because the clock
+    stepped back between its stamp and the turn-off, is kept only if the worker's clock has passed
+    that stamp again when its first report is taken. Otherwise it is left out, and so is its end.
+    Several such commands can be kept when their first reports are on their way together.
+  * A report taken while the worker's clock is behind its stamp is left out. That includes the end
+    of a start that was kept: its record then has no status, the description of the session keeps
+    the command's folder with no completion, and a failure still reaches the attention store.
+  * The moment the worker resumed only moves forward, so one noted on a clock that ran ahead keeps
+    every later command out until the clock passes it.
+  * Text typed ahead under privacy mode is left out where the editor accepts it before the worker
+    has resumed keeping records, and is a command of the time after, and kept, where the editor
+    accepts it later.
 
 ## Session names and descriptions
 
