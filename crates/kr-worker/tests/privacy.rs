@@ -2237,6 +2237,57 @@ fn the_next_line_after_a_line_that_was_left_out_is_kept() {
     );
 }
 
+/// KR-REQ-24.27: after privacy mode was turned off, the shell's question for a line that no report
+/// announced names no program in the description facts, because the line may be one accepted under
+/// privacy mode. The line's own start report, which comes later and is kept, does not give it one.
+#[test]
+fn a_question_for_an_unannounced_line_names_no_program_after_a_turn_off() {
+    let (_temp, mut session) = session_on_disk();
+    let session_id = session.summary().session_id;
+    session
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    session
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+
+    let executable = std::env::current_exe()
+        .expect("this test's own executable")
+        .to_string_lossy()
+        .into_owned();
+    session.feed_command_resolve(kr_protocol::root::RootCommandResolveParams {
+        session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(5),
+        argv: vec!["make".to_owned()],
+        executable,
+        interactive: true,
+        cwd: "/home/a/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    });
+    let accepted = a_moment_after(resumed_at(&session));
+    report_at(&mut session, 5, "make", None, accepted);
+
+    assert_eq!(
+        last_command(&session),
+        Some(("make".to_owned(), None)),
+        "the control: the line's own report is after the turn-off, so it is kept"
+    );
+    let facts = session
+        .description_facts()
+        .read(0, Some(2))
+        .facts
+        .expect("the facts are read");
+    assert_eq!(
+        facts.directory.0.as_deref(),
+        Some("work"),
+        "the control: the facts describe the kept command"
+    );
+    assert_eq!(
+        facts.application.0, None,
+        "the early question names no program for the line"
+    );
+}
+
 /// KR-REQ-24.27: a session that cannot read whether privacy mode is on keeps no command record,
 /// and a command it left out while it could not say stays out when its state is read as off.
 #[test]

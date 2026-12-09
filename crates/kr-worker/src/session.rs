@@ -1252,7 +1252,7 @@ impl Session {
                 // out gives the facts nothing.
                 if !self
                     .command_records
-                    .leaves_out_line(params.prompt_generation, self.retains_content())
+                    .leaves_out_resolve(params.prompt_generation, self.retains_content())
                 {
                     self.description_facts.note_resolved(&params);
                 }

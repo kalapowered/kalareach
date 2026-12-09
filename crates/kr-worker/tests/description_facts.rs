@@ -828,14 +828,15 @@ async fn privacy_mode_stops_capture_clears_the_record_and_tells_the_daemon() {
     assert_eq!(still.facts.0, None);
 
     // Turned off: a record of its own, at the new generation, with nothing from before. The next
-    // line is a new one, which the shell stamps after the turn-off took effect.
+    // line is a new one, which the shell stamps after the turn-off took effect, and whose start
+    // report comes before the shell's question for it, as every shell sends them.
     tell_privacy(&host, &mut authority, 2, false).await;
     let accepted = a_moment_after_the_turn_off(&host).await;
-    resolved(&host, 2, &["make"], &executable());
     report(
         &host,
         block_stamped(2, "make", "/home/a/after", None, accepted),
     );
+    resolved(&host, 2, &["make"], &executable());
     let after = ask(&mut link, 4, 0, 0, Some(2)).await;
     assert!(!after.private);
     let facts = after.facts.0.expect("facts");

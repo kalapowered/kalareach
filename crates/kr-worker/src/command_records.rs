@@ -122,7 +122,7 @@ impl CommandRecords {
         retaining: bool,
         now: TimestampMs,
     ) -> Admission {
-        if self.leaves_out_line(block.prompt_generation, retaining) {
+        if !retaining || self.left_out_by_slot(block.prompt_generation) == Some(true) {
             return Admission::LeaveOut;
         }
         match self.resumed_at {
@@ -133,22 +133,35 @@ impl CommandRecords {
         }
     }
 
-    /// Returns whether what the records know of the line accepted at `generation` leaves out a
-    /// report of it: records are not kept now, or the newest line taken is that line and it was
-    /// left out.
+    /// Returns whether the shell's question before a command runs, for the line accepted at
+    /// `generation`, is left out: the description facts take nothing of a line this leaves out.
     ///
-    /// A report with no start time, as the shell's question before a command runs, is judged by
-    /// this alone. The newest line's mark says nothing of another generation, and for it this
-    /// answers that it is not left out: the records cannot tell an older line from one whose start
-    /// is not taken yet, and the description facts drop by themselves a question about a line that
-    /// is already gone by, while one about a newer line shows only with its own block, which
-    /// [`Self::admit`] judges.
+    /// A question carries no start time, so what the records already know of the line decides:
+    /// records are not kept now, or the newest line taken is that line and it was left out. A line
+    /// the newest line does not name is one whose start the records have not taken. Before the
+    /// session's first turn-off the question is not left out: the description facts drop by
+    /// themselves a question about a line that is already gone by. After a turn-off it is left
+    /// out, because an unseen line may be one accepted under privacy mode; so a line whose
+    /// question comes before its start report loses its program name there, an order that no
+    /// shipped shell sends.
     #[must_use]
-    pub fn leaves_out_line(&self, generation: PromptGeneration, retaining: bool) -> bool {
+    pub fn leaves_out_resolve(&self, generation: PromptGeneration, retaining: bool) -> bool {
         !retaining
-            || self
-                .newest
-                .is_some_and(|newest| newest.generation == generation && newest.left_out)
+            || match self.left_out_by_slot(generation) {
+                Some(left_out) => left_out,
+                None => self.resumed_at.is_some(),
+            }
+    }
+
+    /// Returns what the newest line says of the line accepted at `generation`: nothing when it is
+    /// another line, and otherwise whether that line was left out.
+    ///
+    /// The mark speaks for its own line alone, so the first command after a line that was left out
+    /// is not left out with it.
+    fn left_out_by_slot(&self, generation: PromptGeneration) -> Option<bool> {
+        self.newest
+            .filter(|newest| newest.generation == generation)
+            .map(|newest| newest.left_out)
     }
 
     /// Takes one command block as the shell's hook reports it, as `admission` decides.
