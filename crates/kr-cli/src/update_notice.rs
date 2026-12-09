@@ -583,6 +583,27 @@ mod tests {
         mark_told(paths.state_root()).expect("the record");
     }
 
+    /// Waits, for 30 seconds at most, until the record's lock can be taken, and gives it back with
+    /// an unlock. A lock belongs to the open file description, so a child that another case's
+    /// thread forked while an earlier command held it keeps the lock until the child runs a
+    /// program, and an unlock frees every copy at once. Under load that wait can be long.
+    fn until_no_copy_of_the_lock_stands(paths: &HostPaths) {
+        let file = folder_of(paths).expect("the folder").join(LOCK_FILE);
+        let began = Instant::now();
+        loop {
+            let lock = kr_ipc::paths::open_lock_file(&file).expect("the lock file opens");
+            if lock.try_lock().is_ok() {
+                lock.unlock().expect("the lock is given back");
+                return;
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(30),
+                "the record's lock stayed held"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// One run at a terminal that a person was told about, with the configuration document `edit`
     /// makes and the facts `change` sets: how many lines it said, and how many requests its own
     /// listener on a loopback port took.
@@ -768,6 +789,7 @@ mod tests {
         );
         assert_eq!(again.len(), 1, "the cache still says it");
         assert_eq!(standin.requests().len(), 1, "one read in a day");
+        until_no_copy_of_the_lock_stands(&paths);
         let next_day = after(
             &paths,
             &places,
@@ -1050,7 +1072,8 @@ mod tests {
 
         // The first command's first look at the clock, before it holds the lock, is when another
         // command runs through at the second after: that one reserves and reads. The first
-        // command's own time under the lock is that second too.
+        // command's own time under the lock is that second too. No copy of the other command's
+        // lock may stand when the first one takes it without waiting.
         let calls = Arc::new(AtomicUsize::new(0));
         let clock = {
             let (paths, places, calls) = (paths.clone(), places.clone(), Arc::clone(&calls));
@@ -1063,6 +1086,7 @@ mod tests {
                         Instant::now(),
                         &|| standing(1),
                     );
+                    until_no_copy_of_the_lock_stands(&paths);
                     1_000
                 } else {
                     1_001
@@ -1101,6 +1125,7 @@ mod tests {
         let (_, first) = reserve(&paths, &|| 1_000);
         let first = first.expect("the first command reserves the day");
         // A day later another command reserves, while the first one's answer is not in yet.
+        until_no_copy_of_the_lock_stands(&paths);
         let (_, newer) = reserve(&paths, &|| 1_000 + DAY);
         let newer = newer.expect("a day later a command reserves");
         let named = |asked| Last {
@@ -1109,6 +1134,7 @@ mod tests {
             sequence: Some(5),
         };
 
+        until_no_copy_of_the_lock_stands(&paths);
         assert!(
             !answer(&paths, &first, &named(1_000)),
             "an answer over a newer reservation is not kept"
@@ -1119,6 +1145,7 @@ mod tests {
             "the newer reservation stands"
         );
         // The control: an answer over its own reservation is kept.
+        until_no_copy_of_the_lock_stands(&paths);
         assert!(answer(&paths, &newer, &named(newer.asked)));
         assert_eq!(last_read(&paths), Some(named(newer.asked)));
     }
