@@ -138,9 +138,12 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.screenshot({ path: shot('session-conversation', scheme) })
   })
 
-  // A terminal that is the first pane is laid out for the room it has, and a way to change the view
-  // stays in view: the tab row where the window has room for it, and on a short window (530 high or
-  // less, 480 wide or less) the dock's control, since the terminal's pane collapses the tab row there.
+  // A terminal that is the first pane is told the room it has, and a way to change the view stays in
+  // view. Three checks: the tab row where the window has room for it, and on a short window (530 high or
+  // less, 480 wide or less) the dock's control, since the terminal's pane collapses the tab row there;
+  // the size that the phone told the host last fits the terminal and is not short of the room by two
+  // rows or more; and the surface clips what does not fit. The stand-in host makes no frame for a later
+  // told size, so the rows drawn in the page are not what these checks read.
   for (const [width, height] of [
     [320, 480],
     [320, 568],
@@ -204,19 +207,32 @@ for (const scheme of ['light', 'dark'] as const) {
           )
           .toEqual([true, true, true])
       }
-      // The grid lies inside the pane that holds it.
+      // The size that the phone told the host last fits its terminal, and is not short of the room by two
+      // rows or more; and the surface clips what does not fit.
       await expect
         .poll(
           () =>
             page.evaluate(() => {
-              const grid = document.querySelector('.m-terminal-grid')?.getBoundingClientRect()
-              const pane = document.querySelector('.m-pane')?.getBoundingClientRect()
-              if (grid === undefined || pane === undefined) return 'nothing drawn'
-              return grid.bottom <= pane.bottom + 1 && grid.top >= pane.top - 1 ? 'inside' : 'outside'
+              const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+              const grid = document.querySelector<HTMLElement>('.m-terminal-grid')
+              const lines = Array.from(document.querySelectorAll('[data-testid="mobile-terminal-line"]'))
+              const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
+              if (surface === null || grid === null || lines.length < 2 || told === undefined) {
+                return 'nothing told or drawn'
+              }
+              const pitch = (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+              const style = getComputedStyle(grid)
+              const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+              const room = surface.clientHeight
+              const takes = (rows: number): number => rows * pitch + padding
+              if (takes(told.rows) > room + 1) return `${String(told.rows)} told rows do not fit ${String(room)}`
+              if (takes(told.rows + 2) <= room) return `${String(told.rows)} told rows leave two rows of ${String(room)} unused`
+              if (getComputedStyle(surface).overflowY === 'visible') return 'the surface does not clip'
+              return 'fits'
             }),
-          { message: 'the terminal’s grid lies inside its pane' }
+          { message: 'the size that the phone told the host fits its terminal' }
         )
-        .toBe('inside')
+        .toBe('fits')
       await page.screenshot({ path: shot(`terminal-first-${String(width)}x${String(height)}`, scheme) })
     })
   }
