@@ -1507,24 +1507,42 @@ mod tests {
     }
 
     /// A directory too deep for its chain to be read up to the top is refused: a chain that
-    /// stopped short names only part of what is above the directory.
+    /// stopped short names only part of what is above the directory. The start is held to the cut
+    /// chain that a climb which gave up at its limit would make (the directory and one more parent
+    /// than the climb goes up, read by name), so that a climb that gave a cut chain as a whole one
+    /// would let the start go ahead.
     #[cfg(unix)]
     #[test]
     fn a_directory_whose_chain_cannot_be_read_to_the_top_is_refused() {
+        use std::os::unix::fs::MetadataExt as _;
+
         let host = kr_ipc::testing::TempHost::create();
-        let work = host.root().join("work");
-        std::fs::create_dir(&work).expect("a directory");
-        let expected = the_chain_of(&work);
         let mut deep = host.root().to_path_buf();
         for _ in 0..=kr_transfer::MAX_CLIMB {
             deep.push("d");
         }
         std::fs::create_dir_all(&deep).expect("the directories");
+        let cut: Vec<kr_transfer::ObjectIdentity> = deep
+            .ancestors()
+            .take(kr_transfer::MAX_CLIMB + 2)
+            .map(|directory| {
+                let metadata = std::fs::metadata(directory).expect("the directory is there");
+                kr_transfer::ObjectIdentity {
+                    device: metadata.dev(),
+                    file_id: metadata.ino(),
+                }
+            })
+            .collect();
+        assert_eq!(
+            cut.len(),
+            kr_transfer::MAX_CLIMB + 2,
+            "the directory is deeper than a climb goes up"
+        );
         let mut command = crate::testing::posix_script(": > ran-here");
         command.cwd = deep.display().to_string();
         with_a_home_in(&mut command, &host);
         let mut pty = Pty::open(Dimensions::new(80, 24)).expect("opens");
-        pty.hold_the_start_to(expected);
+        pty.hold_the_start_to(cut);
         let refusal = the_refusal_of(pty.launch(&command, |_| Ok(())));
         assert!(refusal.is_some(), "the start went ahead");
         let words = refusal.unwrap_or_default();
