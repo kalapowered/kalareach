@@ -5864,8 +5864,8 @@ async fn a_wait_that_runs_out_says_what_each_question_and_dial_came_to() {
     )
     .await;
 
-    // The device asks its first question after three seconds, and then waits one and two seconds
-    // before the next dials, so a wait of eight sees two of them fail.
+    // The device asks its first question at once and loses it, then waits one, two and four
+    // seconds before each next dial, so a wait of eight sees three of them fail.
     let report = phone
         .companion
         .try_reached(Duration::from_secs(8), |state| state["state"] == "paired")
