@@ -423,9 +423,11 @@ build for that program named then, where the index names one; a later index for 
 version.
 
 What a binding may do follows its installation. A grant the owner withdraws reaches every live
-binding of the package, on every release it holds, and the next action that needs it is refused,
-except for a release whose enrolment's index cannot be read, which is sent only the end that the
-host's own records decide. A
+binding of the package, on every release it holds, and the next action that needs it is refused.
+While the index of an installation's catalogue cannot be read, a change of its grant is refused,
+with words that say so and say that a disable works now, because no state is sent for that
+installation's release until the index reads again; a release of that catalogue that a worker still
+holds and no installation describes is sent only the end that the host's own records decide. A
 grant the owner confirms reaches only bindings on the installed release: a release the installation
 left is held to what it could do when it was left, and never gains. A package disabled or removed,
 or one the organisation's adapter allowlist no longer names ([Applying a
@@ -434,9 +436,11 @@ at the next snapshot, each once no request it admitted is still open, and a
 binding is reported as ending until it has closed. A binding closes only at a snapshot, so while a
 worker reports one as ending, the host sends that worker a snapshot every 30 seconds: the binding
 closes within about 30 seconds of its last request finishing, with no other change. A disable, a
-removal and the allowlist's exclusion act the same way while an enrolment's index cannot be read:
-the host's own records decide them with no entry of the index, so the end reaches the worker at the
-next pass.
+removal and the allowlist's exclusion also reach the worker while an enrolment's index cannot be
+read: the host's own records decide them with no entry of the index, so the end reaches the worker
+at the next pass. There the end empties the binding's cap at once, where a disable in a whole round
+keeps the grants until the binding closes, so an open action that needs a grant is refused at
+once.
 
 `plugin.list` counts each installation's live bindings, and every release a worker still holds that
 no installation describes, from reports every worker makes after the read began. While a worker
@@ -444,8 +448,20 @@ has not answered, a count is null rather than a guess. It also says whether the 
 let new bindings use each installation and, where they do not, why: disabled, revoked, not among the
 adapters the organisation allows, not for this host, not whole in the store, past a package limit,
 or a record the host cannot hand to a worker, each by kind and in words that name the package. An
-installation whose enrolment's index cannot be read is listed as not whole, with the cause named,
-and shows no revocation: nothing is known of it until the index reads.
+installation whose enrolment's index cannot be read is listed as not whole (or as disabled, or as
+not among the adapters the organisation allows, where the host's own records say so), and shows no
+revocation: nothing is known of it until the index reads. The answer and the companion name the
+cause; the command line's text form says only that the installation is not whole in this host's
+store. A live release of that enrolment that no installation describes is listed with `ending:
+false` also where the worker reports that it ends, unless the host's own records end it: that is a
+named limit of the list.
+
+A damaged index document is repaired by `kr plugin repo sync <catalogue>`, which writes the same
+generation's document again while the repository is reachable. The tester catalogue is a named
+limit of its own: a repository sync of it is refused, and the seed at a start passes over a
+generation the store already holds (it reads and rewrites nothing), so where the document of the
+generation that the build carries is damaged, no command of this build repairs it; an update of
+the host to a build that carries a newer generation does.
 `plugin.remove` answers with the bindings its own refresh found, which are the ones the workers are
 told to end, and with null when a worker did not answer or the admissions moved before the removal
 committed.
