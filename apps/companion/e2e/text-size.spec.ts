@@ -1192,6 +1192,17 @@ test.describe('a passing message', () => {
     // A message read in passing leaves by itself even when its words are too many for their box: a
     // timer that waited for the person to read to the end would leave it on the screen for good. The
     // page's clock is moved on by the case, past the longest a message stays, and no time is waited.
+    //
+    // The words overflow their box only with no file on the draft: the picked file's row comes into the
+    // composer a moment after the message, and with the file on the draft the card is held under the top
+    // bar as one line (the case above says why). Whether the row or the measure comes first is the speed
+    // of the runner, so the case does not hope for the order: it arranges the state, as the case above
+    // does. The card is held as a pointer holds it, the file is taken off the draft, and the card is
+    // measured once the composer is at rest.
+    //
+    // A held message counts no time and its stay starts afresh when it is let go, so this long message has
+    // the whole of `TOAST_CEILING_MS` left then, and the length of the arrangement takes nothing of it.
+    // The arrangement needs only the page's own timers: the clock runs in real time from its install.
     test(`takes a long passing message away by itself, its words overflowing, on ${surface}`, async ({ page }) => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
@@ -1204,12 +1215,28 @@ test.describe('a passing message', () => {
       await (await opened).setFiles(FILE)
       const toast = page.locator('.toast')
       await expect(toast).toContainText('a-long-name-for-a-file')
+      const hold = () => toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      const letGo = () => toast.dispatchEvent('pointerout', { pointerType: 'mouse', pointerId: 1 })
+      await hold()
+
+      const rows = page.getByTestId('draft-attachments')
+      await expect(rows, 'the picked file stands on the draft').toBeVisible()
+      await rows.getByRole('button', { name: /^Remove /u }).click()
+      await expect(rows, 'the file is taken off the draft').toHaveCount(0)
+      await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
+      // The pointer that pressed Files and then Remove holds or lets go of a message as it lies: it is
+      // moved off the page's content, so that the only hold left is the case's own.
+      await page.mouse.move(1, 1)
+      await composerAtRest(page)
+      await hold()
+
       const layout = await settledToast(page)
       expect(layout?.scrolls, 'the words overflow their box').toBe(true)
-      // The pointer that pressed Files rests where the message came up, and a pointer on a message
-      // holds it: the engines differ in whether one that is already there counts, so it is moved away.
-      await page.mouse.move(1, 1)
+      // Held, a message goes at no time: the clock is taken past the longest a message stays.
+      await page.clock.fastForward(TOAST_CEILING_MS)
+      await expect(toast, 'a held message is still there once the longest stay has gone by').toBeVisible()
 
+      await letGo()
       await page.clock.runFor(1_000)
       await expect(toast, 'it is still there a moment later').toBeVisible()
       await page.clock.runFor(TOAST_CEILING_MS)
