@@ -1992,3 +1992,27 @@ fn a_late_report_of_a_private_command_gives_the_description_facts_nothing() {
         "and the late ending is not described"
     );
 }
+
+/// KR-REQ-24.27: a session that cannot read whether privacy mode is on keeps no command record,
+/// and a command it left out while it could not say stays out when its state is read as off.
+#[test]
+fn a_session_that_cannot_read_its_state_keeps_no_command_and_one_it_left_out_stays_out() {
+    let (temp, mut session, session_id) = reopened_with_an_unreadable_privacy_record(false);
+    report(&mut session, 1, "deploy --token s3cret", None);
+    assert_eq!(
+        last_command(&session),
+        None,
+        "nothing is kept while the state cannot be read"
+    );
+
+    // The state reads as off: the next pass of the host's own upkeep finds it.
+    put_the_privacy_record_right(&temp, session_id, 0, 0);
+    session.collect_expired();
+    assert!(session.privacy_cleanup_failure().is_none());
+    report(&mut session, 1, "deploy --token s3cret", Some(0));
+    assert_eq!(
+        last_command(&session),
+        None,
+        "the ending of the command left out is not kept once the state reads as off"
+    );
+}
