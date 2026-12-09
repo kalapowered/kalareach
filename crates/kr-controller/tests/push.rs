@@ -1801,8 +1801,10 @@ fn an_attended_wait_drops_its_push_and_another_conversations_push_leaves() {
 /// A finished turn whose agent exited at once: the row of its `done` and then the row of the end of
 /// its record go through the host's own map into the real store. The turn's item still stands, so
 /// where its push is to leave the real store says it stands, and the push leaves: the notice of a
-/// turn whose agent exited is delivered. (The rig has no form for a host's restart, so none is
-/// built here; a restart reads the same rows through the same map.)
+/// turn whose agent exited is delivered. The notice is built by hand and fed to the producer: the
+/// announcement is not taken through the delivery offer. (This file has a reopen form for the
+/// delivery module and none for the attention module, so no restart is built here; a restart reads
+/// the same rows through the same map.)
 #[test]
 fn the_push_of_a_turn_whose_agent_exited_at_once_still_leaves() {
     use kr_protocol::signal::AgentSignalChange as Change;

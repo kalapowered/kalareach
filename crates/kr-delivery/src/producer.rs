@@ -4804,7 +4804,9 @@ mod tests {
     /// inside five minutes, for one session and one phone, are made as a push, a push, a collapsed
     /// row (the third finished turn, which has no repeat) and a push (the wait, which finds the place
     /// that the cap keeps). Each turn is taken before the next is raised, as a finished turn ends the
-    /// one before it, and one pass makes all four.
+    /// one before it, and one pass makes all four. The case reads the pass's own count and
+    /// dispatches nothing: where pushes have left, their slots are shown by the cases of the
+    /// session limits' own module alone.
     #[test]
     fn the_third_finished_turn_in_five_minutes_is_collapsed_and_a_wait_after_it_is_sent() {
         let mut producer = producer();

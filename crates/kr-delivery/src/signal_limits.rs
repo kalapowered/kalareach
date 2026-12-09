@@ -37,13 +37,14 @@
 //!
 //! The short cap of a finished turn is one place less than the window holds, so finished turns
 //! alone cannot fill the window, and they do not hold a wait's first push back by five minutes. A
-//! wait whose first push finds the window full is not lost: that push is collapsed, and the wait's
-//! first repeat leaves five minutes later.
+//! wait whose first push finds the window full is tried again by its repeats, five minutes apart,
+//! and it has two. Each repeat is a push under the same limits, so where the window is full again
+//! at both, no push of that wait leaves.
 //!
 //! Two limits remain. The place that the cap keeps is one place for all of a session's waits: where
-//! other waits' pushes or repeats fill the window, a new wait reaches the phone with its first
-//! repeat, five minutes late. And a finished turn has no repeat, so the third finished turn inside
-//! five minutes sends no push; its item stands in the inbox.
+//! other waits' pushes or repeats fill the window, a new wait reaches the phone, if at all, with a
+//! repeat, five or ten minutes late. And a finished turn has no repeat, so the third finished turn
+//! inside five minutes sends no push; its item stands in the inbox.
 //!
 //! A window is a closed span: a slot counts until it is more than the window old, so one that was
 //! made exactly five minutes ago still counts, and so does one made exactly an hour ago.
@@ -697,6 +698,15 @@ mod tests {
             limits.allows(session(1), &main, Class::Done, now, one_short),
             "one finished turn short of the cap, one more is allowed"
         );
+        // The count is of finished turns: waits that the pass has made are no finished turns.
+        let waits_only = Waiting {
+            pushes: DONE_SHORT_LIMIT,
+            done: 0,
+        };
+        assert!(
+            limits.allows(session(1), &main, Class::Done, now, waits_only),
+            "waits that the pass has made do not count against the cap of finished turns"
+        );
     }
 
     /// A notification's own slot does not count against it: where finished turns hold the short
@@ -762,6 +772,65 @@ mod tests {
         assert!(
             limits.allows(session(1), &main, Class::Done, START, one_short),
             "one finished turn short of the cap, one more is allowed"
+        );
+    }
+
+    /// A wait that holds a place does not count against the caps of finished turns, which count
+    /// finished turns alone. With a wait claimed first, as many finished turns as the short cap holds
+    /// are all admitted and the next is refused. In the hour, as many waits as the hour's cap holds
+    /// for finished turns, each more than five minutes after the one before, leave the finished
+    /// turns that cap whole: one is admitted.
+    #[test]
+    fn a_wait_that_holds_a_place_does_not_count_against_the_caps_of_finished_turns() {
+        let mut limits = SignalLimits::default();
+        let main = phone("phone");
+        assert!(
+            claim(&mut limits, 1, &main, 1, START),
+            "a wait takes a place first"
+        );
+        for index in 0..DONE_SHORT_LIMIT {
+            let number = u8::try_from(index).expect("a small number") + 2;
+            assert!(
+                finished(
+                    &mut limits,
+                    1,
+                    &main,
+                    number,
+                    START + 1_000 + index as u64 * 1_000
+                ),
+                "finished turn {index} is admitted beside the wait: the short cap counts finished \
+                 turns alone"
+            );
+        }
+        assert!(
+            !finished(
+                &mut limits,
+                1,
+                &main,
+                100,
+                START + 1_000 + DONE_SHORT_LIMIT as u64 * 1_000
+            ),
+            "the next finished turn is refused"
+        );
+
+        // The hour: waits more than five minutes apart fill no short window.
+        let apart = SHORT_WINDOW_MS + 60_000;
+        for index in 0..DONE_HOUR_LIMIT {
+            let number = u8::try_from(index).expect("a small number");
+            assert!(
+                claim(&mut limits, 2, &main, number, START + index as u64 * apart),
+                "wait {index}"
+            );
+        }
+        assert!(
+            finished(
+                &mut limits,
+                2,
+                &main,
+                100,
+                START + DONE_HOUR_LIMIT as u64 * apart
+            ),
+            "a finished turn is admitted beside as many waits as the hour's cap holds"
         );
     }
 
