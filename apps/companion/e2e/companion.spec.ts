@@ -1473,13 +1473,6 @@ test.describe("the program's keyboard", () => {
     ...over
   })
 
-  /** Which control has the focus, by its label or its words. */
-  const focused = (page: Page) =>
-    page.evaluate(() => {
-      const active = document.activeElement
-      return active?.getAttribute('aria-label') ?? active?.textContent ?? null
-    })
-
   /** A paste of `text` into the focused control, as the platform's paste command fires it. */
   const paste = (page: Page, text: string) =>
     page.evaluate((pasted) => {
@@ -1807,8 +1800,8 @@ test.describe("the program's keyboard", () => {
       await page.screenshot({ path: shot(`terminal-field-${surface}-13.17`), fullPage: true })
       // Control-Shift-Tab moves back to the last control of the row, the switch, sending nothing.
       await page.keyboard.press('Control+Shift+Tab')
+      // The switch is a button named by its caption (aria-labelledby): the role and name find it, its text is empty.
       await expect(page.getByRole('switch', { name: 'Take control' })).toBeFocused()
-      expect(await focused(page)).toBe('Take control')
       // Control ends: the draft is on the conversation as it was.
       await page.getByRole('switch', { name: 'Take control' }).click()
       await expect(page.getByLabel('Type to the program')).toHaveCount(0)
