@@ -80,14 +80,17 @@
 
 use std::ffi::{OsStr, OsString};
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use cap_fs_ext::{DirExt as _, FollowSymlinks, MetadataExt as _, OpenOptionsFollowExt as _};
+use cap_fs_ext::{
+    DirExt as _, FileTypeExt as _, FollowSymlinks, MetadataExt as _, OpenOptionsFollowExt as _,
+};
 use cap_std::fs::{Dir, File, OpenOptions};
 use kr_flush::{NameKind, flush_held_directory};
 use kr_protocol::ids::EnvironmentId;
 
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled, filesystem_of, settle};
+use crate::host_open::{HostFileFacts, OpenRefusal, OpenedHostFile};
 
 /// Longest accepted relative name, in bytes.
 pub const MAX_RELATIVE_NAME_LEN: usize = 4096;
@@ -2725,10 +2728,25 @@ fn parent_of(_directory: &Dir, what: &str) -> Result<Dir, Escape> {
 
 /// Opens one component of a descent, reporting it by the path walked so far.
 fn open_step(parent: &Dir, component: &str, walked: &str) -> Result<Dir, Escape> {
-    let opened = parent
-        .open_dir_nofollow(component)
-        .map_err(|error| named(classify(parent, component, &error), walked))?;
-    refuse_reparse_point(&opened, walked)?;
+    open_step_noting(parent, component, walked).map_err(|(escape, _)| escape)
+}
+
+/// What an open that failed was told by the platform, besides the refusal it became.
+///
+/// An [`Escape`] keeps the platform's words and not its kind, so a caller that has to tell a
+/// permission refusal from any other failure is given the kind beside it.
+type Noted = (Escape, Option<std::io::ErrorKind>);
+
+/// Opens one component of a descent as [`open_step`] does, and says which kind of failure the
+/// platform reported where the refusal came from the open itself.
+fn open_step_noting(parent: &Dir, component: &str, walked: &str) -> Result<Dir, Noted> {
+    let opened = parent.open_dir_nofollow(component).map_err(|error| {
+        (
+            named(classify(parent, component, &error), walked),
+            Some(error.kind()),
+        )
+    })?;
+    refuse_reparse_point(&opened, walked).map_err(|escape| (escape, None))?;
     Ok(opened)
 }
 
@@ -2739,11 +2757,151 @@ fn open_object_as(
     reported: &str,
     options: &OpenOptions,
 ) -> Result<File, Escape> {
-    let opened = parent
-        .open_with(component, options)
-        .map_err(|error| named(classify_file(parent, component, &error), reported))?;
-    refuse_reparse_file(&opened, reported)?;
+    open_object_as_noting(parent, component, reported, options).map_err(|(escape, _)| escape)
+}
+
+/// Opens one object as [`open_object_as`] does, and says which kind of failure the platform
+/// reported where the refusal came from the open itself.
+fn open_object_as_noting(
+    parent: &Dir,
+    component: &str,
+    reported: &str,
+    options: &OpenOptions,
+) -> Result<File, Noted> {
+    let opened = parent.open_with(component, options).map_err(|error| {
+        (
+            named(classify_file(parent, component, &error), reported),
+            Some(error.kind()),
+        )
+    })?;
+    refuse_reparse_file(&opened, reported).map_err(|escape| (escape, None))?;
     Ok(opened)
+}
+
+/// Opens one file of the host by its absolute path and reads what it is from the handle it
+/// opened.
+///
+/// This is the open of an offered file. The descent starts at the root of the path and takes one
+/// name at a time with the plain no-follow step, never through [`RelativeName`], whose portable
+/// name rules would refuse a real file named with a colon, a backslash or a trailing dot: the
+/// path's own text is used as given. A link on the way, or at the last name, is refused; the last
+/// name opens without waiting, so a pipe with no writer is refused at once; and only a regular
+/// file is returned. The handle comes back with its identity, its size and its modification time,
+/// all from one reading of that handle, so nothing has to read the file's metadata again.
+///
+/// Every failure is one member of [`OpenRefusal`]. None of them holds the path, a name or the
+/// platform's own words.
+///
+/// This waits on the file system and has no bound of its own: a caller goes through
+/// [`crate::host_open::open_host_file`], which runs it as a job with a deadline.
+pub(crate) fn open_host_path(
+    environment_id: EnvironmentId,
+    path: &str,
+) -> Result<OpenedHostFile, OpenRefusal> {
+    let (root, names) = split_host_path(path)?;
+    let Some((leaf, above)) = names.split_last() else {
+        return Err(OpenRefusal::Directory);
+    };
+    let root = AuthorisedDirectory::open_root(environment_id, &root)
+        .map_err(|escape| refusal_of(&escape, None, false))?;
+    let mut here = root.directory;
+    for component in above {
+        here = open_step_noting(&here, component, "")
+            .map_err(|(escape, kind)| refusal_of(&escape, kind, false))?;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    no_wait(&mut options);
+    let file = open_object_as_noting(&here, leaf, "", &options)
+        .map_err(|(escape, kind)| refusal_of(&escape, kind, true))?;
+    // One reading of the handle gives the kind and every fact, so what is returned is one moment of
+    // one file.
+    let metadata = file.metadata().map_err(|_| OpenRefusal::Failed)?;
+    let kind = metadata.file_type();
+    if !kind.is_file() {
+        return Err(refusal_for_kind(&kind));
+    }
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.into_std().duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+        .ok_or(OpenRefusal::NoModifiedTime)?;
+    let facts = HostFileFacts {
+        identity: ObjectIdentity {
+            device: metadata.dev(),
+            file_id: metadata.ino(),
+        },
+        byte_len: metadata.len(),
+        modified_ms,
+    };
+    Ok(OpenedHostFile {
+        file: AuthorisedFile {
+            environment_id,
+            file,
+            identity: facts.identity,
+            byte_len: facts.byte_len,
+            policy: ObjectPolicy::ReadableFile,
+        },
+        facts,
+    })
+}
+
+/// Splits an absolute host path into the root it starts from and the names beneath it.
+///
+/// A relative path, a `..` part and a NUL are refused; so is a part that is not text, which cannot
+/// happen for a path that arrived as text and is checked rather than assumed.
+fn split_host_path(path: &str) -> Result<(PathBuf, Vec<&str>), OpenRefusal> {
+    if path.contains('\0') {
+        return Err(OpenRefusal::NotFullPath);
+    }
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(OpenRefusal::NotFullPath);
+    }
+    let mut root = PathBuf::new();
+    let mut names = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => root.push(component.as_os_str()),
+            Component::Normal(name) => names.push(name.to_str().ok_or(OpenRefusal::NotFullPath)?),
+            Component::CurDir | Component::ParentDir => return Err(OpenRefusal::NotFullPath),
+        }
+    }
+    Ok((root, names))
+}
+
+/// Reads one failed step of a host path as a member of the closed list.
+///
+/// Nothing of the escape is kept: its text holds the name that failed.
+fn refusal_of(escape: &Escape, kind: Option<std::io::ErrorKind>, last_name: bool) -> OpenRefusal {
+    match escape {
+        Escape::Link { .. } if last_name => OpenRefusal::LinkAtName,
+        Escape::Link { .. } => OpenRefusal::LinkOnWay,
+        Escape::NotFound { .. } => OpenRefusal::NotFound,
+        // A platform that will not open a directory as a file says so this way.
+        Escape::WrongKind { .. } if last_name => OpenRefusal::Directory,
+        Escape::Unopenable { .. } => match kind {
+            Some(std::io::ErrorKind::PermissionDenied) => OpenRefusal::Denied,
+            // A name beneath a file is a name that is not there.
+            Some(std::io::ErrorKind::NotADirectory) => OpenRefusal::NotFound,
+            _ => OpenRefusal::Failed,
+        },
+        _ => OpenRefusal::Failed,
+    }
+}
+
+/// Says why an opened object is not a regular file.
+fn refusal_for_kind(kind: &cap_std::fs::FileType) -> OpenRefusal {
+    if kind.is_dir() {
+        OpenRefusal::Directory
+    } else if kind.is_fifo() {
+        OpenRefusal::Pipe
+    } else if kind.is_char_device() || kind.is_block_device() {
+        OpenRefusal::Device
+    } else {
+        OpenRefusal::NotRegular
+    }
 }
 
 /// Reports a refusal by the whole name the caller gave rather than by the component it reached.

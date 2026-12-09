@@ -1,0 +1,681 @@
+//! The one open of a host path for an offer: a regular file, with its facts, within a deadline.
+//!
+//! A file of the computer is offered to the owner's phone by the path the owner's command named.
+//! The worker and the controller each open that path, so both call [`open_host_file`] and nothing
+//! else: the same descent from the root with no link followed, the same refusals, and the same
+//! facts, read once from the handle that was opened. The facts are the file's identity, its size
+//! and its modification time. A caller reads no metadata after the open, because that read can
+//! wait on the file system as the open can.
+//!
+//! An open of a path can wait for as long as a mount takes to answer. This module runs it as a job
+//! of its own on a thread of its own, so no lock and no runtime thread of the caller is held while
+//! it waits. The caller gives the deadline. When the deadline passes the caller is told the open
+//! was too slow, and what the job finds later is dropped and changes nothing. At most four opens
+//! stand at once in one process: the permit for each stays with its thread until the thread ends,
+//! even after its caller has stopped waiting, so a mount that does not answer takes at most four
+//! threads and a fifth caller is told at once that opens are busy.
+//!
+//! Every failure is one member of [`OpenRefusal`], a closed list with one fixed sentence for each.
+//! No member holds the path, a name or the platform's own words, which hold the path.
+//!
+//! What an offer proves is limited by this open: it names the file that this open reached. It
+//! cannot prove which file the person meant, because a folder on the way can be replaced by
+//! another ordinary folder between the moment the person named the path and the moment of the
+//! open.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+
+use kr_protocol::ids::EnvironmentId;
+
+use crate::authority::{AuthorisedFile, ObjectIdentity, open_host_path};
+
+/// The most opens of a host path that stand at once in one process.
+pub const MAX_OPENS_IN_FLIGHT: usize = 4;
+
+/// Why an open of a host path was refused: the closed list of what a caller is ever told.
+///
+/// Each member has one fixed sentence, [`OpenRefusal::sentence`]. A member carries nothing: the
+/// path, the names on it and the platform's own words are never kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OpenRefusal {
+    /// The path is not a full path: it is relative, has a `..` part, has a NUL or is not text.
+    NotFullPath,
+    /// Nothing is there, or a name on the way is under a file.
+    NotFound,
+    /// The last name is a link.
+    LinkAtName,
+    /// A name on the way is a link.
+    LinkOnWay,
+    /// The path names a directory.
+    Directory,
+    /// The path names a pipe.
+    Pipe,
+    /// The path names a device.
+    Device,
+    /// The path names something else that is not a regular file, such as a socket.
+    NotRegular,
+    /// The operating system does not let this process read the file or a folder on the way.
+    Denied,
+    /// The file has no modification time that can be read as milliseconds since 1970.
+    NoModifiedTime,
+    /// Four opens already stand.
+    Busy,
+    /// The open did not finish before the caller's deadline.
+    TooSlow,
+    /// The open failed for a reason that is none of the above.
+    Failed,
+}
+
+impl OpenRefusal {
+    /// Returns the fixed sentence for this refusal.
+    #[must_use]
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            Self::NotFullPath => "Give the full path of the file.",
+            Self::NotFound => "That file was not found.",
+            Self::LinkAtName => "That is a link to another file. Name the file it points to.",
+            Self::LinkOnWay => {
+                "A folder on the way to that file is a link. Name the file by its real path."
+            }
+            Self::Directory => "That is a folder, not a file.",
+            Self::Pipe => "That is a pipe, not a file.",
+            Self::Device => "That is a device, not a file.",
+            Self::NotRegular => "That is not a regular file.",
+            Self::Denied => "This computer does not let that file be read.",
+            Self::NoModifiedTime => "That file has no modification time, so it cannot be offered.",
+            Self::Busy => "Other files are being opened. Try again in a moment.",
+            Self::TooSlow => "That file did not open in time. Try again.",
+            Self::Failed => "That file could not be opened.",
+        }
+    }
+}
+
+impl std::fmt::Display for OpenRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.sentence())
+    }
+}
+
+impl std::error::Error for OpenRefusal {}
+
+/// What the open read from the handle it returned.
+///
+/// All three come from one reading of that handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostFileFacts {
+    /// The file's device and its number on that device.
+    pub identity: ObjectIdentity,
+    /// The file's size in bytes.
+    pub byte_len: u64,
+    /// The file's modification time, in milliseconds since 1970.
+    pub modified_ms: i64,
+}
+
+/// A regular file of the host, opened, with the facts that were read from its handle.
+#[derive(Debug)]
+pub struct OpenedHostFile {
+    /// The open handle, ready to be read.
+    pub file: AuthorisedFile,
+    /// The facts read when it was opened.
+    pub facts: HostFileFacts,
+}
+
+/// Opens a regular file of the host by its absolute path, within a deadline.
+///
+/// The descent starts at the root of the path and takes one name at a time without following a
+/// link, so a link on the way and a link at the last name are each refused. A directory, a pipe, a
+/// device and any other object that is not a regular file are refused too, and a pipe is refused at
+/// once: the open does not wait for a writer. A real name with a colon, a backslash, a space or a
+/// trailing dot opens as it stands. The returned file carries its identity, its size and its
+/// modification time, and a file with no modification time is refused.
+///
+/// The open runs as a job of its own with `deadline` for the caller to wait. The wait does not block
+/// a thread of the caller's runtime. Past the deadline the answer is [`OpenRefusal::TooSlow`], and
+/// the job's late result is dropped.
+///
+/// # Errors
+///
+/// Returns the member of [`OpenRefusal`] that says why the file was not opened.
+pub async fn open_host_file(
+    environment_id: EnvironmentId,
+    path: &str,
+    deadline: Duration,
+) -> Result<OpenedHostFile, OpenRefusal> {
+    open_within(&PROCESS_GATE, environment_id, path, deadline, || {}).await
+}
+
+/// The gate that holds every open of this process to [`MAX_OPENS_IN_FLIGHT`].
+static PROCESS_GATE: LazyLock<Gate> = LazyLock::new(Gate::default);
+
+/// Counts the opens that stand and hands out the permits for them.
+#[derive(Clone, Debug, Default)]
+struct Gate {
+    standing: Arc<AtomicUsize>,
+}
+
+impl Gate {
+    /// Takes a permit when fewer than [`MAX_OPENS_IN_FLIGHT`] stand, and never waits for one.
+    fn take(&self) -> Option<Permit> {
+        self.standing
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |standing| {
+                (standing < MAX_OPENS_IN_FLIGHT).then_some(standing + 1)
+            })
+            .ok()
+            .map(|_| Permit {
+                standing: Arc::clone(&self.standing),
+            })
+    }
+}
+
+/// The right to one open, given back when the thread that holds it ends.
+#[derive(Debug)]
+struct Permit {
+    standing: Arc<AtomicUsize>,
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.standing.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Runs the open as a job under `gate`, and waits for it without blocking the caller's thread.
+///
+/// `before_open` runs on the job's thread before the open starts. [`open_host_file`] gives it
+/// nothing to do. A hold in it is how a case stands between the moment a path was made and the
+/// moment it is opened, or keeps an open past its deadline.
+async fn open_within<B>(
+    gate: &Gate,
+    environment_id: EnvironmentId,
+    path: &str,
+    deadline: Duration,
+    before_open: B,
+) -> Result<OpenedHostFile, OpenRefusal>
+where
+    B: FnOnce() + Send + 'static,
+{
+    let Some(permit) = gate.take() else {
+        return Err(OpenRefusal::Busy);
+    };
+    let path = path.to_owned();
+    let (answer, receiver) = tokio::sync::oneshot::channel();
+    let started = std::thread::Builder::new()
+        .name("host-file-open".to_owned())
+        .spawn(move || {
+            // The permit ends with this thread, whether the caller still waits or not, and also
+            // when the open panics.
+            let _permit = permit;
+            before_open();
+            // A caller that gave up has dropped the receiver: the late result, and the handle in
+            // it, is dropped here and nothing else happens.
+            drop(answer.send(open_host_path(environment_id, &path)));
+        });
+    if started.is_err() {
+        // The closure, and the permit in it, went with the failed start.
+        return Err(OpenRefusal::Failed);
+    }
+    match tokio::time::timeout(deadline, receiver).await {
+        Ok(Ok(opened)) => opened,
+        // The job ended without an answer: it panicked.
+        Ok(Err(_)) => Err(OpenRefusal::Failed),
+        Err(_) => Err(OpenRefusal::TooSlow),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
+
+    use kr_protocol::scalars::Uuid;
+
+    use super::*;
+
+    /// The longest any hold on a job's thread lasts, whether or not the case lets it go.
+    const HOLD_BOUND: Duration = Duration::from_secs(5);
+    /// The deadline of a case whose open must answer.
+    const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+    /// The longest any case waits for an answer before it fails.
+    const CASE_BOUND: Duration = Duration::from_secs(30);
+    /// The deadline of a case whose open is held past it.
+    const SHORT_DEADLINE: Duration = Duration::from_millis(50);
+
+    fn environment() -> EnvironmentId {
+        EnvironmentId::new(Uuid::from_bytes([7; 16]))
+    }
+
+    /// A folder of the case's own, on the disk, named by its real path.
+    fn folder() -> (tempfile::TempDir, PathBuf) {
+        let held = tempfile::tempdir().expect("a temporary folder");
+        let real = std::fs::canonicalize(held.path()).expect("the folder's real path");
+        (held, real)
+    }
+
+    fn text(path: &Path) -> &str {
+        path.to_str().expect("a path that is text")
+    }
+
+    /// Opens through a gate of the case's own, with the case's bound on the whole answer.
+    async fn open_with<B>(
+        gate: &Gate,
+        path: &Path,
+        deadline: Duration,
+        before_open: B,
+    ) -> Result<OpenedHostFile, OpenRefusal>
+    where
+        B: FnOnce() + Send + 'static,
+    {
+        tokio::time::timeout(
+            CASE_BOUND,
+            open_within(gate, environment(), text(path), deadline, before_open),
+        )
+        .await
+        .expect("the open answered within the case's bound")
+    }
+
+    async fn open(path: &Path) -> Result<OpenedHostFile, OpenRefusal> {
+        open_with(&Gate::default(), path, ANSWERS_WITHIN, || {}).await
+    }
+
+    /// The refusal of an open, and a failure of the case when the file opened.
+    async fn refusal(path: &Path) -> OpenRefusal {
+        match open(path).await {
+            Err(refusal) => refusal,
+            Ok(opened) => panic!("the open should have been refused, and gave {opened:?}"),
+        }
+    }
+
+    /// A hold for the job's thread: it waits until the case lets it go or its bound passes.
+    fn hold() -> (mpsc::Sender<()>, impl FnOnce() + Send + 'static) {
+        let (release, held) = mpsc::channel::<()>();
+        (release, move || {
+            // Let go either way: the case released the hold, or the bound passed.
+            let _ = held.recv_timeout(HOLD_BOUND);
+        })
+    }
+
+    /// Waits until `condition` holds, for at most the case's bound, one short step at a time.
+    async fn until(what: &str, condition: impl Fn() -> bool) {
+        for _ in 0..3_000 {
+            if condition() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{what} did not happen within the case's bound");
+    }
+
+    impl Gate {
+        fn standing(&self) -> usize {
+            self.standing.load(Ordering::Acquire)
+        }
+    }
+
+    #[tokio::test]
+    async fn the_facts_equal_a_second_reading_of_the_same_file() {
+        let (_held, base) = folder();
+        let path = base.join("a plain file.bin");
+        std::fs::write(&path, b"offered bytes").expect("a file");
+        let opened = open(&path).await.expect("a regular file opens");
+        let plain = std::fs::metadata(&path).expect("a second reading");
+        assert_eq!(opened.facts.byte_len, plain.len());
+        assert_eq!(opened.facts.byte_len, 13);
+        let modified = plain
+            .modified()
+            .expect("a modification time")
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time after 1970");
+        assert_eq!(
+            opened.facts.modified_ms,
+            i64::try_from(modified.as_millis()).expect("milliseconds that fit")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+
+            assert_eq!(opened.facts.identity.device, plain.dev());
+            assert_eq!(opened.facts.identity.file_id, plain.ino());
+        }
+        assert_eq!(opened.facts.identity, opened.file.identity());
+        assert_eq!(opened.facts.byte_len, opened.file.byte_len());
+        // The handle is the file that was read about, and it reads from the start.
+        let mut content = String::new();
+        std::io::Read::read_to_string(&mut opened.file.into_handle(), &mut content)
+            .expect("the handle reads");
+        assert_eq!(content, "offered bytes");
+    }
+
+    #[tokio::test]
+    async fn the_public_open_answers_for_a_regular_file() {
+        let (_held, base) = folder();
+        let path = base.join("file.txt");
+        std::fs::write(&path, b"x").expect("a file");
+        let opened = open_host_file(environment(), text(&path), ANSWERS_WITHIN)
+            .await
+            .expect("a regular file opens");
+        assert_eq!(opened.facts.byte_len, 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_at_the_last_name_is_refused() {
+        let (_held, base) = folder();
+        std::fs::write(base.join("real.txt"), b"real").expect("a file");
+        std::os::unix::fs::symlink("real.txt", base.join("link.txt")).expect("a link");
+        assert_eq!(
+            refusal(&base.join("link.txt")).await,
+            OpenRefusal::LinkAtName
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_on_the_way_is_refused() {
+        let (_held, base) = folder();
+        std::fs::create_dir(base.join("real")).expect("a folder");
+        std::fs::write(base.join("real").join("file.txt"), b"real").expect("a file");
+        std::os::unix::fs::symlink("real", base.join("way")).expect("a link");
+        assert_eq!(
+            refusal(&base.join("way").join("file.txt")).await,
+            OpenRefusal::LinkOnWay
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_swapped_into_a_parent_before_the_open_is_refused() {
+        let (_held, base) = folder();
+        std::fs::create_dir(base.join("parent")).expect("a folder");
+        std::fs::write(base.join("parent").join("file.txt"), b"first").expect("a file");
+        std::fs::create_dir(base.join("elsewhere")).expect("a folder");
+        std::fs::write(base.join("elsewhere").join("file.txt"), b"other").expect("a file");
+        // The path is made now, while `parent` is an ordinary folder.
+        let path = base.join("parent").join("file.txt");
+        // Inside the job, after the path was made and before the open, the folder is moved away
+        // and a link to another folder takes its name. The link is relative, so that a step that
+        // followed it would reach the other folder's file and open it.
+        let swap = {
+            let base = base.clone();
+            move || {
+                std::fs::rename(base.join("parent"), base.join("moved")).expect("the move");
+                std::os::unix::fs::symlink("elsewhere", base.join("parent")).expect("the link");
+            }
+        };
+        let answer = open_with(&Gate::default(), &path, ANSWERS_WITHIN, swap).await;
+        assert_eq!(answer.err(), Some(OpenRefusal::LinkOnWay));
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_refused() {
+        let (_held, base) = folder();
+        std::fs::create_dir(base.join("folder")).expect("a folder");
+        assert_eq!(refusal(&base.join("folder")).await, OpenRefusal::Directory);
+        assert_eq!(refusal(&base).await, OpenRefusal::Directory);
+    }
+
+    // The pipe is made with the platform call that the crate's safe wrapper offers on Linux alone.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_pipe_is_refused_at_once_and_the_open_does_not_wait_for_a_writer() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        let (_held, base) = folder();
+        let path = base.join("pipe");
+        rustix::fs::mkfifoat(
+            rustix::fs::CWD,
+            &path,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        )
+        .expect("a pipe");
+        // The case's own limit: an open that waits for a writer is answered as too slow by it, and
+        // the case fails there instead of waiting.
+        let answer = open_with(&Gate::default(), &path, Duration::from_secs(3), || {}).await;
+        // Whatever the open did, a writer is opened now so that a job stuck in the open ends. With
+        // no reader stuck there, this open finds none and fails, which is the answer wanted.
+        drop(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path),
+        );
+        assert_eq!(answer.err(), Some(OpenRefusal::Pipe));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_is_refused() {
+        assert_eq!(refusal(Path::new("/dev/null")).await, OpenRefusal::Device);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_name_the_portable_rules_refuse_opens_as_it_stands() {
+        let (_held, base) = folder();
+        for name in [
+            "with a colon: here.txt",
+            "back\\slash.txt",
+            "trailing.",
+            "two  spaces",
+        ] {
+            std::fs::write(base.join(name), name.as_bytes()).expect("a file");
+            let opened = open(&base.join(name))
+                .await
+                .unwrap_or_else(|refusal| panic!("{name} should open: {refusal}"));
+            assert_eq!(
+                opened.facts.byte_len,
+                u64::try_from(name.len()).expect("a size")
+            );
+        }
+        std::fs::create_dir(base.join("a folder: with a colon")).expect("a folder");
+        std::fs::write(
+            base.join("a folder: with a colon").join("inner file.txt"),
+            b"in",
+        )
+        .expect("a file");
+        let inner = base.join("a folder: with a colon").join("inner file.txt");
+        assert_eq!(open(&inner).await.expect("opens").facts.byte_len, 2);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_not_there_is_not_found() {
+        let (_held, base) = folder();
+        std::fs::write(base.join("file.txt"), b"x").expect("a file");
+        assert_eq!(
+            refusal(&base.join("absent.txt")).await,
+            OpenRefusal::NotFound
+        );
+        assert_eq!(
+            refusal(&base.join("absent").join("file.txt")).await,
+            OpenRefusal::NotFound
+        );
+        // A name beneath a file is a name that is not there.
+        assert_eq!(
+            refusal(&base.join("file.txt").join("beneath")).await,
+            OpenRefusal::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn a_path_that_is_not_a_full_path_is_refused() {
+        let (_held, base) = folder();
+        let gate = Gate::default();
+        for path in [
+            "",
+            "relative/file.txt",
+            "file.txt",
+            "./file.txt",
+            &format!("{}/../file.txt", base.display()),
+            &format!("{}/file\0.txt", base.display()),
+        ] {
+            let answer = tokio::time::timeout(
+                CASE_BOUND,
+                open_within(&gate, environment(), path, ANSWERS_WITHIN, || {}),
+            )
+            .await
+            .expect("an answer within the case's bound");
+            assert_eq!(
+                answer.err(),
+                Some(OpenRefusal::NotFullPath),
+                "{path:?} should be refused as not a full path"
+            );
+        }
+        // Refused before any job starts: no permit was ever taken.
+        assert_eq!(gate.standing(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_or_folder_nobody_may_read_is_refused_for_permission() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let (_held, base) = folder();
+        std::fs::create_dir(base.join("closed")).expect("a folder");
+        std::fs::write(base.join("closed").join("file.txt"), b"x").expect("a file");
+        std::fs::write(base.join("sealed.txt"), b"x").expect("a file");
+        // An account that may read everything cannot show a refusal.
+        if std::fs::metadata(base.join("sealed.txt"))
+            .expect("a reading")
+            .uid()
+            == 0
+        {
+            eprintln!("skipped: this account may read every file");
+            return;
+        }
+        let mode = |path: PathBuf, bits: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits))
+                .expect("a mode of the case's own file");
+        };
+        mode(base.join("closed"), 0o000);
+        mode(base.join("sealed.txt"), 0o000);
+        let on_the_way = open(&base.join("closed").join("file.txt")).await;
+        let at_the_name = open(&base.join("sealed.txt")).await;
+        // Put back what the case closed, so the folder can be removed.
+        mode(base.join("closed"), 0o700);
+        mode(base.join("sealed.txt"), 0o600);
+        assert_eq!(on_the_way.err(), Some(OpenRefusal::Denied));
+        assert_eq!(at_the_name.err(), Some(OpenRefusal::Denied));
+    }
+
+    #[tokio::test]
+    async fn a_file_with_no_usable_modification_time_is_refused() {
+        let (_held, base) = folder();
+        let path = base.join("old.txt");
+        let file = std::fs::File::create(&path).expect("a file");
+        // A time before 1970 is not milliseconds since 1970.
+        file.set_modified(std::time::UNIX_EPOCH - Duration::from_secs(86_400))
+            .expect("a time before 1970");
+        drop(file);
+        assert_eq!(refusal(&path).await, OpenRefusal::NoModifiedTime);
+    }
+
+    #[tokio::test]
+    async fn an_open_held_past_its_deadline_answers_too_slow_and_the_late_result_has_no_effect() {
+        let (_held, base) = folder();
+        let path = base.join("file.txt");
+        std::fs::write(&path, b"late").expect("a file");
+        let gate = Gate::default();
+        let (release, held) = hold();
+        let answer = open_with(&gate, &path, SHORT_DEADLINE, held).await;
+        assert_eq!(answer.err(), Some(OpenRefusal::TooSlow));
+        // The caller has its answer and the job has not ended: its permit stays with its thread.
+        assert_eq!(gate.standing(), 1);
+        drop(release);
+        // The job finishes, its result goes nowhere, and its permit is given back.
+        until("the late job's end", || gate.standing() == 0).await;
+        // A new open on the same gate answers as before.
+        let again = open_with(&gate, &path, ANSWERS_WITHIN, || {}).await;
+        assert_eq!(again.expect("an open after the late one").facts.byte_len, 4);
+    }
+
+    #[tokio::test]
+    async fn the_fifth_of_five_opens_at_once_is_busy() {
+        let (_held, base) = folder();
+        let path = base.join("file.txt");
+        std::fs::write(&path, b"x").expect("a file");
+        let gate = Gate::default();
+        let mut releases = Vec::new();
+        let mut standing = Vec::new();
+        for _ in 0..MAX_OPENS_IN_FLIGHT {
+            let (release, held) = hold();
+            releases.push(release);
+            let gate = gate.clone();
+            let path = path.clone();
+            standing.push(tokio::spawn(async move {
+                open_with(&gate, &path, ANSWERS_WITHIN, held).await
+            }));
+        }
+        until("four opens standing", || {
+            gate.standing() == MAX_OPENS_IN_FLIGHT
+        })
+        .await;
+        let fifth = open_with(&gate, &path, ANSWERS_WITHIN, || {}).await;
+        assert_eq!(fifth.err(), Some(OpenRefusal::Busy));
+        // The four that stand are not disturbed: let them go, and each opens.
+        drop(releases);
+        for open in standing {
+            let opened = open.await.expect("the task ended");
+            assert!(opened.is_ok(), "an open that stood should answer");
+        }
+        until("the four opens' end", || gate.standing() == 0).await;
+        // With the permits given back a new open is taken.
+        assert!(open_with(&gate, &path, ANSWERS_WITHIN, || {}).await.is_ok());
+    }
+
+    #[test]
+    fn each_refusal_has_its_one_fixed_sentence() {
+        let sentences = [
+            (OpenRefusal::NotFullPath, "Give the full path of the file."),
+            (OpenRefusal::NotFound, "That file was not found."),
+            (
+                OpenRefusal::LinkAtName,
+                "That is a link to another file. Name the file it points to.",
+            ),
+            (
+                OpenRefusal::LinkOnWay,
+                "A folder on the way to that file is a link. Name the file by its real path.",
+            ),
+            (OpenRefusal::Directory, "That is a folder, not a file."),
+            (OpenRefusal::Pipe, "That is a pipe, not a file."),
+            (OpenRefusal::Device, "That is a device, not a file."),
+            (OpenRefusal::NotRegular, "That is not a regular file."),
+            (
+                OpenRefusal::Denied,
+                "This computer does not let that file be read.",
+            ),
+            (
+                OpenRefusal::NoModifiedTime,
+                "That file has no modification time, so it cannot be offered.",
+            ),
+            (
+                OpenRefusal::Busy,
+                "Other files are being opened. Try again in a moment.",
+            ),
+            (
+                OpenRefusal::TooSlow,
+                "That file did not open in time. Try again.",
+            ),
+            (OpenRefusal::Failed, "That file could not be opened."),
+        ];
+        for (refusal, sentence) in sentences {
+            assert_eq!(refusal.sentence(), sentence);
+            assert_eq!(refusal.to_string(), sentence);
+        }
+    }
+
+    #[tokio::test]
+    async fn no_refusal_holds_the_path_or_a_name_on_it() {
+        let (_held, base) = folder();
+        let marker = "marker-name-that-must-not-leak";
+        let path = base.join(marker).join(format!("{marker}.txt"));
+        let refusal = refusal(&path).await;
+        for shown in [refusal.to_string(), format!("{refusal:?}")] {
+            assert!(!shown.contains(marker), "the refusal shows a name: {shown}");
+            assert!(
+                !shown.contains(text(&base)),
+                "the refusal shows the path: {shown}"
+            );
+        }
+    }
+}
