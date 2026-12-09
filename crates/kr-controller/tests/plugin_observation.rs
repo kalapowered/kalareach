@@ -178,6 +178,68 @@ async fn kr_req_06_07_a_frame_the_worker_offers_reaches_the_components_that_may_
     }
 }
 
+/// KR-REQ-06.07 and KR-REQ-24.24: where the connector's table routes the agent's own words at a
+/// notification it lists, that notification is offered as every listed frame of its connection is:
+/// to a component of the package whose table routes it, and to no component of another package
+/// that is bound to the same instance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_06_07_a_component_of_another_package_is_offered_no_frame_of_the_words_route() {
+    let Some(world) = Observing::start(Options {
+        routing_the_words: true,
+        ..Options::with(vec![
+            Spec::semantic_only(1),
+            Spec::semantic_only(2).of_another_package(),
+        ])
+    })
+    .await
+    else {
+        return;
+    };
+    for number in [1, 2] {
+        world.until_ready(number).await;
+    }
+    for payload in ["one", "two"] {
+        world.send(&notification(payload));
+    }
+
+    // The worker read both frames as the route's: each gave a reason of its own, and no line.
+    let broker = std::sync::Arc::clone(world.broker());
+    until(
+        "the worker to have read both frames as the route's",
+        || async {
+            let refused: u64 = broker.words_given_no_line_by_reason().values().sum();
+            (refused == 2).then_some(())
+        },
+    )
+    .await;
+
+    // The package that routes it is offered both, as it is offered any listed frame.
+    let account = world
+        .until_account(
+            1,
+            "the routing package's component to have observed both",
+            |account| account.observes >= 2,
+        )
+        .await;
+    assert_eq!(account.observes, 2, "{account:?}");
+
+    // Offered to nobody else: the pump has finished with both frames, and the other package's
+    // component was given neither.
+    let lane = world.broker().observation();
+    until("the pump to have finished with every frame", || async {
+        (lane.waiting() == 0 && lane.in_flight() == 0).then_some(())
+    })
+    .await;
+    let other = world
+        .account(2)
+        .await
+        .expect("the component answers its checkpoint");
+    assert_eq!(
+        other.observes, 0,
+        "a component of another package was offered a frame of the words' route: {other:?}"
+    );
+}
+
 /// KR-REQ-11.38 and KR-REQ-11.39: a lane that is full loses observations it holds, counts
 /// what it lost, and takes the component through a fresh snapshot, and it never loses the request
 /// the upstream is waiting on; and the terminal, which pushes onto the same lane, is neither slowed
