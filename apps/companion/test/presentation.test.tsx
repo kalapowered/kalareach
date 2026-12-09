@@ -247,7 +247,7 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
     // The presentation changes, and the person leaves the terminal and comes back to it: a new
     // view attaches, and says what it attached with.
     controls.presentTerminal('viewport', 'size_mismatch')
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     await waitFor(() => {
       expect(controls.terminalViews[0]?.closed).toBe(true)
     })
