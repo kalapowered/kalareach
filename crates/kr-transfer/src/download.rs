@@ -48,7 +48,8 @@ use crate::store::{
 /// How much of a source is copied at a time while a snapshot is staged.
 const COPY_BUFFER_LEN: usize = 256 * 1024;
 
-/// The largest file that a snapshot of an offered file may hold, in bytes.
+/// The largest file that a snapshot of an offered file may hold, in bytes. The protocol crate will
+/// hold this figure, and this copy goes then.
 pub const OFFER_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Asked between blocks of work on a copy: whether the copy is to stop.
@@ -812,7 +813,8 @@ pub struct OfferStaging<'a> {
     pub device_id: Option<DeviceId>,
     /// The session the offer was made in.
     pub session_id: SessionId,
-    /// The offer.
+    /// The offer. The protocol crate will hold the offer's identifier type, and this raw form goes
+    /// then.
     pub offer_id: Uuid,
     /// The question that shows the offer.
     pub question_id: QuestionId,
@@ -828,7 +830,8 @@ pub struct OfferStaging<'a> {
 pub struct ReleasedOffer {
     /// The session.
     pub session_id: SessionId,
-    /// The offer.
+    /// The offer. The protocol crate will hold the offer's identifier type, and this raw form goes
+    /// then.
     pub offer_id: Uuid,
     /// The question.
     pub question_id: QuestionId,

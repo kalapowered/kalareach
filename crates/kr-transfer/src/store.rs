@@ -266,7 +266,8 @@ pub struct SnapshotRow {
 pub struct OfferRow {
     /// The session the offer was made in.
     pub session_id: SessionId,
-    /// The offer, as the identifier its caller gave.
+    /// The offer, as the identifier its caller gave. The protocol crate will hold the offer's
+    /// identifier type, and this raw form goes then.
     pub offer_id: Uuid,
     /// The question that shows the offer.
     pub question_id: QuestionId,
@@ -290,10 +291,12 @@ pub struct BootLife {
     pub ceiling_ms: u64,
 }
 
-/// How long a snapshot of an offered file lives with no chunk served, in milliseconds.
+/// How long a snapshot of an offered file lives with no chunk served, in milliseconds. The protocol
+/// crate will hold this figure, and this copy goes then.
 pub const OFFER_IDLE_LIFE_MS: u64 = 15 * 60 * 1000;
 
-/// How long a snapshot of an offered file lives at most, from its begin, in milliseconds.
+/// How long a snapshot of an offered file lives at most, from its begin, in milliseconds. The
+/// protocol crate will hold this figure, and this copy goes then.
 pub const OFFER_LIFE_CEILING_MS: u64 = 2 * 60 * 60 * 1000;
 
 impl OfferRow {
@@ -396,7 +399,8 @@ pub struct RenewedLife {
 /// Which snapshots of offered files an end from outside reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfferScope {
-    /// Every snapshot of one offer, of every device.
+    /// Every snapshot of one offer, of every device. The protocol crate will hold the offer's
+    /// identifier type, and this raw form goes then.
     Offer(Uuid),
     /// Every snapshot made in one session.
     Session(SessionId),
