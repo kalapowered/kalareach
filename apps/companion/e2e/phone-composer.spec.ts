@@ -2310,13 +2310,17 @@ interface Words {
   /** What a hit test finds at each of the five points, by tag, class and test id. */
   readonly hits: string
   /**
-   * Each control whose visible box overlaps the words' box, by its name: whether the overlap fills a fingertip (8 points each way),
-   * whether a tap at the middle of the overlap reaches the control, whether it finds the words instead, the part of the control
-   * that a person can see, the overlap, and what the tap finds there.
+   * Each control whose visible box overlaps the words' box, by its name and tag: which box was measured (the control's own, or,
+   * for a control that takes no pointer itself, those of its parts that do), whether the overlap fills a fingertip (8 points each
+   * way) and so is judged, whether a tap at the middle of the overlap reaches the control, whether it finds the words instead,
+   * the part of the box that a person can see, the overlap, and what the tap finds there.
    */
   readonly under: readonly {
     readonly name: string
+    readonly tag: string
+    readonly from: string
     readonly fingertip: boolean
+    readonly judged: boolean
     readonly reached: boolean
     readonly takenByWords: boolean
     readonly seen: Box
@@ -2369,47 +2373,77 @@ async function wordsOf(page: Page): Promise<Words> {
       )
     ).flatMap((control) => {
       if (words.contains(control)) return []
-      const box = control.getBoundingClientRect()
-      // What a person can see of the control: its box inside every box that clips what it holds (a scroll box, or
-      // one that hides its overflow). A control scrolled out of such a box is not under the words for a person.
-      let seenLeft = box.left
-      let seenRight = box.right
-      let seenTop = box.top
-      let seenBottom = box.bottom
-      // A fixed box is clipped by none of them, and an absolute one only by the boxes from its containing block up.
-      let passing = false
-      for (let held: Element = control; held.parentElement !== null; held = held.parentElement) {
-        const where = getComputedStyle(held).position
-        if (where === 'fixed') break
-        if (where === 'absolute') passing = true
-        const holder = held.parentElement
-        const holds = getComputedStyle(holder)
-        if (passing && holds.position !== 'static') passing = false
-        if (passing || (holds.overflowX === 'visible' && holds.overflowY === 'visible')) continue
-        const clip = holder.getBoundingClientRect()
-        seenLeft = Math.max(seenLeft, clip.left)
-        seenRight = Math.min(seenRight, clip.right)
-        seenTop = Math.max(seenTop, clip.top)
-        seenBottom = Math.min(seenBottom, clip.bottom)
+      // What a person can see of a box: inside every box that clips what it holds (a scroll box, or one that hides its
+      // overflow), and the part of it that the words overlap. A box scrolled out of such a box is not under the words for a
+      // person.
+      const overlapOf = (start: Element, box: DOMRect) => {
+        let seenLeft = box.left
+        let seenRight = box.right
+        let seenTop = box.top
+        let seenBottom = box.bottom
+        // A fixed box is clipped by none of them, and an absolute one only by the boxes from its containing block up.
+        let passing = false
+        for (let held: Element = start; held.parentElement !== null; held = held.parentElement) {
+          const where = getComputedStyle(held).position
+          if (where === 'fixed') break
+          if (where === 'absolute') passing = true
+          const holder = held.parentElement
+          const holds = getComputedStyle(holder)
+          if (passing && holds.position !== 'static') passing = false
+          if (passing || (holds.overflowX === 'visible' && holds.overflowY === 'visible')) continue
+          const clip = holder.getBoundingClientRect()
+          seenLeft = Math.max(seenLeft, clip.left)
+          seenRight = Math.min(seenRight, clip.right)
+          seenTop = Math.max(seenTop, clip.top)
+          seenBottom = Math.min(seenBottom, clip.bottom)
+        }
+        const left = Math.max(seenLeft, at.left)
+        const right = Math.min(seenRight, at.right)
+        const upper = Math.max(seenTop, at.top, 0)
+        const lower = Math.min(seenBottom, at.bottom, height)
+        return {
+          seen: { x: seenLeft, y: seenTop, width: seenRight - seenLeft, height: seenBottom - seenTop },
+          overlap: { x: left, y: upper, width: right - left, height: lower - upper },
+          area: Math.max(0, right - left) * Math.max(0, lower - upper)
+        }
       }
-      const left = Math.max(seenLeft, at.left)
-      const right = Math.min(seenRight, at.right)
-      const upper = Math.max(seenTop, at.top, 0)
-      const lower = Math.min(seenBottom, at.bottom, height)
-      if (box.width < 2 || box.height < 2 || right - left <= 0 || lower - upper <= 0) return []
-      const found = document.elementFromPoint((left + right) / 2, (upper + lower) / 2)
+      const takesPointer = (node: Element): boolean => getComputedStyle(node).pointerEvents !== 'none'
+      // A control that takes no pointer itself (a message's link: it is padded to the least touch size, and its words take
+      // the pointer) is as large, for a tap, as its parts that do: the topmost descendants that take one, by their client
+      // boxes. A tap on the padded room goes to the text under it, which is not the control's.
+      const own = takesPointer(control)
+      const parts: Element[] = own
+        ? [control]
+        : Array.from(control.querySelectorAll('*')).filter(
+            (node) => takesPointer(node) && (node.parentElement === control || (node.parentElement !== null && !takesPointer(node.parentElement)))
+          )
+      const boxes = (own || parts.length === 0 ? [{ part: control, box: control.getBoundingClientRect() }] : parts.flatMap((part) => Array.from(part.getClientRects()).map((box) => ({ part, box })))).filter(
+        ({ box }) => box.width >= 2 && box.height >= 2
+      )
+      // Of the boxes that the words overlap, the one with the most overlap is the control's place under them.
+      const measured = boxes
+        .map(({ part, box }) => ({ part, ...overlapOf(part, box) }))
+        .filter((each) => each.area > 0)
+        .sort((one, other) => other.area - one.area)[0]
+      if (measured === undefined) return []
+      const found = document.elementFromPoint(measured.overlap.x + measured.overlap.width / 2, measured.overlap.y + measured.overlap.height / 2)
       const name = control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 40) ?? control.tagName
+      // A control that takes no pointer and holds no part that does is no control under the words for a tap: it is named.
+      const judgeable = own || parts.length > 0
       return [
         {
           name,
+          tag: control.tagName,
+          from: own ? 'its own box' : judgeable ? 'the boxes of its parts that take a pointer' : 'none: it takes no pointer and no part of it does',
           // Only an overlap that a fingertip fills is judged for what a tap reaches: a sliver of a control at the edge of
           // a scroll box is named and not judged, as the engines lay text out with their own metrics. That the words take
           // no touch is judged at every overlap.
-          fingertip: right - left >= 8 && lower - upper >= 8,
-          reached: found !== null && (found === control || control.contains(found)),
+          fingertip: measured.overlap.width >= 8 && measured.overlap.height >= 8,
+          judged: judgeable && measured.overlap.width >= 8 && measured.overlap.height >= 8,
+          reached: found !== null && parts.some((part) => part === found || part.contains(found)),
           takenByWords: found !== null && words.contains(found),
-          seen: { x: seenLeft, y: seenTop, width: seenRight - seenLeft, height: seenBottom - seenTop },
-          overlap: { x: left, y: upper, width: right - left, height: lower - upper },
+          seen: measured.seen,
+          overlap: measured.overlap,
           gave: label(found)
         }
       ]
@@ -2520,7 +2554,9 @@ async function layoutOf(page: Page): Promise<Layout> {
 // middle of each reaches it; the words are whole in view and nothing draws over them; and every control that lies
 // under them still takes a tap where they overlap. The words take no touch at any overlap, whatever its size; that the
 // control is reached is judged where the overlap fills a fingertip (8 points each way), since an engine lays out the
-// sliver of a control that its scroll box leaves under the words by its own text metrics.
+// sliver of a control that its scroll box leaves under the words by its own text metrics. A control that takes no
+// pointer itself (a message's link, padded to the least touch size, whose words take the pointer) is as large for a
+// tap as its parts that do, and is measured by their boxes.
 //
 // The last context is the limit: on the smallest screen at the largest text with a keyboard up, the room between the
 // top of what a person sees and the composer is less than the words' height, so no box is drawn there; the line stays
@@ -2591,7 +2627,7 @@ for (const [phone, size, percent, up, fits] of WORDS_AT) {
     console.log(`${tag}: drawn by the page ${String(said.drawn)}, ${numbers}, as the page stands now ${JSON.stringify(said.standing)}`)
     // Every control that the words overlap: its visible box, the overlap, and what a tap at the overlap's middle gave.
     for (const control of said.under) {
-      console.log(`DROPPED-OVERLAP ${tag}: ${control.name}: visible ${JSON.stringify(control.seen)}, overlap ${JSON.stringify(control.overlap)}, a fingertip fills it ${String(control.fingertip)}, a tap there gave ${control.gave}, reached ${String(control.reached)}, the words took it ${String(control.takenByWords)}`)
+      console.log(`DROPPED-OVERLAP ${tag}: ${control.name} (${control.tag}), measured from ${control.from}: visible ${JSON.stringify(control.seen)}, overlap ${JSON.stringify(control.overlap)}, a fingertip fills it ${String(control.fingertip)}, judged for reach ${String(control.judged)}, a tap there gave ${control.gave}, reached ${String(control.reached)}, the words took it ${String(control.takenByWords)}`)
     }
     // The words take no touch, at any overlap, at any size of it.
     expect(said.under.filter((control) => control.takenByWords).map((control) => control.name), 'controls under the words whose overlap the words take').toEqual([])
@@ -2604,7 +2640,7 @@ for (const [phone, size, percent, up, fits] of WORDS_AT) {
       // The type grows with the text up to one and a half times the ordinary 13 px and no further.
       expect(said.fontSize, 'the size of the words').toBeLessThanOrEqual(19.5 + 0.05)
       expect(said.onTop, `nothing draws over the words at their corners and middle: ${said.hits}`).toBe(true)
-      expect(said.under.filter((control) => control.fingertip && !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
+      expect(said.under.filter((control) => control.judged && !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
     } else {
       // The limit: the words are higher than the room, so no box is drawn, and nothing of the words is drawn or covered.
       expect(said.inView, `the words would not be whole in view here, so this context is the limit: ${numbers}`).toBe(false)
