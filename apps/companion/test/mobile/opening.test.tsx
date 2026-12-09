@@ -71,6 +71,21 @@ function OnSession({
   )
 }
 
+/** The session screen as a route that names no pane draws it, under the share `grantId`. */
+function OnFirstPane({ grantId }: { readonly grantId: string }): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession
+      sessionId={SESSION_MAIN}
+      grantId={grantId}
+      surface="ios"
+      lifecycle={lifecycle}
+      connected={true}
+      onBack={() => undefined}
+    />
+  )
+}
+
 function screenOn(
   port: HostPort,
   grantId: string | null = null,
@@ -244,10 +259,34 @@ describe('what a screen may do is what the host decided for its opening', () => 
     await screen.findByText(FIRST_ENTRY)
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     expect(await screen.findByTestId('no-live-screen')).toHaveTextContent(
-      'This share does not include the live screen.'
+      'This share does not include the live screen. Use the Output tab.'
     )
     expect(screen.queryByTestId('mobile-terminal')).toBeNull()
     expect(controls.terminalViews).toHaveLength(0)
+  })
+
+  it('opens a share without the live screen on its terminal, with no pane named, and points to the Output tab', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.standings.answerOpens(
+      SESSION_MAIN,
+      share(['session.view', 'terminal.input'], { includes_live_screen: false })
+    )
+    render(
+      <AppProvider port={port}>
+        <OnFirstPane grantId={SHARE} />
+      </AppProvider>
+    )
+    expect(await screen.findByTestId('no-live-screen')).toHaveTextContent(
+      'This share does not include the live screen. Use the Output tab.'
+    )
+    expect(screen.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByTestId('mobile-conversation')).toBeNull()
+    // The pane does not move by itself; the tab the line names is one tap away.
+    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('no-live-screen')).toBeNull()
+    })
   })
 
   it('explains a terminal the share does not let the person type into, and takes control only with the right', async () => {

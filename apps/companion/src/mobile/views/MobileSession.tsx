@@ -1792,7 +1792,7 @@ export function MobileSession({
           <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
         ) : liveScreen === false ? (
           <p className="m-empty" data-testid="no-live-screen">
-            This share does not include the live screen.
+            This share does not include the live screen. Use the Output tab.
           </p>
         ) : !showsLiveScreen ? (
           // No view is attached until the host says the session is open, and none is once it is not.

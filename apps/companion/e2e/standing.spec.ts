@@ -178,7 +178,7 @@ for (const size of SIZES) {
       await expect(page.getByText('Find why the reconnect test is flaky.')).toBeVisible()
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('no-live-screen')).toContainText(
-        'This share does not include the live screen.'
+        'This share does not include the live screen. Use the Output tab.'
       )
       await expect(page.getByTestId('mobile-terminal')).toHaveCount(0)
       await page.screenshot({
