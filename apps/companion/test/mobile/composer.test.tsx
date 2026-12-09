@@ -10,6 +10,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useApp } from '../../src/app/state'
+import { Toast } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
 import { EVERY_RIGHT } from '../../src/host/fake-state'
 import type { HostPort } from '../../src/host/port'
@@ -60,11 +61,13 @@ function Said(): ReactNode {
 
 /**
  * Opens the session the fake host's agent is in, once its conversation has been read. `through`
- * wraps the host's port, to see what the screen asks of it or to answer it otherwise.
+ * wraps the host's port, to see what the screen asks of it or to answer it otherwise; `alongside` is
+ * drawn beside the screen, as the shell draws what is not the screen's own.
  */
 async function open(
   through: (port: HostPort) => HostPort = (port) => port,
-  prepare: (host: ReturnType<typeof fakeHost>) => void = () => undefined
+  prepare: (host: ReturnType<typeof fakeHost>) => void = () => undefined,
+  alongside: ReactNode = null
 ): Promise<ReturnType<typeof fakeHost>> {
   const host = fakeHost()
   prepare(host)
@@ -72,6 +75,7 @@ async function open(
     <AppProvider port={through(host.port)}>
       <OnSession sessionId={SESSION_MAIN} />
       <Said />
+      {alongside}
     </AppProvider>
   )
   await screen.findByText('Looking into why the reconnect test is flaky.')
@@ -862,3 +866,62 @@ async function reachOrNull(name: string): Promise<HTMLElement | null> {
   if (more.getAttribute('aria-expanded') !== 'true') fireEvent.click(more)
   return screen.queryByRole('button', { name })
 }
+
+/** The passing message as the phone's shell draws it: one card, whose words go to the page's one live region. */
+function Passing(): ReactNode {
+  const { toast, dismissToast } = useApp()
+  return <Toast message={toast} onDismiss={dismissToast} leaves />
+}
+
+const LIVE = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]'
+
+/** Every paragraph that a live region of the page holds: the words a screen reader is told. */
+function paragraphsSaid(): string[] {
+  const said: string[] = []
+  for (const region of document.querySelectorAll<HTMLElement>(LIVE)) {
+    if ((region.parentElement?.closest(LIVE) ?? null) !== null) continue
+    const paragraphs = Array.from(region.querySelectorAll('p')).map((each) => each.textContent ?? '')
+    for (const words of paragraphs.length > 0 ? paragraphs : [region.textContent ?? '']) {
+      if (words.trim() !== '') said.push(words.trim())
+    }
+  }
+  return said
+}
+
+describe('what the composer says when the host refuses a send', () => {
+  it('says_the_refusal_in_exactly_one_live_paragraph_and_says_it_again_when_the_next_send_is_refused_too', async () => {
+    const person = userEvent.setup()
+    await open(
+      (port) => ({
+        ...port,
+        composerSubmit: () =>
+          Promise.resolve({
+            receipt: refusedReceipt('agent.prompt.submit'),
+            value: null,
+            action_id: refusedReceipt('agent.prompt.submit').action_id
+          })
+      }),
+      undefined,
+      <Passing />
+    )
+    await person.type(screen.getByLabelText('Message this session'), 'use the other file')
+    expect(paragraphsSaid()).toEqual([])
+
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    const refused = 'The host refused it. What you wrote is still here.'
+    await waitFor(() => {
+      expect(paragraphsSaid()).toEqual([refused])
+    })
+    const first = document.querySelector('[data-announcements] p')
+
+    // The same words said again are a new fact: a paragraph of their own, and still the only one.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    })
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-announcements] p')).not.toBe(first)
+    })
+    expect(paragraphsSaid()).toEqual([refused])
+  })
+})
