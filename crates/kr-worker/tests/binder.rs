@@ -1425,6 +1425,77 @@ fn profile(number: u8, path: &str) -> LaunchProfile {
     }
 }
 
+/// A binding made to the package that remains, while a snapshot holds its rival back because the
+/// index of the rival's catalogue cannot be read, stays when the rival returns: the whole frame
+/// holds both packages again, and the binding keeps its release and its grants, as one made while
+/// a copy of the rival was damaged would. A new instance of the program meets the tie as it did
+/// before the fault.
+#[test]
+fn a_binding_made_to_the_package_that_remains_stays_when_its_rival_returns() {
+    let worker = Worker::open();
+    let program = "/usr/local/bin/gemini";
+    let one = worker.package(&fixture::Shape::gemini_cli(&[]));
+    let two = worker.package(&fixture::Shape {
+        plugin_name: "gemini-cli-twin",
+        display_name: "Gemini CLI twin",
+        ..fixture::Shape::gemini_cli(&[])
+    });
+    let both = || vec![testing::admitted(&one), testing::admitted(&two)];
+    let adopt = |number: u8, process: u32| {
+        worker
+            .broker
+            .adopt_instance(
+                profile(number, program),
+                instance(number),
+                ProcessStartIdentity::new(process, ProcessStartSource::MacosProcBsdInfo, 900),
+                None,
+            )
+            .expect("a program found running");
+    };
+    let live_of = |number: u8| {
+        worker
+            .broker
+            .live_bindings()
+            .into_iter()
+            .find(|live| live.application_instance_id == instance(number))
+    };
+
+    adopt(1, 1_101);
+    worker.admit(1, both());
+    assert!(
+        live_of(1).is_none(),
+        "the control: with both admitted the program is a tie and binds nothing"
+    );
+
+    // The index of the rival's catalogue cannot be read: the frame holds the package that remains.
+    worker.admit(2, vec![testing::admitted(&two)]);
+    let bound = live_of(1).expect("the package that remains binds the instance at once");
+    assert_eq!(bound.release.package_digest, two.package_digest);
+    let held = worker
+        .broker
+        .binding_record(bound.binding_id)
+        .expect("the binding's record");
+
+    // The index reads again: the whole frame holds both packages, and the binding stays.
+    worker.admit(3, both());
+    let after = live_of(1).expect("the binding stays");
+    assert_eq!(after.binding_id, bound.binding_id, "the same binding");
+    assert_eq!(after.release, bound.release, "to the same release");
+    let kept = worker
+        .broker
+        .binding_record(after.binding_id)
+        .expect("the binding's record");
+    assert_eq!(kept.grants, held.grants, "with the grants it had");
+
+    // A new instance of the program meets the tie, as before the fault.
+    adopt(2, 1_102);
+    worker.admit(4, both());
+    assert!(
+        live_of(2).is_none(),
+        "a new instance of the program meets the tie and binds nothing"
+    );
+}
+
 /// KR-REQ-11.13: an instance running with no binding is bound once a package that recognises its
 /// program is admitted, as an enable after its launch; only a package that matches it and is
 /// admitted binds it, and an instance whose program nothing recognises stays unbound.
