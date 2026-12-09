@@ -130,7 +130,7 @@ impl AgentWords {
     /// # Errors
     ///
     /// Returns [`NotWords`] naming what the frame lacks at the place the table gives.
-    pub fn decode(
+    pub(in crate::broker) fn decode(
         places: &WordsPlaces,
         frame: &serde_json::Value,
         instance: ApplicationInstanceId,
@@ -168,6 +168,7 @@ impl AgentWords {
     }
 
     /// The connector's own identity for the message.
+    #[cfg(test)]
     #[must_use]
     pub fn upstream_message(&self) -> &str {
         &self.upstream_message
@@ -180,12 +181,14 @@ impl AgentWords {
     }
 
     /// The conversation the words belong to.
+    #[cfg(test)]
     #[must_use]
     pub const fn conversation(&self) -> &AgentThreadId {
         &self.conversation
     }
 
     /// The binding revision the words were read under.
+    #[cfg(test)]
     #[must_use]
     pub const fn binding_revision(&self) -> AgentBindingRevision {
         self.binding_revision
@@ -222,7 +225,7 @@ impl SemanticLog {
     /// revision's, when no turn is known, when the log already holds the identity, when privacy
     /// mode changed since `admitted` (the entry number is taken and nothing is kept), or when the
     /// log has given its last entry number; nothing is recorded then.
-    pub fn append_agent_words(
+    pub(in crate::broker) fn append_agent_words(
         &mut self,
         words: AgentWords,
         instance: ApplicationInstanceId,

@@ -163,8 +163,8 @@ pub use crate::broker::profiles::{
     RegistrationRefused, new_profile_id,
 };
 pub use crate::broker::semantic::{
-    AgentWords, Exhausted, GrantLowerBound, HistoryFilter, HistoryKind, NotWords, ObservedUnder,
-    Replay, SemanticLog, SnapshotCarried, WordsPlaces, WordsRefused,
+    Exhausted, GrantLowerBound, HistoryFilter, HistoryKind, ObservedUnder, Replay, SemanticLog,
+    SnapshotCarried,
 };
 pub use crate::broker::tokens::{Invocation, TokenStore};
 pub use crate::broker::volatile::{VolatileState, VolatileTransition};

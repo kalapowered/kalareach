@@ -9,12 +9,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The files, below the worker's `src`, that may call the one decoder of an agent's words, by
-/// path from `src`. The router that joins a qualified connector's stream to the history is the one
-/// entry to add, and no second.
+/// The place, below the worker's `src` and by path from it, of the one call of the one decoder of
+/// an agent's words. The router that joins a qualified connector's stream to the history is the
+/// one entry to add, and no second.
 const DECODER_CALLERS: &[&str] = &["broker/words.rs"];
 
-/// The files that may call the one writer of an agent's words, by path from `src`.
+/// The place of the one call of the one writer of an agent's words, by path from `src`.
 const WRITER_CALLERS: &[&str] = &["broker/words.rs"];
 
 /// The file that holds the decoder and the writer.
@@ -66,6 +66,24 @@ fn files_that_hold<'a>(sources: &'a [(String, String)], needle: &str) -> Vec<&'a
     files
 }
 
+/// Every call site of `needle` in the production part of every file, the defining module included,
+/// as the path of the file it stands in: a file with two calls is named twice.
+fn call_sites<'a>(sources: &'a [(String, String)], needle: &str) -> Vec<&'a str> {
+    let mut sites: Vec<&str> = sources
+        .iter()
+        .flat_map(|(path, text)| production(text).matches(needle).map(move |_| path.as_str()))
+        .collect();
+    sites.sort_unstable();
+    sites
+}
+
+/// True when `needle` is called exactly as many times as `allowed` names places, each in its place.
+fn called_only_where(sources: &[(String, String)], needle: &str, allowed: &[&str]) -> bool {
+    let mut expected: Vec<&str> = allowed.to_vec();
+    expected.sort_unstable();
+    call_sites(sources, needle) == expected
+}
+
 #[test]
 fn one_decoder_and_one_writer_make_and_write_an_agents_words() {
     let sources = sources();
@@ -73,17 +91,60 @@ fn one_decoder_and_one_writer_make_and_write_an_agents_words() {
         ("AgentWords::decode(", DECODER_CALLERS),
         (".append_agent_words(", WRITER_CALLERS),
     ] {
-        let mut expected: Vec<&str> = allowed.to_vec();
-        expected.sort_unstable();
-        let callers: Vec<&str> = files_that_hold(&sources, needle)
-            .into_iter()
-            .filter(|path| *path != THE_MODULE)
-            .collect();
-        assert_eq!(
-            callers, expected,
-            "`{needle}` is called from a file that is not named for it"
+        assert!(
+            called_only_where(&sources, needle, allowed),
+            "`{needle}` is called from {:?}, and is called once, from {allowed:?}",
+            call_sites(&sources, needle)
         );
     }
+}
+
+#[test]
+fn a_second_call_anywhere_in_the_production_part_of_a_file_is_counted() {
+    let permitted = DECODER_CALLERS[0];
+    let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let one = [source(permitted, "let a = AgentWords::decode(x);\n")];
+    assert!(called_only_where(
+        &one,
+        "AgentWords::decode(",
+        DECODER_CALLERS
+    ));
+
+    // A second call in the permitted file fails the count.
+    let two = [source(
+        permitted,
+        "let a = AgentWords::decode(x);\nlet b = AgentWords::decode(y);\n",
+    )];
+    assert!(!called_only_where(
+        &two,
+        "AgentWords::decode(",
+        DECODER_CALLERS
+    ));
+
+    // So does a call in the defining module, which the count no longer leaves out.
+    let beside = [
+        source(permitted, "let a = AgentWords::decode(x);\n"),
+        source(THE_MODULE, "let b = AgentWords::decode(y);\n"),
+    ];
+    assert!(!called_only_where(
+        &beside,
+        "AgentWords::decode(",
+        DECODER_CALLERS
+    ));
+
+    // A call that stands in a test module is no production call.
+    let tested = [
+        source(permitted, "let a = AgentWords::decode(x);\n"),
+        source(
+            THE_MODULE,
+            "fn f() {}\n#[cfg(test)]\nmod tests { fn g() { AgentWords::decode(z); } }\n",
+        ),
+    ];
+    assert!(called_only_where(
+        &tested,
+        "AgentWords::decode(",
+        DECODER_CALLERS
+    ));
 }
 
 #[test]
@@ -164,27 +225,31 @@ fn the_agents_words_reach_no_fact_notice_journal_or_file() {
             "`{needle}` feeds the lists' facts from a file that is not named for it: {feeders:?}"
         );
     }
-    let code = code_of(
-        &sources
-            .iter()
-            .find(|(path, _)| path == "broker/words.rs")
-            .expect("the entry of the agent's words")
-            .1,
-    );
-    for needle in [
-        "description_facts",
-        "session_notices",
-        "ledger",
-        "journal",
-        "std::fs",
-        "tokio::fs",
-        "println!",
-        "tracing::",
-        "format!",
-    ] {
-        assert!(
-            !code.contains(needle),
-            "the entry of the agent's words names `{needle}`, a place the words may not go"
+    // The entry of the agent's words, and the module that holds the decoder and the writer: the
+    // words pass through both.
+    for place in ["broker/words.rs", THE_MODULE] {
+        let code = code_of(
+            &sources
+                .iter()
+                .find(|(path, _)| path == place)
+                .expect("a source the words pass through")
+                .1,
         );
+        for needle in [
+            "description_facts",
+            "session_notices",
+            "ledger",
+            "journal",
+            "std::fs",
+            "tokio::fs",
+            "println!",
+            "tracing::",
+            "format!",
+        ] {
+            assert!(
+                !code.contains(needle),
+                "{place} names `{needle}`, a place the words may not go"
+            );
+        }
     }
 }
