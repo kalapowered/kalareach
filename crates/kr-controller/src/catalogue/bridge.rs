@@ -214,6 +214,9 @@ pub struct WorkerBridge {
     passes_done: std::sync::atomic::AtomicU64,
     #[cfg(feature = "testing")]
     frames_sent: std::sync::atomic::AtomicU64,
+    /// How many of those frames held no release back, for this host's own tests.
+    #[cfg(feature = "testing")]
+    whole_frames_sent: std::sync::atomic::AtomicU64,
 }
 
 impl WorkerBridge {
@@ -233,6 +236,8 @@ impl WorkerBridge {
             passes_done: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "testing")]
             frames_sent: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "testing")]
+            whole_frames_sent: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -281,6 +286,15 @@ impl WorkerBridge {
     #[must_use]
     pub fn frames_sent(&self) -> u64 {
         self.frames_sent.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns how many of the frames counted by [`Self::frames_sent`] held no release back: a
+    /// frame that carries the whole set. For this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn whole_frames_sent(&self) -> u64 {
+        self.whole_frames_sent
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn members(&self) -> std::sync::MutexGuard<'_, Members> {
@@ -388,11 +402,12 @@ impl WorkerBridge {
         if member.standing != Standing::Recorded || member.in_flight {
             return None;
         }
+        #[cfg(feature = "testing")]
+        let whole = withheld.is_empty();
         let frame = member.sending(revision, self.generation, covered, withheld);
         member.in_flight = true;
         #[cfg(feature = "testing")]
-        self.frames_sent
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.count_frame(whole);
         Some(frame)
     }
 
@@ -411,11 +426,23 @@ impl WorkerBridge {
             .members
             .entry(session_id)
             .or_insert_with(|| Member::new(Standing::Claimed, None));
+        #[cfg(feature = "testing")]
+        let whole = withheld.is_empty();
         let frame = member.sending(revision, self.generation, covered, withheld);
         #[cfg(feature = "testing")]
+        self.count_frame(whole);
+        frame
+    }
+
+    /// Counts one frame taken for a member, for this host's own tests.
+    #[cfg(feature = "testing")]
+    fn count_frame(&self, whole: bool) {
         self.frames_sent
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        frame
+        if whole {
+            self.whole_frames_sent
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// Records that a member's round ended without an answer.

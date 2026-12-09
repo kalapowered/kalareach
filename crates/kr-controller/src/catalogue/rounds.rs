@@ -663,6 +663,14 @@ impl Controller {
         self.plugin_bridge.frames_sent()
     }
 
+    /// Returns how many of those frames held no release back: a frame that carries the whole
+    /// set. For this host's own tests.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn whole_frames_sent(&self) -> u64 {
+        self.plugin_bridge.whole_frames_sent()
+    }
+
     /// Asks the cadence for a pass now, as a change does. For this host's own tests.
     #[cfg(feature = "testing")]
     pub fn ask_for_admissions_pass(&self) {
