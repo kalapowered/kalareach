@@ -2309,8 +2309,20 @@ interface Words {
   readonly onTop: boolean
   /** What a hit test finds at each of the five points, by tag, class and test id. */
   readonly hits: string
-  /** What a tap reaches at the middle of each control that lies under the words, by its name; false where something else is hit. */
-  readonly under: readonly { readonly name: string; readonly reached: boolean }[]
+  /**
+   * Each control whose visible box overlaps the words' box, by its name: whether the overlap fills a fingertip (8 points each way),
+   * whether a tap at the middle of the overlap reaches the control, whether it finds the words instead, the part of the control
+   * that a person can see, the overlap, and what the tap finds there.
+   */
+  readonly under: readonly {
+    readonly name: string
+    readonly fingertip: boolean
+    readonly reached: boolean
+    readonly takenByWords: boolean
+    readonly seen: Box
+    readonly overlap: Box
+    readonly gave: string
+  }[]
 }
 
 async function wordsOf(page: Page): Promise<Words> {
@@ -2384,10 +2396,23 @@ async function wordsOf(page: Page): Promise<Words> {
       const right = Math.min(seenRight, at.right)
       const upper = Math.max(seenTop, at.top, 0)
       const lower = Math.min(seenBottom, at.bottom, height)
-      if (box.width < 2 || box.height < 2 || right - left < 2 || lower - upper < 2) return []
+      if (box.width < 2 || box.height < 2 || right - left <= 0 || lower - upper <= 0) return []
       const found = document.elementFromPoint((left + right) / 2, (upper + lower) / 2)
       const name = control.getAttribute('aria-label') ?? control.textContent?.trim().slice(0, 40) ?? control.tagName
-      return [{ name, reached: found !== null && (found === control || control.contains(found)) }]
+      return [
+        {
+          name,
+          // Only an overlap that a fingertip fills is judged for what a tap reaches: a sliver of a control at the edge of
+          // a scroll box is named and not judged, as the engines lay text out with their own metrics. That the words take
+          // no touch is judged at every overlap.
+          fingertip: right - left >= 8 && lower - upper >= 8,
+          reached: found !== null && (found === control || control.contains(found)),
+          takenByWords: found !== null && words.contains(found),
+          seen: { x: seenLeft, y: seenTop, width: seenRight - seenLeft, height: seenBottom - seenTop },
+          overlap: { x: left, y: upper, width: right - left, height: lower - upper },
+          gave: label(found)
+        }
+      ]
     })
     // Put away again where the page had put them away: the hit test below is of what the page draws.
     if (unseen) words.setAttribute('data-unseen', '')
@@ -2493,7 +2518,9 @@ async function layoutOf(page: Page): Promise<Layout> {
 // stand where no control moves and none is covered or kept from a tap: the field, the control in the slot, the
 // small control and Attach are where they stood before the words, while they stand and after they go; a tap at the
 // middle of each reaches it; the words are whole in view and nothing draws over them; and every control that lies
-// under them still takes a tap where they overlap.
+// under them still takes a tap where they overlap. The words take no touch at any overlap, whatever its size; that the
+// control is reached is judged where the overlap fills a fingertip (8 points each way), since an engine lays out the
+// sliver of a control that its scroll box leaves under the words by its own text metrics.
 //
 // The last context is the limit: on the smallest screen at the largest text with a keyboard up, the room between the
 // top of what a person sees and the composer is less than the words' height, so no box is drawn there; the line stays
@@ -2562,6 +2589,12 @@ for (const [phone, size, percent, up, fits] of WORDS_AT) {
     }
     const numbers = `the words' height ${said.box.height.toFixed(1)}, the room above the composer ${said.room.toFixed(1)}: ${JSON.stringify(said.box)}`
     console.log(`${tag}: drawn by the page ${String(said.drawn)}, ${numbers}, as the page stands now ${JSON.stringify(said.standing)}`)
+    // Every control that the words overlap: its visible box, the overlap, and what a tap at the overlap's middle gave.
+    for (const control of said.under) {
+      console.log(`DROPPED-OVERLAP ${tag}: ${control.name}: visible ${JSON.stringify(control.seen)}, overlap ${JSON.stringify(control.overlap)}, a fingertip fills it ${String(control.fingertip)}, a tap there gave ${control.gave}, reached ${String(control.reached)}, the words took it ${String(control.takenByWords)}`)
+    }
+    // The words take no touch, at any overlap, at any size of it.
+    expect(said.under.filter((control) => control.takenByWords).map((control) => control.name), 'controls under the words whose overlap the words take').toEqual([])
     if (fits) {
       expect(said.drawn, `the page draws the words as a box, since they fit: ${numbers}`).toBe(true)
       expect(said.inView, `the words are whole in view: ${numbers}`).toBe(true)
@@ -2571,7 +2604,7 @@ for (const [phone, size, percent, up, fits] of WORDS_AT) {
       // The type grows with the text up to one and a half times the ordinary 13 px and no further.
       expect(said.fontSize, 'the size of the words').toBeLessThanOrEqual(19.5 + 0.05)
       expect(said.onTop, `nothing draws over the words at their corners and middle: ${said.hits}`).toBe(true)
-      expect(said.under.filter((control) => !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
+      expect(said.under.filter((control) => control.fingertip && !control.reached).map((control) => control.name), 'controls under the words that a tap at the overlap does not reach').toEqual([])
     } else {
       // The limit: the words are higher than the room, so no box is drawn, and nothing of the words is drawn or covered.
       expect(said.inView, `the words would not be whole in view here, so this context is the limit: ${numbers}`).toBe(false)
