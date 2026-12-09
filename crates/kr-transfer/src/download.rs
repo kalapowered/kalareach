@@ -19,26 +19,50 @@
 
 use std::io::Write as _;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kr_flush::NameKind;
-use kr_protocol::ids::{ActorId, GrantId, TransferId};
-use kr_protocol::scalars::{Digest256, TimestampMs, U64};
+use kr_protocol::ids::{ActorId, DeviceId, GrantId, QuestionId, SessionId, TransferId};
+use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
 use kr_protocol::transfer::{
     ChunkBitmap, ChunkDescriptor, ChunkLayout, DownloadBeginParams, DownloadBeginResult,
     DownloadChunkParams, DownloadChunkResult, DownloadImmutability, DownloadPlacement,
     DownloadSource, UploadState,
 };
 
-use crate::authority::{AuthorisedDirectory, AuthorisedFile, ObjectPolicy, RelativeName};
+use crate::authority::{
+    AuthorisedDirectory, AuthorisedFile, ObjectIdentity, ObjectPolicy, RelativeName,
+};
+use crate::clock::Reading;
 use crate::error::{Result, TransferError};
 use crate::service::{
-    TransferService, digest_of, read_at, snapshot_expiry, snapshot_name, unknown, write_at,
+    TransferService, digest_of, poisoned, read_at, snapshot_expiry, snapshot_name, unknown,
+    write_at,
 };
-use crate::staging::StorageName;
-use crate::store::{ScopeRow, SnapshotRow, SnapshotState, UploadRow};
+use crate::staging::{StagingArea, StorageName};
+use crate::store::{
+    Cancelled, OfferRow, OfferScope, OfferWork, Renewal, ScopeRow, SnapshotRow, SnapshotState,
+    UploadRow,
+};
 
 /// How much of a source is copied at a time while a snapshot is staged.
 const COPY_BUFFER_LEN: usize = 256 * 1024;
+
+/// The largest file that a snapshot of an offered file may hold, in bytes.
+pub const OFFER_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Asked between blocks of work on a copy: whether the copy is to stop.
+type Stop<'a> = &'a mut dyn FnMut() -> Result<bool>;
+
+/// A stop that is never asked for, for a copy that nothing outside can end.
+fn never() -> Result<bool> {
+    Ok(false)
+}
+
+/// Reads the result of a step that nothing could stop.
+fn finished<T>(outcome: Option<T>) -> Result<T> {
+    outcome.ok_or_else(|| TransferError::store("a step that nothing asked to stop was stopped"))
+}
 
 impl TransferService {
     /// Opens an immutable source or stages a bounded immutable snapshot, and describes its chunks.
@@ -89,8 +113,9 @@ impl TransferService {
         actor: &ActorId,
         params: &DownloadChunkParams,
     ) -> Result<DownloadChunkResult> {
-        let now = self.clock.now_ms();
-        let row = self.open_snapshot(actor, params.transfer_id, now)?;
+        let reading = self.clock.reading();
+        let now = reading.wall;
+        let row = self.open_snapshot(actor, params.transfer_id, &reading)?;
         let recorded = self
             .locked()?
             .snapshot_chunk(params.transfer_id, params.index.get())?
@@ -126,16 +151,31 @@ impl TransferService {
     /// Returns [`TransferError::UnknownTransfer`] when this principal has no such transfer. A
     /// transfer another principal opened is refused by the same answer: a transfer identifier is
     /// opaque, and which identifiers exist is not something a caller learns by asking.
-    pub fn download_release(&self, actor: &ActorId, transfer_id: TransferId) -> Result<()> {
+    ///
+    /// The answer names the offer, the session and the question that the row was made for, whether
+    /// the row was open or closed already, so that a repeat can send the worker's close again.
+    /// A snapshot of an offered file that is still being staged is not released: its writer owns
+    /// its payload and its charge, so the release marks it and its task ends it.
+    pub fn download_release(
+        &self,
+        actor: &ActorId,
+        transfer_id: TransferId,
+    ) -> Result<Option<ReleasedOffer>> {
         let now = self.clock.now_ms();
         let row = {
             let store = self.locked()?;
             snapshot_of(&store, transfer_id, actor)?
         };
+        let released = row.offer.as_ref().map(ReleasedOffer::of);
         if !row.state.holds_bytes() {
-            return Ok(());
+            return Ok(released);
         }
-        self.release_snapshot(&row, SnapshotState::Released, None, now)
+        if row.state == SnapshotState::Reserving && row.offer.is_some() {
+            self.cancel_offer_snapshots(OfferScope::Transfer(transfer_id))?;
+            return Ok(released);
+        }
+        self.release_snapshot(&row, SnapshotState::Released, None, now)?;
+        Ok(released)
     }
 
     /// Closes a snapshot and removes whatever it staged.
@@ -189,8 +229,8 @@ impl TransferService {
         actor: &ActorId,
         transfer_id: TransferId,
     ) -> Result<DownloadBeginResult> {
-        let now = self.clock.now_ms();
-        let row = self.open_snapshot(actor, transfer_id, now)?;
+        let reading = self.clock.reading();
+        let row = self.open_snapshot(actor, transfer_id, &reading)?;
         Ok(DownloadBeginResult {
             transfer_id: row.transfer_id,
             environment_id: row.environment_id,
@@ -205,17 +245,25 @@ impl TransferService {
     }
 
     /// Returns an open snapshot whose read authority still reaches its source.
+    ///
+    /// A snapshot of an offered file is read on both clocks in one transaction that also renews its
+    /// idle life where it renews, and it rechecks nothing at a source: the staged copy is what is
+    /// served. Any other snapshot is read as it always was, by its wall expiry.
     fn open_snapshot(
         &self,
         actor: &ActorId,
         transfer_id: TransferId,
-        now: TimestampMs,
+        reading: &Reading,
     ) -> Result<SnapshotRow> {
+        let now = reading.wall;
         let row = {
             let store = self.locked()?;
             snapshot_of(&store, transfer_id, actor)?
         };
         self.check_environment(row.environment_id)?;
+        if row.offer.is_some() {
+            return self.open_offer_snapshot(transfer_id, reading);
+        }
         match row.state {
             SnapshotState::Open => {}
             // A snapshot that is gone is never silently replaced. The client asks for a new one.
@@ -320,7 +368,7 @@ impl TransferService {
         {
             recorded
         } else {
-            chunk_digests(&mut file, layout)?
+            finished(chunk_digests(&mut file, layout, &mut never)?)?
         };
         let transfer_id = TransferId::new(kr_ipc::new_uuid());
         let row = SnapshotRow {
@@ -347,6 +395,7 @@ impl TransferService {
             source_modified_ms: None,
             created_at_ms: now,
             expires_at_ms: snapshot_expiry(now),
+            offer: None,
         };
         {
             // The ceiling is checked again here, in the same transaction as the row that occupies
@@ -449,6 +498,7 @@ impl TransferService {
             source_modified_ms: before.modified_ms,
             created_at_ms: now,
             expires_at_ms: snapshot_expiry(now),
+            offer: None,
         };
         {
             let mut store = self.locked()?;
@@ -544,7 +594,12 @@ impl TransferService {
             Ok(()) => (DownloadImmutability::ClonedSnapshot, before.byte_len),
             Err(_) => {
                 let mut destination = self.staging.snapshots().create_new(stored)?;
-                let copied = copy_bounded(source, &mut destination, before.byte_len)?;
+                let copied = finished(copy_bounded(
+                    source,
+                    &mut destination,
+                    before.byte_len,
+                    &mut never,
+                )?)?;
                 (DownloadImmutability::StagedSnapshot, copied)
             }
         };
@@ -598,7 +653,8 @@ impl TransferService {
             // same number of bytes and restored the modification time passes the comparison above,
             // so the source is read again and its digest compared with the copy's: equal digests
             // mean the copy is byte-for-byte a state the source actually held.
-            let (source_digest, source_len) = digest_bounded(source, before.byte_len)?;
+            let (source_digest, source_len) =
+                finished(digest_bounded(source, before.byte_len, &mut never)?)?;
             if source_len != byte_len || source_digest != content_digest {
                 return Err(TransferError::source_changed(format!(
                     "{} does not match the copy taken of it, so this snapshot covers no single \
@@ -608,7 +664,7 @@ impl TransferService {
             }
         }
         let layout = ChunkLayout::for_length(byte_len);
-        let chunks = chunk_digests(&mut destination, layout)?;
+        let chunks = finished(chunk_digests(&mut destination, layout, &mut never)?)?;
         {
             let mut store = self.locked()?;
             if !store.open_snapshot_row(reserved.transfer_id, content_digest, &chunks, now)? {
@@ -635,13 +691,7 @@ impl TransferService {
 
     /// Removes a snapshot's payload and releases its reservation, in that order.
     pub(crate) fn discard_snapshot_payload(&self, row: &SnapshotRow) -> Result<()> {
-        if row.immutability.is_staged()
-            && let Some(stored) = &row.stored_name
-        {
-            let name = snapshot_name(row.transfer_id, stored)?;
-            self.staging.snapshots().remove(&name)?;
-            self.staging.snapshots().sync(NameKind::File)?;
-        }
+        remove_payload_file(&self.staging, row)?;
         self.locked()?.release_snapshot_payload(row.transfer_id)
     }
 
@@ -704,6 +754,741 @@ impl TransferService {
                 Ok(file)
             }
         }
+    }
+}
+
+/// The reason a snapshot is closed with when its life has ended.
+const EXPIRED_REASON: &str = "this snapshot outlived its expiry";
+
+/// A point in the staging of an offered file's copy at which a case holds, with no lock held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfferPoint {
+    /// The row is reserved and nothing is copied yet.
+    Reserved,
+    /// Before each block of the byte copy.
+    CopyBlock,
+    /// The copy or the clone is made and nothing is compared yet.
+    AfterTheCopy,
+    /// Before each read of the first pass over the staged copy.
+    Digest,
+    /// Before each read of the second pass, over the source.
+    SourceDigest,
+    /// Before each chunk of the chunk digests.
+    ChunkDigests,
+}
+
+/// What a case does at a point of the staging of an offered file's copy.
+#[cfg(feature = "testing")]
+#[derive(Clone)]
+pub(crate) struct OfferHold(std::sync::Arc<dyn Fn(OfferPoint) + Send + Sync>);
+
+#[cfg(feature = "testing")]
+impl std::fmt::Debug for OfferHold {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("OfferHold(..)")
+    }
+}
+
+/// What an offer recorded of the file it offers, which a staged copy must still be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OfferedFile {
+    /// The file's identity.
+    pub identity: ObjectIdentity,
+    /// Its size in bytes.
+    pub byte_len: u64,
+    /// Its modification time, in milliseconds since the Unix epoch.
+    pub modified_ms: Option<i64>,
+}
+
+/// One begin of a snapshot of an offered file, as its caller gives it.
+///
+/// The service sees an identifier for the offer, the session and the question, and the facts that
+/// the offer recorded. It sees no name and no path, and it keeps none.
+#[derive(Debug)]
+pub struct OfferStaging<'a> {
+    /// The device's principal.
+    pub actor: &'a ActorId,
+    /// The device, as a label the row records.
+    pub device_id: Option<DeviceId>,
+    /// The session the offer was made in.
+    pub session_id: SessionId,
+    /// The offer.
+    pub offer_id: Uuid,
+    /// The question that shows the offer.
+    pub question_id: QuestionId,
+    /// What the offer recorded of the file.
+    pub offered: OfferedFile,
+    /// Set by the caller's registry when the begin is to end. The staging task tests it with the
+    /// row's own mark.
+    pub cancel: &'a AtomicBool,
+}
+
+/// The offer, the session and the question that a snapshot was made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReleasedOffer {
+    /// The session.
+    pub session_id: SessionId,
+    /// The offer.
+    pub offer_id: Uuid,
+    /// The question.
+    pub question_id: QuestionId,
+}
+
+impl ReleasedOffer {
+    fn of(facts: &OfferRow) -> Self {
+        Self {
+            session_id: facts.session_id,
+            offer_id: facts.offer_id,
+            question_id: facts.question_id,
+        }
+    }
+}
+
+/// What staging a snapshot of an offered file came to.
+#[derive(Debug)]
+pub enum Staged {
+    /// The copy is whole and its row is still reserving: it is not readable until its caller says
+    /// it is confirmed ([`TransferService::confirm_offer_snapshot`]) or refuses it
+    /// ([`TransferService::refuse_offer_snapshot`]).
+    Ready(Box<StagedOffer>),
+    /// An end from outside came first. The task has removed its own payload and given back its own
+    /// charge and place.
+    Cancelled,
+}
+
+/// A copy of an offered file that is whole and not yet readable.
+#[derive(Debug)]
+pub struct StagedOffer {
+    reserved: SnapshotRow,
+    result: DownloadBeginResult,
+}
+
+impl StagedOffer {
+    /// Returns the transfer.
+    #[must_use]
+    pub fn transfer_id(&self) -> TransferId {
+        self.reserved.transfer_id
+    }
+
+    /// Returns what the begin answers once the copy is confirmed.
+    #[must_use]
+    pub fn result(&self) -> &DownloadBeginResult {
+        &self.result
+    }
+}
+
+/// What confirming a staged copy came to.
+#[derive(Debug)]
+pub enum Confirmed {
+    /// The row serves, and this is the begin's answer.
+    Open(DownloadBeginResult),
+    /// An end from outside came first: the row is closed, and the task has removed its payload and
+    /// given back its charge and place.
+    Cancelled,
+}
+
+impl TransferService {
+    /// Sets what a case does at each point of the staging of an offered file's copy. It runs with
+    /// no lock held, so it may end the offer, change the source or read the store.
+    #[cfg(feature = "testing")]
+    pub fn set_offer_hold<F>(&self, hook: F)
+    where
+        F: Fn(OfferPoint) + Send + Sync + 'static,
+    {
+        *self.race_hooks.offer_hold.write().expect("not poisoned") =
+            Some(OfferHold(std::sync::Arc::new(hook)));
+    }
+
+    /// Removes the hold [`Self::set_offer_hold`] set.
+    #[cfg(feature = "testing")]
+    pub fn clear_offer_hold(&self) {
+        *self.race_hooks.offer_hold.write().expect("not poisoned") = None;
+    }
+
+    #[cfg(feature = "testing")]
+    fn hold(&self, point: OfferPoint) {
+        let hook = self
+            .race_hooks
+            .offer_hold
+            .read()
+            .expect("not poisoned")
+            .clone();
+        if let Some(hook) = hook {
+            (hook.0)(point);
+        }
+    }
+
+    #[cfg(not(feature = "testing"))]
+    fn hold(&self, _point: OfferPoint) {}
+
+    /// Sets the largest file a snapshot of an offered file may hold.
+    ///
+    /// The default is [`OFFER_MAX_BYTES`]. A host sets none; a case sets a small one, since the
+    /// default cannot be met by a file small enough to copy in a case.
+    pub fn set_offer_cap(&self, bytes: u64) {
+        self.offer_cap.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Stages a bounded copy of an offered file from the handle that the caller opened.
+    ///
+    /// The facts that the offer recorded are compared with what the handle reports before anything
+    /// is reserved: a difference is the outcome "the file changed" and no row is made. The offer's
+    /// cap is tested before the reservation and the copy. The reservation is one transaction
+    /// ([`crate::store::Store::reserve_offer_snapshot`]), and the row it makes has no scope, no
+    /// path and no name: its label is the offer. After the copy the facts are compared again, on
+    /// the clone path too, and the digests are made. The row stays reserving: the caller confirms
+    /// it or refuses it.
+    ///
+    /// The cancel flag and the row's own mark are tested before the reservation, before each block
+    /// of the copy, in each pass that reads the copy or the source, and again before the caller's
+    /// confirm. The task that stages the copy ends its own row, removes its own payload and gives
+    /// back its own charge, once its writer has stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::SourceChanged`] when the file is not what the offer recorded, or
+    /// changed while it was copied, [`TransferError::QuotaExceeded`] over the offer's cap or the
+    /// environment's budget, [`TransferError::Concurrency`] at the device's places or when this
+    /// offer already has a live snapshot for the device. No error holds a name or a path.
+    pub fn stage_offer_snapshot(
+        &self,
+        request: &OfferStaging<'_>,
+        source: &mut AuthorisedFile,
+    ) -> Result<Staged> {
+        self.stage_offer(request, source).map_err(without_detail)
+    }
+
+    fn stage_offer(
+        &self,
+        request: &OfferStaging<'_>,
+        source: &mut AuthorisedFile,
+    ) -> Result<Staged> {
+        if request.cancel.load(Ordering::SeqCst) {
+            return Ok(Staged::Cancelled);
+        }
+        source.check_environment(self.environment_id)?;
+        let before = source_state(source)?;
+        let offered = request.offered;
+        if before.modified_ms.is_none() {
+            return Err(TransferError::invalid(
+                "the file reports no modification time, so a change to it could not be seen",
+            ));
+        }
+        if before.identity != offered.identity
+            || before.byte_len != offered.byte_len
+            || before.modified_ms != offered.modified_ms
+        {
+            return Err(TransferError::source_changed(
+                "the file is not the one that was offered",
+            ));
+        }
+        let cap = self.offer_cap.load(Ordering::Relaxed);
+        if before.byte_len > cap {
+            return Err(TransferError::QuotaExceeded {
+                detail: format!(
+                    "an offered file is at most {cap} bytes, and this one is {}",
+                    before.byte_len
+                ),
+            });
+        }
+        let reading = self.clock.reading();
+        let transfer_id = TransferId::new(kr_ipc::new_uuid());
+        let stored = StorageName::derive(transfer_id, "").published()?;
+        let (facts, expires_at_ms) = OfferRow::begun(
+            request.session_id,
+            request.offer_id,
+            request.question_id,
+            &reading,
+        );
+        let reserved = SnapshotRow {
+            transfer_id,
+            environment_id: self.environment_id,
+            actor_id: request.actor.clone(),
+            device_id: request.device_id,
+            scope_id: None,
+            source_transfer_id: None,
+            immutability: DownloadImmutability::StagedSnapshot,
+            source_label: request.offer_id.to_string(),
+            stored_name: Some(stored.as_str().to_owned()),
+            byte_len: before.byte_len,
+            // Set when the copy is verified. Until then the row is reserving and serves nothing.
+            content_digest: Digest256::from_bytes([0; 32]),
+            reserved_byte_len: before.byte_len,
+            state: SnapshotState::Reserving,
+            cleanup_pending: false,
+            failure_reason: None,
+            source_identity: Some(before.identity),
+            source_modified_ms: before.modified_ms,
+            created_at_ms: reading.wall,
+            expires_at_ms,
+            offer: Some(facts),
+        };
+        {
+            // The payload lock is taken before the journal's, as every path that needs both does.
+            // The release of the device's ended rows runs under the journal's lock inside the
+            // reservation's transaction, so its removal takes neither lock and opens nothing.
+            let payloads = self.payloads.lock().map_err(|_| poisoned())?;
+            let staging = &self.staging;
+            let outcome =
+                self.locked()?
+                    .reserve_offer_snapshot(&reserved, &reading, &mut |ended| {
+                        remove_payload_file(staging, ended).is_ok()
+                    });
+            drop(payloads);
+            outcome?;
+        }
+        match self.fill_offer_snapshot(&reserved, &stored, source, before, request.cancel) {
+            Ok(Some(filled)) => {
+                let recorded = if filled.immutability == reserved.immutability {
+                    Ok(())
+                } else {
+                    self.locked()?
+                        .set_snapshot_immutability(transfer_id, filled.immutability)
+                };
+                if let Err(error) = recorded {
+                    self.end_reservation(
+                        &reserved,
+                        SnapshotState::Failed,
+                        "the snapshot could not be recorded",
+                        reading.wall,
+                    )?;
+                    return Err(error);
+                }
+                let result = DownloadBeginResult {
+                    transfer_id,
+                    environment_id: self.environment_id,
+                    immutability: filled.immutability,
+                    byte_len: U64::new(filled.byte_len),
+                    content_digest: filled.content_digest,
+                    layout: filled.layout,
+                    chunks: filled.chunks,
+                    expires_at_ms: reserved.expires_at_ms,
+                    resumed: false,
+                };
+                Ok(Staged::Ready(Box::new(StagedOffer { reserved, result })))
+            }
+            Ok(None) => {
+                self.end_reservation(
+                    &reserved,
+                    SnapshotState::Released,
+                    "this snapshot was ended while it was being staged",
+                    reading.wall,
+                )?;
+                Ok(Staged::Cancelled)
+            }
+            Err(error) => {
+                let reason = match &error {
+                    TransferError::SourceChanged { .. } => {
+                        "the offered file changed while it was being staged"
+                    }
+                    _ => "the offered file could not be staged",
+                };
+                self.end_reservation(&reserved, SnapshotState::Failed, reason, reading.wall)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Makes a staged copy readable, only while no end from outside has marked its row.
+    ///
+    /// The mark is tested before the flip and inside it: the flip is the conditional update of the
+    /// row, so an end and the flip cannot both win. When the end wins, this call closes the row,
+    /// removes the payload and gives back the charge.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the row cannot be written.
+    pub fn confirm_offer_snapshot(
+        &self,
+        staged: &StagedOffer,
+        cancel: &AtomicBool,
+    ) -> Result<Confirmed> {
+        let transfer_id = staged.transfer_id();
+        let reading = self.clock.reading();
+        let ended = "this snapshot was ended before it was confirmed";
+        if self.stop_requested(transfer_id, cancel)? {
+            self.end_reservation(
+                &staged.reserved,
+                SnapshotState::Released,
+                ended,
+                reading.wall,
+            )
+            .map_err(without_detail)?;
+            return Ok(Confirmed::Cancelled);
+        }
+        let flipped = self
+            .locked()?
+            .open_offer_snapshot_row(
+                transfer_id,
+                staged.result.content_digest,
+                &staged.result.chunks,
+                &reading,
+            )
+            .map_err(without_detail)?;
+        if !flipped {
+            self.end_reservation(
+                &staged.reserved,
+                SnapshotState::Released,
+                ended,
+                reading.wall,
+            )
+            .map_err(without_detail)?;
+            return Ok(Confirmed::Cancelled);
+        }
+        let expires_at_ms = self
+            .locked()?
+            .snapshot(transfer_id)?
+            .map_or(staged.result.expires_at_ms, |row| row.expires_at_ms);
+        let mut result = staged.result.clone();
+        result.expires_at_ms = expires_at_ms;
+        Ok(Confirmed::Open(result))
+    }
+
+    /// Closes a staged copy that its caller will not confirm, and removes its payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the row cannot be written.
+    pub fn refuse_offer_snapshot(&self, staged: &StagedOffer) -> Result<()> {
+        self.end_reservation(
+            &staged.reserved,
+            SnapshotState::Failed,
+            "the offer was not open when the snapshot was staged",
+            self.clock.now_ms(),
+        )
+        .map_err(without_detail)
+    }
+
+    /// Ends every snapshot of one offer, of every device, from outside: a row still being staged
+    /// is marked and nothing more, and an open row is closed and its payload removed.
+    ///
+    /// The answer lists the rows whose task still runs. Each removes its own payload and gives
+    /// back its own charge after its writer has stopped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the rows cannot be written.
+    pub fn cancel_offer(&self, offer_id: Uuid) -> Result<Cancelled> {
+        self.cancel_offer_snapshots(OfferScope::Offer(offer_id))
+    }
+
+    /// Ends every snapshot made in one session from outside, as [`Self::cancel_offer`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the rows cannot be written.
+    pub fn cancel_session_offers(&self, session_id: SessionId) -> Result<Cancelled> {
+        self.cancel_offer_snapshots(OfferScope::Session(session_id))
+    }
+
+    fn cancel_offer_snapshots(&self, scope: OfferScope) -> Result<Cancelled> {
+        let now = self.clock.now_ms();
+        // Before the journal's lock, and held across the removals.
+        let payloads = self.payloads.lock().map_err(|_| poisoned())?;
+        let cancelled = self.locked()?.cancel_offer_snapshots(scope, now)?;
+        for row in &cancelled.released {
+            // A removal that fails leaves the row's charge and its pending mark for the next pass.
+            let _ = self.discard_snapshot_payload(row);
+        }
+        drop(payloads);
+        Ok(cancelled)
+    }
+
+    /// Counts the work that an end from outside leaves to others: the rows whose task still
+    /// stages them, and the closed rows whose payload is still to be removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the rows cannot be read.
+    pub fn offer_work_outstanding(&self) -> Result<OfferWork> {
+        self.locked()?.offer_work_outstanding()
+    }
+
+    /// Returns the open snapshot that the device holds for the offer, when its life has not ended
+    /// on either clock. A snapshot whose life has ended is released first, and a chunk that moved
+    /// its end first keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::Concurrency`] when the offer's snapshot for this device is still
+    /// being staged, and [`TransferError::StoreUnavailable`] when the rows cannot be read.
+    pub fn live_offer_snapshot(
+        &self,
+        actor: &ActorId,
+        offer_id: Uuid,
+    ) -> Result<Option<TransferId>> {
+        let reading = self.clock.reading();
+        let Some(row) = self.locked()?.live_offer_snapshot(actor, offer_id)? else {
+            return Ok(None);
+        };
+        if row.state == SnapshotState::Reserving {
+            return Err(TransferError::Concurrency {
+                detail: "a snapshot of this offer is being made for this device".to_owned(),
+            });
+        }
+        if row.life_ended(&reading) && self.release_if_ended(&row, &reading)? {
+            return Ok(None);
+        }
+        Ok(Some(row.transfer_id))
+    }
+
+    /// Releases every snapshot of an offered file whose life has ended on either clock, each by a
+    /// close that is conditional on the end, so that a chunk that extended a life wins, and tries
+    /// again the removal of every payload that an earlier release could not remove.
+    ///
+    /// Returns how many snapshots it released. The host calls it each minute.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the rows cannot be read or written.
+    pub fn release_ended_offer_snapshots(&self) -> Result<usize> {
+        let reading = self.clock.reading();
+        let payloads = self.payloads.lock().map_err(|_| poisoned())?;
+        let candidates = self.locked()?.open_offer_snapshots()?;
+        let mut released = 0;
+        for row in candidates {
+            if row.life_ended(&reading) && self.release_ended_held(&row, &reading)? {
+                released += 1;
+            }
+        }
+        self.retry_cleanup()?;
+        drop(payloads);
+        Ok(released)
+    }
+
+    /// Releases one snapshot whose life has ended, and says whether it did.
+    fn release_if_ended(&self, row: &SnapshotRow, reading: &Reading) -> Result<bool> {
+        let payloads = self.payloads.lock().map_err(|_| poisoned())?;
+        let released = self.release_ended_held(row, reading);
+        drop(payloads);
+        released
+    }
+
+    /// As [`Self::release_if_ended`], with the payload lock already held.
+    fn release_ended_held(&self, row: &SnapshotRow, reading: &Reading) -> Result<bool> {
+        let closed = {
+            let mut store = self.locked()?;
+            store.close_snapshot_if_ended(
+                row.transfer_id,
+                SnapshotState::Expired,
+                Some(EXPIRED_REASON),
+                reading,
+            )
+        }?;
+        if closed {
+            // A removal that fails leaves the charge and the pending mark for the next pass.
+            let _ = self.discard_snapshot_payload(row);
+        }
+        Ok(closed)
+    }
+
+    /// Reads a snapshot of an offered file on both clocks, renewing its idle life, for a chunk or a
+    /// resumed begin.
+    fn open_offer_snapshot(
+        &self,
+        transfer_id: TransferId,
+        reading: &Reading,
+    ) -> Result<SnapshotRow> {
+        let renewal = self.locked()?.renew_offer_snapshot(transfer_id, reading)?;
+        match renewal {
+            Renewal::Live(row) => Ok(row),
+            Renewal::Ended(row) => {
+                self.release_if_ended(&row, reading)?;
+                Err(TransferError::source_changed(format!(
+                    "transfer {transfer_id} has expired; a new transfer is required"
+                )))
+            }
+            Renewal::NotOpen(row) => Err(TransferError::source_changed(format!(
+                "transfer {transfer_id} is {}, so it serves no more bytes; a new transfer is \
+                 required",
+                row.state.as_str()
+            ))),
+            Renewal::Missing => Err(unknown(transfer_id)),
+        }
+    }
+
+    /// Closes the row of a copy that this task staged and removes its payload and its charge.
+    ///
+    /// Only the task that staged the copy calls it, once its writer has stopped. Whether this call
+    /// was the one that closed the row does not change whose file it is, so the removal does not
+    /// depend on that answer, but it depends on the close having been written at all: a close that
+    /// failed leaves the row and the payload for recovery.
+    fn end_reservation(
+        &self,
+        reserved: &SnapshotRow,
+        state: SnapshotState,
+        reason: &str,
+        now: TimestampMs,
+    ) -> Result<()> {
+        let payloads = self.payloads.lock().map_err(|_| poisoned())?;
+        let closed = {
+            let mut store = self.locked()?;
+            store.close_snapshot(reserved.transfer_id, state, Some(reason), now)
+        };
+        let outcome = closed.map(|_| {
+            // A removal that fails leaves the charge and the pending mark for the next pass.
+            let _ = self.discard_snapshot_payload(reserved);
+        });
+        drop(payloads);
+        outcome
+    }
+
+    /// Whether the staging task is to stop: its caller's flag is set, or the row carries an end's
+    /// mark, or the row is no longer reserving.
+    fn stop_requested(&self, transfer_id: TransferId, cancel: &AtomicBool) -> Result<bool> {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
+        let row = self.locked()?.snapshot(transfer_id)?;
+        Ok(row.is_none_or(|row| {
+            row.state != SnapshotState::Reserving
+                || row
+                    .offer
+                    .as_ref()
+                    .is_some_and(|facts| facts.cancelled_at_ms.is_some())
+        }))
+    }
+
+    /// Copies the offered file into the reserved snapshot and measures it, stopping at the first
+    /// test that says an end came: `None` is the answer of a task that stopped.
+    fn fill_offer_snapshot(
+        &self,
+        reserved: &SnapshotRow,
+        stored: &RelativeName,
+        source: &mut AuthorisedFile,
+        before: SourceState,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Filled>> {
+        let transfer_id = reserved.transfer_id;
+        // Every test of an end is made at a point, and a case holds at the point it names.
+        let point = std::cell::Cell::new(OfferPoint::Reserved);
+        let mut stop = || {
+            self.hold(point.get());
+            self.stop_requested(transfer_id, cancel)
+        };
+        if stop()? {
+            return Ok(None);
+        }
+        let cloned = if self.copy_snapshots.load(Ordering::Relaxed) {
+            Err(std::io::Error::other("this service was asked to copy"))
+        } else {
+            clone_file(source, self.staging.snapshots(), stored)
+        };
+        let (immutability, copied) = match cloned {
+            Ok(()) => (DownloadImmutability::ClonedSnapshot, before.byte_len),
+            Err(_) => {
+                let mut destination = self.staging.snapshots().create_new(stored)?;
+                point.set(OfferPoint::CopyBlock);
+                let Some(copied) =
+                    copy_bounded(source, &mut destination, before.byte_len, &mut stop)?
+                else {
+                    return Ok(None);
+                };
+                (DownloadImmutability::StagedSnapshot, copied)
+            }
+        };
+        point.set(OfferPoint::AfterTheCopy);
+        if stop()? {
+            return Ok(None);
+        }
+        self.staging.snapshots().sync(NameKind::File)?;
+        let mut destination = self
+            .staging
+            .snapshots()
+            .open_read(stored, ObjectPolicy::HostOwnedFile)?;
+        let staged_len = destination.revalidate()?;
+        if staged_len != before.byte_len {
+            return Err(TransferError::source_changed(
+                "the file was not the size that was reserved for it",
+            ));
+        }
+        point.set(OfferPoint::Digest);
+        normalise_payload(&destination)?;
+        if immutability == DownloadImmutability::ClonedSnapshot {
+            flush_payload(&destination)?;
+        }
+        let Some((content_digest, byte_len)) = digest_stoppable(&mut destination, &mut stop)?
+        else {
+            return Ok(None);
+        };
+        if byte_len != before.byte_len {
+            return Err(TransferError::integrity(
+                "the staged snapshot is not the size that was copied into it",
+            ));
+        }
+        // The facts are compared again after the copy, on the clone path as on the byte path: a
+        // clone is atomic with respect to the source, but a source changed between the first
+        // comparison and the clone is a copy of the changed file.
+        let after = source_state(source)?;
+        if after != before || copied != before.byte_len {
+            return Err(TransferError::source_changed(
+                "the file changed while it was being staged",
+            ));
+        }
+        if immutability == DownloadImmutability::StagedSnapshot {
+            // The evidence that does not depend on metadata: a rewrite of the same size that
+            // restored the modification time passes the comparison above, and the source is read
+            // again and its digest compared with the copy's.
+            point.set(OfferPoint::SourceDigest);
+            let Some((source_digest, source_len)) =
+                digest_bounded(source, before.byte_len, &mut stop)?
+            else {
+                return Ok(None);
+            };
+            if source_len != byte_len || source_digest != content_digest {
+                return Err(TransferError::source_changed(
+                    "the file changed while it was being staged",
+                ));
+            }
+        }
+        let layout = ChunkLayout::for_length(byte_len);
+        point.set(OfferPoint::ChunkDigests);
+        let Some(chunks) = chunk_digests(&mut destination, layout, &mut stop)? else {
+            return Ok(None);
+        };
+        Ok(Some(Filled {
+            immutability,
+            byte_len,
+            content_digest,
+            layout,
+            chunks,
+        }))
+    }
+}
+
+/// A copy of an offered file that is measured and not yet confirmed.
+struct Filled {
+    immutability: DownloadImmutability,
+    byte_len: u64,
+    content_digest: Digest256,
+    layout: ChunkLayout,
+    chunks: Vec<ChunkDescriptor>,
+}
+
+/// Removes a snapshot's payload file, where the host holds its own copy, and nothing else: it takes
+/// no lock and opens no transaction, so a transaction under the journal's lock can call it.
+fn remove_payload_file(staging: &StagingArea, row: &SnapshotRow) -> Result<()> {
+    if row.immutability.is_staged()
+        && let Some(stored) = &row.stored_name
+    {
+        let name = snapshot_name(row.transfer_id, stored)?;
+        staging.snapshots().remove(&name)?;
+        staging.snapshots().sync(NameKind::File)?;
+    }
+    Ok(())
+}
+
+/// Replaces the text of an error that could hold a name or a path with a fixed sentence, and keeps
+/// the kind: an offer's errors reach a device, a log and a row, and none of them names a file.
+fn without_detail(error: TransferError) -> TransferError {
+    match error {
+        TransferError::Escape(_) | TransferError::StagingUnavailable { .. } => {
+            TransferError::staging("the copy of the offered file could not be made")
+        }
+        TransferError::StoreUnavailable { .. } => {
+            TransferError::store("the snapshot of the offered file could not be recorded")
+        }
+        other => other,
     }
 }
 
@@ -785,7 +1570,13 @@ fn flush_payload(_file: &AuthorisedFile) -> Result<()> {
 /// A verification read is work, and work a source can decide the size of is work this host does
 /// not do. The source was admitted at a length; a source with more bytes than that is one that
 /// grew, which is the answer rather than a longer read.
-fn digest_bounded(file: &mut AuthorisedFile, bound: u64) -> Result<(Digest256, u64)> {
+///
+/// `stop` is asked before each read, and `None` is the answer of a read that was stopped.
+fn digest_bounded(
+    file: &mut AuthorisedFile,
+    bound: u64,
+    stop: Stop<'_>,
+) -> Result<Option<(Digest256, u64)>> {
     use sha2::Digest as _;
     use std::io::{Read as _, Seek as _, SeekFrom};
 
@@ -796,6 +1587,9 @@ fn digest_bounded(file: &mut AuthorisedFile, bound: u64) -> Result<(Digest256, u
     let mut buffer = vec![0_u8; COPY_BUFFER_LEN];
     let mut read_total = 0_u64;
     loop {
+        if stop()? {
+            return Ok(None);
+        }
         let read = file
             .handle_mut()
             .read(&mut buffer)
@@ -812,7 +1606,40 @@ fn digest_bounded(file: &mut AuthorisedFile, bound: u64) -> Result<(Digest256, u
         hasher.update(&buffer[..read]);
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    Ok((Digest256::from_bytes(digest), read_total))
+    Ok(Some((Digest256::from_bytes(digest), read_total)))
+}
+
+/// Reads a whole staged payload and returns its digest and length, asking `stop` before each read:
+/// `None` is the answer of a read that was stopped.
+fn digest_stoppable(file: &mut AuthorisedFile, stop: Stop<'_>) -> Result<Option<(Digest256, u64)>> {
+    use sha2::Digest as _;
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    let handle = file.handle_mut();
+    handle
+        .seek(SeekFrom::Start(0))
+        .map_err(TransferError::staging)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut buffer = vec![0_u8; COPY_BUFFER_LEN];
+    let mut total = 0_u64;
+    loop {
+        if stop()? {
+            return Ok(None);
+        }
+        let read = handle.read(&mut buffer).map_err(TransferError::staging)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total = total.saturating_add(read as u64);
+    }
+    handle
+        .seek(SeekFrom::Start(0))
+        .map_err(TransferError::staging)?;
+    Ok(Some((
+        Digest256::from_bytes(hasher.finalize().into()),
+        total,
+    )))
 }
 
 /// Applies this host's payload permissions to a staged snapshot.
@@ -877,11 +1704,15 @@ fn source_state(file: &mut AuthorisedFile) -> Result<SourceState> {
 }
 
 /// Copies at most `bound` bytes from one handle to another, refusing a source that grew.
+///
+/// `stop` is asked before each block, and `None` is the answer of a copy that was stopped: its
+/// writer has stopped when this returns, and the destination holds what was written so far.
 fn copy_bounded(
     source: &mut AuthorisedFile,
     destination: &mut AuthorisedFile,
     bound: u64,
-) -> Result<u64> {
+    stop: Stop<'_>,
+) -> Result<Option<u64>> {
     use std::io::{Read as _, Seek as _, SeekFrom};
 
     source
@@ -891,6 +1722,9 @@ fn copy_bounded(
     let mut buffer = vec![0_u8; COPY_BUFFER_LEN];
     let mut copied = 0_u64;
     loop {
+        if stop()? {
+            return Ok(None);
+        }
         let read = source
             .handle_mut()
             .read(&mut buffer)
@@ -913,14 +1747,22 @@ fn copy_bounded(
         .handle_mut()
         .sync_data()
         .map_err(TransferError::staging)?;
-    Ok(copied)
+    Ok(Some(copied))
 }
 
-/// Computes every chunk's digest by reading the file through its own handle.
-fn chunk_digests(file: &mut AuthorisedFile, layout: ChunkLayout) -> Result<Vec<ChunkDescriptor>> {
+/// Computes every chunk's digest by reading the file through its own handle, asking `stop` before
+/// each chunk: `None` is the answer of a pass that was stopped.
+fn chunk_digests(
+    file: &mut AuthorisedFile,
+    layout: ChunkLayout,
+    stop: Stop<'_>,
+) -> Result<Option<Vec<ChunkDescriptor>>> {
     let mut chunks =
         Vec::with_capacity(usize::try_from(layout.chunk_count.get()).unwrap_or_default());
     for index in 0..layout.chunk_count.get() {
+        if stop()? {
+            return Ok(None);
+        }
         let offset = layout.offset_of(index).unwrap_or_default();
         let len = layout.length_of(index).unwrap_or_default();
         let bytes = read_at(file, offset, len)?;
@@ -930,7 +1772,7 @@ fn chunk_digests(file: &mut AuthorisedFile, layout: ChunkLayout) -> Result<Vec<C
             digest: Digest256::from_bytes(kr_cbor::sha256(bytes.as_slice())),
         });
     }
-    Ok(chunks)
+    Ok(Some(chunks))
 }
 
 /// The client half of a verified download.

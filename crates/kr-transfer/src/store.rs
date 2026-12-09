@@ -24,8 +24,8 @@
 
 use kr_protocol::ids::TransferId;
 use kr_protocol::ids::{
-    ActorId, AgentBindingRevision, ApplicationInstanceId, DeviceId, DraftId, DraftRevision,
-    EnvironmentId, GrantId, SessionId,
+    ActorId, AgentBindingRevision, ApplicationInstanceId, BootEpoch, DeviceId, DraftId,
+    DraftRevision, EnvironmentId, GrantId, QuestionId, SessionId,
 };
 use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
 use kr_protocol::transfer::{
@@ -35,6 +35,7 @@ use kr_protocol::transfer::{
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::authority::ObjectIdentity;
+use crate::clock::Reading;
 use crate::error::{Result, TransferError};
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
 use crate::prompt_markers::{MarkerRead, PromptMarkers};
@@ -48,8 +49,24 @@ pub use pastes::{PasteRecord, PasteRow};
 /// earlier builds at ([`Noting`]). A journal at it has the table of ended sessions, the columns
 /// that say which offer a binding was claimed for and the table of paste settlements. The binding
 /// revision a draft that names an application was written under is not in the journal: it is kept
-/// in a store of its own ([`crate::revisions`]).
-pub const SCHEMA_VERSION: i64 = 7;
+/// in a store of its own ([`crate::revisions`]). Its snapshots table has the columns that make a
+/// snapshot of an offered file: the session, the offer and the question it was made for, its life
+/// on the boot's own counter, its ceiling and the mark a dismissal sets.
+///
+/// A release that reads only up to [`BEFORE_OFFERS_VERSION`] refuses a journal at this one, and no
+/// step goes back: a host that this release started cannot go back to the release before it.
+pub const SCHEMA_VERSION: i64 = 8;
+
+/// The version of a journal before the snapshots table had the columns of an offered file: the
+/// one that holds the table of paste settlements. The step to [`SCHEMA_VERSION`] has nothing left
+/// to add, because the columns are added to a journal of any version when it is opened, and
+/// moves the version. A snapshot row of such a journal belongs to no offer: it keeps its own
+/// expiry and ends by its wall time alone, as it did. A rollback brings a journal at it back to
+/// [`BEFORE_PASTES_VERSION`] ([`Store::bring_back_from_the_paste_version`]).
+///
+/// Remove this, with the step from it, once no supported upgrade can start from a journal at this
+/// version.
+pub const BEFORE_OFFERS_VERSION: i64 = 7;
 
 /// The version before the table of paste settlements, which the release before this build reads.
 /// A journal at it is read as it is: the batch that opens the store makes the table, and the step
@@ -234,8 +251,493 @@ pub struct SnapshotRow {
     pub source_modified_ms: Option<i64>,
     /// When it was created.
     pub created_at_ms: TimestampMs,
-    /// When it expires.
+    /// When it expires. For a snapshot of an offered file this is the end of its idle life on the
+    /// wall clock, which a begin and each served chunk move.
     pub expires_at_ms: TimestampMs,
+    /// What a snapshot of an offered file records beyond any other snapshot's row.
+    pub offer: Option<OfferRow>,
+}
+
+/// The facts of a snapshot of an offered file that no other snapshot has.
+///
+/// The row names the offer, the session and the question it was made for as they were given, and
+/// never a file's name or path. Its life is kept on two clocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferRow {
+    /// The session the offer was made in.
+    pub session_id: SessionId,
+    /// The offer, as the identifier its caller gave.
+    pub offer_id: Uuid,
+    /// The question that shows the offer.
+    pub question_id: QuestionId,
+    /// The end of the whole life on the wall clock, two hours after the begin.
+    pub ceiling_at_ms: TimestampMs,
+    /// The same life on the boot's counter, where the host vouched for the boot it was made in.
+    pub boot: Option<BootLife>,
+    /// Set by an end from outside while the row is still reserving: the copy is to stop, and the
+    /// row never becomes readable.
+    pub cancelled_at_ms: Option<TimestampMs>,
+}
+
+/// A snapshot's life on the boot's counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootLife {
+    /// The boot the life was made in.
+    pub epoch: BootEpoch,
+    /// The end of the idle life on the counter.
+    pub expires_ms: u64,
+    /// The end of the whole life on the counter.
+    pub ceiling_ms: u64,
+}
+
+/// How long a snapshot of an offered file lives with no chunk served, in milliseconds.
+pub const OFFER_IDLE_LIFE_MS: u64 = 15 * 60 * 1000;
+
+/// How long a snapshot of an offered file lives at most, from its begin, in milliseconds.
+pub const OFFER_LIFE_CEILING_MS: u64 = 2 * 60 * 60 * 1000;
+
+impl OfferRow {
+    /// Makes the facts of a snapshot begun at `now`, with the end of its first idle life on the wall
+    /// clock, which is the row's `expires_at_ms`.
+    ///
+    /// The ceiling is set here, once, on both clocks. Where `now` has no boot counter the row has no
+    /// life on one, and ends by its wall time alone.
+    #[must_use]
+    pub fn begun(
+        session_id: SessionId,
+        offer_id: Uuid,
+        question_id: QuestionId,
+        now: &Reading,
+    ) -> (Self, TimestampMs) {
+        let ceiling_at_ms = now.wall.get().saturating_add(OFFER_LIFE_CEILING_MS);
+        let expires_at_ms = now
+            .wall
+            .get()
+            .saturating_add(OFFER_IDLE_LIFE_MS)
+            .min(ceiling_at_ms);
+        let boot = now.boot.map(|boot| BootLife {
+            epoch: boot.epoch,
+            expires_ms: boot.elapsed_ms.saturating_add(OFFER_IDLE_LIFE_MS),
+            ceiling_ms: boot.elapsed_ms.saturating_add(OFFER_LIFE_CEILING_MS),
+        });
+        (
+            Self {
+                session_id,
+                offer_id,
+                question_id,
+                ceiling_at_ms: TimestampMs::new(ceiling_at_ms),
+                boot,
+                cancelled_at_ms: None,
+            },
+            TimestampMs::new(expires_at_ms),
+        )
+    }
+}
+
+impl SnapshotRow {
+    /// Whether this row's life has ended at `now`, on both clocks.
+    ///
+    /// A row of an offered file ends when either clock has passed its end. The counter is compared
+    /// only for a row made in the boot that `now` was read in: a row of another boot, and a row
+    /// read where the host cannot vouch for its boot, ends by its wall time alone. Every other row
+    /// ends by its wall expiry, as it always did.
+    #[must_use]
+    pub fn life_ended(&self, now: &Reading) -> bool {
+        if now.wall.get() >= self.expires_at_ms.get() {
+            return true;
+        }
+        let Some(offer) = &self.offer else {
+            return false;
+        };
+        if now.wall.get() >= offer.ceiling_at_ms.get() {
+            return true;
+        }
+        match (&offer.boot, now.boot) {
+            (Some(life), Some(boot)) if life.epoch == boot.epoch => {
+                boot.elapsed_ms >= life.expires_ms || boot.elapsed_ms >= life.ceiling_ms
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the life this row has at `now` after a begin or a served chunk, or `None` for a row
+    /// that is never renewed: one that belongs to no offer, and one of another boot. The idle life
+    /// restarts at fifteen minutes on each clock and never passes the ceiling that the begin set.
+    #[must_use]
+    pub fn renewed_life(&self, now: &Reading) -> Option<RenewedLife> {
+        let offer = self.offer.as_ref()?;
+        let life = offer.boot.as_ref()?;
+        let boot = now.boot.filter(|boot| boot.epoch == life.epoch)?;
+        let wall = now
+            .wall
+            .get()
+            .saturating_add(OFFER_IDLE_LIFE_MS)
+            .min(offer.ceiling_at_ms.get());
+        let counter = boot
+            .elapsed_ms
+            .saturating_add(OFFER_IDLE_LIFE_MS)
+            .min(life.ceiling_ms);
+        Some(RenewedLife {
+            expires_at_ms: TimestampMs::new(wall),
+            expires_boot_ms: counter,
+        })
+    }
+}
+
+/// The idle life of an offered file's snapshot after a begin or a served chunk, on both clocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenewedLife {
+    /// The end of the idle life on the wall clock.
+    pub expires_at_ms: TimestampMs,
+    /// The end of the idle life on the boot's counter.
+    pub expires_boot_ms: u64,
+}
+
+/// Which snapshots of offered files an end from outside reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OfferScope {
+    /// Every snapshot of one offer, of every device.
+    Offer(Uuid),
+    /// Every snapshot made in one session.
+    Session(SessionId),
+    /// One snapshot, for the device that holds it.
+    Transfer(TransferId),
+}
+
+/// What an end from outside did to the snapshots it reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cancelled {
+    /// The snapshots that were open. They are closed, and their payloads are still to be removed.
+    pub released: Vec<SnapshotRow>,
+    /// The snapshots still reserving. Each is marked and nothing more: the task that stages it
+    /// removes its own payload and gives back its own charge and place once its writer has
+    /// stopped.
+    pub staging: Vec<TransferId>,
+}
+
+/// What reading an offered file's snapshot at one instant found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Renewal {
+    /// There is no such snapshot.
+    Missing,
+    /// The snapshot is not open.
+    NotOpen(SnapshotRow),
+    /// The snapshot is open and its life has ended on one of its clocks.
+    Ended(SnapshotRow),
+    /// The snapshot is open and live, with its idle life renewed where it renews.
+    Live(SnapshotRow),
+}
+
+/// The work of offered files' snapshots that an end from outside leaves to others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OfferWork {
+    /// Snapshots whose task still stages them.
+    pub staging: u64,
+    /// Snapshots closed whose payload is still to be removed.
+    pub removing: u64,
+}
+
+impl Store {
+    /// Reserves a snapshot of an offered file in ONE transaction, in this order: the device's own
+    /// snapshots whose life has ended at `now` are closed and, through `remove`, their payloads
+    /// removed; the device's places and the environment's bytes are counted; the row is inserted
+    /// under the index that allows one live reservation or snapshot for one actor and one offer;
+    /// and its bytes are charged by the row itself. Returns how many ended snapshots it released.
+    ///
+    /// A refusal after the release commits the release: nothing was inserted, and a payload that
+    /// is gone is not brought back by a rollback.
+    ///
+    /// The caller holds the payload lock, which is taken before the journal's. `remove` runs under
+    /// the journal's lock and inside the transaction, so it removes a file and nothing else: it
+    /// takes no lock and opens no transaction. A removal that fails leaves the row closed with its
+    /// charge, for the next pass to retry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::QuotaExceeded`] when the file or the environment's staged bytes
+    /// would pass their limits, [`TransferError::Concurrency`] when the device holds as many
+    /// places as it may or this offer already has a live snapshot for it, and
+    /// [`TransferError::StoreUnavailable`] when the write fails.
+    pub fn reserve_offer_snapshot(
+        &mut self,
+        row: &SnapshotRow,
+        now: &Reading,
+        remove: &mut dyn FnMut(&SnapshotRow) -> bool,
+    ) -> Result<usize> {
+        let environment_id = self.environment_id;
+        let transaction = self.begin()?;
+        let own = snapshots_where(
+            &transaction,
+            "actor_id = ?1 AND state = 'open'",
+            params![row.actor_id.as_str()],
+        )?;
+        let mut released = 0;
+        for ended in own
+            .into_iter()
+            .filter(|candidate| candidate.life_ended(now))
+        {
+            let reason = Some("this snapshot outlived its expiry");
+            if close_row(
+                &transaction,
+                ended.transfer_id,
+                SnapshotState::Expired,
+                reason,
+                Some(now),
+            )? == 0
+            {
+                continue;
+            }
+            record_event(
+                &transaction,
+                "download.expired",
+                &ended.transfer_id.to_string(),
+                now.wall,
+            )?;
+            if remove(&ended) {
+                release_payload_row(&transaction, ended.transfer_id)?;
+            }
+            released += 1;
+        }
+        let refusal: Result<()> = (|| {
+            let limits = limits_in(&transaction, environment_id)?;
+            if row.byte_len > limits.max_file_len {
+                return Err(TransferError::QuotaExceeded {
+                    detail: format!(
+                        "a snapshot is at most {} bytes in this environment, and this source is {}",
+                        limits.max_file_len, row.byte_len
+                    ),
+                });
+            }
+            let staged = staged_bytes_in(&transaction)?;
+            if staged.saturating_add(row.byte_len) > limits.max_staged_len {
+                return Err(TransferError::QuotaExceeded {
+                    detail: format!(
+                        "this environment has {staged} of {} staged bytes, and a {}-byte snapshot \
+                         would exceed it",
+                        limits.max_staged_len, row.byte_len
+                    ),
+                });
+            }
+            let open = open_transfers_in(&transaction, &row.actor_id)?;
+            if open >= limits.max_concurrent_transfers {
+                return Err(TransferError::Concurrency {
+                    detail: format!(
+                        "this device already holds {open} of {} concurrent transfers; finish or \
+                         release one first",
+                        limits.max_concurrent_transfers
+                    ),
+                });
+            }
+            match write_snapshot_row(&transaction, row) {
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(failure, _))
+                    if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    return Err(TransferError::Concurrency {
+                        detail: "a snapshot of this offer is being made or stands for this device"
+                            .to_owned(),
+                    });
+                }
+                Err(error) => return Err(TransferError::store(error)),
+            }
+            record_event(
+                &transaction,
+                "download.opened",
+                &row.transfer_id.to_string(),
+                row.created_at_ms,
+            )
+        })();
+        match refusal {
+            Ok(()) => {
+                transaction.commit().map_err(TransferError::store)?;
+                Ok(released)
+            }
+            Err(
+                refusal @ (TransferError::QuotaExceeded { .. } | TransferError::Concurrency { .. }),
+            ) => {
+                transaction.commit().map_err(TransferError::store)?;
+                Err(refusal)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ends every snapshot of the offers that `scope` names from outside, in one transaction: a row
+    /// still reserving gets the cancel mark and nothing more, and a row that is open is closed.
+    ///
+    /// The mark is what a writer's own task tests; the flip to serving is conditional on its
+    /// absence, so a copy that is still being written can never become readable after an end.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the write fails.
+    pub fn cancel_offer_snapshots(
+        &mut self,
+        scope: OfferScope,
+        at_ms: TimestampMs,
+    ) -> Result<Cancelled> {
+        let (column, key) = match scope {
+            OfferScope::Offer(offer_id) => ("offer_id", uuid_sql(offer_id)),
+            OfferScope::Session(session_id) => ("session_id", uuid_sql(session_id.get())),
+            OfferScope::Transfer(transfer_id) => ("transfer_id", uuid_sql(transfer_id.get())),
+        };
+        let transaction = self.begin()?;
+        transaction
+            .execute(
+                &format!(
+                    "UPDATE snapshots SET cancelled_at_ms = ?2
+                     WHERE {column} = ?1 AND state = 'reserving' AND cancelled_at_ms IS NULL"
+                ),
+                params![key, as_i64(at_ms.get())],
+            )
+            .map_err(TransferError::store)?;
+        let open = snapshots_where(
+            &transaction,
+            &format!("{column} = ?1 AND state = 'open'"),
+            params![key],
+        )?;
+        let mut released = Vec::new();
+        for row in open {
+            let reason = Some("this snapshot was ended from outside");
+            if close_row(
+                &transaction,
+                row.transfer_id,
+                SnapshotState::Released,
+                reason,
+                None,
+            )? > 0
+            {
+                record_event(
+                    &transaction,
+                    "download.released",
+                    &row.transfer_id.to_string(),
+                    at_ms,
+                )?;
+                released.push(row);
+            }
+        }
+        let staging = snapshots_where(
+            &transaction,
+            &format!("{column} = ?1 AND state = 'reserving'"),
+            params![key],
+        )?
+        .into_iter()
+        .map(|row| row.transfer_id)
+        .collect();
+        transaction.commit().map_err(TransferError::store)?;
+        Ok(Cancelled { released, staging })
+    }
+
+    /// Reads an offered file's snapshot at `now`, on both clocks, and renews its idle life in the
+    /// same transaction where it renews: a row that has not ended gets fifteen minutes more on
+    /// each clock and never passes its ceiling, and a row of another boot is read and not renewed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the read or the write fails.
+    pub fn renew_offer_snapshot(
+        &mut self,
+        transfer_id: TransferId,
+        now: &Reading,
+    ) -> Result<Renewal> {
+        let transaction = self.begin()?;
+        let Some(mut row) = snapshot_in(&transaction, transfer_id)? else {
+            return Ok(Renewal::Missing);
+        };
+        if row.state != SnapshotState::Open {
+            return Ok(Renewal::NotOpen(row));
+        }
+        if row.life_ended(now) {
+            return Ok(Renewal::Ended(row));
+        }
+        if let Some(life) = row.renewed_life(now) {
+            write_life(&transaction, transfer_id, life)?;
+            transaction.commit().map_err(TransferError::store)?;
+            row.expires_at_ms = life.expires_at_ms;
+            if let Some(boot) = row.offer.as_mut().and_then(|offer| offer.boot.as_mut()) {
+                boot.expires_ms = life.expires_boot_ms;
+            }
+        }
+        Ok(Renewal::Live(row))
+    }
+
+    /// Closes a snapshot only if its life has ended at `now` on one of its clocks, tested inside
+    /// the transaction that closes it: a chunk that moved the end first wins. Says whether it
+    /// closed the row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the write fails.
+    pub fn close_snapshot_if_ended(
+        &mut self,
+        transfer_id: TransferId,
+        state: SnapshotState,
+        reason: Option<&str>,
+        now: &Reading,
+    ) -> Result<bool> {
+        let transaction = self.begin()?;
+        if close_row(&transaction, transfer_id, state, reason, Some(now))? == 0 {
+            return Ok(false);
+        }
+        record_event(
+            &transaction,
+            &format!("download.{}", state.as_str()),
+            &transfer_id.to_string(),
+            now.wall,
+        )?;
+        transaction.commit().map_err(TransferError::store)?;
+        Ok(true)
+    }
+
+    /// Returns every open snapshot of an offered file, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the read fails.
+    pub fn open_offer_snapshots(&self) -> Result<Vec<SnapshotRow>> {
+        snapshots_where(
+            &self.connection,
+            "offer_id IS NOT NULL AND state = 'open' ORDER BY created_at_ms",
+            [],
+        )
+    }
+
+    /// Returns the snapshot that one device holds for one offer while it is reserving or open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the read fails.
+    pub fn live_offer_snapshot(
+        &self,
+        actor_id: &ActorId,
+        offer_id: Uuid,
+    ) -> Result<Option<SnapshotRow>> {
+        Ok(snapshots_where(
+            &self.connection,
+            "actor_id = ?1 AND offer_id = ?2 AND state IN ('reserving', 'open')",
+            params![actor_id.as_str(), uuid_sql(offer_id)],
+        )?
+        .into_iter()
+        .next())
+    }
+
+    /// Counts the work of offered files' snapshots that an end from outside leaves to others.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the read fails.
+    pub fn offer_work_outstanding(&self) -> Result<OfferWork> {
+        Ok(OfferWork {
+            staging: self.count(
+                "SELECT COUNT(*) FROM snapshots WHERE offer_id IS NOT NULL AND state = 'reserving'",
+                [],
+            )?,
+            removing: self.count(
+                "SELECT COUNT(*) FROM snapshots WHERE offer_id IS NOT NULL AND cleanup_pending = 1",
+                [],
+            )?,
+        })
+    }
 }
 
 /// What state a download snapshot is in.
@@ -536,11 +1038,11 @@ impl Store {
     /// a rollback to a build that does not read the column, and says whether it did. The version
     /// is read first and the journal is opened for the step only when it is exactly at
     /// [`COLUMN_VERSION`]: a journal that is not there, or is at any other version, is left as it
-    /// is, whatever the version. The revisions the column holds are kept beside the journal
-    /// before the version moves, as the step that opens the store keeps them, so it fails closed
-    /// and repeats safely. It adds nothing else to the journal: the build it goes back to reads
-    /// what a journal at [`BEFORE_PASTES_VERSION`] holds, and the step that opens the store adds
-    /// the rest.
+    /// is, whatever the version, and a journal at [`SCHEMA_VERSION`] is one that no step goes back
+    /// from. The revisions the column holds are kept beside the journal before the version moves,
+    /// as the step that opens the store keeps them, so it fails closed and repeats safely. It adds
+    /// nothing else to the journal: the build it goes back to reads what a journal at
+    /// [`BEFORE_PASTES_VERSION`] holds, and the step that opens the store adds the rest.
     ///
     /// # Errors
     ///
@@ -573,11 +1075,12 @@ impl Store {
         Ok(true)
     }
 
-    /// Brings the journal at `path` back from [`SCHEMA_VERSION`] to [`BEFORE_PASTES_VERSION`], for
-    /// a rollback to a build that does not read the settlements of pastes, and says whether it
-    /// did. A journal that is not there, or is at any other version, is left as it is. Only the
-    /// version moves: the table of settlements stays in the journal, the build it goes back to
-    /// does not read it, and this build reads it again when it opens the journal.
+    /// Brings the journal at `path` back from [`BEFORE_OFFERS_VERSION`] to
+    /// [`BEFORE_PASTES_VERSION`], for a rollback to a build that does not read the settlements of
+    /// pastes, and says whether it did. A journal that is not there, or is at any other version,
+    /// is left as it is, and a journal at [`SCHEMA_VERSION`] is one that no step goes back from.
+    /// Only the version moves: the table of settlements stays in the journal, the build it goes
+    /// back to does not read it, and this build reads it again when it opens the journal.
     ///
     /// # Errors
     ///
@@ -585,7 +1088,7 @@ impl Store {
     /// journal is then at the version it was.
     pub fn bring_back_from_the_paste_version(path: impl AsRef<std::path::Path>) -> Result<bool> {
         let path = path.as_ref();
-        if version_recorded_in(path)? != Some(SCHEMA_VERSION) {
+        if version_recorded_in(path)? != Some(BEFORE_OFFERS_VERSION) {
             return Ok(false);
         }
         let connection = kr_flush::release::open_connection(path, None)
@@ -833,8 +1336,9 @@ impl Store {
             .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .optional()
             .map_err(TransferError::store)?;
-        // Forward-only, but for the steps back from [`COLUMN_VERSION`] and [`SCHEMA_VERSION`] that
-        // a rollback makes ([`Store::bring_back_from_the_column_version`],
+        // Forward-only, but for the steps back from [`COLUMN_VERSION`] and
+        // [`BEFORE_OFFERS_VERSION`] that a rollback makes
+        // ([`Store::bring_back_from_the_column_version`],
         // [`Store::bring_back_from_the_paste_version`]), and each step leaves the journal
         // readable by the version it moves to.
         // `CREATE TABLE IF NOT EXISTS` above does nothing to a table that already exists, so a
@@ -880,6 +1384,28 @@ impl Store {
         self.add_column_if_absent("paste_settlements", "shown_revision", "INTEGER")?;
         self.add_column_if_absent("paste_settlements", "binding_occurrence", "INTEGER")?;
         self.add_column_if_absent("paste_settlements", "open_request", "INTEGER")?;
+        // The facts of a snapshot of an offered file. A snapshot row of an earlier journal gets
+        // them empty, so it belongs to no offer and keeps its own expiry: it ends by its wall time
+        // alone, as it did, and no step reads it again. Remove this once no supported upgrade can
+        // start from a journal written before offered files.
+        self.add_column_if_absent("snapshots", "session_id", "BLOB")?;
+        self.add_column_if_absent("snapshots", "offer_id", "BLOB")?;
+        self.add_column_if_absent("snapshots", "question_id", "BLOB")?;
+        self.add_column_if_absent("snapshots", "boot_epoch", "INTEGER")?;
+        self.add_column_if_absent("snapshots", "expires_boot_ms", "INTEGER")?;
+        self.add_column_if_absent("snapshots", "ceiling_at_ms", "INTEGER")?;
+        self.add_column_if_absent("snapshots", "ceiling_boot_ms", "INTEGER")?;
+        self.add_column_if_absent("snapshots", "cancelled_at_ms", "INTEGER")?;
+        // One live reservation or snapshot for one actor and one offer, which is what stops two
+        // begins that both passed a lookup from both standing.
+        self.connection
+            .execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS snapshots_one_live_for_an_offer
+                     ON snapshots (actor_id, offer_id)
+                     WHERE offer_id IS NOT NULL AND state IN ('reserving', 'open')",
+                [],
+            )
+            .map_err(TransferError::store)?;
         match version {
             // A journal this build makes has no earlier build's session to note, and comes to the
             // current version with its table in one step.
@@ -905,6 +1431,17 @@ impl Store {
             // failure leaves the version where it was. Remove this arm with the constant.
             Some(COLUMN_VERSION) => {
                 self.keep_the_revisions_the_column_holds()?;
+                self.connection
+                    .execute(
+                        "UPDATE schema_version SET version = ?1",
+                        params![SCHEMA_VERSION],
+                    )
+                    .map_err(TransferError::store)?;
+            }
+            // The columns of an offered file have just been added: the version is all that is left
+            // to move. The release before reads no journal at the version this moves to, and no
+            // step goes back.
+            Some(BEFORE_OFFERS_VERSION) => {
                 self.connection
                     .execute(
                         "UPDATE schema_version SET version = ?1",
@@ -1088,22 +1625,7 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the row cannot be read.
     pub fn limits(&self) -> Result<Limits> {
-        self.connection
-            .query_row(
-                "SELECT max_file_len, max_staged_len, max_concurrent
-                 FROM environment WHERE environment_id = ?1",
-                params![uuid_sql(self.environment_id.get())],
-                |row| {
-                    Ok(Limits {
-                        max_file_len: from_i64(row.get(0)?),
-                        max_staged_len: from_i64(row.get(1)?),
-                        max_concurrent_transfers: from_i64(row.get(2)?),
-                    })
-                },
-            )
-            .optional()
-            .map_err(TransferError::store)
-            .map(Option::unwrap_or_default)
+        limits_in(&self.connection, self.environment_id)
     }
 
     /// Replaces the environment's configured limits.
@@ -1259,28 +1781,7 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the sums cannot be read.
     pub fn staged_byte_len(&self) -> Result<u64> {
-        let uploads: i64 = self
-            .connection
-            .query_row(
-                // The charge follows the file, not the state: a closed upload whose payload is
-                // still on disk is still spending this environment's bytes.
-                "SELECT COALESCE(SUM(reserved_byte_len), 0) FROM uploads
-                 WHERE state IN ('receiving', 'publishing', 'published')
-                    OR cleanup_pending = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(TransferError::store)?;
-        let snapshots: i64 = self
-            .connection
-            .query_row(
-                "SELECT COALESCE(SUM(reserved_byte_len), 0) FROM snapshots
-                 WHERE state IN ('reserving', 'open') OR cleanup_pending = 1",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(TransferError::store)?;
-        Ok(from_i64(uploads).saturating_add(from_i64(snapshots)))
+        staged_bytes_in(&self.connection)
     }
 
     /// Returns how many transfers one principal holds open.
@@ -1295,17 +1796,7 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the counts cannot be read.
     pub fn open_transfers(&self, actor_id: &ActorId) -> Result<u64> {
-        let uploads = self.count(
-            "SELECT COUNT(*) FROM uploads
-             WHERE state IN ('receiving', 'publishing') AND actor_id = ?1",
-            params![actor_id.as_str()],
-        )?;
-        let snapshots = self.count(
-            "SELECT COUNT(*) FROM snapshots
-             WHERE state IN ('reserving', 'open') AND actor_id = ?1",
-            params![actor_id.as_str()],
-        )?;
-        Ok(uploads.saturating_add(snapshots))
+        open_transfers_in(&self.connection, actor_id)
     }
 
     /// Returns how many drafts one principal holds open: the ones no prompt has sent to a session,
@@ -2333,41 +2824,7 @@ impl Store {
     /// Returns [`TransferError::StoreUnavailable`] when the write fails.
     pub fn insert_snapshot(&mut self, row: &SnapshotRow, chunks: &[ChunkDescriptor]) -> Result<()> {
         let transaction = self.begin()?;
-        transaction
-            .execute(
-                "INSERT INTO snapshots
-                     (transfer_id, environment_id, actor_id, device_id, scope_id,
-                      source_transfer_id, immutability, source_label, stored_name, byte_len,
-                      content_digest, reserved_byte_len, state, cleanup_pending, failure_reason,
-                      source_device, source_file_id, source_modified_ms, created_at_ms,
-                      expires_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15,
-                         ?16, ?17, ?18, ?19)",
-                params![
-                    uuid_sql(row.transfer_id.get()),
-                    uuid_sql(row.environment_id.get()),
-                    row.actor_id.as_str(),
-                    row.device_id.map(|value| uuid_sql(value.get())),
-                    row.scope_id.map(|value| uuid_sql(value.get())),
-                    row.source_transfer_id.map(|value| uuid_sql(value.get())),
-                    row.immutability.as_str(),
-                    row.source_label,
-                    row.stored_name,
-                    as_i64(row.byte_len),
-                    row.content_digest.as_bytes().as_slice(),
-                    as_i64(row.reserved_byte_len),
-                    row.state.as_str(),
-                    i64::from(row.cleanup_pending),
-                    row.source_identity
-                        .map(|identity| identity_sql(identity.device)),
-                    row.source_identity
-                        .map(|identity| identity_sql(identity.file_id)),
-                    row.source_modified_ms,
-                    as_i64(row.created_at_ms.get()),
-                    as_i64(row.expires_at_ms.get()),
-                ],
-            )
-            .map_err(TransferError::store)?;
+        write_snapshot_row(&transaction, row).map_err(TransferError::store)?;
         for chunk in chunks {
             transaction
                 .execute(
@@ -2397,20 +2854,7 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the read fails.
     pub fn snapshot(&self, transfer_id: TransferId) -> Result<Option<SnapshotRow>> {
-        self.connection
-            .query_row(
-                "SELECT transfer_id, environment_id, actor_id, device_id, scope_id,
-                        source_transfer_id, immutability, source_label, stored_name, byte_len,
-                        content_digest, reserved_byte_len, state, cleanup_pending, failure_reason,
-                        source_device, source_file_id, source_modified_ms, created_at_ms,
-                        expires_at_ms
-                 FROM snapshots WHERE transfer_id = ?1",
-                params![uuid_sql(transfer_id.get())],
-                read_snapshot,
-            )
-            .optional()
-            .map_err(TransferError::store)?
-            .transpose()
+        snapshot_in(&self.connection, transfer_id)
     }
 
     /// Returns one snapshot chunk.
@@ -2473,14 +2917,7 @@ impl Store {
         let transaction = self.begin()?;
         // Conditional, and the reservation stays. A snapshot's bytes are charged until its payload
         // is gone, exactly as an upload's are.
-        let changed = transaction
-            .execute(
-                "UPDATE snapshots
-                 SET state = ?2, failure_reason = ?3, cleanup_pending = 1
-                 WHERE transfer_id = ?1 AND state IN ('reserving', 'open')",
-                params![uuid_sql(transfer_id.get()), state.as_str(), reason],
-            )
-            .map_err(TransferError::store)?;
+        let changed = close_row(&transaction, transfer_id, state, reason, None)?;
         if changed == 0 {
             return Ok(false);
         }
@@ -2506,11 +2943,41 @@ impl Store {
         chunks: &[ChunkDescriptor],
         at_ms: TimestampMs,
     ) -> Result<bool> {
+        self.flip_snapshot_row(transfer_id, content_digest, chunks, at_ms, None)
+    }
+
+    /// Moves a snapshot of an offered file under construction to serving, only while it is still
+    /// reserving and no end from outside has marked it, and starts its idle life at `now`.
+    ///
+    /// The mark is tested by the statement that flips the row, so a dismissal and the flip cannot
+    /// both win. The ceiling stays where the begin set it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the write fails.
+    pub fn open_offer_snapshot_row(
+        &mut self,
+        transfer_id: TransferId,
+        content_digest: Digest256,
+        chunks: &[ChunkDescriptor],
+        now: &Reading,
+    ) -> Result<bool> {
+        self.flip_snapshot_row(transfer_id, content_digest, chunks, now.wall, Some(now))
+    }
+
+    fn flip_snapshot_row(
+        &mut self,
+        transfer_id: TransferId,
+        content_digest: Digest256,
+        chunks: &[ChunkDescriptor],
+        at_ms: TimestampMs,
+        life_at: Option<&Reading>,
+    ) -> Result<bool> {
         let transaction = self.begin()?;
         let changed = transaction
             .execute(
                 "UPDATE snapshots SET state = 'open', content_digest = ?2
-                 WHERE transfer_id = ?1 AND state = 'reserving'",
+                 WHERE transfer_id = ?1 AND state = 'reserving' AND cancelled_at_ms IS NULL",
                 params![
                     uuid_sql(transfer_id.get()),
                     content_digest.as_bytes().as_slice(),
@@ -2519,6 +2986,12 @@ impl Store {
             .map_err(TransferError::store)?;
         if changed == 0 {
             return Ok(false);
+        }
+        if let Some(now) = life_at
+            && let Some(row) = snapshot_in(&transaction, transfer_id)?
+            && let Some(life) = row.renewed_life(now)
+        {
+            write_life(&transaction, transfer_id, life)?;
         }
         for chunk in chunks {
             transaction
@@ -2572,14 +3045,7 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the write fails.
     pub fn release_snapshot_payload(&self, transfer_id: TransferId) -> Result<()> {
-        self.connection
-            .execute(
-                "UPDATE snapshots SET reserved_byte_len = 0, cleanup_pending = 0
-                 WHERE transfer_id = ?1",
-                params![uuid_sql(transfer_id.get())],
-            )
-            .map_err(TransferError::store)?;
-        Ok(())
+        release_payload_row(&self.connection, transfer_id)
     }
 
     /// Returns every snapshot whose payload still has to be removed.
@@ -2588,25 +3054,11 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the read fails.
     pub fn snapshots_needing_cleanup(&self) -> Result<Vec<SnapshotRow>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT transfer_id, environment_id, actor_id, device_id, scope_id,
-                        source_transfer_id, immutability, source_label, stored_name, byte_len,
-                        content_digest, reserved_byte_len, state, cleanup_pending, failure_reason,
-                        source_device, source_file_id, source_modified_ms, created_at_ms,
-                        expires_at_ms
-                 FROM snapshots WHERE cleanup_pending = 1 ORDER BY created_at_ms",
-            )
-            .map_err(TransferError::store)?;
-        let rows = statement
-            .query_map([], read_snapshot)
-            .map_err(TransferError::store)?;
-        let mut found = Vec::new();
-        for row in rows {
-            found.push(row.map_err(TransferError::store)??);
-        }
-        Ok(found)
+        snapshots_where(
+            &self.connection,
+            "cleanup_pending = 1 ORDER BY created_at_ms",
+            [],
+        )
     }
 
     /// Returns every snapshot in one state, oldest first.
@@ -2615,25 +3067,11 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the read fails.
     pub fn snapshots_in(&self, state: SnapshotState) -> Result<Vec<SnapshotRow>> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT transfer_id, environment_id, actor_id, device_id, scope_id,
-                        source_transfer_id, immutability, source_label, stored_name, byte_len,
-                        content_digest, reserved_byte_len, state, cleanup_pending, failure_reason,
-                        source_device, source_file_id, source_modified_ms, created_at_ms,
-                        expires_at_ms
-                 FROM snapshots WHERE state = ?1 ORDER BY created_at_ms",
-            )
-            .map_err(TransferError::store)?;
-        let rows = statement
-            .query_map(params![state.as_str()], read_snapshot)
-            .map_err(TransferError::store)?;
-        let mut found = Vec::new();
-        for row in rows {
-            found.push(row.map_err(TransferError::store)??);
-        }
-        Ok(found)
+        snapshots_where(
+            &self.connection,
+            "state = ?1 ORDER BY created_at_ms",
+            params![state.as_str()],
+        )
     }
 
     /// Records an authorised read scope.
@@ -4139,6 +4577,146 @@ fn session_has_ended(
         .map_err(TransferError::store)
 }
 
+/// Moves a row that is still reserving or open to a closed state, in the caller's transaction, and
+/// returns how many rows it closed: one, or none where the row was closed already, was not open,
+/// or, with `only_if_ended`, had not ended its life on both clocks at that reading.
+///
+/// A closed row of an offered file loses its content digest and its chunk digests in the same
+/// statement that closes it: the row stays, and nothing of the content stays with it. The charge
+/// stays until the payload is gone.
+fn close_row(
+    transaction: &Transaction<'_>,
+    transfer_id: TransferId,
+    state: SnapshotState,
+    reason: Option<&str>,
+    only_if_ended: Option<&Reading>,
+) -> Result<usize> {
+    if let Some(now) = only_if_ended {
+        let Some(row) = snapshot_in(transaction, transfer_id)? else {
+            return Ok(0);
+        };
+        if row.state != SnapshotState::Open || !row.life_ended(now) {
+            return Ok(0);
+        }
+    }
+    let changed = transaction
+        .execute(
+            "UPDATE snapshots
+             SET state = ?2, failure_reason = ?3, cleanup_pending = 1,
+                 content_digest = CASE WHEN offer_id IS NULL THEN content_digest
+                                       ELSE zeroblob(32) END
+             WHERE transfer_id = ?1 AND state IN ('reserving', 'open')",
+            params![uuid_sql(transfer_id.get()), state.as_str(), reason],
+        )
+        .map_err(TransferError::store)?;
+    if changed > 0 {
+        transaction
+            .execute(
+                "DELETE FROM snapshot_chunks
+                 WHERE transfer_id = ?1
+                   AND EXISTS (SELECT 1 FROM snapshots
+                               WHERE transfer_id = ?1 AND offer_id IS NOT NULL)",
+                params![uuid_sql(transfer_id.get())],
+            )
+            .map_err(TransferError::store)?;
+    }
+    Ok(changed)
+}
+
+/// Records the idle life of an offered file's snapshot on both clocks.
+fn write_life(
+    transaction: &Transaction<'_>,
+    transfer_id: TransferId,
+    life: RenewedLife,
+) -> Result<()> {
+    transaction
+        .execute(
+            "UPDATE snapshots SET expires_at_ms = ?2, expires_boot_ms = ?3 WHERE transfer_id = ?1",
+            params![
+                uuid_sql(transfer_id.get()),
+                as_i64(life.expires_at_ms.get()),
+                as_i64(life.expires_boot_ms),
+            ],
+        )
+        .map_err(TransferError::store)?;
+    Ok(())
+}
+
+/// Records that a closed snapshot's payload is gone, which releases its reservation.
+fn release_payload_row(connection: &Connection, transfer_id: TransferId) -> Result<()> {
+    connection
+        .execute(
+            "UPDATE snapshots SET reserved_byte_len = 0, cleanup_pending = 0
+             WHERE transfer_id = ?1",
+            params![uuid_sql(transfer_id.get())],
+        )
+        .map_err(TransferError::store)?;
+    Ok(())
+}
+
+/// Reads the environment's configured limits on `connection`.
+fn limits_in(connection: &Connection, environment_id: EnvironmentId) -> Result<Limits> {
+    connection
+        .query_row(
+            "SELECT max_file_len, max_staged_len, max_concurrent
+             FROM environment WHERE environment_id = ?1",
+            params![uuid_sql(environment_id.get())],
+            |row| {
+                Ok(Limits {
+                    max_file_len: from_i64(row.get(0)?),
+                    max_staged_len: from_i64(row.get(1)?),
+                    max_concurrent_transfers: from_i64(row.get(2)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(TransferError::store)
+        .map(Option::unwrap_or_default)
+}
+
+/// Counts the bytes this environment has staged, on `connection`.
+fn staged_bytes_in(connection: &Connection) -> Result<u64> {
+    let uploads: i64 = connection
+        .query_row(
+            // The charge follows the file, not the state: a closed upload whose payload is
+            // still on disk is still spending this environment's bytes.
+            "SELECT COALESCE(SUM(reserved_byte_len), 0) FROM uploads
+             WHERE state IN ('receiving', 'publishing', 'published')
+                OR cleanup_pending = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(TransferError::store)?;
+    let snapshots: i64 = connection
+        .query_row(
+            "SELECT COALESCE(SUM(reserved_byte_len), 0) FROM snapshots
+             WHERE state IN ('reserving', 'open') OR cleanup_pending = 1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(TransferError::store)?;
+    Ok(from_i64(uploads).saturating_add(from_i64(snapshots)))
+}
+
+/// Counts the transfers one principal holds open, on `connection`.
+fn open_transfers_in(connection: &Connection, actor_id: &ActorId) -> Result<u64> {
+    let count = |sql: &str| -> Result<u64> {
+        connection
+            .query_row(sql, params![actor_id.as_str()], |row| row.get::<_, i64>(0))
+            .map(from_i64)
+            .map_err(TransferError::store)
+    };
+    let uploads = count(
+        "SELECT COUNT(*) FROM uploads
+         WHERE state IN ('receiving', 'publishing') AND actor_id = ?1",
+    )?;
+    let snapshots = count(
+        "SELECT COUNT(*) FROM snapshots
+         WHERE state IN ('reserving', 'open') AND actor_id = ?1",
+    )?;
+    Ok(uploads.saturating_add(snapshots))
+}
+
 /// The schema version the journal at `path` records, or `None` for a journal that is not there or
 /// records none. Nothing is created or changed.
 fn version_recorded_in(path: &std::path::Path) -> Result<Option<i64>> {
@@ -4278,7 +4856,134 @@ fn read_snapshot(row: &rusqlite::Row<'_>) -> RowResult<SnapshotRow> {
         source_modified_ms: row.get(17)?,
         created_at_ms: timestamp(row.get(18)?),
         expires_at_ms: timestamp(row.get(19)?),
+        offer: match read_offer(row)? {
+            Ok(offer) => offer,
+            Err(error) => return Ok(Err(error)),
+        },
     }))
+}
+
+/// The columns of a snapshot row, in the order [`read_snapshot`] reads them.
+const SNAPSHOT_COLUMNS: &str = "transfer_id, environment_id, actor_id, device_id, scope_id,
+     source_transfer_id, immutability, source_label, stored_name, byte_len, content_digest,
+     reserved_byte_len, state, cleanup_pending, failure_reason, source_device, source_file_id,
+     source_modified_ms, created_at_ms, expires_at_ms, session_id, offer_id, question_id,
+     boot_epoch, expires_boot_ms, ceiling_at_ms, ceiling_boot_ms, cancelled_at_ms";
+
+/// Reads one snapshot on `connection`, which may be the connection of an open transaction.
+fn snapshot_in(connection: &Connection, transfer_id: TransferId) -> Result<Option<SnapshotRow>> {
+    connection
+        .query_row(
+            &format!("SELECT {SNAPSHOT_COLUMNS} FROM snapshots WHERE transfer_id = ?1"),
+            params![uuid_sql(transfer_id.get())],
+            read_snapshot,
+        )
+        .optional()
+        .map_err(TransferError::store)?
+        .transpose()
+}
+
+/// Reads every snapshot that `condition` selects, on `connection`.
+fn snapshots_where(
+    connection: &Connection,
+    condition: &str,
+    parameters: impl rusqlite::Params,
+) -> Result<Vec<SnapshotRow>> {
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {SNAPSHOT_COLUMNS} FROM snapshots WHERE {condition}"
+        ))
+        .map_err(TransferError::store)?;
+    let rows = statement
+        .query_map(parameters, read_snapshot)
+        .map_err(TransferError::store)?;
+    let mut found = Vec::new();
+    for row in rows {
+        found.push(row.map_err(TransferError::store)??);
+    }
+    Ok(found)
+}
+
+/// Writes a new snapshot's row inside the caller's transaction, and says what SQLite said.
+fn write_snapshot_row(transaction: &Transaction<'_>, row: &SnapshotRow) -> rusqlite::Result<usize> {
+    let offer = row.offer.as_ref();
+    let boot = offer.and_then(|offer| offer.boot.as_ref());
+    transaction.execute(
+        "INSERT INTO snapshots
+                 (transfer_id, environment_id, actor_id, device_id, scope_id,
+                  source_transfer_id, immutability, source_label, stored_name, byte_len,
+                  content_digest, reserved_byte_len, state, cleanup_pending, failure_reason,
+                  source_device, source_file_id, source_modified_ms, created_at_ms,
+                  expires_at_ms, session_id, offer_id, question_id, boot_epoch,
+                  expires_boot_ms, ceiling_at_ms, ceiling_boot_ms, cancelled_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, ?15,
+                     ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+        params![
+            uuid_sql(row.transfer_id.get()),
+            uuid_sql(row.environment_id.get()),
+            row.actor_id.as_str(),
+            row.device_id.map(|value| uuid_sql(value.get())),
+            row.scope_id.map(|value| uuid_sql(value.get())),
+            row.source_transfer_id.map(|value| uuid_sql(value.get())),
+            row.immutability.as_str(),
+            row.source_label,
+            row.stored_name,
+            as_i64(row.byte_len),
+            row.content_digest.as_bytes().as_slice(),
+            as_i64(row.reserved_byte_len),
+            row.state.as_str(),
+            i64::from(row.cleanup_pending),
+            row.source_identity
+                .map(|identity| identity_sql(identity.device)),
+            row.source_identity
+                .map(|identity| identity_sql(identity.file_id)),
+            row.source_modified_ms,
+            as_i64(row.created_at_ms.get()),
+            as_i64(row.expires_at_ms.get()),
+            offer.map(|offer| uuid_sql(offer.session_id.get())),
+            offer.map(|offer| uuid_sql(offer.offer_id)),
+            offer.map(|offer| uuid_sql(offer.question_id.get())),
+            boot.map(|life| as_i64(life.epoch.get())),
+            boot.map(|life| as_i64(life.expires_ms)),
+            offer.map(|offer| as_i64(offer.ceiling_at_ms.get())),
+            boot.map(|life| as_i64(life.ceiling_ms)),
+            offer.and_then(|offer| offer.cancelled_at_ms.map(|at| as_i64(at.get()))),
+        ],
+    )
+}
+
+/// Reads the columns of an offered file's snapshot, which are all empty for any other snapshot.
+fn read_offer(row: &rusqlite::Row<'_>) -> RowResult<Option<OfferRow>> {
+    let Some(offer_id) = optional_uuid(row, 21)? else {
+        return Ok(Ok(None));
+    };
+    let session = optional_uuid(row, 20)?;
+    let question = optional_uuid(row, 22)?;
+    let ceiling: Option<i64> = row.get(25)?;
+    let (Some(session), Some(question), Some(ceiling)) = (session, question, ceiling) else {
+        return Ok(Err(TransferError::store(
+            "a snapshot row of an offer holds no session, question or ceiling",
+        )));
+    };
+    let epoch: Option<i64> = row.get(23)?;
+    let expires: Option<i64> = row.get(24)?;
+    let boot_ceiling: Option<i64> = row.get(26)?;
+    let boot = match (epoch, expires, boot_ceiling) {
+        (Some(epoch), Some(expires), Some(ceiling)) => Some(BootLife {
+            epoch: BootEpoch::new(from_i64(epoch)),
+            expires_ms: from_i64(expires),
+            ceiling_ms: from_i64(ceiling),
+        }),
+        _ => None,
+    };
+    Ok(Ok(Some(OfferRow {
+        session_id: SessionId::new(session),
+        offer_id,
+        question_id: QuestionId::new(question),
+        ceiling_at_ms: timestamp(ceiling),
+        boot,
+        cancelled_at_ms: row.get::<_, Option<i64>>(27)?.map(timestamp),
+    })))
 }
 
 fn read_chunk(row: &rusqlite::Row<'_>) -> RowResult<ChunkDescriptor> {
@@ -5205,7 +5910,7 @@ mod tests {
         assert!(!path.exists(), "no journal was made");
 
         // A journal at version 3 is not stepped: opening it would add the table of ended sessions
-        // and move it to version 5.
+        // and move it to the current version.
         write_a_journal_at(&path, SETTLED_VERSION, "");
         assert!(!Store::bring_back_from_the_column_version(&path, environment()).expect("reads"));
         assert_eq!(recorded_version(&path), SETTLED_VERSION);
@@ -5217,7 +5922,8 @@ mod tests {
         assert!(!Store::bring_back_from_the_column_version(&path, environment()).expect("reads"));
         assert_eq!(recorded_version(&path), SCHEMA_VERSION);
 
-        // A journal at version 6 is brought back.
+        // A journal at version 6 is brought back to the version the release before reads, and not
+        // to the present one: the present migration is not run.
         let other = directory.path().join("other").join("transfers.sqlite");
         std::fs::create_dir_all(other.parent().expect("a directory")).expect("a directory");
         write_a_journal_at_the_column_version(&other, &[(1, Some(0x0A), Some(7))]);
@@ -5235,6 +5941,7 @@ mod tests {
             BEFORE_PASTES_VERSION,
             "the step goes to the version the release before reads, and makes nothing else"
         );
+        assert_ne!(recorded_version(&other), SCHEMA_VERSION);
         assert!(!has_the_table_of_paste_settlements(&other));
         assert_eq!(side_rows(&other), 1);
         assert!(
@@ -5264,14 +5971,25 @@ mod tests {
         assert_eq!(recorded_version(&path), SETTLED_VERSION);
         std::fs::remove_file(&path).expect("removes the journal");
 
-        // A journal at the current version goes to the version before, keeping every row and the
-        // table of settlements.
+        // A journal at the current version is one that no step goes back from.
         {
             let mut store = Store::open(&path, environment()).expect("opens");
             store
                 .insert_draft(&a_draft(2, None, None), None, None)
                 .expect("writes a draft");
         }
+        assert!(!Store::bring_back_from_the_paste_version(&path).expect("reads"));
+        assert_eq!(recorded_version(&path), SCHEMA_VERSION);
+
+        // A journal at the version before the offered files goes to the version before the
+        // pastes, keeping every row and the table of settlements.
+        rusqlite::Connection::open(&path)
+            .expect("opens")
+            .execute(
+                "UPDATE schema_version SET version = ?1",
+                params![BEFORE_OFFERS_VERSION],
+            )
+            .expect("makes the journal one that a build of that version wrote");
         let before = table_rows(&path);
         assert!(Store::bring_back_from_the_paste_version(&path).expect("brings back"));
         assert_eq!(recorded_version(&path), BEFORE_PASTES_VERSION);
@@ -6409,6 +7127,7 @@ mod tests {
             source_modified_ms: Some(1234),
             created_at_ms: TimestampMs::new(1000),
             expires_at_ms: TimestampMs::new(2000),
+            offer: None,
         };
         store.insert_snapshot(&row, &chunks).expect("writes");
         assert_eq!(
@@ -6529,5 +7248,565 @@ mod a_previous_holder_that_is_letting_go {
                 Ok(())
             },
         );
+    }
+}
+
+/// The rows of a snapshot of an offered file: their life on two clocks, their one live place for one
+/// offer, the mark an end from outside sets, and what a close leaves of them.
+#[cfg(test)]
+mod offer_rows {
+    use super::*;
+    use crate::clock::BootReading;
+
+    const MINUTE: u64 = 60_000;
+    const BEGUN_AT: u64 = 1_000_000;
+
+    fn environment() -> EnvironmentId {
+        EnvironmentId::new(Uuid::from_bytes([1; 16]))
+    }
+
+    fn actor() -> ActorId {
+        ActorId::new("local:501").expect("a valid principal")
+    }
+
+    fn transfer(byte: u8) -> TransferId {
+        TransferId::new(Uuid::from_bytes([byte; 16]))
+    }
+
+    fn offer(byte: u8) -> Uuid {
+        Uuid::from_bytes([byte; 16])
+    }
+
+    fn reading(wall: u64, epoch: u64, boot: u64) -> Reading {
+        Reading {
+            wall: TimestampMs::new(wall),
+            boot: Some(BootReading {
+                epoch: BootEpoch::new(epoch),
+                elapsed_ms: boot,
+            }),
+        }
+    }
+
+    /// The reading of the begin: wall one million, boot 1, counter 500.
+    fn begun() -> Reading {
+        reading(BEGUN_AT, 1, 500)
+    }
+
+    /// The reading `minutes` after the begin, on both clocks, in the same boot.
+    fn after(minutes: u64) -> Reading {
+        reading(BEGUN_AT + minutes * MINUTE, 1, 500 + minutes * MINUTE)
+    }
+
+    fn a_row(byte: u8, offer_byte: u8, byte_len: u64, at: &Reading) -> SnapshotRow {
+        let (facts, expires_at_ms) = OfferRow::begun(
+            SessionId::new(Uuid::from_bytes([0x51; 16])),
+            offer(offer_byte),
+            QuestionId::new(Uuid::from_bytes([0x52; 16])),
+            at,
+        );
+        SnapshotRow {
+            transfer_id: transfer(byte),
+            environment_id: environment(),
+            actor_id: actor(),
+            device_id: None,
+            scope_id: None,
+            source_transfer_id: None,
+            immutability: DownloadImmutability::StagedSnapshot,
+            source_label: offer(offer_byte).to_string(),
+            stored_name: Some(format!("{byte:032x}")),
+            byte_len,
+            content_digest: Digest256::from_bytes([0; 32]),
+            reserved_byte_len: byte_len,
+            state: SnapshotState::Reserving,
+            cleanup_pending: false,
+            failure_reason: None,
+            source_identity: None,
+            source_modified_ms: Some(5),
+            created_at_ms: at.wall,
+            expires_at_ms,
+            offer: Some(facts),
+        }
+    }
+
+    fn a_chunk(len: u64) -> ChunkDescriptor {
+        ChunkDescriptor {
+            index: U64::new(0),
+            byte_len: U64::new(len),
+            digest: Digest256::from_bytes([7; 32]),
+        }
+    }
+
+    fn reserve(store: &mut Store, row: &SnapshotRow, at: &Reading) -> Result<usize> {
+        store.reserve_offer_snapshot(row, at, &mut |_| true)
+    }
+
+    /// Reserves a row and moves it to serving at the begin.
+    fn an_open_row(store: &mut Store, byte: u8, offer_byte: u8, len: u64) {
+        reserve(store, &a_row(byte, offer_byte, len, &begun()), &begun()).expect("reserves");
+        assert!(
+            store
+                .open_offer_snapshot_row(
+                    transfer(byte),
+                    Digest256::from_bytes([9; 32]),
+                    &[a_chunk(len)],
+                    &begun()
+                )
+                .expect("flips"),
+            "the row serves"
+        );
+    }
+
+    #[test]
+    fn a_row_of_an_offer_ends_on_either_clock_of_the_boot_it_was_made_in() {
+        let row = a_row(1, 1, 10, &begun());
+        assert!(!row.life_ended(&after(14)));
+        assert!(
+            row.life_ended(&reading(BEGUN_AT + 16 * MINUTE, 1, 500 + 14 * MINUTE)),
+            "the wall clock passed the end while the counter had not: a step forward"
+        );
+        assert!(
+            row.life_ended(&reading(BEGUN_AT, 1, 500 + 16 * MINUTE)),
+            "the counter passed the end while the wall clock had not: a step back"
+        );
+        assert!(
+            !row.life_ended(&reading(BEGUN_AT, 2, 500 + 16 * MINUTE)),
+            "a reading of another boot says nothing of this row's counter"
+        );
+        let unvouched = Reading {
+            wall: TimestampMs::new(BEGUN_AT),
+            boot: None,
+        };
+        assert!(!row.life_ended(&unvouched));
+        assert!(row.life_ended(&Reading {
+            wall: TimestampMs::new(BEGUN_AT + 16 * MINUTE),
+            boot: None
+        }));
+        let mut plain = row;
+        plain.offer = None;
+        assert!(
+            !plain.life_ended(&reading(BEGUN_AT, 1, 500 + 16 * MINUTE)),
+            "a row of no offer ends by its wall expiry alone"
+        );
+        assert!(plain.life_ended(&after(15)));
+    }
+
+    #[test]
+    fn the_ceiling_ends_a_row_on_either_clock_whatever_chunks_did() {
+        let row = a_row(1, 1, 10, &begun());
+        let mut renewed = row.clone();
+        let life = row.renewed_life(&after(119)).expect("renews at minute 119");
+        renewed.expires_at_ms = life.expires_at_ms;
+        if let Some(boot) = renewed.offer.as_mut().and_then(|offer| offer.boot.as_mut()) {
+            boot.expires_ms = life.expires_boot_ms;
+        }
+        assert!(!renewed.life_ended(&after(119)));
+        assert!(renewed.life_ended(&after(121)));
+        assert!(renewed.life_ended(&reading(BEGUN_AT + 121 * MINUTE, 1, 500)));
+        assert!(renewed.life_ended(&reading(BEGUN_AT, 1, 500 + 121 * MINUTE)));
+    }
+
+    #[test]
+    fn a_chunk_gives_fifteen_minutes_more_and_never_passes_the_ceiling() {
+        let row = a_row(1, 1, 10, &begun());
+        let at_14 = row.renewed_life(&after(14)).expect("renews");
+        assert_eq!(
+            at_14.expires_at_ms,
+            TimestampMs::new(BEGUN_AT + 29 * MINUTE)
+        );
+        assert_eq!(at_14.expires_boot_ms, 500 + 29 * MINUTE);
+        let at_110 = row.renewed_life(&after(110)).expect("renews");
+        assert_eq!(
+            at_110.expires_at_ms,
+            TimestampMs::new(BEGUN_AT + 120 * MINUTE)
+        );
+        assert_eq!(at_110.expires_boot_ms, 500 + 120 * MINUTE);
+    }
+
+    #[test]
+    fn a_row_of_another_boot_or_with_no_counter_is_never_renewed() {
+        let row = a_row(1, 1, 10, &begun());
+        assert_eq!(row.renewed_life(&reading(BEGUN_AT, 2, 0)), None);
+        assert_eq!(
+            row.renewed_life(&Reading {
+                wall: TimestampMs::new(BEGUN_AT),
+                boot: None
+            }),
+            None
+        );
+        let unvouched = a_row(
+            2,
+            2,
+            10,
+            &Reading {
+                wall: TimestampMs::new(BEGUN_AT),
+                boot: None,
+            },
+        );
+        assert!(unvouched.offer.as_ref().is_some_and(|o| o.boot.is_none()));
+        assert_eq!(unvouched.renewed_life(&begun()), None);
+    }
+
+    #[test]
+    fn a_row_of_an_offer_reads_back_whole_and_a_close_clears_its_digests() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        let row = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(row.state, SnapshotState::Open);
+        assert_eq!(row.content_digest, Digest256::from_bytes([9; 32]));
+        let facts = row.offer.clone().expect("an offer's facts");
+        assert_eq!(facts.offer_id, offer(1));
+        assert_eq!(facts.cancelled_at_ms, None);
+        assert!(facts.boot.is_some());
+        assert_eq!(store.snapshot_chunks(transfer(1)).expect("reads").len(), 1);
+
+        assert!(
+            store
+                .close_snapshot(
+                    transfer(1),
+                    SnapshotState::Released,
+                    None,
+                    TimestampMs::new(5)
+                )
+                .expect("closes")
+        );
+        let closed = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(closed.state, SnapshotState::Released);
+        assert_eq!(
+            closed.content_digest,
+            Digest256::from_bytes([0; 32]),
+            "the whole-file digest is gone"
+        );
+        assert!(
+            store
+                .snapshot_chunks(transfer(1))
+                .expect("reads")
+                .is_empty(),
+            "the chunk digests are gone"
+        );
+        assert_eq!(
+            closed.offer,
+            Some(facts),
+            "the row keeps what it was made for"
+        );
+    }
+
+    #[test]
+    fn a_close_leaves_the_digests_of_a_row_that_belongs_to_no_offer() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        let mut plain = a_row(1, 1, 10, &begun());
+        plain.offer = None;
+        plain.source_label = "a plain source".to_owned();
+        store
+            .insert_snapshot(&plain, &[a_chunk(10)])
+            .expect("writes");
+        assert!(
+            store
+                .open_snapshot_row(
+                    transfer(1),
+                    Digest256::from_bytes([9; 32]),
+                    &[a_chunk(10)],
+                    TimestampMs::new(5)
+                )
+                .expect("flips")
+        );
+        store
+            .close_snapshot(
+                transfer(1),
+                SnapshotState::Released,
+                None,
+                TimestampMs::new(6),
+            )
+            .expect("closes");
+        let closed = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(closed.content_digest, Digest256::from_bytes([9; 32]));
+        assert_eq!(store.snapshot_chunks(transfer(1)).expect("reads").len(), 1);
+    }
+
+    #[test]
+    fn a_reservation_releases_the_devices_ended_rows_before_it_counts_places() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        an_open_row(&mut store, 2, 2, 10);
+        let refused = reserve(&mut store, &a_row(3, 3, 10, &begun()), &begun());
+        assert!(
+            matches!(refused, Err(TransferError::Concurrency { .. })),
+            "two places are taken: {refused:?}"
+        );
+        let later = after(16);
+        let mut removed = Vec::new();
+        let released = store
+            .reserve_offer_snapshot(&a_row(3, 3, 10, &later), &later, &mut |row| {
+                removed.push(row.transfer_id);
+                true
+            })
+            .expect("reserves");
+        assert_eq!(
+            released, 2,
+            "both ended rows were released in the same call"
+        );
+        removed.sort_by_key(|id| id.get());
+        assert_eq!(removed, vec![transfer(1), transfer(2)]);
+        assert_eq!(
+            store.staged_byte_len().expect("sums"),
+            10,
+            "the released rows' charges were given back before the new row was charged"
+        );
+    }
+
+    #[test]
+    fn a_release_whose_removal_fails_keeps_its_charge_for_a_retry() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        let later = after(16);
+        store
+            .reserve_offer_snapshot(&a_row(2, 2, 10, &later), &later, &mut |_| false)
+            .expect("reserves");
+        assert_eq!(store.staged_byte_len().expect("sums"), 20);
+        let pending = store.snapshots_needing_cleanup().expect("reads");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].transfer_id, transfer(1));
+    }
+
+    #[test]
+    fn a_refusal_after_a_release_keeps_the_release() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        let later = after(16);
+        let refused =
+            store.reserve_offer_snapshot(&a_row(2, 2, u64::MAX / 2, &later), &later, &mut |_| true);
+        assert!(
+            matches!(refused, Err(TransferError::QuotaExceeded { .. })),
+            "{refused:?}"
+        );
+        let released = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(released.state, SnapshotState::Expired);
+        assert_eq!(released.reserved_byte_len, 0);
+    }
+
+    #[test]
+    fn two_reservations_for_one_offer_past_a_barrier_leave_one_row() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("transfers.sqlite");
+        drop(Store::open(&path, environment()).expect("makes the journal"));
+        let stores = [
+            Store::open(&path, environment()).expect("opens"),
+            Store::open(&path, environment()).expect("opens"),
+        ];
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = stores
+            .into_iter()
+            .zip([1_u8, 2_u8])
+            .map(|(mut store, byte)| {
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    reserve(&mut store, &a_row(byte, 9, 10, &begun()), &begun())
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("a thread"))
+            .collect();
+        assert_eq!(
+            results.iter().filter(|result| result.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert!(
+            results
+                .iter()
+                .any(|result| matches!(result, Err(TransferError::Concurrency { .. }))),
+            "the other one is refused as a live snapshot of this offer: {results:?}"
+        );
+        let store = Store::open(&path, environment()).expect("opens");
+        let live = store
+            .live_offer_snapshot(&actor(), offer(9))
+            .expect("reads")
+            .expect("a live row");
+        assert_eq!(live.state, SnapshotState::Reserving);
+        let reserving = store
+            .snapshots_in(SnapshotState::Reserving)
+            .expect("reads")
+            .len();
+        assert_eq!(reserving, 1);
+    }
+
+    #[test]
+    fn an_end_from_outside_marks_a_reserving_row_and_leaves_its_task_the_payload_and_the_charge() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        reserve(&mut store, &a_row(1, 1, 10, &begun()), &begun()).expect("reserves");
+        let cancelled = store
+            .cancel_offer_snapshots(OfferScope::Offer(offer(1)), TimestampMs::new(7))
+            .expect("marks");
+        assert_eq!(cancelled.staging, vec![transfer(1)]);
+        assert!(cancelled.released.is_empty());
+        assert!(
+            !store
+                .open_offer_snapshot_row(
+                    transfer(1),
+                    Digest256::from_bytes([9; 32]),
+                    &[a_chunk(10)],
+                    &begun()
+                )
+                .expect("flips"),
+            "the conditional flip fails once the row is marked"
+        );
+        let row = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(row.state, SnapshotState::Reserving);
+        assert_eq!(row.reserved_byte_len, 10, "the charge stays with the task");
+        assert!(
+            !row.cleanup_pending,
+            "no payload is left for anyone else to remove"
+        );
+        assert_eq!(
+            row.offer.and_then(|facts| facts.cancelled_at_ms),
+            Some(TimestampMs::new(7))
+        );
+        assert_eq!(
+            store.offer_work_outstanding().expect("counts"),
+            OfferWork {
+                staging: 1,
+                removing: 0
+            }
+        );
+    }
+
+    #[test]
+    fn an_end_from_outside_closes_open_rows_of_its_offer_or_session_and_no_others() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        an_open_row(&mut store, 2, 2, 10);
+        let by_offer = store
+            .cancel_offer_snapshots(OfferScope::Offer(offer(1)), TimestampMs::new(7))
+            .expect("ends");
+        assert_eq!(by_offer.released.len(), 1);
+        assert_eq!(by_offer.released[0].transfer_id, transfer(1));
+        let kept = store.snapshot(transfer(2)).expect("reads").expect("a row");
+        assert_eq!(kept.state, SnapshotState::Open);
+        let by_session = store
+            .cancel_offer_snapshots(
+                OfferScope::Session(SessionId::new(Uuid::from_bytes([0x51; 16]))),
+                TimestampMs::new(8),
+            )
+            .expect("ends");
+        assert_eq!(by_session.released.len(), 1);
+        assert_eq!(by_session.released[0].transfer_id, transfer(2));
+        let released = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(released.state, SnapshotState::Released);
+        assert!(
+            released.cleanup_pending,
+            "the payload of a closed row is still to be removed, and its charge stays until then"
+        );
+    }
+
+    #[test]
+    fn the_pass_closes_only_what_has_ended_and_a_chunk_that_moved_the_end_wins() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        let reason = Some("this snapshot outlived its expiry");
+        assert!(matches!(
+            store
+                .renew_offer_snapshot(transfer(1), &after(14))
+                .expect("reads"),
+            Renewal::Live(_)
+        ));
+        assert!(
+            !store
+                .close_snapshot_if_ended(transfer(1), SnapshotState::Expired, reason, &after(16))
+                .expect("tries"),
+            "a chunk at minute 14 moved the end to minute 29"
+        );
+        assert!(
+            store
+                .close_snapshot_if_ended(transfer(1), SnapshotState::Expired, reason, &after(30))
+                .expect("closes")
+        );
+        assert!(matches!(
+            store
+                .renew_offer_snapshot(transfer(1), &after(31))
+                .expect("reads"),
+            Renewal::NotOpen(_)
+        ));
+    }
+
+    #[test]
+    fn a_read_after_the_end_answers_ended_and_renews_nothing() {
+        let mut store = Store::in_memory(environment()).expect("opens");
+        an_open_row(&mut store, 1, 1, 10);
+        assert!(matches!(
+            store
+                .renew_offer_snapshot(transfer(1), &after(16))
+                .expect("reads"),
+            Renewal::Ended(_)
+        ));
+        assert!(matches!(
+            store
+                .renew_offer_snapshot(transfer(9), &after(1))
+                .expect("reads"),
+            Renewal::Missing
+        ));
+        let row = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        assert_eq!(row.expires_at_ms, TimestampMs::new(BEGUN_AT + 15 * MINUTE));
+    }
+
+    #[test]
+    fn a_journal_of_the_version_before_offers_gains_the_columns_and_keeps_its_rows_and_expiry() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("transfers.sqlite");
+        let connection = rusqlite::Connection::open(&path).expect("opens");
+        connection
+            .execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES ({BEFORE_OFFERS_VERSION});
+                 CREATE TABLE ended_sessions (session_id BLOB PRIMARY KEY, ended_at_ms INTEGER NOT NULL);
+                 CREATE TABLE snapshots (
+                     transfer_id BLOB PRIMARY KEY, environment_id BLOB NOT NULL,
+                     actor_id TEXT NOT NULL, device_id BLOB, scope_id BLOB,
+                     source_transfer_id BLOB, immutability TEXT NOT NULL,
+                     source_label TEXT NOT NULL, stored_name TEXT, byte_len INTEGER NOT NULL,
+                     content_digest BLOB NOT NULL, reserved_byte_len INTEGER NOT NULL,
+                     state TEXT NOT NULL, cleanup_pending INTEGER NOT NULL DEFAULT 0,
+                     failure_reason TEXT, source_device INTEGER, source_file_id INTEGER,
+                     source_modified_ms INTEGER, created_at_ms INTEGER NOT NULL,
+                     expires_at_ms INTEGER NOT NULL);
+                 INSERT INTO snapshots (transfer_id, environment_id, actor_id, immutability,
+                                        source_label, byte_len, content_digest,
+                                        reserved_byte_len, state, created_at_ms, expires_at_ms)
+                 VALUES (X'{}', X'{}', 'local:501', 'staged_snapshot', 'an earlier source', 10,
+                         zeroblob(32), 10, 'open', 1000, 2000);",
+                "07".repeat(16),
+                "01".repeat(16),
+            ))
+            .expect("writes the journal");
+        drop(connection);
+
+        let store = Store::open(&path, environment()).expect("opens and migrates");
+        let version: i64 = rusqlite::Connection::open(&path)
+            .expect("opens")
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .expect("reads the version");
+        assert_eq!(version, SCHEMA_VERSION);
+        let row = store
+            .snapshot(transfer(7))
+            .expect("reads")
+            .expect("the earlier row is kept");
+        assert_eq!(row.offer, None, "an earlier row belongs to no offer");
+        assert_eq!(row.expires_at_ms, TimestampMs::new(2000));
+        assert!(row.life_ended(&reading(2000, 1, 0)));
+        assert!(
+            !row.life_ended(&reading(1999, 1, 500 * MINUTE)),
+            "it ends by its wall time alone, as it did"
+        );
+        let index: i64 = rusqlite::Connection::open(&path)
+            .expect("opens")
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'snapshots_one_live_for_an_offer'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reads the schema");
+        assert_eq!(index, 1);
     }
 }

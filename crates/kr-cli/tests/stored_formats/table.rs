@@ -1196,10 +1196,12 @@ pub fn table() -> Vec<Store> {
             // A journal at version 6, which a build that kept a draft's binding revision in a
             // column of the journal wrote, is migrated: the daemon of this release keeps the
             // revisions in the store beside the journal and brings the journal to the current
-            // version when it starts, and a rollback brings a journal at the current version, or at
-            // version 6, back to version 5 before the release before is checked. Remove the step
-            // from version 6, and the rollback of it, once no supported upgrade can start from a
-            // journal at version 6.
+            // version when it starts, and a rollback brings a journal at version 7, or at version
+            // 6, back to version 5 before the release before is checked. This release reads
+            // nothing through a version above the one it writes, so a journal that this release
+            // started, at the current version, is refused by the release before it, which writes
+            // and reads below it: no step goes back from it. Remove the step from version 6, and
+            // the rollback of it, once no supported upgrade can start from a journal at version 6.
             entry: entry(
                 "transfers",
                 StoreScope::Environment,

@@ -2716,7 +2716,8 @@ pub const JOURNAL_VERSION_WITH_THE_COLUMN: i64 = kr_transfer::store::COLUMN_VERS
 
 /// The schema version at which an environment's transfers journal holds the settlements of pastes:
 /// the version a rollback brings the journal back from ([`bring_the_journal_back_from_the_pastes`]).
-pub const JOURNAL_VERSION_WITH_THE_PASTES: i64 = kr_transfer::store::SCHEMA_VERSION;
+/// It does not follow the present schema: no step goes back from that.
+pub const JOURNAL_VERSION_WITH_THE_PASTES: i64 = kr_transfer::store::BEFORE_OFFERS_VERSION;
 
 /// The schema version a journal is brought back to: the one the release before reads.
 pub const JOURNAL_VERSION_BROUGHT_BACK_TO: i64 = kr_transfer::store::BEFORE_PASTES_VERSION;

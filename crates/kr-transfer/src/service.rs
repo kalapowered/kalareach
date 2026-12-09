@@ -575,6 +575,8 @@ pub(crate) struct RaceHooks {
     /// Runs in a sweep once the host has said it can prove its clock, before the sweep takes the
     /// journal to forget what is old. No journal guard is held when it runs.
     after_the_clock_answer: std::sync::RwLock<Option<ClockAnswerHook>>,
+    /// Runs at each point of the staging of an offered file's copy, with no guard held.
+    pub(crate) offer_hold: std::sync::RwLock<Option<crate::download::OfferHold>>,
 }
 
 /// The transfer service of one environment.
@@ -594,6 +596,8 @@ pub struct TransferService {
     pub(crate) clock: Arc<dyn Clock>,
     /// Set to stage every snapshot by copying its bytes, even where the filesystem clones.
     pub(crate) copy_snapshots: std::sync::atomic::AtomicBool,
+    /// The largest file an offer's snapshot may hold, in bytes.
+    pub(crate) offer_cap: std::sync::atomic::AtomicU64,
     #[cfg(feature = "testing")]
     pub(crate) race_hooks: RaceHooks,
 }
@@ -651,6 +655,7 @@ impl TransferService {
             payloads: Mutex::new(()),
             clock,
             copy_snapshots: std::sync::atomic::AtomicBool::new(false),
+            offer_cap: std::sync::atomic::AtomicU64::new(crate::download::OFFER_MAX_BYTES),
             #[cfg(feature = "testing")]
             race_hooks: RaceHooks::default(),
         })
@@ -3744,7 +3749,7 @@ impl TransferService {
     /// Removes every payload a closed transfer left behind, and releases its bytes.
     ///
     /// Returns how many were removed and how many still could not be.
-    fn retry_cleanup(&self) -> Result<(usize, usize)> {
+    pub(crate) fn retry_cleanup(&self) -> Result<(usize, usize)> {
         let mut removed = 0;
         let mut unremovable = 0;
         // Both lists are bound to locals first. A guard in the head of a `for` loop lives for the
@@ -3978,9 +3983,15 @@ impl TransferService {
         // would release a reservation whose file is about to exist, and nothing would be charged
         // for those bytes. An abandoned reservation is resolved at the next start, by recovery,
         // where nothing is in flight.
+        //
+        // A snapshot of an offered file is not this sweep's: its life is on two clocks, and the pass
+        // that the host runs each minute ([`TransferService::release_ended_offer_snapshots`])
+        // releases it, with a close that a chunk's renewal can win.
         let mut snapshots = self.locked()?.snapshots_in(SnapshotState::Open)?;
         let due = due_at();
-        snapshots.retain(|candidate| candidate.expires_at_ms.get() <= due.get());
+        snapshots.retain(|candidate| {
+            candidate.offer.is_none() && candidate.expires_at_ms.get() <= due.get()
+        });
         let now = if snapshots.is_empty() {
             None
         } else {

@@ -1698,6 +1698,7 @@ fn an_interrupted_snapshot_reservation_is_resolved_by_recovery() {
                     source_modified_ms: None,
                     created_at_ms: kr_protocol::scalars::TimestampMs::new(support::START_MS),
                     expires_at_ms: kr_protocol::scalars::TimestampMs::new(support::START_MS + 1),
+                    offer: None,
                 },
                 &[],
             )
