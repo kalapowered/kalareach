@@ -9499,14 +9499,17 @@ table that declares this member and a binding of exactly that connection's packa
 instance, neither ending nor revoked, and a component's fault changes neither: a table says what its
 package claims, and a package that is not bound has no standing to say where the agent's words are.
 A release that stands revoked has none, before a fault or after it, until the revocation is lifted.
-The worker keeps the
-newest moment of such service in memory, renews it when an instance ends, and answers `served` after
-the end to a caller whose history reaches that moment. No table that ships with the host declares the
-member, so a session answers `absent` until a package that declares it is bound.
+The worker keeps the newest moment of such service in memory, renews it when an instance ends, and
+answers `served` after the end to a caller whose history reaches that moment. No table that ships
+with the host declares the member, so a session answers `absent` until a package that declares it is
+bound.
 
 Where a connection's table declares the member, the worker reads each frame of that notification
-that the upstream sends, after the frame was recorded and forwarded, and the method is tested and
-the frame parsed outside the broker's lock. A frame becomes one entry of the kind `message` in the
+that the upstream sends, after the frame was recorded and forwarded. The method is tested and the
+frame parsed outside the broker's lock, which is taken only to check and to write; the stream's
+reader, which parses under the lock, takes no frame of this method. The path that receives a
+connection's frames classifies each one under the lock, up to the native frame limit, whatever its
+method. A frame becomes one entry of the kind `message` in the
 instance's own history, under the same rights, filters and privacy hold as the entries beside it,
 only when it is the agent's message by the table's condition (a person's message, a command's
 output, a reasoning item and a tool's result are not); it names the instance's bound thread under

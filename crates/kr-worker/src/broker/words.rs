@@ -40,6 +40,11 @@
 //! once more and write. The size test, the parse, the conditions and the decoding of the frame run
 //! between the two, outside it, and the test of the method runs before either, in the owner of the
 //! connection, which keeps the route's method from the day the connection opened.
+//!
+//! The stream's reader, which parses a frame under the lock, takes no frame of the words' method
+//! ([`crate::broker::reading::Reading::reads_notification`] is false for it). The receive path
+//! classifies every frame of a connection under the lock, up to the native frame limit, for this
+//! method as for every other.
 
 use std::collections::BTreeMap;
 
