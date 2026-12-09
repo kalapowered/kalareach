@@ -749,7 +749,7 @@ impl PrivacyMode {
 
     /// Turns privacy mode off.
     ///
-    /// Retention starts again from this moment, and it starts under a generation of its own.
+    /// Retention starts again, and it starts under a generation of its own.
     /// Leaving the generation where it was would leave every result admitted during the private
     /// interval acceptable the moment privacy mode was turned off, which is the one thing the
     /// generation exists to prevent: the boundary is what work was admitted on either side of,

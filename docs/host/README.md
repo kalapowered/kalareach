@@ -5964,9 +5964,11 @@ holds numbers and marks alone: the shell's counter of the newest line it took, w
 ended and whether it was left out; no text and no folder. The foreground read is another thing. It
 gives the adoption watch the executable paths and the bypass values the shell's question was given
 for the line it runs, so a program adopted under privacy mode keeps its bypass, and the answers
-given for the line before the turn-on are removed at the turn-on. While the line is one the worker
-left out, and for as long as it is the line the shell runs, those answers name no program: a
-program is named by its image. After privacy mode is turned off the worker keeps a command only when
+given for the line before the turn-on are removed at the turn-on. While the session keeps no
+content, and while the line is one the records marked as left out, those answers name no program:
+a program is named by its image. A kept line that still runs at the turn-on is marked at once, so
+it keeps the image's name after privacy mode is turned off, for as long as it is the line the shell
+runs. After privacy mode is turned off the worker keeps a command only when
 the shell stamped its start after the moment the worker resumed keeping records, and not later than
 the worker's own clock. A command that began before privacy mode turned on, or under it, is
 therefore not kept by its start or its ending, however late either report comes, and the
@@ -6421,9 +6423,10 @@ what it removes is exactly the thing a person cannot check for themselves.
   through privacy mode until then, and a program started under privacy mode leaves none. The
   executable paths and bypass values the shell's questions were given for the newest line (at most
   sixteen) are kept for a line accepted under privacy mode too, until a question of another line
-  replaces them or the next turn-on removes them. Only the adoption watch reads the answers, for a
-  program's bypass, and only the worker's own naming of the foreground program reads the other; no
-  read of the session serves either, and none is written to disk.
+  replaces them or the next turn-on removes them. The adoption watch reads the answers, for a
+  program's bypass, and the worker's own naming of the foreground program reads them too, for a
+  kept line (for a line left out it reads none), and only that naming reads what the program ran
+  with. No read of the session serves either, and none is written to disk.
 * **The files that mark a host's claim stay.** A claim is marked by an empty file in the state root
   whose name is a digest of a word of the conversation, taken from a typed command. Privacy mode
   removes none of them.
