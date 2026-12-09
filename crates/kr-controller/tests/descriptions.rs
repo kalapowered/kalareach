@@ -1671,18 +1671,20 @@ async fn privacy_mode_removes_the_description_and_describes_nothing_captured_whi
         "nothing generated is shown"
     );
 
-    // Captured while private: the worker records nothing, so there is nothing to describe.
-    environment.workers[0].report("secret", "/home/a/while-private", None);
+    // Captured while private: the worker records nothing, so there is nothing to describe. Each
+    // line the shell accepts has a prompt generation of its own.
+    environment.workers[0].report_at(2, "secret", "/home/a/while-private", None);
     // Turned off: a fresh change is described under the new generation, and the one from while
     // private never is.
     environment.privacy(false).await;
     environment.until_privacy_settled().await;
-    // The next line is one a person types after the turn-off: its start is after the moment the
-    // session resumed keeping records, which is what keeps it.
+    // The next line is a new one that a person types after the turn-off: it has a prompt
+    // generation of its own and its start is after the moment the session resumed keeping
+    // records, which is what keeps it. The report of a line that was left out stays out.
     environment.workers[0]
         .until_the_clock_passes_the_turn_off()
         .await;
-    environment.workers[0].report("make", "/home/a/after", None);
+    environment.workers[0].report_at(3, "make", "/home/a/after", None);
     let after = environment
         .describe_until(
             "a description after privacy mode",
