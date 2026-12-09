@@ -604,9 +604,10 @@ async fn an_unreadable_index_holds_back_only_the_releases_it_decides() {
 }
 
 /// While an enrolment's index cannot be read, a release of it that the host's own records end is
-/// sent as the empty cap and the end and nothing else: a disable, the allowlist's exclusion, and a
-/// removal that a binding still holds. The caps of the control are not empty, so the end that goes
-/// out is not the state a whole plan makes.
+/// sent as the empty cap and the end and nothing else: a disable, the allowlist's exclusion (of an
+/// installation, and of a release a binding holds that no installation of this enrolment
+/// describes), and a removal that a binding still holds. The caps of the control are not empty, so
+/// the end that goes out is not the state a whole plan makes.
 #[tokio::test]
 async fn a_release_the_records_end_gets_the_empty_cap_and_the_end_while_its_index_is_unreadable() {
     let ended = |plan: &kr_plugin_catalogue::AdmissionPlan,
@@ -697,6 +698,41 @@ async fn a_release_the_records_end_gets_the_empty_cap_and_the_end_while_its_inde
     let key = key_of_release(&release);
     assert!(plan.withheld().contains(&key));
     ended(&plan, &key);
+
+    // The allowlist's exclusion of a release a binding holds while another enrolment's
+    // installation of the package stands: the release has no installation of its own, and the
+    // end that goes out for it is the empty one, whatever its retirement recorded.
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut mixed = mixed_store(home.path(), false).await;
+    let live = [mixed.held.clone()];
+    let held_key = mixed.official_key();
+    let another = PluginId::new("kalareach/another-adapter").expect("a valid plugin identifier");
+    mixed
+        .catalogue
+        .set_allowed_adapters(Some(BTreeSet::from([another])), &Owner::acting())
+        .expect("in force");
+    let whole = states(&mixed.catalogue, &live);
+    let retired = state_of(&whole, &held_key).expect("the control: a state");
+    assert!(
+        retired.grant_cap.contains(&PluginCapability::MetadataMatch),
+        "the control: the retirement recorded a cap that is not empty: {retired:?}"
+    );
+    assert!(spoil_the_index_of(&mixed.catalogue, &mixed.official, false) > 0);
+    let plan = mixed
+        .catalogue
+        .admission_plan(environment(), &live, &this_host())
+        .expect("a plan");
+    assert!(plan.withheld().contains(&held_key));
+    let sent = state_of(plan.releases(), &held_key);
+    assert!(
+        sent.is_some(),
+        "the allowlist's exclusion ends a release a binding holds: {:?}",
+        plan.releases()
+    );
+    let state = sent.expect("asserted above");
+    assert!(state.revocation.is_none(), "{state:?}");
+    assert!(state.grant_cap.is_empty(), "an empty cap: {state:?}");
+    assert!(state.ends_at_next_boundary, "the end: {state:?}");
 }
 
 /// The list of what is installed does not fail because one index cannot be read: the installation
