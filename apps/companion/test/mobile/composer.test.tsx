@@ -474,13 +474,16 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
   }
 
   it('has the composer in its short form where the host offers a send, keeps Stop with the terminal keys, and leaves Steer and Queue to the conversation', async () => {
-    await underTerminal()
+    const person = await underTerminal()
 
     const field = screen.getByLabelText('Message this session')
     expect(field.closest('.ms-compose')).not.toBeNull()
     expect(field.closest('.ms-dock')).toBeNull()
     expect(screen.getByRole('button', { name: 'Show all of the composer' })).toHaveAttribute('aria-expanded', 'false')
+    // Send keeps its slot while a turn runs; Stop is the first item of the tray beside the keys.
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
     const stop = screen.getByRole('button', { name: 'Stop' })
     expect(stop).toBeEnabled()
     expect(stop.closest('.ms-dock')).not.toBeNull()
@@ -498,7 +501,8 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
       }
     }))
 
-    await person.click((await reach('Stop')))
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+    await person.click(await reach('Stop'))
 
     await waitFor(() => {
       expect(interrupted).toEqual(['turn-9'])

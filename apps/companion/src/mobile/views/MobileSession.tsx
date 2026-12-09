@@ -2202,7 +2202,8 @@ export function MobileSession({
                   fieldEmpty={fieldEmpty}
                   steer={steerAction}
                   queue={queueAction}
-                  stop={stopAction}
+                  // In the terminal view Stop stands in the dock beside the keys, so Send keeps its slot.
+                  stop={pane === 'terminal' ? null : stopAction}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
