@@ -277,6 +277,7 @@ pub(crate) const fn described_in(method: Method) -> Section {
         | Method::DownloadBegin
         | Method::DownloadChunk => at(TRANSFER, "The seven methods"),
         Method::TransferStreams => at(TRANSFER, "Asking a host which streams it takes"),
+        Method::OfferBegin | Method::OfferAcknowledge => at(TRANSFER, "Offering a file to a phone"),
         Method::SessionImages => at(TRANSFER, "Listing a session's images"),
 
         Method::ProjectList

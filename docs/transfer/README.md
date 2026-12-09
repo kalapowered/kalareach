@@ -1071,6 +1071,24 @@ application and shown again.
 The phone's picker hands the application at most 64 MiB (`MAX_HANDED_BYTES`), whatever the host's
 2 GiB bound on one upload.
 
+## Offering a file to a phone
+
+A program in a session can offer the owner's phone one file of the computer. Two methods carry the
+phone's half of it:
+
+| Method | Effect | What it does |
+| --- | --- | --- |
+| `offer.begin` | read | Stages the copy of one offered file and describes its chunks. Only the owner's paired phone may ask, only while the offer is open and privacy mode is off |
+| `offer.acknowledge` | write | Says the phone has the whole file: the caller's own copy is released and the offer ends as answered. A repeat answers as the first did |
+
+`offer.begin` names the environment, the session and the offer. `offer.acknowledge` names the
+environment, the session and the transfer that `offer.begin` answered with. Neither accepts a path, a
+folder or a scope: a request that carries one is refused when its parameters are read.
+
+The chunks travel on the download stream kind. The host lists that kind in `transfer.streams` only to
+a connection that selected the file capability, so a phone that did not select it reads the list it
+always did.
+
 ## Attachments, drafts and insertion
 
 `upload.finish` returns an `AttachmentHandle`: an opaque, environment-bound identity with the
