@@ -1466,15 +1466,18 @@ mod tests {
             .expect("takes every right away");
         // A process that is not held by modes at all enters it anyway, and has no case here.
         let held_by_modes = std::fs::read_dir(&closed).is_err();
+        // The variant whose expected chain is the home directory's own comes first: a start that
+        // fell back to the home directory would match it and go ahead, and the case fails there, at
+        // "the start went ahead", and not at the words of another variant.
         let mut variants = vec![
             (
                 host.root().join("not-there"),
-                the_chain_of(&work),
+                the_chain_of(&home),
                 "is not there",
             ),
             (
                 host.root().join("not-there"),
-                the_chain_of(&home),
+                the_chain_of(&work),
                 "is not there",
             ),
             (file, the_chain_of(&work), "is not a directory"),
