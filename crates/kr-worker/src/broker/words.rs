@@ -56,6 +56,7 @@ use kr_protocol::ids::{
 use kr_protocol::scalars::TimestampMs;
 
 use crate::broker::gateway::MAX_NATIVE_FRAME_BYTES;
+use crate::broker::observation::ObservationLane;
 use crate::broker::reading::WordsRoute;
 use crate::broker::semantic::{AgentWords, NotWords, WordsRefused};
 use crate::broker::{Broker, BrokerState, PackageIdentity};
@@ -192,6 +193,35 @@ impl BrokerState {
             .native_connection_of(instance)
             .map(|held| held.connection)
             == Some(connection)
+    }
+
+    /// Returns true when `method` is the connection's route of the agent's words and the turn that
+    /// runs on its instance began under a mark that privacy mode has since moved off (or stands on
+    /// now): words of that turn are kept by no writer, and the observation entry of the route's own
+    /// frame is not retained for a replay either. A frame of any other method is not asked about
+    /// the turn.
+    pub(super) fn is_the_words_of_a_turn_that_crossed_privacy_mode(
+        &self,
+        connection: GatewayConnectionId,
+        method: &UpstreamMethod,
+        lane: &ObservationLane,
+    ) -> bool {
+        let routed = self
+            .gateway
+            .connection(connection)
+            .and_then(|held| held.reading.as_ref())
+            .and_then(|reading| reading.agent_message.as_ref())
+            .is_some_and(|route| &route.method == method);
+        routed
+            && self
+                .gateway
+                .instance_of(connection)
+                .and_then(|instance| self.instances.get(&instance))
+                .and_then(|instance| {
+                    let turn = instance.turn_id.as_ref()?;
+                    instance.turn_marks.of(turn)
+                })
+                .is_some_and(|mark| !lane.unchanged_since(mark))
     }
 
     /// Checks everything once more and writes the words, under the lock.

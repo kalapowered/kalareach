@@ -1039,11 +1039,27 @@ impl ObservationLane {
             Source::Terminal(Arc::clone(bytes)),
             bytes.len() as u64,
             at_ms,
+            false,
         ))
     }
 
     /// Pushes one upstream frame. Never waits.
     pub fn push_native(&self, frame: NativeFrame, at_ms: u64) -> Option<Pushed> {
+        self.push_native_as(frame, at_ms, false)
+    }
+
+    /// Pushes one upstream frame whose entry is private where `made_in_privacy` says so, though
+    /// privacy mode may stand off now: the entry is offered live and never retained, as one made
+    /// in privacy mode is. Never waits.
+    ///
+    /// A frame that is held for a test (a request the broker recorded) is pushed again without
+    /// the flag; the frames that carry it are notifications and are never held.
+    pub(super) fn push_native_as(
+        &self,
+        frame: NativeFrame,
+        at_ms: u64,
+        made_in_privacy: bool,
+    ) -> Option<Pushed> {
         if !self.wants_native() {
             return None;
         }
@@ -1059,10 +1075,10 @@ impl ObservationLane {
             return Some(Pushed::Kept);
         }
         let bytes = frame.bytes.len() as u64;
-        Some(self.push(Source::Native(frame), bytes, at_ms))
+        Some(self.push(Source::Native(frame), bytes, at_ms, made_in_privacy))
     }
 
-    fn push(&self, source: Source, bytes: u64, at_ms: u64) -> Pushed {
+    fn push(&self, source: Source, bytes: u64, at_ms: u64, made_in_privacy: bool) -> Pushed {
         let cost = bytes.saturating_add(ENTRY_OVERHEAD_BYTES);
         let mut inner = self.inner.unchecked();
         let seq = inner.next_seq;
@@ -1071,7 +1087,7 @@ impl ObservationLane {
             seq,
             source,
             at_ms,
-            private: self.private.load(Ordering::Acquire),
+            private: made_in_privacy || self.private.load(Ordering::Acquire),
             cost,
             loss_before: LaneLoss::default(),
         };
@@ -2578,6 +2594,9 @@ pub(super) struct NativeTap {
     handle: Option<SourceEventHandle>,
     request_id: Option<String>,
     recorded: Option<Recorded>,
+    /// The frame is the words' route of the connection and the turn that runs crossed a change of
+    /// privacy mode: its entry is private, as one made in privacy mode is.
+    made_in_privacy: bool,
 }
 
 impl super::BrokerState {
@@ -2589,11 +2608,17 @@ impl super::BrokerState {
     /// it may carry one, and nothing a component is offered may. A frame goes with the package whose
     /// table read the connection, and a frame the upstream is waiting on goes under the handle the
     /// broker retained it under.
+    ///
+    /// The frame of the connection's route of the agent's own words is private where the turn that
+    /// runs crossed a change of privacy mode, as the writer of the words judges it: it is offered
+    /// live and never retained for a replay. A frame of any other method keeps the rule of the
+    /// lane's present mode alone.
     pub(super) fn observation_tap(
         &self,
         connection: kr_protocol::ids::GatewayConnectionId,
         forwarded: &super::gateway::Forwarded,
         resource: Option<&kr_protocol::gateway::PendingResource>,
+        lane: &ObservationLane,
     ) -> Option<NativeTap> {
         if !forwarded.classification.declared || forwarded.classification.carries_credentials() {
             return None;
@@ -2623,6 +2648,11 @@ impl super::BrokerState {
             handle,
             request_id,
             recorded,
+            made_in_privacy: self.is_the_words_of_a_turn_that_crossed_privacy_mode(
+                connection,
+                &forwarded.method,
+                lane,
+            ),
         })
     }
 }
@@ -2639,7 +2669,7 @@ impl Broker {
         let Some(tap) = tap else {
             return;
         };
-        let _pushed = self.observation.push_native(
+        let _pushed = self.observation.push_native_as(
             NativeFrame {
                 instance: tap.instance,
                 package: tap.package,
@@ -2649,6 +2679,7 @@ impl Broker {
                 bytes: Arc::from(frame),
             },
             now.get(),
+            tap.made_in_privacy,
         );
     }
 

@@ -5463,6 +5463,103 @@ async fn a_turn_that_met_no_change_is_written_after_a_start_again() {
     assert_eq!(world.words(), vec!["Again.".to_owned(), "Back.".to_owned()]);
 }
 
+/// A fresh handle for each piece of an entry that a window records.
+fn fresh_handle() -> Option<kr_protocol::ids::SourceEventHandle> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    kr_protocol::ids::SourceEventHandle::new(format!("src-{number}")).ok()
+}
+
+/// The frame of the words' route of a turn that crossed a change of privacy mode is offered as it
+/// was, and is no part of what a replay keeps: its entry is a hole in the window of a binding, as
+/// an entry made in privacy mode is. Another frame of the same turn, and the words' frame of a
+/// turn that began after the change, are kept as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_words_frame_of_a_turn_that_crossed_privacy_mode_is_a_hole_in_the_replay_window() {
+    use kr_worker::broker::window::Stream;
+    use kr_worker::broker::words::NoLine;
+    let world = World::in_a_turn().await;
+    let lane = world.broker.observation();
+    lane.set_wanted(true, false);
+    lane.set_writer_open_for_tests(Some(true));
+    lane.session_changed(true);
+    assert!(lane.is_capturing(), "the session can replay");
+    let binding = binding_id();
+    // What the pump does with the entries it takes off the lane: the sequence number of each.
+    let record = || -> Vec<u64> {
+        let mut seqs = Vec::new();
+        for _ in 0..8 {
+            let Some(entry) = lane.take().entry else {
+                break;
+            };
+            assert!(lane.capture(binding, &entry, fresh_handle).is_some());
+            lane.finish(&entry);
+            seqs.push(entry.seq());
+        }
+        seqs
+    };
+    let kept = || -> Vec<u64> {
+        lane.window_of(binding)
+            .map(|window| window.kept.iter().map(|(seq, ..)| *seq).collect())
+            .unwrap_or_default()
+    };
+
+    // The turn crosses a change of privacy mode: a delta of it, then its words.
+    lane.set_private(true);
+    lane.set_private(false);
+    world
+        .server_says(
+            r#"{"method":"item/agentMessage/delta","params":{"threadId":"thread-1","delta":"Cro"}}"#,
+        )
+        .await;
+    world
+        .server_says(&item_completed(
+            "thread-1",
+            "i-1",
+            "agentMessage",
+            "Crossed.",
+        ))
+        .await;
+    assert_eq!(world.words(), Vec::<String>::new());
+    assert_eq!(world.no_line(NoLine::PrivacyChanged), 1);
+    let seqs = record();
+    let [delta, words] = seqs[..] else {
+        panic!("the lane held the delta and the words' frame: {seqs:?}");
+    };
+    assert_eq!(
+        kept(),
+        vec![delta],
+        "the delta of the turn is kept as before, and the words' frame is not"
+    );
+    let holes = lane.window_of(binding).expect("a window").holes;
+    assert_eq!(holes.len(), 1, "the words' frame is a hole: {holes:?}");
+    assert_eq!(holes[0].stream, Stream::Native);
+    assert_eq!((holes[0].first_seq, holes[0].last_seq), (words, words));
+
+    // A turn that began after the change keeps its words, and the window keeps its frame.
+    world
+        .server_says(&turn_event("turn/completed", "thread-1", "turn-1"))
+        .await;
+    world
+        .server_says(&turn_event("turn/started", "thread-1", "turn-2"))
+        .await;
+    world
+        .server_says(&item_completed("thread-1", "i-2", "agentMessage", "Kept."))
+        .await;
+    assert_eq!(world.words(), vec!["Kept.".to_owned()]);
+    let seqs = record();
+    let kept_words = *seqs.last().expect("the words' frame of the second turn");
+    assert!(
+        kept().contains(&kept_words),
+        "the words' frame of a turn that crossed nothing is kept"
+    );
+    assert_eq!(
+        lane.window_of(binding).expect("a window").holes.len(),
+        1,
+        "no second hole"
+    );
+}
+
 /// The route is the connector's claim and a binding is its standing: where the release is revoked,
 /// its frames give no line, and where the revocation no longer stands they do again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
