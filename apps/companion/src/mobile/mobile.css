@@ -814,20 +814,26 @@
 }
 
 /*
- * Where the view holds words and no screen (a share without the live screen, a session that is not open),
- * nothing owns the touch, so the view scrolls under a finger and the way on that stands under the words is
- * reached at any size of text. It is the scroll container, so the body's own rule for a finger does not reach it.
+ * Where the view holds words and no screen (a share without the live screen, a session that is not open) or the
+ * words of a terminal that has ended above its last screen, they can be taller than the room at a large text
+ * size, and the way on that stands under them (open the output, attach again) must still be reached. Nothing
+ * there owns the touch, so the view scrolls under a finger. It is the scroll container, so the body's own rule
+ * for a finger does not reach it.
  */
-.m-session[data-pane='terminal'] .ms-view:has(> .m-empty) {
-  display: block;
+.m-session[data-pane='terminal'] .ms-view:is(:has(> .m-empty), :has(> .banner)) {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: none;
   touch-action: pan-y;
 }
 
-.m-session[data-pane='terminal'] .ms-view:has(> .m-empty)::-webkit-scrollbar {
+.m-session[data-pane='terminal'] .ms-view:is(:has(> .m-empty), :has(> .banner))::-webkit-scrollbar {
   display: none;
+}
+
+/* Under the words of an ended terminal its last screen keeps the floor, and the view scrolls to it. */
+.m-session[data-pane='terminal'] .ms-view:has(> .banner) > .m-terminal {
+  min-block-size: var(--view-floor);
 }
 
 /*

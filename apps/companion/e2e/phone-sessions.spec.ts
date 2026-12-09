@@ -363,6 +363,52 @@ test('reaches the way into the output under the sentence of a share with no live
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'output')
 })
 
+// A terminal that has ended, at the largest text: its words and the two ways on take more than the room above the
+// foot, and the last screen keeps its floor under them, so the ways on are reached by scrolling the view.
+test('reaches both ways on under the words of an ended terminal at the largest text, by a scroll, with its last screen below', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+  await page.evaluate(() => {
+    window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
+  })
+  await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+
+  const view = page.locator('.m-session[data-pane="terminal"] .ms-view')
+  const again = page.getByTestId('attach-again')
+  const output = page.getByRole('button', { name: 'Open the output' })
+  const seen = await view.evaluate((node) => {
+    const style = getComputedStyle(node)
+    const lines = Array.from(node.querySelectorAll('[data-testid="mobile-terminal-line"]'))
+    const pitch = (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+    return {
+      overflowY: style.overflowY,
+      touchAction: style.touchAction,
+      client: node.clientHeight,
+      scroll: node.scrollHeight,
+      screenRoom: (node.querySelector('.m-terminal')?.getBoundingClientRect().height ?? 0) - 4 * pitch
+    }
+  })
+  const said = JSON.stringify(seen)
+  // The words and the screen do not fit the room, so the scroll below proves something.
+  expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
+  expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
+  expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')
+  expect(seen.screenRoom, `the last screen keeps at least its four rows: ${said}`).toBeGreaterThanOrEqual(0)
+
+  const box = await view.boundingBox()
+  if (box === null) throw new Error('the view has no box')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, 1200)
+  await expect(output).toBeInViewport({ ratio: 1 })
+  await page.mouse.wheel(0, -1200)
+  await expect(again).toBeInViewport({ ratio: 1 })
+})
+
 for (const surface of ['ios', 'android'] as const) {
   test(`keeps two computers, open details and the Forget question inside 320 points at the largest text, ${surface}`, async ({
     page
