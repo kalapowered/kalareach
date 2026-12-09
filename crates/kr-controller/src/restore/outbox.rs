@@ -72,6 +72,13 @@ struct State {
     said: Vec<String>,
 }
 
+/// Whether the writer's wait before a new try of a write that failed goes on. It ends when a newer
+/// snapshot is waiting (that one is taken in the place of the one that failed) and when the outbox
+/// has stopped (the snapshot that failed has one last try).
+fn retry_wait_goes_on(state: &State) -> bool {
+    state.waiting.is_none() && !state.stopped
+}
+
 /// The snapshots waiting for the writer, and the writer's loop.
 pub struct Outbox {
     path: PathBuf,
@@ -219,9 +226,7 @@ impl Outbox {
                 }
                 let (state, _) = self
                     .changed
-                    .wait_timeout_while(self.lock(), delay, |state| {
-                        state.waiting.is_none() && !state.stopped
-                    })
+                    .wait_timeout_while(self.lock(), delay, |state| retry_wait_goes_on(state))
                     .unwrap_or_else(PoisonError::into_inner);
                 if state.waiting.is_some() {
                     break;
@@ -257,5 +262,36 @@ impl Outbox {
             .wait_timeout_while(state, bound, |state| !state.stopped)
             .unwrap_or_else(PoisonError::into_inner);
         state.stopped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The claim of the stop that has no clock to show it: the wait before a new try is a wait on a
+    /// condition with a bound of up to a minute, so a wait that a stop failed to end differs from
+    /// one that it ended only by how long the writer sleeps, and a case that watches for that ends
+    /// at a bound of its own. This one reads the condition the wait is made on, which takes no time.
+    #[test]
+    fn the_wait_for_a_retry_ends_at_a_stop_and_at_a_newer_snapshot_and_at_nothing_else() {
+        let mut state = State::default();
+        assert!(
+            retry_wait_goes_on(&state),
+            "control: with no snapshot waiting and no stop, the wait goes on"
+        );
+
+        state.waiting = Some((2, vec![1]));
+        assert!(
+            !retry_wait_goes_on(&state),
+            "a newer snapshot ends the wait, and is taken in the place of the one that failed"
+        );
+
+        state.waiting = None;
+        state.stopped = true;
+        assert!(
+            !retry_wait_goes_on(&state),
+            "a stop ends the wait, so that the snapshot that failed has one last try"
+        );
     }
 }
