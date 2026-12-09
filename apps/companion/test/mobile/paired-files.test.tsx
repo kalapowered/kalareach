@@ -421,7 +421,7 @@ describe('a file picked on a phone paired with a host', () => {
       await pick(person, 'one.pdf', 3)
       const first = await started(controls)
       // Leaving the session ends its screen and opening it makes a new one; the first file goes on.
-      await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+      await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
       await openRow(person)
       await attachControl()
       await pick(person, 'two.pdf', 4)

@@ -44,6 +44,13 @@ const SHELLS = {
           <App />
         </AppProvider>
       ),
+    // Where the connection line stands: the desktop's bar has it in a session.
+    openWithLine: (port: HostPort) =>
+      render(
+        <AppProvider port={port} initialPlace={{ view: 'session', sessionId: MAIN, pane: 'semantic' }}>
+          <App />
+        </AppProvider>
+      ),
     line: () => document.querySelector('.topbar .connection'),
     beside: () => document.querySelector('main')?.textContent ?? '',
     live: 'Connected to this machine'
@@ -61,6 +68,14 @@ const SHELLS = {
         window.history.replaceState(null, '', '/')
       }
     },
+    // The phone's bar has the connection line outside a session only, so the case that reads the line
+    // opens the inbox.
+    openWithLine: (port: HostPort) =>
+      render(
+        <AppProvider port={port}>
+          <MobileApp surface="ios" storage={null} />
+        </AppProvider>
+      ),
     line: () => document.querySelector('.m-connection'),
     beside: () => document.querySelector('.m-main')?.textContent ?? '',
     live: ''
@@ -78,8 +93,9 @@ async function outage(shell: keyof typeof SHELLS, marked: boolean): Promise<Run>
   open(port)
   // The phone opens the session on its terminal first; the screens compared here are the conversation's.
   if (shell === 'phone') await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
+  // A session's bar on the phone draws no connection line, so the phone's line stays empty throughout.
   await waitFor(() => {
-    expect(line()?.textContent).toBe(live)
+    expect(line()?.textContent ?? '').toBe(live)
   })
   await waitFor(() => {
     expect(beside().length).toBeGreaterThan(0)
@@ -162,8 +178,8 @@ for (const shell of ['desktop', 'phone'] as const) {
     // navigation and is not spoken to when it changes.
     it('keeps the connection line out of every live region while the mark shows', async () => {
       const { port, controls } = fakeHost()
-      const { open, line, live } = SHELLS[shell]
-      open(port)
+      const { openWithLine, line, live } = SHELLS[shell]
+      openWithLine(port)
       await waitFor(() => {
         expect(line()?.textContent).toBe(live)
       })
@@ -171,7 +187,9 @@ for (const shell of ['desktop', 'phone'] as const) {
         controls.setConnected(false, UNREACHED)
         controls.setStillReaching('paired')
       })
-      await screen.findAllByText(LOST)
+      await waitFor(() => {
+        expect(line()?.textContent).toContain('Still trying to reach your computer')
+      })
       const marked = line()
       expect(marked?.textContent).toContain('Still trying to reach your computer')
       expect(marked?.closest('[aria-live], [role="status"], [role="alert"], [data-announcements]')).toBeNull()

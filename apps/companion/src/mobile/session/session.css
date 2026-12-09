@@ -113,8 +113,8 @@
   white-space: nowrap;
 }
 
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .ms-banners:not([data-count='0']) {
-  margin-block-end: var(--gap-3);
+.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .ms-switch:not(:has(:focus-visible)) {
+  margin-block-end: 0;
 }
 
 .m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {
@@ -148,8 +148,8 @@
     white-space: nowrap;
   }
 
-  .m-session[data-pane='terminal']:has(.ms-dock) .ms-banners:not([data-count='0']) {
-    margin-block-end: var(--gap-3);
+  .m-session[data-pane='terminal']:has(.ms-dock) .ms-switch:not(:has(:focus-visible)) {
+    margin-block-end: 0;
   }
 
   .m-session[data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {

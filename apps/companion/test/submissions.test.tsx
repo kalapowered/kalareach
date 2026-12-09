@@ -1458,7 +1458,7 @@ describe('on the phone', () => {
       })
       await person.click(await release())
       // The person leaves the session and opens it again: a new opening takes the screen's place.
-      await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+      await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
       await openRow(person)
       letGo()
       await flush()

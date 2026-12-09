@@ -394,6 +394,17 @@ export interface AttentionCounts {
   readonly actionable: number
 }
 
+/**
+ * The items a person can act on, which the badge counts: the decisions, the waiting agents, the
+ * failed actions and the finished turns that name a session.
+ */
+export function actionableItems(inbox: AttentionReadResult): readonly AttentionItem[] {
+  return inbox.items.filter((item) => {
+    const kind = kindOf(item)
+    return kind === 'pending_decision' || kind === 'agent_waiting' || kind === 'failed_action' || isFinishedTurn(item)
+  })
+}
+
 /** Counts the inbox by kind. */
 export function count(inbox: AttentionReadResult): AttentionCounts {
   const counts = {
@@ -408,11 +419,7 @@ export function count(inbox: AttentionReadResult): AttentionCounts {
     notice: 0
   }
   for (const item of inbox.items) counts[kindOf(item)] += 1
-  const finished = inbox.items.filter(isFinishedTurn).length
-  return {
-    ...counts,
-    actionable: counts.pending_decision + counts.agent_waiting + counts.failed_action + finished
-  }
+  return { ...counts, actionable: actionableItems(inbox).length }
 }
 
 /** The filters the inbox offers: every kind, and everything. */

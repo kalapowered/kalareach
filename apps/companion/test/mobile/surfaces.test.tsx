@@ -710,7 +710,7 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
       expect(screen.getByText('Applied')).toBeInTheDocument()
     })
 
-    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
     await openRow(person, /Session 2/)
     await screen.findByLabelText('Message this session')
     expect(screen.queryByText('Applied')).toBeNull()
@@ -1250,7 +1250,16 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     }
   }
 
-  it('says neither contact nor its loss, in the bar or the session, until the shell answers', async () => {
+  /** Opens the phone on its first place, the inbox, where the bar along the top says how the connection stands. */
+  function openOnInbox(port: HostPort): void {
+    render(
+      <AppProvider port={port}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+  }
+
+  it('says neither contact nor its loss, in the session, until the shell answers', async () => {
     const { port, controls } = fakeHost()
     const held = controls.hold('connectionState')
     openFromNotification(port)
@@ -1260,7 +1269,8 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     await userEvent.click(await screen.findByRole('tab', { name: 'Conversation' }))
     await screen.findByLabelText('Message this session')
 
-    expect(topBar()).toBe('Checking the connection…')
+    // A session's bar has no line about the connection: the screen says it, once, in its own notice.
+    expect(topBar()).toBe('')
     expect(topBarDot()).toBeNull()
     expect(screen.queryByText(LOST)).toBeNull()
 
@@ -1275,7 +1285,18 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     expect(screen.queryByText(LOST)).toBeNull()
   })
 
-  it('shows the loss of contact once the shell has answered with it', async () => {
+  it('says it is checking in the bar of a place that is not a session, until the shell answers', async () => {
+    const { port, controls } = fakeHost()
+    const held = controls.hold('connectionState')
+    openOnInbox(port)
+    await waitFor(() => {
+      expect(held.count).toBe(1)
+    })
+    expect(topBar()).toBe('Checking the connection…')
+    expect(topBarDot()).toBeNull()
+  })
+
+  it('shows the loss of contact once the shell has answered with it, in the session as a notice only', async () => {
     const { port, controls } = fakeHost()
     const held = controls.hold('connectionState')
     controls.setConnected(false)
@@ -1291,17 +1312,26 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
         setTimeout(resolve, 0)
       })
     })
-    expect(topBar()).toBe('this host cannot be contacted right now')
     expect(await screen.findByText(LOST)).toBeInTheDocument()
+    expect(topBar()).toBe('')
     // The computer is out of contact, so the banner says what to do about it.
     expect(
       screen.getByText(/Check that the computer is on and online\. .*run kr doctor on that computer\./)
     ).toBeInTheDocument()
   })
 
+  it('says why contact is lost in the bar of a place that is not a session', async () => {
+    const { port, controls } = fakeHost()
+    controls.setConnected(false)
+    openOnInbox(port)
+    await waitFor(() => {
+      expect(topBar()).toBe('this host cannot be contacted right now')
+    })
+  })
+
   it('shows a first read that failed as a failure, in its own words', async () => {
     const { port } = fakeHost()
-    openFromNotification({
+    openOnInbox({
       ...port,
       // The feed could read no state and heard none: the failure of that read is told.
       watchConnection: (_show, failed) => {
@@ -1321,7 +1351,7 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
 
   it('shows the contact it read when nothing was held', async () => {
     const { port } = fakeHost()
-    openFromNotification(port)
+    openOnInbox(port)
     await waitFor(() => {
       expect(topBar()).toBe('')
     })

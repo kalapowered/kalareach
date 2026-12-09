@@ -1659,7 +1659,24 @@ export function MobileSession({
       // The composer's one short form: the field with its controls beside it, while a keyboard is up or the window is low.
       data-composer={keyboardUp || lowRoom ? 'line' : undefined}
     >
-      <div>
+      {/* The session's skeleton, the same in both views: the body holds the switch row, the notices and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
+      <div className="ms-body">
+      <div className="ms-switch">
+        <Segmented
+          label="Session view"
+          value={pane}
+          onChange={(next) => {
+            remember()
+            setPane(next)
+          }}
+          options={[
+            { value: 'semantic', label: 'Conversation' },
+            { value: 'terminal', label: 'Terminal' },
+            { value: 'output', label: 'Output' }
+          ]}
+        />
+      </div>
+      <div className="ms-notices">
         <BannerStack lead={contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}>
         <StandingBanner
           record={opened}
@@ -1709,22 +1726,9 @@ export function MobileSession({
           />
         )}
         </BannerStack>
-        <Segmented
-          label="Session view"
-          value={pane}
-          onChange={(next) => {
-            remember()
-            setPane(next)
-          }}
-          options={[
-            { value: 'semantic', label: 'Conversation' },
-            { value: 'terminal', label: 'Terminal' },
-            { value: 'output', label: 'Output' }
-          ]}
-        />
       </div>
 
-      <div className="m-pane" ref={paneRef} tabIndex={-1} onScroll={remember}>
+      <div className="m-pane ms-view" ref={paneRef} tabIndex={-1} onScroll={remember}>
         {pane === 'semantic' ? (
           <div className="m-stream" data-testid="mobile-conversation">
             {standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
@@ -1858,6 +1862,7 @@ export function MobileSession({
             />
           </>
         )}
+      </div>
       </div>
 
       <div className="m-composer ms-composer">

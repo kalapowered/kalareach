@@ -29,6 +29,9 @@ import {
   type Destination
 } from './components/chrome'
 import { PhoneBoundary } from './components/PhoneBoundary'
+import { SessionBar } from './components/SessionBar'
+import { backName, backTarget, type Place, type Tab } from './model/back'
+import { titleOf, type Where } from './model/where'
 import { Account } from './views/Account'
 import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
@@ -44,33 +47,6 @@ import { useKeyboardInset, useLifecycle } from './useLifecycle'
 import { PHONE_SHOWS } from './hidden-features'
 import { detectSurface, type Surface } from './platform'
 import './mobile.css'
-
-/**
- * The places. The first three are on the bar, under the names a person reads: Needs you, Sessions
- * and Computers. Their addresses stay as links and notifications know them. The account page is not
- * on the bar: the settings lead to it.
- */
-type Tab = 'attention' | 'sessions' | 'hosts' | 'account'
-
-/**
- * Where the shell is: a destination, and the session open inside it when there is one, and whether
- * the settings are open over it.
- */
-interface Place {
-  readonly tab: Tab
-  /** Where the account page was opened from, which its way back returns to. */
-  readonly from?: Place
-  readonly sessionId?: string
-  /** The share the session is opened under, for a session that is shared with this phone. */
-  readonly grantId?: string
-  /** The pane the session opens on, where the way into it names one. */
-  readonly pane?: 'terminal'
-  readonly settings?: boolean
-  /** The voice screen, over the sessions list: opened from it, and left the way a session is. */
-  readonly voice?: boolean
-  /** The list of kept drafts, over the sessions list, and left the way the voice screen is. */
-  readonly drafts?: boolean
-}
 
 const TABS: readonly Tab[] = ['attention', 'sessions', 'hosts', 'account']
 
@@ -256,15 +232,23 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     [waiting]
   )
 
+  // A session remembers where it was opened from, so its way back leads there: the inbox, the list.
   const openTerminal = useCallback((sessionId: string) => {
-    setPlace({ tab: 'sessions', sessionId, pane: 'terminal' })
+    setPlace((current) => ({
+      tab: 'sessions',
+      sessionId,
+      pane: 'terminal',
+      from: { ...current, from: undefined }
+    }))
   }, [])
-  const openSession = useCallback((sessionId: string, grantId?: string | null) => {
-    setPlace(
-      grantId === undefined || grantId === null
-        ? { tab: 'sessions', sessionId }
-        : { tab: 'sessions', sessionId, grantId }
-    )
+  const openSession = useCallback((sessionId: string, grantId?: string | null, where?: Where) => {
+    setPlace((current) => ({
+      tab: 'sessions',
+      sessionId,
+      ...(grantId === undefined || grantId === null ? {} : { grantId }),
+      ...(where === undefined ? {} : { where }),
+      from: { ...current, from: undefined }
+    }))
   }, [])
 
   const inSession = place.tab === 'sessions' && place.sessionId !== undefined
@@ -276,15 +260,13 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     ? 'Voice'
     : inDrafts
       ? 'Saved drafts'
-      : inSession
-        ? 'Session'
-        : place.tab === 'attention'
-          ? 'Needs you'
-          : place.tab === 'sessions'
-            ? 'Sessions'
-            : place.tab === 'hosts'
-              ? 'Computers'
-              : 'Account'
+      : place.tab === 'attention'
+        ? 'Needs you'
+        : place.tab === 'sessions'
+          ? 'Sessions'
+          : place.tab === 'hosts'
+            ? 'Computers'
+            : 'Account'
   // Which screen is drawn in the main region. The settings are a sheet over it and do not change
   // it; a move to another screen does, and clears what the boundary around the screen showed.
   const shownKey = inSession
@@ -335,7 +317,6 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       window.history.back()
     }
   }, [settingsOpen])
-  const comeBackTo = place.from
   useEffect(() => {
     const onPop = () => {
       if (ownPops.current > 0) {
@@ -346,20 +327,24 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
         settingsEntry.current = false
         setSettings(false)
       } else if (inAccount) {
-        setPlace(comeBackTo ?? { tab: 'attention' })
+        setPlace(place.from ?? { tab: 'attention' })
       } else if (withWayBack) {
-        setPlace({ tab: 'sessions' })
+        setPlace(backTarget(place))
       }
     }
     window.addEventListener('popstate', onPop)
     return () => {
       window.removeEventListener('popstate', onPop)
     }
-  }, [withWayBack, inAccount, comeBackTo, setSettings])
+  }, [withWayBack, inAccount, place, setSettings])
 
   const openSettings = useCallback(() => {
     setSettings(true)
   }, [setSettings])
+  // The bar's way back, the screen's own and the system's all lead where the session was opened from.
+  const leaveSession = useCallback(() => {
+    setPlace(backTarget(place))
+  }, [place])
   const openComputers = useCallback(() => {
     setPlace({ tab: 'hosts' })
   }, [])
@@ -381,24 +366,38 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
 
   const shell = (
     <div className="m-shell" data-surface={resolved}>
-      <TopBar
-        title={title}
-        surface={resolved}
-        connection={connection}
-        onBack={
-          inAccount
-            ? () => {
-                setPlace(place.from ?? { tab: 'attention' })
-              }
-            : inSession || inVoice || inDrafts
+      {inSession && place.sessionId !== undefined ? (
+        // A session has a bar of its own and no tab bar. It stands here, outside the screen's
+        // boundary, so that Back and Settings stay when the screen throws.
+        <SessionBar
+          sessionId={place.sessionId}
+          title={titleOf(place.where)}
+          backName={backName(backTarget(place), waiting)}
+          waiting={waiting}
+          surface={resolved}
+          onBack={leaveSession}
+          onSettings={openSettings}
+        />
+      ) : (
+        <TopBar
+          title={title}
+          surface={resolved}
+          connection={connection}
+          onBack={
+            inAccount
               ? () => {
-                  setPlace({ tab: 'sessions' })
+                  setPlace(place.from ?? { tab: 'attention' })
                 }
-              : undefined
-        }
-        backLabel={inAccount ? 'Back' : 'Back to sessions'}
-        action={<SettingsButton surface={resolved} onPress={openSettings} />}
-      />
+              : inVoice || inDrafts
+                ? () => {
+                    setPlace({ tab: 'sessions' })
+                  }
+                : undefined
+          }
+          backLabel={inAccount ? 'Back' : 'Back to sessions'}
+          action={<SettingsButton surface={resolved} onPress={openSettings} />}
+        />
+      )}
 
       <main className="m-main" id="main" tabIndex={-1}>
         <PhoneBoundary form="place" placeKey={shownKey}>
@@ -427,9 +426,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}
               onOpenKept={openDrafts}
-              onBack={() => {
-                setPlace({ tab: 'sessions' })
-              }}
+              onBack={leaveSession}
             />
           ) : null}
           {place.tab === 'hosts' ? (
@@ -443,14 +440,16 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
         </PhoneBoundary>
       </main>
 
-      <TabBar
-        destinations={destinations}
-        current={place.tab}
-        surface={resolved}
-        onChoose={(id) => {
-          setPlace({ tab: id as Tab })
-        }}
-      />
+      {inSession ? null : (
+        <TabBar
+          destinations={destinations}
+          current={place.tab}
+          surface={resolved}
+          onChoose={(id) => {
+            setPlace({ tab: id as Tab })
+          }}
+        />
+      )}
 
       <MobileSettings
         open={settingsOpen}

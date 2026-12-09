@@ -31,31 +31,35 @@ declare global {
   interface Window {
     /** What a browser test drives the host with. */
     krTestHost?: FakeHostControls
-    /** Present while `?break=sessions` is on: `mend` lets the sessions list answer as it should. */
+    /** Present while `?break=sessions` or `?break=session` is on: `mend` lets the host answer as it should. */
     krTestBreak?: { readonly mend: () => void }
   }
 }
 
 /**
- * `?break=sessions` makes the sessions list answer with an entry that the screen cannot draw, so
- * that the screen throws while it renders, until `window.krTestBreak.mend()` is called. It is a
- * fault of the data the host gives, which no code of the application is changed to produce.
+ * `?break=sessions` makes the sessions list answer with an entry that the screen cannot draw, and
+ * `?break=session` makes a session's agents read answer with a pending request that its screen cannot
+ * draw, so that the screen throws while it renders, until `window.krTestBreak.mend()` is called. It is
+ * a fault of the data the host gives, which no code of the application is changed to produce.
  */
 function breakable(port: HostPort, search: string): HostPort {
-  if (new URLSearchParams(search).get('break') !== 'sessions') return port
+  const what = new URLSearchParams(search).get('break')
+  if (what !== 'sessions' && what !== 'session') return port
   let broken = true
   window.krTestBreak = {
     mend: () => {
       broken = false
     }
   }
+  const spoiled = what === 'sessions' ? 'sessionList' : 'sessionAgents'
   return new Proxy(port, {
     get(target, key) {
       const member: unknown = Reflect.get(target, key)
-      if (key !== 'sessionList' || typeof member !== 'function') return member
+      if (key !== spoiled || typeof member !== 'function') return member
       return async (...args: unknown[]): Promise<unknown> => {
-        const list = (await Reflect.apply(member, target, args)) as object
-        return broken ? { ...list, sessions: [null] } : list
+        const answer = (await Reflect.apply(member, target, args)) as object
+        if (!broken) return answer
+        return what === 'sessions' ? { ...answer, sessions: [null] } : { ...answer, resources: [null] }
       }
     }
   })

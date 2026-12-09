@@ -652,7 +652,7 @@ for (const place of SESSION_SCREENS) {
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
     // A selector that matches nothing is read as one value, 'none', all through the watch: each element is
     // found before the watch starts.
-    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane']
+    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session .ms-body > .m-pane']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
@@ -741,7 +741,7 @@ for (const place of SESSION_SCREENS) {
     // before the watch starts, since a selector that matches nothing reads as one value all through it.
     // The composer also holds the draft's upload row under the dock, and the host's finish changes that
     // row's own line: the composer is read with the row's height taken out (the last argument).
-    const watched = ['.m-session > .m-composer', '.m-session > .m-pane', '.m-session > .m-composer .ms-dock']
+    const watched = ['.m-session > .m-composer', '.m-session .ms-body > .m-pane', '.m-session > .m-composer .ms-dock']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
@@ -983,18 +983,22 @@ test('the message stays clear of the composer when the place has no scroll room 
   )
 })
 
-test('with no composer drawn the message on the session rests above the tab bar', async ({ page }) => {
+test('with no composer drawn the message on the session rests above the platform inset', async ({ page }) => {
   await openSessionConversation(page, 'ios', SCREENS[0], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
+  // A session has no tab bar: with a home indicator under the screen, what stands at its foot is the inset.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-bottom', '34px')
+  })
   const readings = () =>
     page.evaluate(() => {
       const toast = document.querySelector('.m-shell > .toast')
-      const bar = document.querySelector('.m-tabbar')
       const composer = document.querySelector('.m-session > .m-composer')
-      if (toast === null || bar === null || composer === null) throw new Error('the message, the tab bar or the composer is not drawn')
+      if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
+      const inset = Number.parseFloat(document.documentElement.style.getPropertyValue('--safe-bottom')) || 0
       return {
-        aboveBar: bar.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
+        aboveBar: window.innerHeight - inset - toast.getBoundingClientRect().bottom,
         aboveComposer: composer.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
         published: document.documentElement.style.getPropertyValue('--toast-composer-room'),
         rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
@@ -1010,8 +1014,8 @@ test('with no composer drawn the message on the session rests above the tab bar'
     .poll(async () => (await readings()).published, { message: 'the room above the composer is no longer published' })
     .toBe('')
   const none = await readings()
-  expect(none.aboveBar, 'the message lies above the tab bar').toBeGreaterThanOrEqual(-0.5)
-  expect(none.aboveBar, 'the message rests directly above the tab bar').toBeLessThanOrEqual(1.5 * none.rem)
+  expect(none.aboveBar, 'the message lies above the inset').toBeGreaterThanOrEqual(-0.5)
+  expect(none.aboveBar, 'the message rests directly above the inset').toBeLessThanOrEqual(1.5 * none.rem)
 })
 
 for (const scheme of ['light', 'dark'] as const) {

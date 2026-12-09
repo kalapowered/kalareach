@@ -217,7 +217,7 @@ describe('a draft that came back is bound again when the host has said where it 
     const counted = unreachableAtFirst(port, 0)
     render(shell(counted.port, fakeStorage()))
     await person.type(await openMainSession(person), 'written in session one')
-    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
     counted.asked.length = 0
 
     comeBack()
@@ -413,7 +413,7 @@ describe('a draft that came back is bound again when the host has said where it 
     run.unmount()
 
     // The next run is a new process whose connection read has not answered: the draft was kept and
-    // is detached, the header says it is still checking, and nothing has shown contact to be lost.
+    // is detached, the session's bar says nothing of the connection, and nothing has shown contact to be lost.
     const second = fakeHost({ drafts: device })
     const unanswered: HostPort = { ...second.port, watchConnection: () => () => undefined }
     render(shell(unanswered, storage))
@@ -421,7 +421,7 @@ describe('a draft that came back is bound again when the host has said where it 
     await waitFor(() => {
       expect(screen.queryByText(/checked the session again/)).toBeInTheDocument()
     })
-    expect(screen.queryByText('Checking the connection…')).toBeInTheDocument()
+    expect(screen.queryByText('Checking the connection…')).toBeNull()
     expect(screen.queryByText(/Not in contact/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     expect(screen.getByLabelText('Message this session')).toHaveValue('half a thought')

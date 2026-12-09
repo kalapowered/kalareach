@@ -1384,7 +1384,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
         ['default', 1],
         ['largest', LARGEST]
       ] as const) {
-        test(`clears the tab bar and the keyboard on ${surface}, ${width} px wide at the ${size} text size`, async ({
+        test(`clears the foot of the screen and the keyboard on ${surface}, ${width} px wide at the ${size} text size`, async ({
           page
         }) => {
           await withSystemTextScale(page, ratio)
@@ -1392,7 +1392,8 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           await page.setViewportSize({ width, height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
           await page.getByRole('tab', { name: 'Conversation' }).click()
-          await expect(page.locator('.m-tabbar')).toBeVisible()
+          // A session has no tab bar: its foot carries the platform's inset.
+          await expect(page.locator('.m-tabbar')).toHaveCount(0)
           const opened = page.waitForEvent('filechooser')
           await chooseFiles(page)
           await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1404,13 +1405,14 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             page.evaluate(() => {
               const toast = document.querySelector('.toast')
               const message = toast?.getBoundingClientRect()
-              const bar = document.querySelector('.m-tabbar')?.getBoundingClientRect()
-              return message === undefined || bar === undefined
+              // The lowest the message may reach: the window's foot less the platform's inset.
+              const inset = Number.parseFloat(document.documentElement.style.getPropertyValue('--safe-bottom')) || 0
+              return message === undefined
                 ? null
                 : {
                     bottom: message.bottom,
                     top: message.top,
-                    bar: bar.top,
+                    bar: window.innerHeight - inset,
                     window: window.innerHeight,
                     topBar: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0,
                     composer: document.querySelector('.m-session > .m-composer')?.getBoundingClientRect().top ?? null,
@@ -1423,12 +1425,12 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .poll(async () => {
               const now = await where()
               return now !== null && now.bottom <= now.bar + 0.5
-            }, 'the message ends above the tab bar')
+            }, 'the message ends above the foot of the screen')
             .toBe(true)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
 
-          // The platform's inset under the bar grows (a device turned, a home indicator): the bar is
-          // taller by it, and the message stays above the bar.
+          // The platform's inset under the foot grows (a device turned, a home indicator): the foot is
+          // taller by it, and the message stays above it.
           await page.evaluate(() => {
             document.documentElement.style.setProperty('--safe-bottom', '34px')
           })
@@ -1436,7 +1438,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .poll(async () => {
               const now = await where()
               return now !== null && now.bottom <= now.bar + 0.5
-            }, 'the message stays above the bar when the inset under it grows')
+            }, 'the message stays above the foot when the inset under it grows')
             .toBe(true)
           await page.evaluate(() => {
             document.documentElement.style.removeProperty('--safe-bottom')
@@ -1516,7 +1518,7 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       await page.setViewportSize({ width: 320, height: 568 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1581,7 +1583,7 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       await page.setViewportSize({ width, height })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1878,7 +1880,7 @@ test.describe('a passing message and reduced motion', () => {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
       await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })

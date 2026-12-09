@@ -19,7 +19,7 @@ import { minimumTarget, showsBackControl, type Surface } from '../platform'
  * it: a passing message keeps between the two bars. The whole box is watched, since the bar's padding
  * changes with the platform's inset and with nothing inside it.
  */
-function usePublishedHeight(element: RefObject<HTMLElement | null>, property: string): void {
+export function usePublishedHeight(element: RefObject<HTMLElement | null>, property: string): void {
   useLayoutEffect(() => {
     const bar = element.current
     if (bar === null) return
