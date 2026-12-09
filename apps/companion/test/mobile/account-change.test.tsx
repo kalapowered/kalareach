@@ -932,9 +932,10 @@ describe('the host the window was last connected to, as the phone follows the co
     const environment = port.connectionLatest()?.environment_id ?? ''
     kept.app?.drafts.update(SESSION, (draft) => ({ ...draft, attachments: [sentTo(environment)] }))
 
-    // The person leaves the session for the Hosts tab, which has no screen of its own that listens to the
-    // connection, and the phone moves to a host that answers to no organisation.
-    await person.click(screen.getByRole('button', { name: /^Computers/ }))
+    // The person leaves the session by its way back and goes to the Hosts tab, which has no screen of its
+    // own that listens to the connection, and the phone moves to a host that answers to no organisation.
+    await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+    await person.click(await screen.findByRole('button', { name: /^Computers/ }))
     controls.reachAsPhone({ rights: RIGHTS, organisation: false })
     await waitFor(() => {
       expect(port.connectionLatest()?.organisation).toBe(false)
