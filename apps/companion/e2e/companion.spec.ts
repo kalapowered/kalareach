@@ -2512,7 +2512,8 @@ test.describe('how the host presents a raw view', () => {
         await withTextSize(page, size.percent)
         await page.setViewportSize({ width: where.width, height: where.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-        await page.getByRole('tab', { name: 'Terminal' }).click()
+        // The terminal is the first pane. On a window this short its pane collapses the tab row, so no tab is pressed here.
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
         await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         if (where.covered > 0) {
           // A keyboard stands only for a text field: here the program's own, once the person has taken control.
@@ -2540,6 +2541,9 @@ test.describe('how the host presents a raw view', () => {
         expect(found, 'what a hit test at its centre finds').toBe(true)
         await control.click()
         await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+        // And back: the conversation draws its tab row at every height.
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
       })
     }
   }

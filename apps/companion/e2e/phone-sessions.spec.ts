@@ -138,14 +138,15 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.screenshot({ path: shot('session-conversation', scheme) })
   })
 
-  // A terminal that is the first pane is laid out for the room it has, and the tab bar stays free to
-  // leave it: on a short window too, where a grid told more rows than fit would lie over the tab bar.
+  // A terminal that is the first pane is laid out for the room it has, and a way to change the view
+  // stays in view: the tab row where the window has room for it, and on a short window (530 high or
+  // less, 480 wide or less) the dock's control, since the terminal's pane collapses the tab row there.
   for (const [width, height] of [
     [320, 480],
     [320, 568],
     [390, 844]
   ] as const) {
-    test(`opens a session on its terminal inside its room and leaves the tab bar free, ${String(width)} by ${String(height)}, ${scheme}`, async ({
+    test(`opens a session on its terminal inside its room and keeps a way to change the view in view, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
       await page.emulateMedia({ colorScheme: scheme })
@@ -153,20 +154,50 @@ for (const scheme of ['light', 'dark'] as const) {
       await page.goto('/harness.html?surface=ios&session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
-      // Every tab is what a touch at its centre reaches.
-      await expect
-        .poll(
-          () =>
-            page.evaluate(() =>
-              Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
-                const box = tab.getBoundingClientRect()
-                const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-                return hit !== null && tab.contains(hit)
-              })
-            ),
-          { message: 'a touch at the centre of each tab reaches that tab' }
-        )
-        .toEqual([true, true, true])
+      if (height <= 530 && width <= 480) {
+        // The tab row is collapsed to a point, and the dock's control stands inside the window and takes a touch.
+        await expect
+          .poll(
+            () =>
+              page.evaluate(() => {
+                const row = document.querySelector('.m-session .segmented')?.getBoundingClientRect()
+                return row === undefined ? 'no tab row' : row.width <= 1 && row.height <= 1 ? 'collapsed' : 'drawn'
+              }),
+            { message: 'the tab row is collapsed on a short window' }
+          )
+          .toBe('collapsed')
+        await expect
+          .poll(
+            () =>
+              page.evaluate(() => {
+                const control = document.querySelector<HTMLElement>('[data-testid="show-conversation"]')
+                if (control === null) return 'no control'
+                const box = control.getBoundingClientRect()
+                const x = box.left + box.width / 2
+                const y = box.top + box.height / 2
+                const inside = box.width > 0 && box.height > 0 && x > 0 && x < window.innerWidth && y > 0 && y < window.innerHeight
+                const hit = document.elementFromPoint(x, y)
+                return inside && hit !== null && control.contains(hit) ? 'reached' : 'not reached'
+              }),
+            { message: 'a touch at the centre of the dock’s control reaches it, inside the window' }
+          )
+          .toBe('reached')
+      } else {
+        // Every tab is what a touch at its centre reaches.
+        await expect
+          .poll(
+            () =>
+              page.evaluate(() =>
+                Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]')).map((tab) => {
+                  const box = tab.getBoundingClientRect()
+                  const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+                  return hit !== null && tab.contains(hit)
+                })
+              ),
+            { message: 'a touch at the centre of each tab reaches that tab' }
+          )
+          .toEqual([true, true, true])
+      }
       // The grid lies inside the pane that holds it.
       await expect
         .poll(

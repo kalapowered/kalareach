@@ -634,7 +634,12 @@ for (const phone of [PHONES[1], PHONES[3]]) {
       await atTextSize(page, percent)
       await page.setViewportSize({ width: phone.width, height: where.height })
       await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      // A session opened with no pane named shows its terminal first. On a window of 530 or less the
+      // terminal's pane collapses the tab row, and the dock's control takes the conversation.
+      await (where.height <= 530
+        ? page.getByRole('button', { name: 'Show the conversation' })
+        : page.getByRole('tab', { name: 'Conversation' })
+      ).click()
       const field = page.getByLabel('Message this session')
       await expect(field).toBeVisible()
       await field.fill('use the other file')
