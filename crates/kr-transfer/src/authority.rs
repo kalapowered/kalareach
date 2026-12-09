@@ -86,8 +86,8 @@ use cap_fs_ext::{DirExt as _, FollowSymlinks, MetadataExt as _, OpenOptionsFollo
 use cap_std::fs::{Dir, File, OpenOptions};
 use kr_flush::{NameKind, flush_held_directory};
 use kr_protocol::ids::EnvironmentId;
-use kr_protocol::project::FilesystemIdentity;
 use kr_protocol::scalars::U64;
+use kr_protocol::worker::StartDirectoryIdentity;
 
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled, filesystem_of, settle};
 
@@ -471,10 +471,10 @@ impl std::fmt::Display for ObjectIdentity {
     }
 }
 
-/// Returns the wire form of one filesystem identity: both numbers, unchanged.
+/// Returns the wire form of one directory's identity on a start's chain: both numbers, unchanged.
 #[must_use]
-pub const fn wire_identity(identity: ObjectIdentity) -> FilesystemIdentity {
-    FilesystemIdentity {
+pub const fn wire_identity(identity: ObjectIdentity) -> StartDirectoryIdentity {
+    StartDirectoryIdentity {
         device: U64::new(identity.device),
         file_id: U64::new(identity.file_id),
     }
@@ -482,7 +482,7 @@ pub const fn wire_identity(identity: ObjectIdentity) -> FilesystemIdentity {
 
 /// Returns the identity a wire form names: the inverse of [`wire_identity`].
 #[must_use]
-pub const fn identity_from_wire(wire: FilesystemIdentity) -> ObjectIdentity {
+pub const fn identity_from_wire(wire: StartDirectoryIdentity) -> ObjectIdentity {
     ObjectIdentity {
         device: wire.device.get(),
         file_id: wire.file_id.get(),

@@ -27,7 +27,6 @@ use crate::ids::{
     AuthorityRevision, ControllerGeneration, DeviceId, EnvironmentId, GrantId, SessionEpoch,
     SessionId,
 };
-use crate::project::FilesystemIdentity;
 use crate::scalars::{
     AuthorisationKey, CanonicalSet, Nonce256, Nullable, Signature64, TimestampMs, U64, Uuid,
 };
@@ -293,6 +292,20 @@ impl GenerationRefusal {
     }
 }
 
+/// The identity of one directory on the chain of a session's start: the device and the object
+/// number that the host's file system reports for it, as this boot numbers them.
+///
+/// The numbers are compared and never an authority: the worker compares each one with what it
+/// reads from the directory it opened. A remount gives a directory new numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartDirectoryIdentity {
+    /// The device or volume the directory lives on.
+    pub device: U64,
+    /// The directory's number within that device or volume.
+    pub file_id: U64,
+}
+
 /// What the controller tells a worker to become, over the private rendezvous channel.
 ///
 /// The job definition that started the worker carries only non-secret facts: the reservation, the
@@ -384,7 +397,7 @@ pub struct WorkerLaunchSpec {
     /// none starts in the directory the create named and reads nothing above it. The whole list
     /// travels and never a digest of it, so the worker compares each identity in its place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_chain: Option<Vec<FilesystemIdentity>>,
+    pub start_chain: Option<Vec<StartDirectoryIdentity>>,
 }
 
 /// The command a session's root runs in place of an interactive shell.
@@ -504,7 +517,7 @@ pub struct WorkerReady {
     /// Absent from the wire when absent: a worker that was given no chain to compare reads none,
     /// and a report without it is a start that was not held to a chain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_chain: Option<Vec<FilesystemIdentity>>,
+    pub start_chain: Option<Vec<StartDirectoryIdentity>>,
 }
 
 /// A worker's challenge to a controller that wants to speak for a generation.
@@ -1005,9 +1018,9 @@ mod tests {
     }
 
     /// A start chain of `len` identities, nearest first, each of the widest numbers.
-    fn a_start_chain(len: u64) -> Vec<FilesystemIdentity> {
+    fn a_start_chain(len: u64) -> Vec<StartDirectoryIdentity> {
         (0..len)
-            .map(|index| FilesystemIdentity {
+            .map(|index| StartDirectoryIdentity {
                 device: U64::new(u64::MAX - index),
                 file_id: U64::new(u64::MAX - 2 * index),
             })

@@ -388,6 +388,8 @@ pub const UNCLASSED_U64_FIELDS: &[&str] = &[
     "SessionSummary.attachment_count",
     "SleepInhibitionState.pending_requests",
     "SleepInhibitionState.sessions_with_work",
+    "StartDirectoryIdentity.device",
+    "StartDirectoryIdentity.file_id",
     "TestReport.output_bytes",
     "TestReportsResult.omitted",
     "TimeAdapterReading.estimated_error_us",
