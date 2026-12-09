@@ -230,6 +230,11 @@
       "result": "SessionExternalStartResult"
     },
     {
+      "name": "session.glance",
+      "params": "SessionGlanceParams",
+      "result": "SessionGlanceResult"
+    },
+    {
       "name": "session.read",
       "params": "SessionReadParams",
       "result": "SessionReadResult"
@@ -339,6 +344,8 @@
     "SessionDetachResult",
     "SessionExternalStartParams",
     "SessionExternalStartResult",
+    "SessionGlanceParams",
+    "SessionGlanceResult",
     "SessionReadParams",
     "SessionReadResult",
     "SessionScreenPreviewParams",
@@ -363,6 +370,8 @@
     "QuestionReadResult",
     "ReceiptResponse",
     "SessionCloseResult",
+    "SessionGlanceParams",
+    "SessionGlanceResult",
     "SessionReadParams",
     "SessionReadResult",
     "SessionScreenPreviewParams",

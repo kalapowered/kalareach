@@ -4017,6 +4017,8 @@ export interface KalaReachProtocol {
   session_detach_result?: SessionDetachResult
   session_external_start_params?: SessionExternalStartParams
   session_external_start_result?: SessionExternalStartResult
+  session_glance_params?: SessionGlanceParams
+  session_glance_result?: SessionGlanceResult
   session_images_cursor?: SessionImagesCursor
   session_images_params?: SessionImagesParams
   session_images_result?: SessionImagesResult
@@ -21405,6 +21407,7 @@ export interface MethodEntry {
     | 'session.processes'
     | 'session.external.start'
     | 'session.open'
+    | 'session.glance'
     | 'session.close'
     | 'session.describe'
     | 'session.rename'
@@ -30965,6 +30968,7 @@ export interface ServiceRequestPayload {
     | 'session.processes'
     | 'session.external.start'
     | 'session.open'
+    | 'session.glance'
     | 'session.close'
     | 'session.describe'
     | 'session.rename'
@@ -31835,6 +31839,58 @@ export interface ProcessStartIdentity9 {
    * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
    */
   start_value: string
+}
+/**
+ * Parameters of `session.glance`.
+ *
+ * A call names one to [`MAX_GLANCE_SESSIONS`] sessions and none twice; any other list is refused as
+ * an invalid argument. The host passes a session's own worker the same parameters with that one
+ * session.
+ */
+export interface SessionGlanceParams {
+  /**
+   * The sessions to read, in the order the answer lists them.
+   */
+  session_ids: SessionId[]
+}
+/**
+ * The result of `session.glance`.
+ *
+ * Read-only metadata, as [`SessionGlanceEntry`] is. A session the caller may not read has no
+ * entry, and the entries keep the order of the call.
+ */
+export interface SessionGlanceResult {
+  /**
+   * One entry for each session the caller may read.
+   */
+  sessions: SessionGlanceEntry[]
+}
+/**
+ * One session's glance.
+ *
+ * Read-only metadata: a member added later is explicitly optional, and a reader whose schema
+ * predates it ignores it rather than refusing the answer. The entry holds a state and two
+ * durations and no text.
+ */
+export interface SessionGlanceEntry {
+  /**
+   * How long the state has stood, at the host's sample. Null for `none` and `not_available`, and
+   * where the grant's history bound withholds the moment the state began.
+   */
+  age_ms: DurationMs | null
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  /**
+   * How long from the host's sample the state may still stand. Null where the host states no
+   * end: a state that has no end, an end that is not told, and always for `done`.
+   */
+  stands_for_ms: DurationMs | null
+  /**
+   * What the session is doing.
+   */
+  state: 'working' | 'needs_you' | 'done' | 'none' | 'not_available'
 }
 /**
  * A position in a session's image list.

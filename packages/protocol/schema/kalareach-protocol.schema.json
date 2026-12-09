@@ -18709,6 +18709,36 @@
       ],
       "type": "object"
     },
+    "GlanceState": {
+      "description": "What a session is doing, as far as the host can tell.",
+      "oneOf": [
+        {
+          "const": "working",
+          "description": "An agent of the session is at work: it holds a running turn or signalled work inside its\nlease, and nothing waits on a person.",
+          "type": "string"
+        },
+        {
+          "const": "needs_you",
+          "description": "The session waits on a person: an approval, a question, or a wait an agent set that has not\nended.",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "The newest fact about the session is a completed run, and nothing has begun since.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "The host has no evidence that any state stands. It never means that the session is idle.",
+          "type": "string"
+        },
+        {
+          "const": "not_available",
+          "description": "The host could not read this session's state now, or an earlier reader meets a state that a\nlater host names: it reads as this one.",
+          "type": "string"
+        }
+      ]
+    },
     "Grant": {
       "additionalProperties": false,
       "description": "A host-issued authority object.",
@@ -24331,6 +24361,11 @@
         {
           "const": "session.open",
           "description": "Open a paired connection for one session under one grant, or for the host alone. The connection then refuses a request for another session or under another grant, or, opened for the host, serves the host's own reads and no worker; the answer carries the rights the host decided the open with, or says the share has ended.",
+          "type": "string"
+        },
+        {
+          "const": "session.glance",
+          "description": "Read what each of up to 64 sessions is doing, for a paired device's list: working, needs a person, done or none, and since when. The answer holds states and times and no word of an agent, and it leaves out a session the caller may not read.",
           "type": "string"
         },
         {
@@ -39440,6 +39475,83 @@
       ],
       "type": "object"
     },
+    "SessionGlanceEntry": {
+      "description": "One session's glance.\n\nRead-only metadata: a member added later is explicitly optional, and a reader whose schema\npredates it ignores it rather than refusing the answer. The entry holds a state and two\ndurations and no text.",
+      "properties": {
+        "age_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long the state has stood, at the host's sample. Null for `none` and `not_available`, and\nwhere the grant's history bound withholds the moment the state began."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session, as the caller named it."
+        },
+        "stands_for_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long from the host's sample the state may still stand. Null where the host states no\nend: a state that has no end, an end that is not told, and always for `done`."
+        },
+        "state": {
+          "$ref": "#/$defs/GlanceState",
+          "description": "What the session is doing."
+        }
+      },
+      "required": [
+        "session_id",
+        "state",
+        "age_ms",
+        "stands_for_ms"
+      ],
+      "type": "object",
+      "x-kalareach-read-only-metadata": true
+    },
+    "SessionGlanceParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `session.glance`.\n\nA call names one to [`MAX_GLANCE_SESSIONS`] sessions and none twice; any other list is refused as\nan invalid argument. The host passes a session's own worker the same parameters with that one\nsession.",
+      "properties": {
+        "session_ids": {
+          "description": "The sessions to read, in the order the answer lists them.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "session_ids"
+      ],
+      "type": "object"
+    },
+    "SessionGlanceResult": {
+      "description": "The result of `session.glance`.\n\nRead-only metadata, as [`SessionGlanceEntry`] is. A session the caller may not read has no\nentry, and the entries keep the order of the call.",
+      "properties": {
+        "sessions": {
+          "description": "One entry for each session the caller may read.",
+          "items": {
+            "$ref": "#/$defs/SessionGlanceEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "type": "object",
+      "x-kalareach-read-only-metadata": true
+    },
     "SessionId": {
       "description": "One KalaReach terminal session.",
       "format": "uuid",
@@ -49619,6 +49731,12 @@
     },
     "session_external_start_result": {
       "$ref": "#/$defs/SessionExternalStartResult"
+    },
+    "session_glance_params": {
+      "$ref": "#/$defs/SessionGlanceParams"
+    },
+    "session_glance_result": {
+      "$ref": "#/$defs/SessionGlanceResult"
     },
     "session_images_cursor": {
       "$ref": "#/$defs/SessionImagesCursor"
