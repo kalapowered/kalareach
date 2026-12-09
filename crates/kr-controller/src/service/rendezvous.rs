@@ -437,6 +437,8 @@ impl Controller {
             root_command: command.as_ref().map(|(command, _)| command.clone()),
             workflow: command.map(|(_, workflow)| workflow),
             start_not_after_boot_ms: start_not_after.map(kr_protocol::scalars::U64::new),
+            // The daemon sends no chain yet: the part that makes a session start again sets it
+            // here, from the directory it read.
             start_chain: None,
         };
         // The specification is one control frame. Beside a create request that leaves too little

@@ -640,8 +640,9 @@ pub type StartDirectory = std::os::fd::OwnedFd;
 ///
 /// Entering a directory needs the right to search it and not the right to list it, so it is not
 /// opened for reading: a directory that can be entered and not listed is one a shell can start in.
-/// The daemon and the worker open a start with this function and no other, so both need the same
-/// rights for it.
+/// A start held to a chain is opened with this function and no other. A start held to none opens as
+/// it always did, and the daemon does not open a start with it yet; when it does, the daemon and
+/// the worker need the same rights for it.
 ///
 /// # Errors
 ///

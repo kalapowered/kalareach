@@ -136,17 +136,19 @@ where it never stopped filling.
 
 ## The start
 
-A folder can be replaced between the host's check and the start of the shell, so the worker holds
-the start itself. A create may carry an expected start: the identities, as this boot numbers them,
-of the folder to start in and of every directory above it, nearest first. The worker opens the
-folder, reads the same chain from what it opened before the admission and the start lock, and starts
-the shell in the folder it opened, never in one that has since taken its name. If the folder does
-not open, if its chain differs from the expected one, or if the worker cannot read its own chain to
-the top, the create ends with a reason of its own and no shell starts. With an expected start the
-worker never falls back to the home folder, and it reports the chain it read from the folder it
-opened. A move of a folder above the start after that reading is not seen: the shell starts in the
-folder it opened, wherever its parents now stand. A create with no expected start is unchanged.
-A Windows worker cannot hold a start to a chain, so it refuses a create that carries one.
+A folder can be replaced between the host's check and the start of the shell, so the worker can
+hold the start itself. The host does not ask for it yet: no create sends an expected start today.
+A worker that is given one, the identities, as this boot numbers them, of the folder to start in and
+of every directory above it, nearest first, opens the folder, reads the same chain from what it
+opened before the admission and the start lock, and starts the shell in the folder it opened, never
+in one that has since taken its name. If the folder does not open, if its chain differs from the
+expected one, or if the worker cannot read its own chain to the top, the create ends with a reason
+of its own and no shell starts. A remount gives new numbers, so a start after one is refused as
+changed. With an expected start the worker never falls back to the home folder, and it reports the
+chain it read from the folder it opened. A move of a folder above the start after that reading is
+not seen: the shell starts in the folder it opened, wherever its parents now stand. A create with no
+expected start is unchanged. A Windows worker cannot hold a start to a chain, so it refuses a create
+that carries one.
 
 ## Where it is kept, and privacy mode
 
