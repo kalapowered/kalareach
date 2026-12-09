@@ -107,7 +107,7 @@ const KINDS: readonly Kind[] = [
       await page.evaluate(() => {
         window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
       })
-      await expect(page.getByText('This terminal has ended')).toBeVisible()
+      await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
     }
   }
 ]
