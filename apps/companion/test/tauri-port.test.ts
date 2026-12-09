@@ -169,6 +169,7 @@ describe('the desktop port and the published methods', () => {
       parameters: 'e30'
     }
     await port.sessionAgents(SESSION)
+    await port.sessionConversation(SESSION)
     await port.agentCapabilities({ subject })
     await port.agentSnapshot({ subject, from_node: '5' })
     await port.agentCommands({ subject })
@@ -182,6 +183,7 @@ describe('the desktop port and the published methods', () => {
     await port.historyPage({ session_id: SESSION, from_cursor: '0', max_bytes: '65536' })
     expect(shell.invoked).toEqual([
       { command: 'session_agents', args: { sessionId: SESSION } },
+      { command: 'session_conversation', args: { sessionId: SESSION } },
       { command: 'agent_capabilities', args: { params: { subject } } },
       { command: 'agent_snapshot', args: { params: { subject, from_node: '5' } } },
       { command: 'agent_commands', args: { params: { subject } } },
@@ -734,6 +736,7 @@ describe('the desktop port and a session screen’s opening', () => {
     const port = tauriPort()
     const prompt = { target, text: 'Summarise the diff', draft_id: null }
     await port.sessionAgents(SESSION, OPENING)
+    await port.sessionConversation(SESSION, OPENING)
     await port.agentCapabilities({ subject }, OPENING)
     await port.agentSnapshot({ subject, from_node: '5' }, OPENING)
     await port.agentCommands({ subject }, OPENING)
@@ -746,7 +749,7 @@ describe('the desktop port and a session screen’s opening', () => {
     await port.sessionClose({ session_id: SESSION }, { sessionId: SESSION }, OPENING)
     await port.historyPage({ session_id: SESSION, from_cursor: '0', max_bytes: '65536' }, OPENING)
     const carried = shell.invoked.map((call) => (call.args as { opening?: string }).opening)
-    expect(carried).toEqual(Array<string>(12).fill(OPENING))
+    expect(carried).toEqual(Array<string>(13).fill(OPENING))
     // A call made outside any screen names none, and native code serves it on a link of its own.
     shell.invoked.length = 0
     await port.sessionAgents(SESSION)

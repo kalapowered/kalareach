@@ -13,6 +13,8 @@
 import { Channel, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
+import type { AgentConversationResult } from '@kalareach/protocol'
+
 import type { AccountView, ServiceLine, UsageView } from '../model/account'
 import type {
   DeletionConfirmAnswer,
@@ -454,6 +456,8 @@ export function tauriPort(): HostPort {
     // its own parameters, and native code builds its envelope from exactly those.
     sessionAgents: (sessionId, opening) =>
       call<SessionAgents>('session_agents', { sessionId, opening }),
+    sessionConversation: (sessionId, opening) =>
+      call<AgentConversationResult>('session_conversation', { sessionId, opening }),
     agentCapabilities: (params, opening) => readIn('agent_capabilities', params, opening),
     agentSnapshot: (params, opening) => readIn('agent_snapshot', params, opening),
     agentCommands: (params, opening) => readIn('agent_commands', params, opening),

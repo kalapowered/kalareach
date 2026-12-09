@@ -164,6 +164,9 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ("agent_approval_respond", Some(Method::AgentApprovalRespond)),
     ("plugin_action_invoke", Some(Method::PluginActionInvoke)),
     ("session_agents", None),
+    // Whether the session's host serves a conversation, read on the session's own worker from the
+    // session the page names.
+    ("session_conversation", None),
     // The release of an action the host's own word ended for good: native code lets the session's
     // link stop counting it, and sends nothing. The page names a session and an action.
     ("agent_action_settle", None),
@@ -340,6 +343,7 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
 /// over the wrong connection fails there.
 pub const SESSION_BOUND_COMMANDS: &[&str] = &[
     "session_agents",
+    "session_conversation",
     "session_close",
     "session_open",
     "session_leave",
@@ -632,6 +636,9 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
         "session_agents",
         &[Method::EventsSnapshot, Method::AgentInstances],
     ),
+    // The page names a session; native code builds the one read of whether the host serves a
+    // conversation in it, and the worker answers a state and no text.
+    ("session_conversation", &[Method::AgentConversation]),
     // A kept answer is settled, sent and dismissed on this device: settling reads the session's
     // questions and, for a session the worker no longer serves, the daemon's record of it, and asks
     // the host what became of each send the answer went out under; sending reads them again first
@@ -749,6 +756,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         plugin_action_invoke,
         agent_action_settle,
         session_agents,
+        session_conversation,
         attention_read,
         attention_acknowledge,
         review_read,
@@ -2443,6 +2451,33 @@ pub async fn session_agents(
         .parse()
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
     links.agents(&state, session_id, opening.as_deref()).await
+}
+
+/// Reads whether the host serves a conversation in a session, on the session's own worker.
+///
+/// The page names the session and the opening it belongs to. The answer is a state and no text;
+/// a refusal of any kind, an earlier worker's among them, is handed on as the refusal it is.
+#[tauri::command]
+pub async fn session_conversation(
+    state: State<'_, AppState>,
+    links: State<'_, crate::agent::WorkerLinks>,
+    session_id: String,
+    opening: Option<String>,
+) -> Result<Value> {
+    let session_id: kr_protocol::ids::SessionId = session_id
+        .parse()
+        .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
+    let params = kr_protocol::agent::AgentConversationParams { session_id };
+    let answer: kr_protocol::agent::AgentConversationResult = links
+        .read(
+            &state,
+            session_id,
+            opening.as_deref(),
+            Method::AgentConversation,
+            &params,
+        )
+        .await?;
+    encode(&answer)
 }
 
 /// Reads the attention inbox this computer's owner sees, under the key of the owner it answers
@@ -5285,6 +5320,9 @@ mod tests {
                 // The session's agent instances and pending requests, which native code reads on
                 // the session's own worker from a session the page names.
                 "session_agents",
+                // Whether the host serves a conversation in the session, which native code reads
+                // on the session's own worker, from a session the page names.
+                "session_conversation",
                 // A session screen's opening: the host opens the session for it on a connection of
                 // its own, and the screen leaves it.
                 "session_open",
@@ -5470,6 +5508,11 @@ mod tests {
         assert_eq!(
             performing(Method::EventsSnapshot),
             BTreeSet::from(["session_agents"])
+        );
+        // Whether the host serves a conversation is read by one command, which builds the read.
+        assert_eq!(
+            performing(Method::AgentConversation),
+            BTreeSet::from(["session_conversation"])
         );
         // The view's input goes through one command: taking and giving back the lease, and every
         // write under it.
@@ -6009,12 +6052,26 @@ mod tests {
         }
     }
 
-    /// KR-REQ-10.01: the two commands whose calls native code builds itself read what the page sent
-    /// before anything else. The session whose agents are read has to be a session identifier; an
-    /// invitation's selection has to be one, with nothing the selection does not declare.
+    /// KR-REQ-10.01: the commands whose calls native code builds itself read what the page sent
+    /// before anything else. The session whose agents or conversation are read has to be a session
+    /// identifier; an invitation's selection has to be one, with nothing the selection does not
+    /// declare.
     #[test]
     fn the_agents_read_and_an_invitations_notices_read_what_the_page_sent_first() {
-        let (_app, window) = page_with(tauri::generate_handler![session_agents, grant_notices]);
+        let (_app, window) = page_with(tauri::generate_handler![
+            session_agents,
+            session_conversation,
+            grant_notices
+        ]);
+        assert_eq!(
+            refusal_of(
+                &window,
+                "session_conversation",
+                serde_json::json!({ "sessionId": "the session I was looking at" })
+            )
+            .as_deref(),
+            Some("INVALID_ARGUMENT")
+        );
         assert_eq!(
             refusal_of(
                 &window,

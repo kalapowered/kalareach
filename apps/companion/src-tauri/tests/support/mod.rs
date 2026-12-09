@@ -917,6 +917,7 @@ impl Companion {
                 companion_tauri::commands::terminal_view_launch_surface,
                 companion_tauri::commands::terminal_view_launch,
                 companion_tauri::commands::session_agents,
+                companion_tauri::commands::session_conversation,
                 companion_tauri::commands::agent_capabilities,
                 companion_tauri::commands::agent_snapshot,
                 companion_tauri::commands::agent_commands,

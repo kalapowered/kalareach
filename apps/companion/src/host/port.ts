@@ -23,6 +23,7 @@ import type {
   AgentCapabilitiesResult,
   AgentCommandsParams,
   AgentCommandsResult,
+  AgentConversationResult,
   AgentInstanceList,
   AgentMutationResult,
   AgentPromptParams,
@@ -2483,6 +2484,14 @@ export interface HostPort {
    * instances and the requests, never parts of two states.
    */
   sessionAgents(sessionId: string, opening?: string): Promise<SessionAgents>
+  /**
+   * Whether the host serves a conversation in a session. The answer holds a state and no text: a
+   * session is `served` once a qualified package routes an agent's own words for one of its
+   * instances, and `absent` for a shell, an agent in a terminal alone and the time before an agent
+   * starts. A refusal, including a worker of an earlier release that does not serve the method, is
+   * no answer and is never read as `absent`.
+   */
+  sessionConversation(sessionId: string, opening?: string): Promise<AgentConversationResult>
   /** What one agent instance can do now, with the evidence behind each capability. */
   agentCapabilities(
     params: AgentCapabilitiesParams,

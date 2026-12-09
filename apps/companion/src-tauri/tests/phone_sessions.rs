@@ -2479,6 +2479,11 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
         json!({ "sessionId": session, "opening": "tour-share" }),
     )
     .expect("the agents are read");
+    call(
+        "session_conversation",
+        json!({ "sessionId": session, "opening": "tour-share" }),
+    )
+    .expect("whether a conversation is served is read");
     about(
         "agent_capabilities",
         json!({ "subject": subject(shared.session_id, instance) }),

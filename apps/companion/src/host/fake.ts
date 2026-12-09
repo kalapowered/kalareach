@@ -1248,6 +1248,7 @@ export type HeldRead =
   | 'launch'
   | 'openSession'
   | 'sessionAgents'
+  | 'sessionConversation'
   | 'agentCapabilities'
   | 'agentSnapshot'
   | 'agentCommands'
@@ -2602,6 +2603,16 @@ export function fakeHost(
         checkOpening('sessionAgents', sessionId, opening)
         return records.sessionAgents(sessionId)
       }),
+    sessionConversation: (sessionId, opening) => {
+      // A host that does not answer leaves the read pending: the page's own bound ends the wait.
+      if (records.conversationSilent(sessionId)) return new Promise<never>(() => undefined)
+      return reading('sessionConversation', () => {
+        requireConnection()
+        if (!isSessionId(sessionId)) refuse('INVALID_ARGUMENT', 'that is not a session identifier')
+        checkOpening('sessionConversation', sessionId, opening)
+        return records.conversationAnswer(sessionId)
+      })
+    },
     agentCapabilities: (params, opening) =>
       reading('agentCapabilities', () => {
         requireConnection()
