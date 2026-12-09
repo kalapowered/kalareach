@@ -886,6 +886,48 @@ async function accentColour(page: Page): Promise<string> {
   })
 }
 
+/**
+ * The centre of a control, read once its bounds have been the same over two frames in a row and for longer than
+ * the session takes to settle after a keyboard (`SETTLE_MS`). The session moves the field again after a keyboard
+ * comes up, so a point read before that can lie off the control when the finger lifts, and a release off the control
+ * opens nothing. Where the bounds do not come to rest within four seconds, it fails with the bounds it last read.
+ */
+async function restingCentre(control: Locator): Promise<{ readonly x: number; readonly y: number }> {
+  return control.evaluate(
+    (node, still) =>
+      new Promise<{ x: number; y: number }>((resolve, reject) => {
+        const read = () => {
+          const box = node.getBoundingClientRect()
+          return { x: box.x + box.width / 2, y: box.y + box.height / 2, box: [box.x, box.y, box.width, box.height].join(',') }
+        }
+        const begun = performance.now()
+        let last = read()
+        let changedAt = begun
+        let framesSame = 0
+        const frame = () => {
+          const now = read()
+          if (now.box === last.box) framesSame += 1
+          else {
+            last = now
+            framesSame = 0
+            changedAt = performance.now()
+          }
+          if (!node.isConnected) {
+            reject(new Error('the control left the page before its bounds came to rest'))
+          } else if (framesSame >= 2 && performance.now() - changedAt >= still) {
+            resolve({ x: now.x, y: now.y })
+          } else if (performance.now() - begun > 4_000) {
+            reject(new Error(`the control's bounds did not come to rest within four seconds: ${now.box}`))
+          } else {
+            requestAnimationFrame(frame)
+          }
+        }
+        requestAnimationFrame(frame)
+      }),
+    SETTLE_MS + 50
+  )
+}
+
 /** The ways a person opens a sheet from the composer, each as the page receives it. */
 const WAYS =['a tap', 'Enter after Tab', "a screen reader's press", 'a long press'] as const
 
@@ -928,23 +970,22 @@ for (const phone of PHONES) {
           await expect(control).toBeFocused()
           await page.keyboard.press('Enter')
         } else {
+          const composer = page.locator('.m-composer')
+          if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-resting-${phone.surface}-${phone.width}`) })
+          await expect(control, 'the control before the press').not.toHaveAttribute('data-long-press-reached')
+          const resting = await coloursOf(control)
           // A finger on the page does not move the focus from the field: only the press events come, and a finger
-          // has a point: the centre of the control, where it goes down and where it lifts.
-          const box = await control.boundingBox()
-          expect(box, 'the control has a box').not.toBeNull()
-          if (box === null) return
+          // has a point: the centre of the control, where it goes down and where it lifts. A person puts it on a
+          // control that has come to rest after the keyboard, so the point is read from its bounds at rest.
+          const centre = await restingCentre(control)
           const touch = {
             pointerId: 7,
             isPrimary: true,
             pointerType: 'touch',
             button: 0,
-            clientX: box.x + box.width / 2,
-            clientY: box.y + box.height / 2
+            clientX: centre.x,
+            clientY: centre.y
           }
-          const composer = page.locator('.m-composer')
-          if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-resting-${phone.surface}-${phone.width}`) })
-          await expect(control, 'the control before the press').not.toHaveAttribute('data-long-press-reached')
-          const resting = await coloursOf(control)
           await control.dispatchEvent('pointerdown', touch)
           await page.waitForTimeout(LONG_PRESS_MS)
           await expect(dialog, 'the sheet while the finger is down').toHaveCount(0)
@@ -965,6 +1006,15 @@ for (const phone of PHONES) {
           if (phone === PHONES[0]) await composer.screenshot({ path: shot(`long-press-armed-${phone.surface}-${phone.width}`) })
           await expect(field).toBeFocused()
           expect(await keyboardIsDown(page), 'the keyboard while the finger is down').toBe(false)
+          // The finger lifts where it went down, and a release off the control opens nothing: a page that moved the
+          // control from under the finger is named here, not as a sheet that never came.
+          const under = await control.boundingBox()
+          expect(
+            under !== null &&
+              Math.abs(under.x + under.width / 2 - touch.clientX) < under.width / 2 &&
+              Math.abs(under.y + under.height / 2 - touch.clientY) < under.height / 2,
+            `the finger still lies on the control at the release: the finger at ${String(touch.clientX)}, ${String(touch.clientY)}, the control at ${JSON.stringify(under)}`
+          ).toBe(true)
           await control.dispatchEvent('pointerup', touch)
           await expect(control, 'the control once the finger has lifted').not.toHaveAttribute('data-long-press-reached')
           await control.dispatchEvent('click', { detail: 1 })
