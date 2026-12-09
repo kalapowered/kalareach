@@ -260,6 +260,8 @@ export function earlierOf(ids: readonly string[], view: View): 'none' | 'more' |
 /** What the screen draws. */
 export interface Stream {
   readonly rows: readonly Row[]
+  /** The identity of every host row of the log, drawn or not, oldest first. */
+  readonly ids: readonly string[]
   readonly earlier: 'none' | 'more' | 'limit'
   /** The host's rows in the window, own rows not counted. */
   readonly shown: number
@@ -319,7 +321,7 @@ export function buildStream(
     if (own !== undefined) rows.push(...own)
   }
   rows.push(...atEnd)
-  return { rows, earlier: earlierOf(ids, view), shown: ids.length - start }
+  return { rows, ids, earlier: earlierOf(ids, view), shown: ids.length - start }
 }
 
 /** The row a send is, or null where it is none: an interrupt, which carries no text and no display data. */
