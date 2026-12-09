@@ -568,6 +568,22 @@ struct DaemonWall {
     vouched: bool,
 }
 
+impl DaemonWall {
+    /// Makes the clock for a daemon that started in `boot`, which the host's record of boots
+    /// described as `boot_state`: only a boot it told apart from every other is vouched for.
+    fn new(
+        wall: crate::service::WallClock,
+        boot: crate::boots::BootClock,
+        boot_state: crate::attention::order::BootState,
+    ) -> Self {
+        Self {
+            wall,
+            boot,
+            vouched: matches!(boot_state, crate::attention::order::BootState::Known(_)),
+        }
+    }
+}
+
 impl kr_transfer::Clock for DaemonWall {
     fn now_ms(&self) -> TimestampMs {
         TimestampMs::new(self.wall.now_ms())
@@ -601,13 +617,8 @@ impl TransferModule {
         // Opening the store migrates it, and recovery reads whole payloads back. Both are storage
         // work, so they run on a blocking task rather than on the daemon's reactor.
         let paths = paths.clone();
-        let vouched = matches!(boot_state, crate::attention::order::BootState::Known(_));
         let service = tokio::task::spawn_blocking(move || {
-            let clock = DaemonWall {
-                wall,
-                boot,
-                vouched,
-            };
+            let clock = DaemonWall::new(wall, boot, boot_state);
             let service = TransferService::with_clock(&paths, Arc::new(clock))?;
             // A publication interrupted between its two commits is resolved before anything is
             // served, so a handle never names a file this daemon has not found.
@@ -2774,6 +2785,35 @@ mod tests {
         assert_eq!(draft_failure(false, lost()).code, ErrorCode::OutcomeUnknown);
         let refused = ProtocolError::new(ErrorCode::DraftConflict, "refused");
         assert_eq!(draft_failure(true, refused).code, ErrorCode::DraftConflict);
+    }
+
+    /// A boot that the host's record of boots told apart from every other is read with its
+    /// counter; a boot it found spoiled, or never recorded, is read as no boot, so the service
+    /// ends every offered snapshot by its wall time alone.
+    #[test]
+    fn only_a_boot_the_record_vouches_for_is_read_with_its_counter() {
+        use crate::attention::order::BootState;
+        use kr_ipc::clock::ManualSharedClock;
+        use kr_protocol::ids::BootEpoch;
+
+        let shared = ManualSharedClock::new();
+        shared.advance(std::time::Duration::from_millis(4_321));
+        let epoch = BootEpoch::new(7);
+        let reading_in = |state| {
+            let boot = crate::boots::BootClock::new(Arc::new(shared.clone()), epoch);
+            let clock = DaemonWall::new(crate::service::WallClock::from_fn(|| 1_000), boot, state);
+            kr_transfer::Clock::boot(&clock)
+        };
+
+        assert_eq!(
+            reading_in(BootState::Known(3)),
+            Some(kr_transfer::BootReading {
+                epoch,
+                elapsed_ms: 4_321,
+            })
+        );
+        assert_eq!(reading_in(BootState::Spoiled), None);
+        assert_eq!(reading_in(BootState::Unknown), None);
     }
 
     /// KR-REQ-12.29: whether a typed submission is declared is decided from the admissions, so
