@@ -58,10 +58,12 @@ test('a refused send is said in one live paragraph, and said again when it is re
   const refusals = async (): Promise<string[]> =>
     (await paragraphsSaid(page)).filter((words) => /refused|not sent/i.test(words))
   const field = page.getByLabel('Message this session')
+  // The name is matched whole: the control beside it, 'More ways to send', holds the word too.
+  const send = page.getByRole('button', { name: 'Send', exact: true })
   await field.fill('Go on.')
   expect(await refusals(), 'live paragraphs about a refusal before the send').toEqual([])
 
-  await page.getByRole('button', { name: 'Send' }).click()
+  await send.click()
   await expect.poll(async () => (await refusals()).length, { message: 'live paragraphs about the refusal' }).toBe(1)
   const [words] = await refusals()
   const first = await page.locator('[data-announcements] p', { hasText: words }).first().elementHandle()
@@ -69,8 +71,8 @@ test('a refused send is said in one live paragraph, and said again when it is re
   // What was written is still in the field: it is sent again and refused again, and the same words
   // are a new fact, a paragraph of their own that replaces the first and is still the only one.
   await expect(field).toHaveValue('Go on.')
-  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
-  await page.getByRole('button', { name: 'Send' }).click()
+  await expect(send).toBeEnabled()
+  await send.click()
   await expect
     .poll(async () => await first.evaluate((element) => element.isConnected), { message: 'the first paragraph is replaced' })
     .toBe(false)
