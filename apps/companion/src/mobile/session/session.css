@@ -302,8 +302,35 @@
   display: none;
 }
 
+/*
+ * The place of the program's field: one pixel high whether the field is there or not, so that taking control moves
+ * nothing in the foot, and out of the page's lift (the page rests the foot on the keyboard by its layout). The field
+ * takes keys and shows nothing: what is being composed in it stands in the status line.
+ */
 .ms-program {
   position: relative;
+  block-size: 1px;
+  overflow: hidden;
+}
+
+.ms-program .m-program-keyboard {
+  display: block;
+}
+
+.m-composer .ms-program textarea {
+  inline-size: 100%;
+  block-size: 1px;
+  min-block-size: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  opacity: 0;
+}
+
+.m-composer .ms-program textarea:focus-visible {
+  outline: none;
 }
 
 /* ---- Attach ---------------------------------------------------------------------------------- */
@@ -626,8 +653,13 @@
   border-radius: var(--radius-control, 12px);
 }
 
+/* While the program's field has the focus the row keeps the height of a line, empty or not. */
+.ms-thin[data-reserved] {
+  min-block-size: 1.4em;
+}
+
 /* Empty, the line takes no room and stays in the accessibility tree, so its words are announced when they come. */
-.ms-thin:empty {
+.ms-thin:empty:not([data-reserved]) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;

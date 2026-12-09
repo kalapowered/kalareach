@@ -1783,7 +1783,8 @@ test.describe("the program's keyboard", () => {
       // Taking control leaves the composer's field and its draft where they were, and the program's field is another field.
       await expect(page.getByLabel('Message this session')).toHaveValue('a draft')
       await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
-      await expect(page.locator('.m-program-keyboard-hint')).toHaveText('Type to the program')
+      // The program's field takes keys and shows nothing: it is a place of one pixel, named for a screen reader.
+      expect((await keyboard.boundingBox())?.height ?? 0).toBeLessThanOrEqual(1.5)
       await keyboard.focus()
       await page.keyboard.type('l')
       await page.keyboard.press('Tab')

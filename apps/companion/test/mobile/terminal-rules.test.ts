@@ -12,6 +12,7 @@ import { statusLineOf, lostWords, type StatusFacts } from '../../src/mobile/mode
 import { bodyRoom, endRest, keysInView, rowsThatFit, toldFits } from '../../src/mobile/model/terminal-room'
 
 const NOTHING: StatusFacts = {
+  composing: null,
   lost: null,
   limit: null,
   cannotType: null,
@@ -30,6 +31,7 @@ describe('the status line', () => {
 
   it('says the first fact that holds, in the fixed order', () => {
     const all: StatusFacts = {
+      composing: 'composing',
       lost: 'lost',
       limit: 'limit',
       cannotType: 'cannot type',
@@ -40,11 +42,12 @@ describe('the status line', () => {
       typing: false
     }
     // Each fact in turn stops holding, in the order it is read: the next one is then the line.
-    expect(statusLineOf(all)?.tier).toBe('lost')
-    expect(statusLineOf({ ...all, lost: null })?.tier).toBe('limit')
-    expect(statusLineOf({ ...all, lost: null, limit: null })?.tier).toBe('cannot-type')
-    expect(statusLineOf({ ...all, lost: null, limit: null, cannotType: null })?.tier).toBe('ended')
-    const rest = { ...all, lost: null, limit: null, cannotType: null, ended: null }
+    expect(statusLineOf(all)?.tier).toBe('composing')
+    expect(statusLineOf({ ...all, composing: null })?.tier).toBe('lost')
+    expect(statusLineOf({ ...all, composing: null, lost: null })?.tier).toBe('limit')
+    expect(statusLineOf({ ...all, composing: null, lost: null, limit: null })?.tier).toBe('cannot-type')
+    expect(statusLineOf({ ...all, composing: null, lost: null, limit: null, cannotType: null })?.tier).toBe('ended')
+    const rest = { ...all, composing: null, lost: null, limit: null, cannotType: null, ended: null }
     expect(statusLineOf(rest)?.tier).toBe('waiting')
     expect(statusLineOf({ ...rest, waiting: null })?.tier).toBe('presentation')
     expect(statusLineOf({ ...rest, waiting: null, presentation: null })?.tier).toBe('unsent')

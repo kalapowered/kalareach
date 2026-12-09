@@ -1405,8 +1405,8 @@ export function MobileSession({
       }}
     />
   )
-  // The program's keyboard, in the field's place and size. It holds only an invisible character,
-  // which hides a placeholder, so it says what it is beside that character while nothing composes.
+  // The program's keyboard: a field of one pixel in a place of its own, which only takes the keys. It holds an
+  // invisible character, and what is being composed in it is said in the status line.
   const programField = (
     <span className="m-program-keyboard">
       <textarea
@@ -1422,11 +1422,6 @@ export function MobileSession({
         autoCorrect="off"
         spellCheck={false}
       />
-      {composing === null ? (
-        <span className="m-program-keyboard-hint" aria-hidden="true">
-          Type to the program
-        </span>
-      ) : null}
       <span id={keysHelpId} className="visually-hidden">
         Tab goes to the program; Control-Tab moves on.
       </span>
@@ -1579,6 +1574,7 @@ export function MobileSession({
     pane !== 'terminal'
       ? null
       : statusLineOf({
+          composing: typingToProgram ? composing : null,
           lost: contactInLine && connected === false ? lostWords(lostSince) : null,
           limit: contactInLine && connected === true ? (contact?.title ?? null) : null,
           cannotType: cannotControl ? 'This session does not let you type into the terminal.' : null,
@@ -1600,7 +1596,14 @@ export function MobileSession({
   const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
   // The line is always in the page, so a screen reader that watches it hears the words when they come.
   const thinLine = (
-    <p className="ms-thin" role="status" data-tier={statusLine?.tier}>
+    <p
+      className="ms-thin"
+      role="status"
+      data-tier={statusLine?.tier}
+      // While the program's field has the focus the row keeps the height of a line, so that a composition that
+      // begins or ends moves nothing under a finger: the program is sized once, with the keyboard.
+      data-reserved={typingToProgram && keyboardUp ? '' : undefined}
+    >
       {statusLine === null ? null : statusLine.tier === 'presentation' && presented !== null ? (
         // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
         <button
@@ -1635,7 +1638,15 @@ export function MobileSession({
       ) : (
         <span
           className="ms-thin-words"
-          data-testid={statusLine.tier === 'cannot-type' ? 'no-terminal-input' : 'terminal-status'}
+          data-testid={
+            statusLine.tier === 'cannot-type'
+              ? 'no-terminal-input'
+              : statusLine.tier === 'composing'
+                ? 'terminal-composing'
+                : 'terminal-status'
+          }
+          // What is being composed is shown as it stands and is not announced as it changes.
+          aria-live={statusLine.tier === 'composing' ? 'off' : undefined}
         >
           {statusLine.words}
         </span>
@@ -2295,7 +2306,8 @@ export function MobileSession({
               }
             />
           ) : null}
-          {typingToProgram ? <div className="m-composer-line ms-program">{programField}</div> : null}
+          {/* The program's field has a place of its own, one pixel high whether or not it is there, so taking control moves nothing. */}
+          {dockStands ? <div className="ms-program">{typingToProgram ? programField : null}</div> : null}
         </div>
       </div>
     </div>

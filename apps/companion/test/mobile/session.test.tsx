@@ -1939,7 +1939,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     const keyboard = programKeyboard()
     expect(keyboard).not.toBeNull()
     expect(keyboard).not.toBe(screen.queryByLabelText('Message this session'))
-    expect(keyboard?.parentElement?.textContent).toContain('Type to the program')
+    expect(keyboard).toHaveAccessibleName('Type to the program')
     expect(keyboard).toHaveAttribute('autocapitalize', 'off')
     expect(keyboard).toHaveAttribute('autocorrect', 'off')
     expect(keyboard).toHaveAttribute('spellcheck', 'false')

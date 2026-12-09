@@ -411,3 +411,45 @@ test.describe('the keys and the switch of the foot', () => {
     })
   }
 })
+
+// A press that begins on a control of the foot ends on that control at the same place: the foot's top edge is read on
+// every frame, because two readings miss a foot that moves and comes back.
+test.describe('the foot under a thumb', () => {
+  test('keeps its top edge on every frame while control is taken, with its place for the program’s field', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await page.evaluate(() => {
+      const watch = window as unknown as { tops: number[]; watching: boolean }
+      watch.tops = []
+      watch.watching = true
+      const read = () => {
+        const foot = document.querySelector('.m-session > .m-composer')
+        if (foot !== null) watch.tops.push(Math.round(foot.getBoundingClientRect().top * 10) / 10)
+        if (watch.watching) requestAnimationFrame(read)
+      }
+      requestAnimationFrame(read)
+    })
+    await expect(page.locator('.ms-program')).toHaveCount(1)
+    expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is there before control').toBeLessThanOrEqual(1.5)
+    await takeControl(page)
+    await expect(page.getByLabel('Type to the program')).toHaveCount(1)
+    // Two frames after the program's field is there, so that a foot that moved late would show.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              done()
+            })
+          })
+        })
+    )
+    const tops = await page.evaluate(() => {
+      const watch = window as unknown as { tops: number[]; watching: boolean }
+      watch.watching = false
+      return watch.tops
+    })
+    expect(tops.length, 'frames read').toBeGreaterThan(2)
+    expect(Array.from(new Set(tops)), 'the foot’s top edge on each frame').toHaveLength(1)
+    expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is as high with the field').toBeLessThanOrEqual(1.5)
+  })
+})
