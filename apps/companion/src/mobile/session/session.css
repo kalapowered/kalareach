@@ -91,14 +91,9 @@
   min-block-size: auto;
 }
 
-/* While a keyboard covers the session the dock lies against the terminal, and the reason beside the switch gives its line up. */
+/* While a keyboard covers the session the dock lies against the terminal. */
 .m-session[data-keyboard][data-pane='terminal'] .ms-dock {
   padding-block-start: 0;
-}
-
-/* The switch's description still holds the reason. */
-.m-session[data-keyboard][data-pane='terminal'] .ms-control-reason {
-  display: none;
 }
 
 /* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
@@ -471,21 +466,7 @@
   padding-block-start: var(--gap-2);
 }
 
-/*
- * While a software keyboard covers part of the session, the keys and the switch keep their place and
- * the thin line gives way, all but the host's statement of what the view is and the link to a send that
- * is held or not known: while the view is not shown directly, that one line stays in view, since a person
- * can take control and type from here, and the link stays because a person who types to the program is
- * the one who needs to know where their message is.
- */
-.m-session[data-keyboard] .ms-thin:not(:has(.ms-thin-statement, .ms-thin-link)) {
-  display: none;
-}
-
-.m-session[data-keyboard] .ms-thin .ms-thin-line:not(.ms-thin-statement, .ms-thin-link) {
-  display: none;
-}
-
+/* The one status line: whichever of the facts it says, it stands in the same place whether or not a keyboard is up. */
 .ms-thin {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -496,7 +477,28 @@
   color: var(--muted);
 }
 
-/* Each line is one line; a line that is longer than the screen ends in an ellipsis. */
+/* Where no dock stands the line is the last thing in the body, under the view. */
+.ms-body > .ms-thin {
+  margin-block-start: var(--gap-2);
+}
+
+/* The words of a fact wrap whole, so the time of a lost contact is read whole at the width of a small phone. */
+.ms-thin-words {
+  display: block;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The host's own reason for the end of a control can be long: it takes two lines, and the switch's description holds it all. */
+.ms-thin[data-tier='ended'] .ms-thin-words {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* A control of the line is one line; a line that is longer than the screen ends in an ellipsis. */
 .ms-thin-line {
   display: block;
   min-inline-size: 0;
@@ -573,19 +575,11 @@
 }
 
 /*
- * The reason, where the host gives one (why this device cannot type, or that control is asked for),
- * stands above the key row in one line that ends in an ellipsis where it is longer than the window.
+ * The reason, where the host gives one (why this device cannot type, or that control is asked for), is the
+ * switch's description: it is read with the switch and takes no room, because the status line says what a
+ * person reads first.
  */
 .ms-control-reason {
-  margin: 0;
-  overflow: hidden;
-  font-size: var(--text-caption, 0.8125rem);
-  color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ms-control-reason:empty {
   display: none;
 }
 

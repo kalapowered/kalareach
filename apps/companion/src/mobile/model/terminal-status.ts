@@ -19,20 +19,26 @@ export interface StatusFacts {
   readonly presentation: string | null
   /** Why an input did not reach the program. */
   readonly unsent: string | null
+  /** A message that is held, or whose outcome nobody knows, which stands in the conversation. */
+  readonly waiting: string | null
   /** Whether the program's field has the focus. */
   readonly typing: boolean
 }
 
-export type StatusTier = 'lost' | 'limit' | 'cannot-type' | 'ended' | 'unsent' | 'presentation'
+export type StatusTier = 'lost' | 'limit' | 'cannot-type' | 'ended' | 'unsent' | 'presentation' | 'waiting'
 
 export interface StatusLine {
   readonly tier: StatusTier
   readonly words: string
 }
 
-/** The tiers in the order they are read, and the order while the program's field has the focus. */
-const ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'presentation', 'unsent']
-const TYPING_ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'unsent', 'presentation']
+/**
+ * The tiers in the order they are read, and the order while the program's field has the focus. A held
+ * message comes before how the view is presented, which only advises: a person who types to the
+ * program needs to know where an earlier message stands first.
+ */
+const ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'waiting', 'presentation', 'unsent']
+const TYPING_ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'unsent', 'waiting', 'presentation']
 
 function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
   switch (tier) {
@@ -48,6 +54,8 @@ function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
       return facts.presentation
     case 'unsent':
       return facts.unsent
+    case 'waiting':
+      return facts.waiting
   }
 }
 
@@ -60,12 +68,29 @@ export function statusLineOf(facts: StatusFacts): StatusLine | null {
   return null
 }
 
+/**
+ * When this phone first saw the host out of contact: the time of the first answer that said so, kept through
+ * the answers that say the same, and forgotten once the host is in contact again.
+ */
+export function lostSinceOf(
+  was: { readonly connected: boolean; readonly lostSince: number | null } | null,
+  connected: boolean,
+  now: number
+): number | null {
+  if (connected) return null
+  return was !== null && !was.connected && was.lostSince !== null ? was.lostSince : now
+}
+
 /** The time of day as a person reads it on this phone: hours and minutes. */
 export function hourAndMinute(at: number): string {
   return new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
 }
 
-/** What the line says while the host is out of contact: the time is the phone's own clock, said as such. */
-export function lostWords(since: number, format: (at: number) => string = hourAndMinute): string {
+/**
+ * What the line says while the host is out of contact: the time is the phone's own clock, said as such. Where
+ * nothing has recorded when this phone first saw the loss, no time is said.
+ */
+export function lostWords(since: number | null, format: (at: number) => string = hourAndMinute): string {
+  if (since === null) return 'Your computer is out of contact.'
   return `Your computer has been out of contact since ${format(since)} on this phone's clock.`
 }

@@ -18,6 +18,7 @@ const NOTHING: StatusFacts = {
   ended: null,
   presentation: null,
   unsent: null,
+  waiting: null,
   typing: false
 }
 
@@ -35,6 +36,7 @@ describe('the status line', () => {
       ended: 'ended',
       presentation: 'presentation',
       unsent: 'unsent',
+      waiting: 'waiting',
       typing: false
     }
     // Each fact in turn stops holding, in the order it is read: the next one is then the line.
@@ -42,8 +44,10 @@ describe('the status line', () => {
     expect(statusLineOf({ ...all, lost: null })?.tier).toBe('limit')
     expect(statusLineOf({ ...all, lost: null, limit: null })?.tier).toBe('cannot-type')
     expect(statusLineOf({ ...all, lost: null, limit: null, cannotType: null })?.tier).toBe('ended')
-    expect(statusLineOf({ ...all, lost: null, limit: null, cannotType: null, ended: null })?.tier).toBe('presentation')
-    expect(statusLineOf({ ...all, lost: null, limit: null, cannotType: null, ended: null, presentation: null })?.tier).toBe('unsent')
+    const rest = { ...all, lost: null, limit: null, cannotType: null, ended: null }
+    expect(statusLineOf(rest)?.tier).toBe('waiting')
+    expect(statusLineOf({ ...rest, waiting: null })?.tier).toBe('presentation')
+    expect(statusLineOf({ ...rest, waiting: null, presentation: null })?.tier).toBe('unsent')
   })
 
   it('puts input that was not sent above the presentation while the program’s field has the focus', () => {
@@ -52,10 +56,21 @@ describe('the status line', () => {
     expect(statusLineOf({ ...both, typing: true })?.tier).toBe('unsent')
   })
 
+  it('puts a held message above how the view is presented, with or without the program’s field', () => {
+    const held = { ...NOTHING, presentation: 'shown in a window', waiting: 'Your message is not sent yet.' }
+    expect(statusLineOf(held)?.tier).toBe('waiting')
+    expect(statusLineOf({ ...held, typing: true })?.tier).toBe('waiting')
+    expect(statusLineOf({ ...held, waiting: null })?.tier).toBe('presentation')
+  })
+
   it('says the time of the phone’s own clock where the host is out of contact', () => {
     const words = lostWords(0, () => '14:05')
     expect(words).toContain('14:05')
     expect(words).toContain("on this phone's clock")
+  })
+
+  it('names no time where none was recorded', () => {
+    expect(lostWords(null)).toBe('Your computer is out of contact.')
   })
 })
 

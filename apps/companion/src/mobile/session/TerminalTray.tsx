@@ -33,7 +33,7 @@ export function TerminalTray({
   warnings,
   position,
   modeWords,
-  controlReason,
+  contact,
   attaching,
   presented,
   sentenceRef,
@@ -53,8 +53,8 @@ export function TerminalTray({
   readonly position: string | null
   /** The mode, in words. */
   readonly modeWords: string
-  /** The words the control's own line already says of the mode. */
-  readonly controlReason: string
+  /** The whole of what the status line says of the contact with the host, or null where it says nothing of it. */
+  readonly contact: string | null
   /** Whether the view is not yet attached. */
   readonly attaching: boolean
   readonly presented: Presentation | null
@@ -91,6 +91,7 @@ export function TerminalTray({
       </div>
       {/* What the view says, all of it. A screen reader reads it as it reads the thin line. */}
       <div className="ms-tray-status">
+        {contact === null ? null : <p data-testid="terminal-contact">{contact}</p>}
         {note === null ? null : (
           <p>
             <Badge tone="warning" data-testid="terminal-place-note" data-kind={note}>
@@ -109,7 +110,7 @@ export function TerminalTray({
           </p>
         ) : null}
         <p>
-          {modeWords === controlReason ? null : <span>{modeWords}</span>}{' '}
+          <span>{modeWords}</span>{' '}
           {attaching ? (
             <span data-testid="terminal-presentation" data-presentation="attaching">
               {ATTACHING}

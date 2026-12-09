@@ -31,6 +31,7 @@ import {
 import { PhoneBoundary } from './components/PhoneBoundary'
 import { SessionBar } from './components/SessionBar'
 import { backName, backTarget, type Place, type Tab } from './model/back'
+import { lostSinceOf } from './model/terminal-status'
 import { titleOf, type Where } from './model/where'
 import { Account } from './views/Account'
 import { Inbox } from './views/Inbox'
@@ -117,6 +118,8 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     readonly reaching: StillReaching | null
     readonly rights: readonly ActionRight[] | null
     readonly paired: boolean
+    /** When this phone first saw the host out of contact, on its own clock; null while it is in contact. */
+    readonly lostSince: number | null
   } | null>(null)
   const lifecycle = useLifecycle(storage)
   useRebind(connection?.connected === true, lifecycle)
@@ -199,24 +202,28 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       port.watchConnection(
         (state) => {
           if (state.connected && state.rights !== null) rememberRights(state.rights)
-          setConnection({
+          const at = Date.now()
+          setConnection((was) => ({
             connected: state.connected,
             environmentId: state.environment_id,
             reason: state.reason,
             reaching: state.still_reaching,
             rights: state.connected ? state.rights : null,
-            paired: state.connected && state.paired
-          })
+            paired: state.connected && state.paired,
+            lostSince: lostSinceOf(was, state.connected, at)
+          }))
         },
         (failure) => {
-          setConnection({
+          const at = Date.now()
+          setConnection((was) => ({
             connected: false,
             environmentId: null,
             reason: failureMessage(failure),
             reaching: null,
             rights: null,
-            paired: false
-          })
+            paired: false,
+            lostSince: lostSinceOf(was, false, at)
+          }))
         }
       ),
     [port, rememberRights]
@@ -428,6 +435,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               surface={resolved}
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}
+              lostSince={connection?.lostSince ?? null}
               onOpenKept={openDrafts}
               onBack={leaveSession}
             />

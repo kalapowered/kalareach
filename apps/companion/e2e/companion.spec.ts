@@ -1684,7 +1684,7 @@ test.describe("the program's keyboard", () => {
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
     await page.getByLabel('Type to the program').focus()
-    // A software keyboard over the page leaves the thin line only the host's statement; the switch keeps its place above it.
+    // A software keyboard over the page changes nothing of the status line: it says the host's statement, the one fact that holds.
     await keyboard(page, 336)
     await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
     await page.evaluate(() => {
@@ -2176,12 +2176,8 @@ test.describe('how the host presents a raw view', () => {
           await page.evaluate(() => {
             const dock = document.querySelector<HTMLElement>('.ms-dock')
             if (dock === null) throw new Error('no dock in the page')
-            // No gap between the rows, and no other line of the thin status under the statement (a keyboard takes those
-            // lines away too): the row of controls then lies directly under the statement.
+            // No gap between the rows: the row of controls then lies directly under the statement.
             dock.style.rowGap = '0px'
-            for (const line of Array.from(dock.querySelectorAll<HTMLElement>('.ms-thin > .ms-thin-line:not(.ms-thin-opener)'))) {
-              line.style.display = 'none'
-            }
           })
         }
         await opener.scrollIntoViewIfNeeded()
@@ -2464,6 +2460,35 @@ test.describe('how the host presents a raw view', () => {
       await page.evaluate(() => {
         window.krTestHost?.setConnected(false)
       })
+      if (view === 'Terminal') {
+        // In the terminal the banner stack leaves the loss to the status line above the keys, which says it whole
+        // with the time of this phone's own clock; the tray holds the banner's whole text.
+        const line = page.locator('.ms-thin[data-tier="lost"] [data-testid="terminal-status"]')
+        await expect(line).toBeVisible()
+        await expect(page.locator('.ms-banners-lead')).toHaveCount(0)
+        const said = await line.evaluate((node) => {
+          const box = node.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+          return {
+            text: node.textContent ?? '',
+            cutDown: node.scrollHeight - node.clientHeight,
+            cutAcross: node.scrollWidth - node.clientWidth,
+            left: box.left,
+            right: box.right,
+            hit: hit !== null && node.contains(hit)
+          }
+        })
+        expect(said.text).toContain('out of contact since')
+        expect(said.text).toContain("on this phone's clock")
+        expect(said.cutDown, 'no line of it is cut down').toBeLessThanOrEqual(1)
+        expect(said.cutAcross, 'no word of it is cut across').toBeLessThanOrEqual(1)
+        expect(said.left, 'it lies inside the window').toBeGreaterThanOrEqual(0)
+        expect(said.right, 'it lies inside the window').toBeLessThanOrEqual(320)
+        expect(said.hit, 'a hit test at its middle finds it').toBe(true)
+        await page.getByRole('button', { name: 'More keys and options' }).click()
+        await expect(page.getByTestId('terminal-contact')).toContainText('Not in contact with this host')
+        return
+      }
       // The notice's own title: the same words stand in its sentence and in the composer's hint.
       const title = page.locator('.ms-banners-lead .banner strong')
       await expect(title).toHaveText('Not in contact with this host')
@@ -2816,8 +2841,8 @@ test.describe("the phone's room for its terminal", () => {
               .map((element) => element.textContent || element.tagName)
           )
           expect(past).toEqual([])
-          // A keyboard over the page, as a phone's browser measures it: the thin line yields all but the
-          // host's statement, and the switch and the keys keep their place above the keyboard. In control mode the program's
+          // A keyboard over the page, as a phone's browser measures it: the status line says the host's statement
+          // as before, and the switch and the keys keep their place above the keyboard. In control mode the program's
           // keyboard is a field that sits on the keyboard's top edge. A keyboard stands only while a text field has
           // the focus: in view mode there is none, so the stand-in leaves the keyboard down and the room is the same.
           if (mode === 'control') await page.getByLabel('Type to the program').focus()
@@ -2897,7 +2922,8 @@ test.describe("the phone's room for its terminal", () => {
           new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
         )
       }, 'x'.repeat(64 * 1024))
-      const words = page.locator('.m-unsent')
+      // While the program's field has the focus, input that did not reach the program stands above the host's statement.
+      const words = page.locator('.ms-thin[data-tier="unsent"] [data-testid="terminal-status"]')
       await expect(words).toHaveText('That paste did not reach the program: it is longer than one input can carry.')
       await expect(words).toBeInViewport({ ratio: 1 })
       await expect(field).toBeInViewport({ ratio: 1 })

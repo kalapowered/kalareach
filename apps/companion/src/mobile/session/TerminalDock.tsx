@@ -1,11 +1,11 @@
 /**
- * What stands under the terminal: one thin line that shows only when it matters, and one row that is
- * the keys, which scroll sideways, and at its trailing end the control that opens the tray and the
- * switch that takes control, which stay where they are whatever the keys do.
+ * What stands under the terminal: the status line, which has words only when something needs saying, and
+ * one row that is the keys, which scroll sideways, and at its trailing end the control that opens the
+ * tray and the switch that takes control, which stay where they are whatever the keys do.
  *
  * The switch shows what the host says. It is on only while the host has granted this device the
  * control; while the control is only asked for it is off and busy, and while another party holds it
- * or the session does not allow typing it is off, with the reason beside it. Turning it on and off
+ * or the session does not allow typing it is off, with the reason as its description. Turning it on and off
  * calls what the terminal view offers for taking control and for looking around; nothing here
  * decides who may type. The keys are off whenever this device does not hold the control.
  *
@@ -30,7 +30,6 @@ export interface ControlSwitch {
   /** Why typing is off, or what the control is, in one line. */
   readonly reason: string | null
   readonly reasonId: string
-  readonly reasonTestId: string | null
   readonly onTake: () => void
   readonly onRelease: () => void
 }
@@ -56,7 +55,7 @@ export function TerminalDock({
   readonly control: ControlSwitch
   /** The control that stops the agent's turn, present only while the host says the agent works: the tray's first item. */
   readonly stop: ReactNode
-  /** The one thin line, or null when nothing needs saying. */
+  /** The one status line, which stands above the keys and is empty while nothing needs saying. */
   readonly thin: ReactNode
   readonly trayId: string
   readonly trayOpen: boolean
@@ -131,13 +130,11 @@ export function TerminalDock({
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>
-      {/* Mounted before it has words, so a screen reader that watches it hears them when they come. */}
-      <p id={control.reasonId} className="ms-control-reason" data-testid={control.reasonTestId ?? undefined}>
+      {/* The switch's description, which a screen reader reads with it; the line above the keys says what a person reads first. */}
+      <p id={control.reasonId} className="ms-control-reason">
         {control.reason}
       </p>
-      <p className="ms-thin" role="status">
-        {thin}
-      </p>
+      {thin}
       <div className="ms-keyrow">
         <AccessoryRow
           keys={ROW_KEYS}

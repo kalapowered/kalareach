@@ -113,7 +113,6 @@ import { leftBlankOnPhone } from '../../terminal/cells'
 import {
   ASKING,
   modeOf,
-  noteWords,
   placeOf,
   presentationOf,
   WAITING,
@@ -147,6 +146,7 @@ import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
 import { describeMode } from '../model/gestures'
+import { lostWords, statusLineOf } from '../model/terminal-status'
 import { putBack, restOn, type Position } from '../model/keyboard'
 import { readHanded } from '../model/handover'
 import { admit, describeBytes, type Picked } from '../model/media'
@@ -241,6 +241,7 @@ export function MobileSession({
   surface,
   lifecycle,
   connected,
+  lostSince = null,
   initialPane,
   onOpenKept,
   onBack
@@ -261,6 +262,8 @@ export function MobileSession({
   readonly onBack: () => void
   /** Whether the host is in contact, or null before the shell's first answer. */
   readonly connected: boolean | null
+  /** When this phone first saw the host out of contact, on its own clock; null where the shell has not recorded it. */
+  readonly lostSince?: number | null
 }): ReactNode {
   const { port, account, say, drafts: book, paths, uploads, openings, receiptReads } = useApp()
   const camera = useCameraControl(port, say)
@@ -1425,9 +1428,6 @@ export function MobileSession({
       <span id={keysHelpId} className="visually-hidden">
         Tab goes to the program; Control-Tab moves on.
       </span>
-      <span className="visually-hidden" role="status">
-        {unsent}
-      </span>
     </span>
   )
   // Queueing a prompt behind the turn that is running is held back as sending one is. It is shown
@@ -1527,7 +1527,8 @@ export function MobileSession({
 
   // Whether the field holds nothing to send: then Stop, where the host offers it, takes Send's place.
   const fieldEmpty = draft.text.trim().length === 0 && draft.attachments.length === 0 && pairedFiles.found.length === 0
-  // Why typing is off, or what the switch is, in one line: the host's words where it gave them.
+  // The switch's description, in one line: why typing is off, or what the switch is, in the host's words where it
+  // gave them. A screen reader reads it with the switch; the status line says what a person needs to read first.
   const controlReason = cannotControl
     ? 'This session does not let you type into the terminal.'
     : control?.state === 'taking'
@@ -1537,10 +1538,6 @@ export function MobileSession({
         : (control?.ended ?? 'Viewing only. Turn this on to type.')
   // What the view says of its mode, in full; the switch's line already says it where the words are its own.
   const modeWords = describeMode(control ?? { number: 0, state: 'watching', ended: null }, frame?.wheel ?? null)
-  // The thin line under the terminal shows only when something needs saying. While the host does not
-  // show the view directly, what it says of the view comes first, so a person who takes control has
-  // read it before typing; the place note or the first warning follows. The tray holds all of it.
-  const placeWords = note !== null ? noteWords(note) : (terminalWarnings[0]?.words ?? null)
   // A send that is held, or an action whose outcome nobody knows, is in the conversation: the thin
   // line says so and a tap on it goes there. Where both stand, the one that is not known shows.
   const showConversation = () => {
@@ -1565,9 +1562,37 @@ export function MobileSession({
   const outputWay = <div className="ms-output-way">{outputButton}</div>
   const unconfirmed = waiting.some((each) => each.state === 'unknown')
   const notSent = waiting.some((each) => each.state === 'queued')
+  // The terminal view says one thing under the screen, the first fact that holds (see `statusLineOf`). Where the
+  // contact with the host is lost, or the session's own connection has no room, the banner stack leaves that to this
+  // line and the tray holds the banner's whole text.
+  const reconnecting = standing?.state === 'reconnecting' && connected === true ? standing : null
+  const contactInLine =
+    pane === 'terminal' && contact !== null && (connected === false || reconnecting?.capacity === true)
+  const waitingWords = unconfirmed
+    ? 'Your computer did not confirm your message. Show the conversation.'
+    : notSent
+      ? 'Your message is not sent yet. Show the conversation.'
+      : null
+  const statusLine =
+    pane !== 'terminal'
+      ? null
+      : statusLineOf({
+          lost: contactInLine && connected === false ? lostWords(lostSince) : null,
+          limit: contactInLine && connected === true ? (contact?.title ?? null) : null,
+          cannotType: cannotControl ? 'This session does not let you type into the terminal.' : null,
+          ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
+          presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
+          unsent: typingToProgram ? unsent : null,
+          waiting: waitingWords,
+          typing: typingToProgram && keyboardUp
+        })
+  // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
+  // share) the line stands at the foot of the body, in the same place for the person.
+  const dockStands = pane === 'terminal' && liveScreen !== false && showsLiveScreen
+  // The line is always in the page, so a screen reader that watches it hears the words when they come.
   const thinLine = (
-    <>
-      {presented === null || presented.state === 'direct' ? null : (
+    <p className="ms-thin" role="status" data-tier={statusLine?.tier}>
+      {statusLine === null ? null : statusLine.tier === 'presentation' && presented !== null ? (
         // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
         <button
           type="button"
@@ -1588,8 +1613,7 @@ export function MobileSession({
         >
           <span className="ms-thin-opener-words">{presented.sentence}</span>
         </button>
-      )}
-      {unconfirmed || notSent ? (
+      ) : statusLine.tier === 'waiting' ? (
         <button
           type="button"
           className="ms-thin-line ms-thin-link"
@@ -1597,13 +1621,17 @@ export function MobileSession({
           data-outcome={unconfirmed ? 'unknown' : 'held'}
           onClick={showConversation}
         >
-          {unconfirmed
-            ? 'Your computer did not confirm your message. Show the conversation.'
-            : 'Your message is not sent yet. Show the conversation.'}
+          {statusLine.words}
         </button>
-      ) : null}
-      {placeWords === null ? null : <span className="ms-thin-line">{placeWords}</span>}
-    </>
+      ) : (
+        <span
+          className="ms-thin-words"
+          data-testid={statusLine.tier === 'cannot-type' ? 'no-terminal-input' : 'terminal-status'}
+        >
+          {statusLine.words}
+        </span>
+      )}
+    </p>
   )
 
   // The field grows with its text, to the style file's most lines while a keyboard is up (one line
@@ -1682,7 +1710,9 @@ export function MobileSession({
         ) : null}
       </div>
       <div className="ms-notices">
-        <BannerStack lead={contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}>
+        <BannerStack
+          lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
+        >
         <StandingBanner
           record={opened}
           screen={sessionRef}
@@ -1896,12 +1926,13 @@ export function MobileSession({
           </>
         )}
       </div>
+      {pane === 'terminal' && !dockStands ? thinLine : null}
       </div>
 
       <div className="m-composer ms-composer">
         {/* One child, so a composer taller than the room it has scrolls with its bottom in view. */}
         <div className="m-composer-body">
-          {pane === 'terminal' && liveScreen !== false && showsLiveScreen ? (
+          {dockStands ? (
             <TerminalDock
               surface={surface}
               latch={latch}
@@ -1927,7 +1958,6 @@ export function MobileSession({
                 disabled: control === null || (mode === 'view' && !canControl),
                 reason: controlReason,
                 reasonId: noControlId,
-                reasonTestId: cannotControl ? 'no-terminal-input' : null,
                 onTake: takeControl,
                 onRelease: lookAround
               }}
@@ -1966,7 +1996,9 @@ export function MobileSession({
                   warnings={terminalWarnings}
                   position={terminalPosition}
                   modeWords={modeWords}
-                  controlReason={controlReason}
+                  contact={
+                    contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
+                  }
                   attaching={terminal === null}
                   presented={presented}
                   sentenceRef={sentenceRef}
@@ -2055,14 +2087,6 @@ export function MobileSession({
               Message this session
             </label>
           )}
-          {typingToProgram && unsent !== null ? (
-            // Why an input did not reach the program stands above the program's keyboard, where it
-            // stays in view with a software keyboard up, until an input reaches it. The field's own
-            // status says it to a screen reader.
-            <p className="m-hint m-unsent" aria-hidden="true">
-              {unsent}
-            </p>
-          ) : null}
           {/*
            * The conversation's composer is one line: the attach control, the field and Send. While the
            * view controls the program, the program's keyboard stands in its own line under the terminal,
