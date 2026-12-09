@@ -301,8 +301,11 @@ shows where a table came from, not what a place means.
 The words the host keeps are served to no component. The notification they come from is offered as
 every frame the table lists is: to a component of the package whose table routes it, where that
 component holds the observation grant and the semantic stream, and to no component of another
-package. A frame taken in while privacy mode is on is offered marked as made in it, and the host
-keeps nothing of it for a replay.
+package; a component of any package that holds the terminal stream sees the words on the terminal
+as the terminal shows them. A frame of this route taken in while privacy mode is on, or in a turn
+that crossed a change of it, is private: the host marks the binding of the component it is offered
+to as handed something made in privacy mode (the event the component gets carries no mark), and
+keeps nothing of the frame for a replay.
 
 ## What the host writes for its own operations
 

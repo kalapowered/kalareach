@@ -1136,14 +1136,9 @@ impl BrokerState {
     /// Forgets bindings: they go from memory at once, and their rows go now, or are owed.
     pub(super) fn forget(&mut self, bindings: Vec<BrokerBindingId>, now: TimestampMs) {
         for binding_id in bindings {
-            // A binding that served its instance until now leaves that moment behind.
-            if let Some(instance) = self
-                .bindings
-                .get(&binding_id)
-                .map(|binding| binding.application_instance_id)
-            {
-                self.mark_words_served_where_qualified(instance, now);
-            }
+            // The mark of service does not move here: a binding is forgotten once it has ended or
+            // been revoked (each of which moved it) or with the instance that held it (which
+            // moved it at the end), so no binding that still serves is forgotten.
             if let Some(binding) = self.bindings.remove(&binding_id) {
                 #[cfg(feature = "testing")]
                 crate::plugin_link_trace::forgot(binding_id, binding.application_instance_id);

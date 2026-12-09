@@ -616,11 +616,13 @@ impl BrokerState {
     ///
     /// Two things hold together. The connection's pinned reading has the table's member that names
     /// the route; and a binding of exactly the connection's package is live on the instance, not
-    /// ending and not revoked. A table alone says what a package claims, and a package that is
-    /// not bound, or is on its way out, or whose release stands revoked, has no standing to say
-    /// where the agent's words are. The revocation is read from a term of its own: a component's
-    /// fault, before or after it, neither gives a revoked release its standing back nor takes it
-    /// from one that has it. The words come from the connector's table, not from the component.
+    /// ending and not revoked under a policy that disables it. A table alone says what a package
+    /// claims, and a package that is not bound, or is on its way out, or whose release stands
+    /// revoked under such a policy, has no standing to say where the agent's words are (under the
+    /// policy that only warns, a revoked release keeps its standing). The revocation is read from
+    /// a term of its own: a component's fault, before or after it, neither gives a revoked release
+    /// its standing back nor takes it from one that has it. The words come from the connector's
+    /// table, not from the component.
     pub(super) fn words_route_of(
         &self,
         application_instance_id: ApplicationInstanceId,
@@ -650,11 +652,13 @@ impl BrokerState {
 
     /// Moves the mark forward to `at` where the instance is qualified to have the words now.
     ///
-    /// This is the one way the mark moves for an instance: where service is proven (the evidence
-    /// is renewed, a line is written) and, before the change itself, wherever it ends (the
-    /// connection closes, a binding ends or is revoked or is forgotten, the instance ends). The
-    /// mark then is the last moment the instance was served, and not an earlier one that a later
-    /// loss of standing left behind.
+    /// This is how the mark moves where the instance must be qualified now: where service is
+    /// proven (the evidence is renewed) and, before the change itself, wherever the standing ends
+    /// (the connection closes, a binding ends or is revoked). Two callers move it
+    /// without the test: the write of a line, which has just proven service at the line's own
+    /// time, and the end of an instance, which has read the test before it removes the instance.
+    /// The mark then is the last moment the instance was served, and not an earlier one that a
+    /// later loss of standing left behind.
     pub(super) fn mark_words_served_where_qualified(
         &mut self,
         application_instance_id: ApplicationInstanceId,
