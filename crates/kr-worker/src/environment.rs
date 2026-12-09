@@ -250,7 +250,7 @@ const BROWSER_ENTRY_PUNCTUATION: &str = "/._-+@,";
 /// Returns the program's path as one entry of a `BROWSER` list, or `None` when it cannot be one.
 ///
 /// A relative path, one that is not text, and one with a character outside letters, digits and
-/// [`BROWSER_ENTRY_PUNCTUATION`] (a space and a `:` among them) get no entry: the session is left
+/// `BROWSER_ENTRY_PUNCTUATION` (a space and a `:` among them) get no entry: the session is left
 /// as it was, and a program that wants a browser keeps its own route.
 #[must_use]
 pub fn browser_entry(program: Option<&std::path::Path>) -> Option<String> {
