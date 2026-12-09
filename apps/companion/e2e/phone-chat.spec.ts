@@ -706,6 +706,9 @@ for (const screen of SCREENS) {
       }, SESSION)
       const notices = page.getByTestId('chat-notices')
       await expect(notices.getByText('This conversation could not be read')).toBeVisible({ timeout: READ })
+      // The notices take at most a quarter of the screen: their words scroll in their own box, so the list and the composer stay in reach.
+      const block = await notices.boundingBox()
+      expect(block?.height ?? Number.POSITIVE_INFINITY, 'the notices take no more than a quarter of the screen').toBeLessThanOrEqual(screen.height / 4 + 1)
 
       // The notices stand outside the pane that scrolls, between the bar and the pane, and a touch at their middle reaches them.
       expect(await page.locator('.m-pane [data-testid="chat-notices"]').count(), 'the notices stand outside the pane that scrolls').toBe(0)

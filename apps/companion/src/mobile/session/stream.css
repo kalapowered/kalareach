@@ -17,6 +17,17 @@
   flex-direction: column;
   gap: var(--gap-3);
   margin-block-end: var(--gap-3);
+  /*
+   * At the largest text on a narrow screen the notices alone would fill the screen and push the list
+   * and the composer out of reach. They take a quarter of it and scroll in their own box.
+   */
+  max-block-size: 25dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ms-chat-notices > * {
+  flex: none;
 }
 
 .ms-banners:not([data-count='0']) + .ms-chat-notices {
