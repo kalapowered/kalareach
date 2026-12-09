@@ -67,8 +67,12 @@ export function useSessionSay(on: boolean, whenOn: SessionFact, whenOff: Session
  * snapshot, and the first after a failed read, say nothing.
  */
 export function useSayNewWaiting(): void {
+  useSayNewKeys(useNeedsYouKeys())
+}
+
+/** Says `SESSION_FACTS['waiting-new']` once for each snapshot of `keys` that holds a key the one before did not. */
+export function useSayNewKeys(keys: readonly string[] | null): void {
   const say = useSpeech()
-  const keys = useNeedsYouKeys()
   const before = useRef<readonly string[] | null>(null)
   useEffect(() => {
     const fresh = newKeys(before.current, keys)

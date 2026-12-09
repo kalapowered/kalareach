@@ -1,0 +1,72 @@
+/**
+ * A phone's session screen says each fact to a screen reader once: whatever forces the fact, the
+ * live regions of the screen hold exactly one paragraph for it, and none before it.
+ */
+
+import { expect, test, type Page } from './page-errors'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+const LIVE = '[aria-live]:not([aria-live="off"]), [role="status"], [role="alert"], [role="log"]'
+
+/**
+ * Every paragraph that a live region of the page holds, as the words a screen reader is told. What
+ * the host streams into the view is the view's own content and is not counted: it is not an
+ * announcement of the screen. Nor is the terminal dock's status line, which states what the
+ * terminal view shows and belongs to the dock.
+ */
+async function paragraphsSaid(page: Page): Promise<string[]> {
+  return await page.evaluate((live) => {
+    const regions = Array.from(document.querySelectorAll<HTMLElement>(live)).filter(
+      (region) =>
+        region.closest('.ms-view, .ms-thin') === null && (region.parentElement?.closest(live) ?? null) === null
+    )
+    const said: string[] = []
+    for (const region of regions) {
+      const paragraphs = Array.from(region.querySelectorAll('p')).map((each) => each.textContent ?? '')
+      for (const words of paragraphs.length > 0 ? paragraphs : [region.textContent ?? '']) {
+        if (words.trim() !== '') said.push(words.trim())
+      }
+    }
+    return said
+  }, LIVE)
+}
+
+async function openSession(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('mobile-conversation')).toBeVisible()
+}
+
+test('a loss of contact is said once, and nothing was said before it', async ({ page }) => {
+  await openSession(page)
+  expect(await paragraphsSaid(page), 'live paragraphs at rest').toEqual([])
+  await page.evaluate(() => {
+    window.krTestHost?.setConnected(false)
+  })
+  await expect
+    .poll(async () => (await paragraphsSaid(page)).length, { message: 'live paragraphs after contact was lost' })
+    .toBe(1)
+})
+
+test('control taken is said once and control ended is said once, in the same one paragraph', async ({ page }) => {
+  await openSession(page)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+  expect(await paragraphsSaid(page), 'live paragraphs at rest').toEqual([])
+
+  await page.getByRole('switch', { name: 'Take control' }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+  await expect
+    .poll(async () => (await paragraphsSaid(page)).length, { message: 'live paragraphs after control was taken' })
+    .toBe(1)
+  const taken = await paragraphsSaid(page)
+
+  await page.getByRole('switch', { name: 'Take control', checked: true }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+  await expect
+    .poll(async () => (await paragraphsSaid(page)).length, { message: 'live paragraphs after control ended' })
+    .toBe(1)
+  expect(await paragraphsSaid(page), 'what is said once control has ended replaces what was said when it was taken').not.toEqual(taken)
+})
