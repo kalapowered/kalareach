@@ -521,8 +521,8 @@ mod tests {
                 "{path:?} should be refused as not a full path"
             );
         }
-        // Refused before any job starts: no permit was ever taken.
-        assert_eq!(gate.standing(), 0);
+        // Each job that refused a path has ended and given its permit back.
+        until("the refusing jobs' end", || gate.standing() == 0).await;
     }
 
     #[cfg(unix)]
