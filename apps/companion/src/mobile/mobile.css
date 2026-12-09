@@ -777,11 +777,12 @@
  * In the terminal view the page does not scroll: the bar, the body and the foot are fixed in the
  * shell. Where the screen cannot hold the floor, the body scrolls, and it is kept at its end by the
  * session (the program's last row stays in view); a finger cannot scroll it, since the screen owns
- * the touch.
+ * the touch. The foot takes the room under the body, so the page keeps no padding at its end; its
+ * padding at the top is the conversation's, so that the switch stands where it stood in Chat.
  */
 .m-main:has(> .m-session[data-pane='terminal']) {
   overflow: hidden;
-  padding-block: var(--gap-2) 0;
+  padding-block-end: 0;
 }
 
 .m-session[data-pane='terminal'] > .ms-body {
