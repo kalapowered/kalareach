@@ -50,6 +50,33 @@ test('a loss of contact is said once, and nothing was said before it', async ({ 
     .toBe(1)
 })
 
+test('a refused send is said in one live paragraph, and said again when it is refused again', async ({ page }) => {
+  await openSession(page)
+  await page.evaluate((session) => {
+    window.krTestHost?.records.suspend(session, 'The agent is waiting for a decision.')
+  }, SESSION)
+  const refusals = async (): Promise<string[]> =>
+    (await paragraphsSaid(page)).filter((words) => /refused|not sent/i.test(words))
+  const field = page.getByLabel('Message this session')
+  await field.fill('Go on.')
+  expect(await refusals(), 'live paragraphs about a refusal before the send').toEqual([])
+
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect.poll(async () => (await refusals()).length, { message: 'live paragraphs about the refusal' }).toBe(1)
+  const [words] = await refusals()
+  const first = await page.locator('[data-announcements] p', { hasText: words }).first().elementHandle()
+
+  // What was written is still in the field: it is sent again and refused again, and the same words
+  // are a new fact, a paragraph of their own that replaces the first and is still the only one.
+  await expect(field).toHaveValue('Go on.')
+  await expect(page.getByRole('button', { name: 'Send' })).toBeEnabled()
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect
+    .poll(async () => await first.evaluate((element) => element.isConnected), { message: 'the first paragraph is replaced' })
+    .toBe(false)
+  await expect.poll(refusals, { message: 'live paragraphs about the refusal, the second time' }).toEqual([words])
+})
+
 test('control taken is said once and control ended is said once, in the same one paragraph', async ({ page }) => {
   await openSession(page)
   await page.getByRole('tab', { name: 'Terminal' }).click()
