@@ -900,6 +900,12 @@ impl Updated {
             "SELECT version FROM delivery_schema",
             put_the_delivery_back,
         );
+        put_back_when_above(
+            "transfers",
+            kr_transfer::staging::StagingArea::store_path(&environment).as_path(),
+            "SELECT version FROM schema_version",
+            put_the_transfers_back,
+        );
     }
 
     fn the_release_before_lists(&self, store: &str) -> &ReleaseStore {
@@ -1758,6 +1764,33 @@ fn put_a_store_back_when_above(
     if is_above_what_the_release_before_reads(found, listing) {
         put_back(path, listed);
     }
+}
+
+/// Writes `listed` as the version of the transfers journal at `path`, over a journal that a daemon of
+/// this build wrote at version 8, which the release before lists at an earlier one. This build added
+/// the columns of an offered file's snapshot and a unique index over two of them: no row holds a
+/// value in them where the release before runs, it names none of them, and the cases that use this
+/// are about the rollback and not about the journal. A journal that is not at version 8 fails here
+/// and is not written back.
+///
+/// Remove it when the release before lists the transfers journal at version 8.
+fn put_the_transfers_back(path: &Path, listed: i64) {
+    let connection = rusqlite::Connection::open(path).expect("the transfers journal opens");
+    connection
+        .busy_timeout(Duration::from_secs(30))
+        .expect("waits for the daemon's writes");
+    let found: i64 = connection
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .expect("the version");
+    assert_eq!(
+        found,
+        kr_transfer::store::SCHEMA_VERSION,
+        "the transfers journal records version {found}; only version {} is written back to version {listed}",
+        kr_transfer::store::SCHEMA_VERSION
+    );
+    connection
+        .execute("UPDATE schema_version SET version = ?1", [listed])
+        .expect("the version is written back");
 }
 
 /// Writes `listed` as the version of the delivery journal at `path`, over a journal that a daemon of

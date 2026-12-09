@@ -6436,6 +6436,27 @@ fn journal_reads(journal: &std::path::Path, query: &str) -> String {
         .expect("reads")
 }
 
+/// Puts the transfers journal of the environment the daemon serves back to `version`, as a release
+/// that writes the journal at that version leaves it, so that a rollback to that release goes on.
+///
+/// This build writes the journal at version 8, which no release that reads it below version 8 can
+/// take, and a rollback to such a release is refused for it
+/// (`a_rollback_is_refused_for_a_transfer_journal_at_version_eight_that_the_release_before_cannot_read`).
+/// The columns that this build added stay: they hold no value and the release before names none of
+/// them. The daemon keeps running until the rollback stops it, as in the upgrade suite's own puts
+/// back of a store. Removed when no case rolls back to a release that reads the journal below
+/// version 8.
+fn put_the_transfers_journal_of_the_daemon_back(host: &Host, version: i64) {
+    let journal = kr_transfer::staging::StagingArea::store_path(&host.tree.environment());
+    let connection = rusqlite::Connection::open(&journal).expect("opens the journal");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(10))
+        .expect("waits for a write");
+    connection
+        .execute("UPDATE schema_version SET version = ?1", [version])
+        .expect("puts the version back");
+}
+
 /// The binding revision this build reads for the draft `a_journal_at_version_six` wrote, once a daemon
 /// of this build has opened the journal.
 fn revision_of_the_draft(
@@ -6581,6 +6602,7 @@ async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_chec
     );
     assert_eq!(version(), "6");
 
+    put_the_transfers_journal_of_the_daemon_back(&host, kr_transfer::store::BEFORE_OFFERS_VERSION);
     let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
     assert!(
         output.status.success(),
@@ -6592,7 +6614,7 @@ async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_chec
         serde_json::json!([
             {
                 "environment": host.tree.environment_id().to_string(),
-                "from": kr_transfer::store::SCHEMA_VERSION,
+                "from": kr_transfer::store::BEFORE_OFFERS_VERSION,
                 "to": 5,
             },
             {
@@ -6622,13 +6644,14 @@ async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_chec
 }
 
 /// KR-REQ-12.06, KR-REQ-26.10: a rollback brings the transfers journal of an environment no daemon
-/// served back from the current version, which holds the settlements of pastes, to version 5 before
-/// it checks the stores, and says so; the table of settlements stays in the journal. The journal
-/// that the daemon of the host wrote is at the current version too, and is brought back with it, the
-/// environments taken in the order of their identifiers written out.
+/// served back from the version that holds the settlements of pastes, which is the one before the
+/// offered files, to version 5 before it checks the stores, and says so; the table of settlements
+/// stays in the journal. The journal that the daemon of the host wrote is put back to that version
+/// too, and is brought back with it, the environments taken in the order of their identifiers
+/// written out.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rollback_brings_a_transfer_journal_at_the_current_version_back_before_it_checks_the_stores()
+async fn a_rollback_brings_a_transfer_journal_at_the_paste_version_back_before_it_checks_the_stores()
  {
     let mut host = Host::bare();
     let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(reading_a_store_at(
@@ -6647,8 +6670,13 @@ async fn a_rollback_brings_a_transfer_journal_at_the_current_version_back_before
         kr_transfer::store::Store::open(&journal, idle.temp.environment_id())
             .expect("makes the journal at the current version"),
     );
+    // A journal that a build wrote before the offered files, which holds the settlements of pastes.
+    let current = kr_transfer::store::BEFORE_OFFERS_VERSION;
+    rusqlite::Connection::open(&journal)
+        .expect("opens the journal")
+        .execute("UPDATE schema_version SET version = ?1", [current])
+        .expect("puts the version back");
     let version = || journal_reads(&journal, "SELECT CAST(version AS TEXT) FROM schema_version");
-    let current = kr_transfer::store::SCHEMA_VERSION;
     assert_eq!(version(), current.to_string());
 
     let archive = host.scratch("archives").join("two.tar.gz");
@@ -6667,6 +6695,7 @@ async fn a_rollback_brings_a_transfer_journal_at_the_current_version_back_before
     );
     assert_eq!(version(), current.to_string());
 
+    put_the_transfers_journal_of_the_daemon_back(&host, current);
     let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
     assert!(
         output.status.success(),
@@ -6703,6 +6732,64 @@ async fn a_rollback_brings_a_transfer_journal_at_the_current_version_back_before
         ),
         "1",
         "the table of settlements stays in the journal"
+    );
+}
+
+/// KR-REQ-12.06, KR-REQ-26.10: a rollback to a release that reads the transfers journal at versions
+/// 1 to 5 is refused for the journal at version 8 that this release's daemon wrote, and names it.
+/// Nothing is switched and the journal is left as it was: a host that this release started cannot go
+/// back to the release before it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_is_refused_for_a_transfer_journal_at_version_eight_that_the_release_before_cannot_read()
+ {
+    let mut host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(reading_a_store_at(
+        "transfers",
+        1,
+        5,
+    ));
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&one);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let archive = host.scratch("archives").join("two.tar.gz");
+    two.archive(&archive);
+    let (output, said) = host.kr_json(&[
+        "host",
+        "update",
+        "--archive",
+        &archive.display().to_string(),
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "kr host update: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains("records schema version 8") && message.contains("reads versions 1 to 5"),
+        "{said}"
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone()),
+        "nothing was switched"
+    );
+    let journal = kr_transfer::staging::StagingArea::store_path(&host.tree.environment());
+    assert_eq!(
+        journal_reads(&journal, "SELECT CAST(version AS TEXT) FROM schema_version"),
+        "8",
+        "the journal is as it was"
     );
 }
 
@@ -6800,6 +6887,7 @@ async fn a_rollback_that_a_store_refuses_after_a_journal_was_brought_back_says_s
     )
     .expect("the owner's choice");
 
+    put_the_transfers_journal_of_the_daemon_back(&host, kr_transfer::store::BEFORE_OFFERS_VERSION);
     let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
     assert_eq!(
         output.status.code(),
@@ -6815,7 +6903,7 @@ async fn a_rollback_that_a_store_refuses_after_a_journal_was_brought_back_says_s
                  from schema version {} to 5, the transfers journal of environment {} from schema \
                  version 6 to 5; this release reads those journals as they are now",
                 host.tree.environment_id(),
-                kr_transfer::store::SCHEMA_VERSION,
+                kr_transfer::store::BEFORE_OFFERS_VERSION,
                 idle.environment_id()
             )),
         "{said}"
@@ -6888,6 +6976,7 @@ async fn a_rollback_that_cannot_bring_back_the_journal_of_a_second_environment_s
     )
     .expect("damages the store of binding revisions");
 
+    put_the_transfers_journal_of_the_daemon_back(&host, kr_transfer::store::BEFORE_OFFERS_VERSION);
     let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
     assert_eq!(
         output.status.code(),
@@ -6919,7 +7008,7 @@ async fn a_rollback_that_cannot_bring_back_the_journal_of_a_second_environment_s
              schema version {} to 5, the transfers journal of environment {} from schema version \
              6 to 5; this release reads those journals as they are now",
             host.tree.environment_id(),
-            kr_transfer::store::SCHEMA_VERSION,
+            kr_transfer::store::BEFORE_OFFERS_VERSION,
             first.environment_id()
         )),
         "and what the rollback had already done: {said}"
@@ -7017,6 +7106,7 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         .await;
         let (output, said) = host.kr_json(&["host", "update", "--archive", &archive, "--json"]);
         assert!(output.status.success(), "kr host update: {said}");
+        put_the_transfers_journal_of_the_daemon_back(&host, 5);
         let output = host.run(&host.store.stable(Program::Kr), &["host", "rollback"]);
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(output.status.success(), "kr host rollback: {text}");
@@ -7037,6 +7127,7 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         .await;
         let (output, said) = host.kr_json(&["host", "update", "--archive", &archive, "--json"]);
         assert!(output.status.success(), "kr host update: {said}");
+        put_the_transfers_journal_of_the_daemon_back(&host, 5);
         let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
         assert!(output.status.success(), "kr host rollback: {said}");
         assert_eq!(said["draft_limit"], false, "{said}");
@@ -7051,6 +7142,7 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         .await;
         let (output, said) = host.kr_json(&["host", "update", "--archive", &archive, "--json"]);
         assert!(output.status.success(), "kr host update: {said}");
+        put_the_transfers_journal_of_the_daemon_back(&host, 5);
         let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
         assert!(output.status.success(), "kr host rollback: {said}");
         assert_eq!(said["draft_limit"], true, "{said}");
@@ -7066,6 +7158,7 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         .await;
         let (output, said) = host.kr_json(&["host", "update", "--archive", &archive, "--json"]);
         assert!(output.status.success(), "kr host update: {said}");
+        put_the_transfers_journal_of_the_daemon_back(&host, 6);
         let output = host.run(&host.store.stable(Program::Kr), &["host", "rollback"]);
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
         assert!(output.status.success(), "kr host rollback: {text}");
@@ -12600,10 +12693,11 @@ fn stores_with_the_privacy_record_listed_at(version: u32) -> Vec<ReleaseStore> {
 /// KR-REQ-26.10, KR-REQ-26.13, KR-REQ-12.06, KR-REQ-24.29, KR-REQ-26.04: the release lists the
 /// backup store at schema version 9, the registry at schema version 29, the configuration document
 /// at version 7 and the login item's record at version 2 as read through, and no other store: the
-/// attention store is written at its own version, so it is read through at none, and the transfers
-/// journal is migrated from version 6, so it is read through at none. The release after this one
-/// writes the backup store's widened rule, the registry, the document and the login item's record,
-/// so a rollback to this one is not refused for a store at those versions.
+/// attention store is written at its own version, so it is read through at none, and so is the
+/// transfers journal, which is migrated from version 1 and which this release writes at version 8,
+/// where a release before it cannot take it back. The release after this one writes the backup
+/// store's widened rule, the registry, the document and the login item's record, so a rollback to
+/// this one is not refused for a store at those versions.
 #[test]
 fn the_release_reads_through_the_backup_store_the_registry_the_configuration_document_and_the_login_items_record_and_no_other_store()
  {
@@ -12611,7 +12705,7 @@ fn the_release_reads_through_the_backup_store_the_registry_the_configuration_doc
         .into_iter()
         .find(|store| store.store == "transfers")
         .expect("the transfers journal");
-    assert_eq!(transfers.version, 7);
+    assert_eq!(transfers.version, 8);
     assert_eq!(transfers.migrates_from, 1);
     assert_eq!(transfers.reads_through, None);
     let through: Vec<(String, u32)> = stored_formats::table::table()
