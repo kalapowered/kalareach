@@ -598,6 +598,25 @@ impl BrokerState {
         self.words_served_at = self.words_served_at.max(Some(at));
     }
 
+    /// Moves the mark forward to `at` where the instance is qualified to have the words now.
+    ///
+    /// This is the one way the mark moves for an instance: where service is proven (the evidence
+    /// is renewed, a line is written) and, before the change itself, wherever it ends (the
+    /// connection closes, a binding ends or is revoked or is forgotten, the instance ends). The
+    /// mark then is the last moment the instance was served, and not an earlier one that a later
+    /// loss of standing left behind.
+    pub(super) fn mark_words_served_where_qualified(
+        &mut self,
+        application_instance_id: ApplicationInstanceId,
+        at: TimestampMs,
+    ) {
+        if self.instances.contains_key(&application_instance_id)
+            && self.words_route_of(application_instance_id).is_some()
+        {
+            self.mark_words_served(at);
+        }
+    }
+
     /// Records what the capability map says about a gateway-served instance: what the connection's
     /// tables let a client do, and whether the package may answer an approval.
     ///
@@ -628,11 +647,7 @@ impl BrokerState {
         };
         // The mark of service stands on its own test: the capability evidence below goes on with
         // no binding for what it records, and the agent's words must not.
-        if self.instances.contains_key(&application_instance_id)
-            && self.words_route_of(application_instance_id).is_some()
-        {
-            self.mark_words_served(now);
-        }
+        self.mark_words_served_where_qualified(application_instance_id, now);
         let Some(instance) = self.instances.get(&application_instance_id) else {
             return;
         };

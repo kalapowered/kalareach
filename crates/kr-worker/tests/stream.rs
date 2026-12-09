@@ -4592,6 +4592,96 @@ async fn a_session_stays_served_after_its_agent_ends_as_far_as_a_callers_history
     );
 }
 
+/// The host closes the connection of an agent before it ends the agent. A caller whose history
+/// begins after the last line the agent said, and before the connection closed, is told of service
+/// as it is for one whose history begins before the line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_served_when_its_connection_closes_before_its_agent_ends() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let world = World::in_a_turn().await;
+    let first_moment = kr_ipc::now_ms();
+    clock_passes(first_moment).await;
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Said."))
+        .await;
+    assert_eq!(world.words(), vec!["Said.".to_owned()]);
+    let after_the_line = kr_ipc::now_ms();
+    clock_passes(after_the_line).await;
+    let before_the_close = kr_ipc::now_ms();
+    clock_passes(before_the_close).await;
+
+    world.broker.close_connection(world.connection);
+    assert!(world.broker.end(instance()), "the instance ends");
+
+    assert_eq!(
+        conversation_of(&world, &history_from(first_moment.get())),
+        Served,
+        "the caller's history reaches the line"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(before_the_close.get())),
+        Served,
+        "the connection was served until it closed, and the end that follows has none to read"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(AFTER_EVERY_MOMENT)),
+        Absent,
+        "a caller whose history begins after every moment of service is not told of it"
+    );
+}
+
+/// The binding of the routing package ends while the agent runs. A caller whose history begins
+/// after the last line the agent said, and before the binding ended, is told of service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_served_when_its_binding_ends_while_its_agent_runs() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let world = World::in_a_turn().await;
+    let package = testing::admitted(&world.source);
+    let first_moment = kr_ipc::now_ms();
+    clock_passes(first_moment).await;
+    world
+        .server_says(&item_completed("thread-1", "i-1", "agentMessage", "Said."))
+        .await;
+    assert_eq!(world.words(), vec!["Said.".to_owned()]);
+    let after_the_line = kr_ipc::now_ms();
+    clock_passes(after_the_line).await;
+    let before_the_end = kr_ipc::now_ms();
+    clock_passes(before_the_end).await;
+
+    // A revocation under the policy that ends the binding at once: it holds no work open, so it
+    // goes while the instance stays.
+    testing::hand_over(
+        &world.admissions,
+        &world.sources,
+        &world.broker,
+        testing::Snapshot {
+            policy: kr_protocol::admission::RevocationPolicy::DisableAtOnce,
+            releases: vec![revoked_release(&package)],
+            ..testing::Snapshot::admitting(2, vec![package])
+        },
+    );
+    assert!(
+        world.broker.binding_record(binding_id()).is_none(),
+        "the binding ended"
+    );
+
+    assert_eq!(
+        conversation_of(&world, &history_from(first_moment.get())),
+        Served,
+        "the caller's history reaches the line"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(before_the_end.get())),
+        Served,
+        "the binding served until it ended"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(AFTER_EVERY_MOMENT)),
+        Absent,
+        "a caller whose history begins after every moment of service is not told of it"
+    );
+}
+
 /// A notification that reports a completed item: the thread it belongs to, its identifier, the
 /// kind of item it is, and its text.
 fn item_completed(thread: &str, item: &str, kind: &str, text: &str) -> String {
@@ -4841,7 +4931,7 @@ async fn a_second_agent_of_the_session_has_words_of_its_own_and_the_session_stay
     assert_eq!(
         conversation_of(&world, &owner_view()),
         Served,
-        "the second agent still runs, and the first one's end renewed the mark"
+        "the second agent still runs, so the session is served now, whatever the mark says"
     );
     assert_eq!(
         words_of(second_instance()),

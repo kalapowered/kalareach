@@ -4189,6 +4189,9 @@ impl Broker {
         let Some(held) = state.gateway.connection(connection).cloned() else {
             return;
         };
+        // An instance served while its connection stood was served up to this moment: the mark
+        // moves before the connection goes, since production closes it before the instance ends.
+        state.mark_words_served_where_qualified(held.application_instance_id, kr_ipc::now_ms());
         let scope = ReconcileScope {
             application_instance_id: held.application_instance_id,
             connection,

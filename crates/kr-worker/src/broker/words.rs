@@ -211,11 +211,16 @@ impl BrokerState {
         };
         let under = instance.observed_under();
         let thread = instance.thread_id.clone();
-        instance
+        let written = instance
             .semantic
             .append_agent_words(words, instance_id, thread.as_ref(), now, under, admitted)
             .map(|_| ())
-            .map_err(NoLine::from)
+            .map_err(NoLine::from);
+        // A line written is service proven at this moment.
+        if written.is_ok() {
+            self.mark_words_served(now);
+        }
+        written
     }
 
     fn count_no_line(&mut self, reason: NoLine) {
