@@ -169,9 +169,15 @@ impl Host {
     }
 }
 
-/// Runs `kr` on plain pipes with `temp`'s directories, from the root directory.
+/// How long one `kr` command of this file may run: past it the command is ended and the case
+/// fails with the line that did not end.
+const KR_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Runs `kr` on plain pipes with `temp`'s directories, from the root directory, and ends it, with a
+/// failure of the case that names the line, if it has not ended within [`KR_PATIENCE`].
 fn run_kr(temp: &kr_ipc::testing::TempHost, line: &[&str]) -> Output {
-    Command::new(support::kr())
+    use std::io::Read as _;
+    let mut child = Command::new(support::kr())
         .args(line)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -180,8 +186,43 @@ fn run_kr(temp: &kr_ipc::testing::TempHost, line: &[&str]) -> Output {
         .env("KR_STATE_DIR", temp.paths().state_root())
         .current_dir("/")
         .stdin(Stdio::null())
-        .output()
-        .expect("kr runs")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("kr runs");
+    let mut printed = child.stdout.take().expect("a piped output");
+    let mut complained = child.stderr.take().expect("a piped error stream");
+    let printing = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = printed.read_to_end(&mut bytes);
+        bytes
+    });
+    let complaining = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = complained.read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = std::time::Instant::now() + KR_PATIENCE;
+    let status = loop {
+        match child.try_wait().expect("the command's state") {
+            Some(status) => break status,
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!(
+                    "kr {} did not end within {} seconds",
+                    line.join(" "),
+                    KR_PATIENCE.as_secs()
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    };
+    Output {
+        status,
+        stdout: printing.join().expect("the output was read"),
+        stderr: complaining.join().expect("the error stream was read"),
+    }
 }
 
 /// Runs `kr` with `--json` and reads the one document it printed.
