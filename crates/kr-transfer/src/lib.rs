@@ -120,7 +120,7 @@ pub use crate::authority::{
     ChainStop, MAX_CLIMB, StartDirectory, dir_from_descriptor, identity_chain_from,
     open_start_directory,
 };
-pub use crate::clock::{Clock, ManualClock, SystemClock};
+pub use crate::clock::{BootReading, Clock, ManualClock, Reading, SystemClock};
 pub use crate::download::{DownloadWriter, publish_transfer};
 pub use crate::error::{Result, TransferError};
 pub use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};

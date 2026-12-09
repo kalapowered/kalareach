@@ -610,8 +610,6 @@ impl Controller {
             .filter(|(_, held)| owed.is_some_and(|owed| *held < owed))
             .map(|(session_id, _)| *session_id)
             .collect();
-        let transfer =
-            Arc::new(crate::transfer::TransferModule::open(&setup.paths, wall.clone()).await?);
         let project = Arc::new(crate::project::ProjectModule::open(&setup.paths).await?);
         // Whether this host runs Git for a paired device is proved once here, before anything is
         // served, and again at each `host.doctor`.
@@ -700,6 +698,18 @@ impl Controller {
         // recorded does not go on.
         let started_in = registry.record_boot(&boot_clock)?;
         started_in.report();
+        // The transfer service reads the host's counter of this boot, and only where the record
+        // of boots has just told the boot apart from every other, so it opens after the start is
+        // recorded.
+        let transfer = Arc::new(
+            crate::transfer::TransferModule::open(
+                &setup.paths,
+                wall.clone(),
+                boot_clock.clone(),
+                started_in.state,
+            )
+            .await?,
+        );
         // The host's one reading of UTC in this boot, which every worker maps too. It is opened,
         // adopted or created here, before any worker is adopted or spawned, and it starts at least
         // where this host's record of it stands.

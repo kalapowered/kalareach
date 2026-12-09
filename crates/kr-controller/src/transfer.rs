@@ -556,18 +556,37 @@ impl Drop for TransferModule {
 ///
 /// The service stamps its records and the deadlines of what it holds from this, so they are on the
 /// clock the host's time contract decides about and not on one of the service's own.
+///
+/// Its boot counter is the host's order counter in the boot this daemon started in, and it vouches
+/// for that boot only where the host's record of boots told it apart from every other when the
+/// daemon started. A boot the record found spoiled is read as no boot, so the service takes every
+/// row for one of another boot and ends it by its wall time alone.
 #[derive(Debug)]
-struct DaemonWall(crate::service::WallClock);
+struct DaemonWall {
+    wall: crate::service::WallClock,
+    boot: crate::boots::BootClock,
+    vouched: bool,
+}
 
 impl kr_transfer::Clock for DaemonWall {
     fn now_ms(&self) -> TimestampMs {
-        TimestampMs::new(self.0.now_ms())
+        TimestampMs::new(self.wall.now_ms())
+    }
+
+    fn boot(&self) -> Option<kr_transfer::BootReading> {
+        self.vouched.then(|| kr_transfer::BootReading {
+            epoch: self.boot.epoch(),
+            elapsed_ms: self.boot.clock().order_elapsed_ms(),
+        })
     }
 }
 
 impl TransferModule {
-    /// Opens the environment's transfer service on the daemon's wall clock, and resolves whatever
-    /// an earlier daemon left unfinished.
+    /// Opens the environment's transfer service on the daemon's wall clock and the host's counter
+    /// of the boot it runs in, and resolves whatever an earlier daemon left unfinished.
+    ///
+    /// `boot_state` is what the host's record of boots said of `boot` when the daemon started: only
+    /// a boot it told apart from every other is vouched for.
     ///
     /// # Errors
     ///
@@ -576,12 +595,20 @@ impl TransferModule {
     pub async fn open(
         paths: &kr_ipc::paths::EnvironmentPaths,
         wall: crate::service::WallClock,
+        boot: crate::boots::BootClock,
+        boot_state: crate::attention::order::BootState,
     ) -> Result<Self> {
         // Opening the store migrates it, and recovery reads whole payloads back. Both are storage
         // work, so they run on a blocking task rather than on the daemon's reactor.
         let paths = paths.clone();
+        let vouched = matches!(boot_state, crate::attention::order::BootState::Known(_));
         let service = tokio::task::spawn_blocking(move || {
-            let service = TransferService::with_clock(&paths, Arc::new(DaemonWall(wall)))?;
+            let clock = DaemonWall {
+                wall,
+                boot,
+                vouched,
+            };
+            let service = TransferService::with_clock(&paths, Arc::new(clock))?;
             // A publication interrupted between its two commits is resolved before anything is
             // served, so a handle never names a file this daemon has not found.
             service.recover()?;
