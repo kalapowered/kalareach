@@ -14,11 +14,23 @@
  * not resize the terminal and tell the host a new size.
  */
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { AccessoryRow } from '../components/keys'
 import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch } from '../model/accessory'
+import { dismissByDrag, dragOffset, ignoresPointer, speedOf, type Sample } from '../model/tray-drag'
 import type { Surface } from '../platform'
+
+/** How many of the finger's latest positions the release reads its speed from. */
+const SAMPLES_KEPT = 8
+
+/** The finger that drags the tray: where it began, its latest positions and how far the tray has been drawn. */
+interface Drag {
+  readonly pointer: number
+  readonly start: number
+  readonly samples: Sample[]
+  offset: number
+}
 
 export interface ControlSwitch {
   readonly id: string
@@ -63,6 +75,66 @@ export function TerminalDock({
   const labelId = `${control.id}-label`
   const more = useRef<HTMLButtonElement | null>(null)
   const dock = useRef<HTMLDivElement | null>(null)
+  const trayBox = useRef<HTMLDivElement | null>(null)
+  const dragging = useRef<Drag | null>(null)
+
+  // A tray that is shut goes over the press duration, from where it is (a drag leaves it somewhere): the page has
+  // already dropped the tray, so a copy of it, with no id and out of the reading order, stays until that has run.
+  useLayoutEffect(() => {
+    const box = trayBox.current
+    const parent = box?.parentElement
+    if (!trayOpen || box === null || parent === null || parent === undefined) return undefined
+    return () => {
+      dragging.current = null
+      if (box.isConnected || !parent.isConnected || typeof box.getAnimations !== 'function') return
+      const leaving = box.cloneNode(true) as HTMLElement
+      leaving.removeAttribute('id')
+      leaving.setAttribute('aria-hidden', 'true')
+      leaving.setAttribute('inert', '')
+      leaving.setAttribute('data-leaving', '')
+      parent.appendChild(leaving)
+      const gone = () => {
+        leaving.remove()
+      }
+      const running = leaving.getAnimations()
+      if (running.length === 0) gone()
+      else void Promise.all(running.map((one) => one.finished)).then(gone, gone)
+    }
+  }, [trayOpen])
+
+  // The tray follows a finger that drags down from its grip, and a second finger changes nothing; the release
+  // closes it for a quick flick or a long drag and lets it back to its place otherwise.
+  const grab = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragging.current !== null || trayBox.current === null) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    dragging.current = {
+      pointer: event.pointerId,
+      start: event.clientY,
+      samples: [{ y: event.clientY, t: event.timeStamp }],
+      offset: 0
+    }
+    trayBox.current.style.transition = 'none'
+  }
+  const follow = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragging.current
+    if (drag === null || ignoresPointer(drag.pointer, event.pointerId) || trayBox.current === null) return
+    drag.samples.push({ y: event.clientY, t: event.timeStamp })
+    if (drag.samples.length > SAMPLES_KEPT) drag.samples.shift()
+    drag.offset = dragOffset(drag.start, event.clientY, trayBox.current.offsetHeight)
+    trayBox.current.style.transform = `translateY(${String(drag.offset)}px)`
+  }
+  const release = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragging.current
+    if (drag === null || ignoresPointer(drag.pointer, event.pointerId) || trayBox.current === null) return
+    dragging.current = null
+    const box = trayBox.current
+    box.style.removeProperty('transition')
+    // The speed is read at the moment of release: a finger that stopped before it lifted has none.
+    drag.samples.push({ y: event.clientY, t: event.timeStamp })
+    const closes = dismissByDrag({ offset: drag.offset, height: box.offsetHeight, speed: speedOf(drag.samples) })
+    if (closes) onTray(false)
+    else box.style.removeProperty('transform')
+  }
 
   // The tray rises from the dock and lies whole in the window: its greatest height is the smaller of its own limit and
   // the room above the dock, from the top of what a person sees (the window, or the box that clips the page) down to
@@ -184,7 +256,16 @@ export function TerminalDock({
       </div>
       {/* After the control that opens it in the page, so Tab and a screen reader meet that control first; the style puts it above. */}
       {trayOpen ? (
-        <div className="ms-tray" id={trayId}>
+        <div ref={trayBox} className="ms-tray" id={trayId}>
+          <div
+            className="ms-tray-grab"
+            onPointerDown={grab}
+            onPointerMove={follow}
+            onPointerUp={release}
+            onPointerCancel={release}
+          >
+            <span className="ms-tray-grip" aria-hidden="true" />
+          </div>
           {stop === null ? null : <div className="ms-tray-stop">{stop}</div>}
           <AccessoryRow
             keys={MORE_KEYS}

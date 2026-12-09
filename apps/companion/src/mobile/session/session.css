@@ -348,7 +348,35 @@
   border-radius: var(--radius-card, 16px);
   background: var(--raised, var(--surface));
   box-shadow: var(--shadow-sheet, var(--shadow));
-  animation: ms-rise var(--state) var(--ease-out);
+  /* It comes in over the surface duration and goes over the press duration: what the person did goes faster than what the system shows. */
+  animation: ms-rise var(--surface-in) var(--ease-out);
+  /* Where a drag lets go and the tray stays, it returns to its place over the press duration. */
+  transition: transform var(--press) var(--ease-out);
+}
+
+/* Shutting: it goes from where it is, which is where a drag left it. */
+.ms-tray[data-leaving] {
+  animation: ms-fall var(--press) var(--ease-out) forwards;
+  pointer-events: none;
+}
+
+/* The grip at the tray's top edge: the one place a finger drags the tray down from. It takes the finger's own motion. */
+.ms-tray-grab {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-block-size: var(--gap-4);
+  background: var(--raised, var(--surface));
+  touch-action: none;
+}
+
+.ms-tray-grip {
+  inline-size: 36px;
+  block-size: 4px;
+  border-radius: 2px;
+  background: var(--line);
 }
 
 /* The attach choices stand in the sheet's body, one under the other. */
@@ -810,9 +838,21 @@
   }
 }
 
+@keyframes ms-fall {
+  to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ms-tray {
     animation-name: ms-fade;
+    transition-property: none;
+  }
+
+  .ms-tray[data-leaving] {
+    animation-name: ms-fade-out;
   }
 
   .ms-attach-button,
@@ -834,6 +874,12 @@
 
     to {
       opacity: 1;
+    }
+  }
+
+  @keyframes ms-fade-out {
+    to {
+      opacity: 0;
     }
   }
 }
