@@ -148,9 +148,27 @@ async function takeControl(page: Page): Promise<void> {
 test.describe('what reaches the program', () => {
   // A mutant that lets one input through without control puts one input in the stand-in's log, and each
   // case reads that log with a bound of 200 entries.
-  for (const state of ['watched', 'revoked', 'ended'] as const) {
+  for (const state of ['watched', 'asking', 'refused', 'revoked', 'ended'] as const) {
     test(`nothing is sent without control, by a key of the row or of the tray, ${state}`, async ({ page }) => {
       await openTerminal(page, 390, 844)
+      if (state === 'asking' || state === 'refused') {
+        // The stand-in holds the take of the views opened after this, so the view that the conversation's tab and the
+        // terminal's tab open again waits for the host's answer.
+        await page.getByRole('tab', { name: 'Chat' }).click()
+        await page.evaluate(() => {
+          window.krTestHost?.holdTerminalControl()
+        })
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+        await page.getByRole('switch', { name: 'Take control' }).click()
+        await expect(page.getByRole('switch', { name: 'Take control' })).toHaveAttribute('aria-busy', 'true')
+        if (state === 'refused') {
+          await page.evaluate(() => {
+            window.krTestHost?.terminalViews.at(-1)?.refuseControl('Another person holds the control.')
+          })
+          await expect(page.getByRole('switch', { name: 'Take control', checked: false })).not.toHaveAttribute('aria-busy', 'true')
+        }
+      }
       if (state === 'revoked') {
         await takeControl(page)
         await page.evaluate(() => {
