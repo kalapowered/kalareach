@@ -432,6 +432,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               sessionId={place.sessionId}
               grantId={place.grantId ?? null}
               initialPane={place.pane}
+              where={place.where}
               surface={resolved}
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}

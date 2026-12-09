@@ -247,7 +247,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     await made(held, 1)
 
     expect(await screen.findByText('Reading the conversation…')).toBeInTheDocument()
-    expect(screen.queryByText('Nothing in this conversation yet.')).toBeNull()
+    expect(screen.queryByText('No messages to show.')).toBeNull()
     // The read that finds the history reads on from after it before it is done.
     await answer(held, 0)
     await made(held, 2)
@@ -277,7 +277,7 @@ describe("the phone's session view keeps each read to its own session", () => {
 
     expect(await screen.findByText('This conversation could not be read')).toBeInTheDocument()
     expect(screen.getByText('This host cannot be contacted right now.')).toBeInTheDocument()
-    expect(screen.queryByText('Nothing in this conversation yet.')).toBeNull()
+    expect(screen.queryByText('No messages to show.')).toBeNull()
   })
 
   // A refusal whose words say their own wait says it once: native code sends the words with an
@@ -326,7 +326,7 @@ describe("the phone's session view keeps each read to its own session", () => {
 
     expect(await screen.findByText('This conversation could not be read')).toBeInTheDocument()
     expect(screen.getByText('That did not work. Try again.')).toBeInTheDocument()
-    expect(screen.queryByText('Nothing in this conversation yet.')).toBeNull()
+    expect(screen.queryByText('No messages to show.')).toBeNull()
   })
 
   it('shows the conversation it read when nothing changed in between', async () => {
@@ -2485,12 +2485,16 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   })
 })
 
-describe("the phone's conversation names each kind of entry in words (KR-REQ-13.19)", () => {
-  /** What each entry of the conversation is called, in the order the phone shows them. */
-  const roles = (): string[] =>
-    [...document.querySelectorAll('[data-testid="mobile-conversation"] .m-node-role')].map(
-      (role) => role.textContent ?? ''
-    )
+describe("the phone's conversation draws each kind of entry as a row of its own, in words (KR-REQ-13.19)", () => {
+  /** What each row of the conversation is and what it is called, in the order the phone shows them. */
+  const rows = (): { row: string; label: string }[] =>
+    [...document.querySelectorAll('[data-testid="mobile-conversation"] .m-node')].map((node) => ({
+      row: node.getAttribute('data-row') ?? '',
+      label:
+        node.querySelector('.m-label, .m-quiet-label, .m-done')?.textContent ??
+        node.querySelector('.visually-hidden')?.textContent?.trim() ??
+        ''
+    }))
 
   it('says a conversation started, a tool finished and a notice in words, never as identifiers', async () => {
     const { port } = fakeHost()
@@ -2500,12 +2504,12 @@ describe("the phone's conversation names each kind of entry in words (KR-REQ-13.
       </AppProvider>
     )
     await screen.findByText('Looking into why the reconnect test is flaky.')
-    expect(roles()).toEqual([
-      'Conversation started',
-      'Agent message',
-      'Agent message',
-      'Tool finished',
-      'Notice'
+    expect(rows()).toEqual([
+      { row: 'quiet', label: 'Conversation started' },
+      { row: 'message', label: 'Agent:' },
+      { row: 'message', label: 'Agent:' },
+      { row: 'tool', label: 'Tool finished' },
+      { row: 'quiet', label: 'Notice' }
     ])
     const shown = screen.getByTestId('mobile-conversation').textContent ?? ''
     expect(shown).not.toMatch(/thread\.|tool\.|notification/)
@@ -2515,6 +2519,7 @@ describe("the phone's conversation names each kind of entry in words (KR-REQ-13.
     const { port, controls } = fakeHost()
     controls.records.appendEntry(SESSION_MAIN, 'thread.continued', 'The turn was cancelled.')
     controls.records.appendEntry(SESSION_MAIN, 'thread.ended', 'Closed by the person.')
+    controls.records.appendEntry(SESSION_MAIN, 'turn.ended', 'The turn is over.')
     controls.records.appendEntry(SESSION_MAIN, 'tool.failed', 'cargo test exited 101')
     controls.records.appendEntry(SESSION_MAIN, 'plan.revised', 'Two steps were added.')
     render(
@@ -2523,12 +2528,15 @@ describe("the phone's conversation names each kind of entry in words (KR-REQ-13.
       </AppProvider>
     )
     await screen.findByText('Two steps were added.')
-    expect(roles().slice(-4)).toEqual([
-      'Conversation continued',
-      'Conversation ended',
-      'Tool failed',
-      'Update from the agent'
+    expect(rows().slice(-5)).toEqual([
+      { row: 'quiet', label: 'Conversation continued' },
+      { row: 'quiet', label: 'Conversation ended' },
+      { row: 'done', label: 'Done' },
+      { row: 'tool', label: 'Tool failed' },
+      { row: 'quiet', label: 'Update' }
     ])
+    // A failed tool is told apart by its words and its mark, not by its colour alone.
+    expect(document.querySelector('[data-row="tool"][data-failed]')).not.toBeNull()
     // The identifier of the kind it does not know is data on the entry, not a word on the screen.
     expect(screen.getByTestId('mobile-conversation').textContent).not.toContain('plan.revised')
     expect(document.querySelector('[data-kind="plan.revised"]')).not.toBeNull()

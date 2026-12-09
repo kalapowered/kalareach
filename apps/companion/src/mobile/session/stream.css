@@ -1,0 +1,231 @@
+/*
+ * The conversation's rows. Tokens only: the surfaces, the lines and the gaps are the application's own,
+ * and nothing here has a size, a colour or a duration of its own. Type is in rem, so a row follows the
+ * person's text size; a control keeps the least size whatever the text does.
+ *
+ * Nothing under `.m-stream` moves or fades (the rule in the shell's sheet stops every transition and
+ * animation there), so a press shows by a tint and an opened row opens at once.
+ */
+
+/*
+ * What the conversation must keep in sight stands in the notices slot, above the list: the approval's
+ * notice and the refusal of the read. The slot's own spacing under a stack that shows a banner is the
+ * only spacing under both, so the block adds none there.
+ */
+.ms-chat-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-3);
+  margin-block-end: var(--gap-3);
+}
+
+.ms-banners:not([data-count='0']) + .ms-chat-notices {
+  margin-block-start: var(--gap-3);
+}
+
+.ms-notices:has(> .ms-banners:not([data-count='0'])) > .ms-chat-notices {
+  margin-block-end: 0;
+}
+
+.m-stream {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+}
+
+/* Where the session is, said once at the head of what was said in it. */
+.m-caption {
+  margin: 0;
+  text-align: center;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+/* ---- The agent's words: a bubble on the leading side, with its tail at the bottom corner ------------- */
+
+.m-node[data-row='message'] {
+  margin-inline-end: var(--gap-5);
+  padding: var(--gap-3) var(--gap-4);
+  border: 1px solid var(--line);
+  border-radius: 20px 20px 20px var(--radius-control);
+  background: var(--raised);
+  overflow-wrap: anywhere;
+}
+
+.m-text > :first-child {
+  margin-block-start: 0;
+}
+
+.m-text > :last-child {
+  margin-block-end: 0;
+}
+
+/* ---- Text that shows twelve lines and offers the rest ------------------------------------------------- */
+
+.m-clip {
+  overflow: hidden;
+  max-block-size: calc(12 * 1lh);
+}
+
+.m-clip[data-more] {
+  max-block-size: calc(40 * 1lh);
+}
+
+.m-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.m-clip-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--gap-2);
+  margin-block-start: var(--gap-1);
+}
+
+.m-more,
+.m-head {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.m-more {
+  min-block-size: var(--target);
+  min-inline-size: var(--target);
+  padding: 0 var(--gap-3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--accent);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.m-more:active,
+.m-head:active {
+  background: var(--subtle);
+}
+
+.m-more:focus-visible,
+.m-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.m-omitted {
+  margin: var(--gap-1) 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--faint);
+}
+
+/* ---- A tool's outcome: a row that opens in place ------------------------------------------------------ */
+
+.m-node[data-row='tool'] {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--raised);
+  overflow: hidden;
+}
+
+.m-node[data-row='tool'][data-failed] {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.m-head {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  inline-size: 100%;
+  min-block-size: var(--target);
+  padding: var(--gap-1) var(--gap-3);
+  border: 0;
+  background: none;
+  text-align: start;
+  font-size: 0.875rem;
+}
+
+.m-label {
+  flex: none;
+  font-weight: 600;
+}
+
+.m-preview {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.m-node[data-failed] .m-tool-mark {
+  color: var(--danger);
+}
+
+.m-chevron {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--faint);
+}
+
+/* The chevron turns by its transform alone, and at once. */
+.m-head[aria-expanded='true'] .m-chevron {
+  transform: rotate(90deg);
+}
+
+.m-body {
+  padding: 0 var(--gap-3) var(--gap-3);
+}
+
+/* ---- The end of a turn, and the entries that are neither words nor a tool ----------------------------- */
+
+.m-node[data-row='done'] {
+  text-align: center;
+}
+
+.m-done {
+  display: inline-block;
+  padding: var(--gap-1) var(--gap-3);
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.m-node[data-row='quiet'] {
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.m-quiet-label {
+  margin: 0;
+  color: var(--faint);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+/* ---- The sheet that holds a whole entry --------------------------------------------------------------- */
+
+.m-sheet-text {
+  font-family: var(--font-system);
+  font-size: var(--stream-size);
+  line-height: var(--stream-leading);
+  overflow-wrap: anywhere;
+}
+
+/* What the host wrote does not fade in the sheet either. */
+.m-sheet-text,
+.m-sheet-text * {
+  transition: none !important;
+  animation: none !important;
+}

@@ -130,6 +130,7 @@ import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
+import { useStreamKeeper } from '../session/stream-keeper'
 import { tapKey } from '../session/key-send'
 import { useSessionSay } from '../session/announce'
 import { PhoneTerminal } from '../session/PhoneTerminal'
@@ -144,6 +145,7 @@ import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
+import { captionOf, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
 import { lostWords, statusLineOf } from '../model/terminal-status'
 import { putBack, restOn, type Position } from '../model/keyboard'
@@ -225,12 +227,15 @@ export function MobileSession({
   connected,
   lostSince = null,
   initialPane,
+  where,
   onOpenKept,
   onBack
 }: {
   readonly sessionId: string
   /** The share the screen runs under, or null for the pairing. */
   readonly grantId?: string | null
+  /** What the place that opened the session knew of where it is, or nothing. */
+  readonly where?: Where
   readonly surface: Surface
   readonly lifecycle: Lifecycle
   /**
@@ -296,6 +301,8 @@ export function MobileSession({
   // The pictures the host lists for this session, read only while the person has the list open.
   const images = useSessionImages({ sessionId, token: token ?? null, running: standingOpen && !over })
   const read = session.loaded || unread !== null ? { refusal: unread } : null
+  // What the person has opened in the conversation: kept here, since the stream is unmounted whenever another view shows.
+  const keeper = useStreamKeeper()
   const openLink = useCallback(
     (url: string) => {
       ask(() => port.openExternal(url)).catch((failure: unknown) => {
@@ -1769,26 +1776,34 @@ export function MobileSession({
           />
         )}
         </BannerStack>
+        {pane === 'semantic' && (approvalNotice !== null || (read !== null && read.refusal !== null)) ? (
+          // What the conversation must never lose from sight stands here, above the list that scrolls, so that the
+          // stream opening at its end and moving as it grows can never carry it away.
+          <div className="ms-chat-notices" data-testid="chat-notices">
+            {approvalNotice === null ? null : (
+              <ApprovalOffer
+                notice={approvalNotice}
+                onOpenTerminal={() => {
+                  remember()
+                  change('terminal')
+                }}
+              />
+            )}
+            {read !== null && read.refusal !== null ? (
+              <Banner tone="warning" title="This conversation could not be read" detail={read.refusal} />
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="m-pane ms-view" ref={paneRef} tabIndex={-1} onScroll={remember}>
         {pane === 'semantic' ? (
           <Stream
             items={session.conversation.nodes}
+            caption={captionOf(where)}
+            keeper={keeper}
             notes={historyNotes}
             panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
-            approval={
-              approvalNotice === null ? null : (
-                <ApprovalOffer
-                  notice={approvalNotice}
-                  onOpenTerminal={() => {
-                    remember()
-                    change('terminal')
-                  }}
-                />
-              )
-            }
-            refusal={read === null ? null : read.refusal}
             // Before the first answer the conversation is being read, which is not the same as
             // empty: the view says which it knows.
             emptyWords={
@@ -1797,7 +1812,7 @@ export function MobileSession({
                 : read
                   ? liveBinding === null
                     ? NO_BINDING_PANE_WORDS
-                    : 'Nothing in this conversation yet.'
+                    : 'No messages to show.'
                   : over
                     ? 'None of this conversation was read.'
                     : 'Reading the conversation…'

@@ -1,161 +1,335 @@
 /**
- * The conversation as the phone draws it: what the agent has said, one row for each item, under the
- * pane that scrolls them. The pane, its scroll position and its link hooks belong to the session's
- * screen; this draws what is inside it.
+ * The conversation as the phone draws it: what the agent has said, one row for each entry of the
+ * host's log, under the pane that scrolls them. The pane, its scroll position and its link hooks
+ * belong to the session's screen; this draws what is inside it.
+ *
+ * Every host row is one `.m-node` and the rows are siblings, so the links that lie across two
+ * neighbours still find each other. Nothing here moves or fades: the stream's own rule stops every
+ * transition and animation under it.
  */
 
-import { useMemo, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
-import { Banner } from '../../components/ui'
-import { TechnicalWord } from '../../components/TechnicalWord'
+import { Sheet } from '../../components/ui'
 import type { ConversationItem } from '../../model/conversation'
-import { entryLabel, nodeKindLabel } from '../../model/entry-label'
 import { renderMarkdown } from '../../markdown/render'
-
-/** How many items of the conversation the phone draws at once. */
-const SHOWN = 80
+import { FIRST_VIEW, buildStream, type HostRow, type Row } from '../model/stream'
+import type { Keeper } from './stream-keeper'
+import './stream.css'
 
 /** No image has been imported: a renderer never fetches one on a person's behalf. */
 const NO_IMAGES: ReadonlyMap<string, string> = new Map()
 
-/** One item as the phone holds it. */
-interface ReadNode {
-  readonly id: string
-  /** What the item is called, in words. */
-  readonly role: string
-  /** The kind's identifier, which is data on the row and never a word on the screen. */
-  readonly kind: string
+/** The text of one row as the sheet holds it: what it was when the person opened it. */
+interface Snapshot {
+  readonly title: string
   readonly text: string
-  /** True when the text is Markdown the allowlisted renderer draws. */
-  readonly markdown?: boolean
-  /** True when the text is made of technical words, paths here, that break at their separators. */
-  readonly technical?: boolean
+  readonly markdown: boolean
+  readonly omitted: number
 }
 
 /** What the conversation holds, and what stands about it that a row cannot say. */
 export function Stream({
   items,
+  caption,
   notes,
   panel,
-  approval,
-  refusal,
   emptyWords,
-  openLink
+  openLink,
+  keeper
 }: {
   readonly items: readonly ConversationItem[]
+  /** Where the session is, in one line, or null where the route named nothing. */
+  readonly caption: string | null
   /** What the conversation does not show, said above what it does. */
   readonly notes: readonly string[]
   /** The pictures the host lists for the session, or nothing. */
   readonly panel: ReactNode
-  /** The approval's notice, or nothing. */
-  readonly approval: ReactNode
-  /** Why the conversation could not be read, or null. */
-  readonly refusal: string | null
   /** What an empty conversation says, or null where something else already says why it is empty. */
   readonly emptyWords: string | null
   readonly openLink: (url: string) => void
+  readonly keeper: Keeper
 }): ReactNode {
-  const nodes = useMemo(() => items.slice(-SHOWN).map(readNode), [items])
+  const stream = useMemo(() => buildStream(items, [], FIRST_VIEW, null), [items])
+  const root = useRef<HTMLDivElement | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const showAll = (from: HTMLElement, held: Snapshot) => {
+    opener.current = from
+    setSnapshot(held)
+    setSheetOpen(true)
+  }
   return (
-    <div className="m-stream" data-testid="mobile-conversation">
-      {panel}
-      {approval}
-      {notes.length > 0 ? (
-        <ul className="m-notes" data-testid="history-notes">
-          {notes.map((note) => (
-            <li key={note}>{note}</li>
-          ))}
-        </ul>
-      ) : null}
-      {refusal === null ? null : (
-        <Banner tone="warning" title="This conversation could not be read" detail={refusal} />
-      )}
-      {nodes.length === 0
-        ? emptyWords === null
-          ? null
-          : <p className="m-empty">{emptyWords}</p>
-        : nodes.map((node) => (
-            <div key={node.id} className="m-node" data-kind={node.kind}>
-              <p className="m-node-role">{node.role}</p>
-              {node.markdown ? (
-                // The same allowlisted renderer the desktop window uses: an element tree from
-                // a parser's tokens, never a string of markup.
-                <div>
-                  {renderMarkdown(node.text, {
-                    openLink,
-                    importImage: () => undefined,
-                    importedImages: NO_IMAGES
-                  })}
-                </div>
-              ) : (
-                <p>{node.technical === true ? <TechnicalWord text={node.text} /> : node.text}</p>
-              )}
-            </div>
-          ))}
-    </div>
+    <>
+      <div className="m-stream" data-testid="mobile-conversation" ref={root}>
+        {caption === null ? null : <p className="m-caption">{caption}</p>}
+        {panel}
+        {notes.length > 0 ? (
+          <ul className="m-notes" data-testid="history-notes">
+            {notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+          </ul>
+        ) : null}
+        {stream.rows.length === 0
+          ? emptyWords === null
+            ? null
+            : <p className="m-empty">{emptyWords}</p>
+          : stream.rows.map((row) => (
+              <RowView key={row.id} row={row} keeper={keeper} openLink={openLink} showAll={showAll} />
+            ))}
+      </div>
+      <Sheet
+        open={sheetOpen}
+        title={snapshot?.title ?? 'Message'}
+        closeLabel={`Close ${(snapshot?.title ?? 'message').toLowerCase()}`}
+        onClose={() => {
+          setSheetOpen(false)
+        }}
+        returnTo={opener}
+        focusWhenGone={() => root.current?.closest<HTMLElement>('.m-pane') ?? null}
+      >
+        <div className="m-sheet-text" data-testid="stream-sheet">
+          {snapshot === null ? null : snapshot.markdown ? (
+            renderMarkdown(snapshot.text, { openLink, importImage: () => undefined, importedImages: NO_IMAGES })
+          ) : (
+            <p className="m-pre">{snapshot.text}</p>
+          )}
+          <Omitted bytes={snapshot?.omitted ?? 0} />
+        </div>
+      </Sheet>
+    </>
   )
 }
 
-/**
- * One item of the conversation, as the phone shows it.
- *
- * A phone shows less than a desktop window does, and what it shows is the item's own words rather
- * than a rendering of every kind it could be. Each kind names itself, so an item this build does not
- * draw fully is still one the person can see is there.
- */
-function readNode(item: ConversationItem, index: number): ReadNode {
-  if (item.source === 'entry') {
-    const { entry } = item
-    return {
-      id: item.id,
-      role: entryLabel(entry.kind),
-      kind: entry.kind,
-      text: entry.text,
-      markdown: entry.kind === 'message'
-    }
-  }
-  const outer = item.node as { id?: string; body?: Record<string, unknown> }
-  const body = outer.body ?? {}
-  // Only a string is text. A field that is not one is a node shape this build does not draw, and
-  // showing "[object Object]" to a person would be worse than showing the kind alone.
-  const text = (name: string): string => (typeof body[name] === 'string' ? body[name] : '')
-  const kind = text('kind') || 'node'
-  const id = outer.id ?? String(index)
-  const read = (role: string, shown: string, markdown?: true): ReadNode => ({
-    id,
-    role,
-    kind,
-    text: shown,
-    markdown
-  })
-  switch (kind) {
+function RowView({
+  row,
+  keeper,
+  openLink,
+  showAll
+}: {
+  readonly row: Row
+  readonly keeper: Keeper
+  readonly openLink: (url: string) => void
+  readonly showAll: (from: HTMLElement, held: Snapshot) => void
+}): ReactNode {
+  if (row.kind === 'own') return null
+  return <HostRowView row={row} keeper={keeper} openLink={openLink} showAll={showAll} />
+}
+
+function HostRowView({
+  row,
+  keeper,
+  openLink,
+  showAll
+}: {
+  readonly row: HostRow
+  readonly keeper: Keeper
+  readonly openLink: (url: string) => void
+  readonly showAll: (from: HTMLElement, held: Snapshot) => void
+}): ReactNode {
+  switch (row.kind) {
     case 'message':
-      return read(text('author') || nodeKindLabel(kind), text('text'))
-    case 'markdown':
-      return read(nodeKindLabel(kind), text('source'), true)
+      return (
+        <div className="m-node" data-kind={row.entryKind} data-row="message">
+          <span className="visually-hidden">Agent: </span>
+          <Clipped
+            id={row.id}
+            keeper={keeper}
+            signature={row.text.length}
+            onAll={(from) => {
+              showAll(from, { title: 'Message', text: row.text, markdown: true, omitted: row.omitted })
+            }}
+          >
+            <div className="m-text">
+              {renderMarkdown(row.text, { openLink, importImage: () => undefined, importedImages: NO_IMAGES })}
+            </div>
+          </Clipped>
+          <Omitted bytes={row.omitted} />
+        </div>
+      )
+    case 'done':
+      return (
+        <div className="m-node" data-kind={row.entryKind} data-row="done">
+          <span className="m-done">Done</span>
+        </div>
+      )
     case 'tool': {
-      const summary = text('summary')
-      return read(
-        `${nodeKindLabel(kind)} · ${text('name')}`,
-        summary ? `${text('outcome')} · ${summary}` : text('outcome')
+      const canOpen = row.text.trim() !== ''
+      const open = canOpen && keeper.opened.has(`${row.id}:open`)
+      const head = (
+        <>
+          <ToolMark failed={row.failed} />
+          <span className="m-label">{row.label}</span>
+          {open ? null : <span className="m-preview">{firstLine(row.text)}</span>}
+          {canOpen ? <Chevron /> : null}
+        </>
+      )
+      return (
+        <div className="m-node" data-kind={row.entryKind} data-row="tool" data-failed={row.failed ? '' : undefined}>
+          {canOpen ? (
+            <button
+              type="button"
+              className="m-head"
+              aria-expanded={open}
+              onClick={() => {
+                keeper.toggle(`${row.id}:open`)
+              }}
+            >
+              {head}
+            </button>
+          ) : (
+            <div className="m-head">{head}</div>
+          )}
+          {open ? (
+            <div className="m-body">
+              <Clipped
+                id={row.id}
+                keeper={keeper}
+                signature={row.text.length}
+                onAll={(from) => {
+                  showAll(from, { title: row.label, text: row.text, markdown: false, omitted: row.omitted })
+                }}
+              >
+                <p className="m-pre">{row.text}</p>
+              </Clipped>
+              <Omitted bytes={row.omitted} />
+            </div>
+          ) : null}
+        </div>
       )
     }
-    case 'diff': {
-      const files = (body['files'] as { path?: string; added?: number; removed?: number }[]) ?? []
-      return {
-        ...read(
-          nodeKindLabel(kind),
-          files.map((file) => `${file.path ?? ''} +${file.added ?? 0} −${file.removed ?? 0}`).join(', ')
-        ),
-        technical: true
-      }
-    }
-    case 'approval_ref':
-      return read(nodeKindLabel(kind), 'A decision is waiting in the inbox.')
-    case 'action_group':
-      return read(nodeKindLabel(kind), text('label'))
-    default:
-      // A kind this build does not draw fully is still named, in words: its identifier is data.
-      return read(nodeKindLabel(kind), '')
+    case 'quiet':
+      return (
+        <div className="m-node" data-kind={row.entryKind} data-row="quiet">
+          <p className="m-quiet-label">{row.label}</p>
+          {row.text.trim() === '' ? null : (
+            <Clipped
+              id={row.id}
+              keeper={keeper}
+              signature={row.text.length}
+              onAll={(from) => {
+                showAll(from, { title: row.label, text: row.text, markdown: false, omitted: row.omitted })
+              }}
+            >
+              <p className="m-pre m-quiet-text">{row.text}</p>
+            </Clipped>
+          )}
+          <Omitted bytes={row.omitted} />
+        </div>
+      )
   }
+}
+
+/**
+ * Text that shows twelve lines and offers the rest. Whether it is cut is measured after layout, from
+ * the box it is drawn in, and again where the box changes. Opened in place it shows more, and where
+ * even that is cut a sheet holds the whole.
+ */
+function Clipped({
+  id,
+  keeper,
+  signature,
+  onAll,
+  children
+}: {
+  readonly id: string
+  readonly keeper: Keeper
+  /** Changes when the text does, so that the measure is taken again. */
+  readonly signature: number
+  readonly onAll: (from: HTMLElement) => void
+  readonly children: ReactNode
+}): ReactNode {
+  const box: RefObject<HTMLDivElement | null> = useRef(null)
+  const more = keeper.opened.has(`${id}:more`)
+  const [cut, setCut] = useState(false)
+  useLayoutEffect(() => {
+    const element = box.current
+    if (element === null) return
+    const measure = () => {
+      setCut(element.scrollHeight > element.clientHeight + 1)
+    }
+    measure()
+    const watch = new ResizeObserver(measure)
+    watch.observe(element)
+    return () => {
+      watch.disconnect()
+    }
+  }, [more, signature])
+  return (
+    <>
+      <div className="m-clip" data-more={more ? '' : undefined} ref={box}>
+        {children}
+      </div>
+      {cut || more ? (
+        <div className="m-clip-controls">
+          {more && cut ? (
+            <button
+              type="button"
+              className="m-more"
+              onClick={(event) => {
+                onAll(event.currentTarget)
+              }}
+            >
+              Show all
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="m-more"
+            aria-expanded={more}
+            onClick={() => {
+              keeper.toggle(`${id}:more`)
+            }}
+          >
+            {more ? 'Show less' : 'Show more'}
+          </button>
+        </div>
+      ) : null}
+    </>
+  )
+}
+
+/** How much of an entry's text the host did not carry, where it did not carry all. */
+function Omitted({ bytes }: { readonly bytes: number }): ReactNode {
+  if (bytes <= 0) return null
+  return (
+    <p className="m-omitted" data-testid="entry-cut">
+      {bytes.toLocaleString()} bytes of this entry were not carried.
+    </p>
+  )
+}
+
+/** The first line of a text that holds any words. */
+function firstLine(text: string): string {
+  return (
+    text
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line !== '') ?? ''
+  )
+}
+
+function Chevron(): ReactNode {
+  return (
+    <svg className="m-chevron" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+function ToolMark({ failed }: { readonly failed: boolean }): ReactNode {
+  return (
+    <svg className="m-tool-mark" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+      {failed ? (
+        <>
+          <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M8 4.75v3.9M8 10.9v.1" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+        </>
+      ) : (
+        <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+      )}
+    </svg>
+  )
 }

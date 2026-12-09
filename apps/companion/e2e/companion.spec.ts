@@ -3811,7 +3811,7 @@ test.describe("the phone's conversation", () => {
         await expect(stream.locator('.m-node')).toHaveCount(5)
         const pane = page.locator('.m-pane')
         const room = await pane.evaluate((element) => {
-          const text = element.querySelector<HTMLElement>('.m-node p:last-child')
+          const text = element.querySelector<HTMLElement>('.m-node[data-row="message"] p:last-child')
           return {
             height: element.getBoundingClientRect().height,
             line: text === null ? Infinity : parseFloat(getComputedStyle(text).lineHeight)

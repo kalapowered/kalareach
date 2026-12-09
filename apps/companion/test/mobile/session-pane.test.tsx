@@ -217,7 +217,7 @@ describe('the words of a session whose conversation the host serves while no age
   const PANE = 'No conversation to show for this session. Choose Terminal.'
   const GONE = [
     'No agent is running in this session.',
-    'Nothing in this conversation yet.',
+    'No messages to show.',
     'Messages from the phone do not reach this agent.',
     'The phone does not show this agent’s conversation.'
   ]

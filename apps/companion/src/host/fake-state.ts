@@ -825,6 +825,13 @@ export class ScriptedRecords {
     }
   }
 
+  #historyRefusal: string | null = null
+
+  /** Makes every read of an agent's history refuse with `message` from now on, or answer again where it is null. */
+  refuseHistory(message: string | null): void {
+    this.#historyRefusal = message
+  }
+
   /** Sets what the session's read of its conversation answers from now on. */
   setConversation(sessionId: string, answer: ConversationAnswer | null): void {
     if (answer === null) this.#conversations.delete(sessionId)
@@ -867,6 +874,7 @@ export class ScriptedRecords {
   snapshot(params: unknown): AgentSnapshotResult {
     const read = decodeParams<AgentSnapshotParams>(params, AGENT_SNAPSHOT_PARAMS)
     const agent = this.#subjectAgent(read.subject)
+    if (this.#historyRefusal !== null) refuse('RESOURCE_UNAVAILABLE', this.#historyRefusal)
     const from = read.from_node === null ? 1 : Number(read.from_node)
     const first = agent.entries[0] === undefined ? agent.forgotten + 1 : Number(agent.entries[0].node)
     // The filter withholds the oldest entries, as a grant that reaches back only so far does, and

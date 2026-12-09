@@ -892,23 +892,11 @@
   animation: none !important;
 }
 
+/* A row of the conversation: the type of its words. Its box is drawn by the stream's own sheet. */
 .m-node {
-  padding-block: var(--gap-2);
-  border-block-end: 1px solid var(--line);
   font-family: var(--font-system);
   font-size: var(--stream-size);
   line-height: var(--stream-leading);
-}
-
-.m-node:last-child {
-  border-block-end: 0;
-}
-
-.m-node-role {
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: normal;
-  color: var(--faint);
 }
 
 /*

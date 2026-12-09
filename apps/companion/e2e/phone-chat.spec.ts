@@ -1,0 +1,178 @@
+/**
+ * The phone's conversation: what the host's log says drawn as rows, text that is cut and the sheet that
+ * holds all of it, and the notices that stay in view above a list that scrolls.
+ *
+ * Every case reads the page as drawn and waits by condition on what the page shows. None rests on a
+ * pressed button taking the focus, on a fixed wait, or on a place that is read before the layout has
+ * settled.
+ */
+
+import { expect, test, type Page } from './page-errors'
+
+import { SCREENS, TEXTS, withSystemTextScale } from './phone-sizes'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** How long a case waits for the page to read the host's log again (the page reads it every second and a half). */
+const READ = 20_000
+
+async function open(page: Page, size = { width: 390, height: 844 }, surface = 'ios'): Promise<void> {
+  await page.setViewportSize(size)
+  await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+  await expect(page.getByTestId('mobile-conversation')).toBeVisible()
+  await expect(page.locator('.m-node').first()).toBeVisible()
+}
+
+/** Gives the host's log entries, as an agent that went on talking does. */
+function say(page: Page, entries: readonly (readonly [kind: string, text: string, omitted?: number])[]): Promise<void> {
+  return page.evaluate(
+    ({ session, list }) => {
+      for (const [kind, text, omitted] of list) window.krTestHost?.records.appendEntry(session, kind, text, omitted ?? 0)
+    },
+    { session: SESSION, list: entries }
+  )
+}
+
+/** What each row of the stream is and what it is called, in order. */
+function rows(page: Page): Promise<{ row: string; label: string }[]> {
+  return page.locator('.m-stream .m-node').evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      row: node.getAttribute('data-row') ?? '',
+      label:
+        node.querySelector('.m-label, .m-quiet-label, .m-done')?.textContent ??
+        node.querySelector('.visually-hidden')?.textContent?.trim() ??
+        ''
+    }))
+  )
+}
+
+test('draws each kind of entry as a row of its own, named in words', async ({ page }) => {
+  await open(page)
+  await say(page, [
+    ['turn.ended', 'The turn is over.'],
+    ['tool.failed', 'cargo test exited 101'],
+    ['tool.finished', ''],
+    ['thread.ended', 'Closed by the person.'],
+    ['plan.revised', 'Two steps were added.']
+  ])
+  await expect(page.getByText('Two steps were added.')).toBeVisible({ timeout: READ })
+  expect((await rows(page)).slice(-5)).toEqual([
+    { row: 'done', label: 'Done' },
+    { row: 'tool', label: 'Tool failed' },
+    { row: 'tool', label: 'Tool finished' },
+    { row: 'quiet', label: 'Conversation ended' },
+    { row: 'quiet', label: 'Update' }
+  ])
+  // A failed tool is told apart by its words and its mark; a tool with no text has nothing to open.
+  await expect(page.locator('.m-node[data-failed] .m-tool-mark')).toHaveCount(1)
+  await expect(page.locator('.m-node[data-row="tool"]').last().locator('button')).toHaveCount(0)
+  // The identifier of a kind is data on its row and never a word on the screen.
+  await expect(page.locator('.m-stream')).not.toContainText('plan.revised')
+  await expect(page.locator('.m-node[data-kind="plan.revised"]')).toHaveCount(1)
+})
+
+test('opens a tool row in place to its text and shuts it again', async ({ page }) => {
+  await open(page)
+  await say(page, [['tool.finished', 'read_file src/main.rs\nthe second line of the output']])
+  const head = page.getByRole('button', { name: /Tool finished.*read_file src\/main\.rs/ })
+  await expect(head).toBeVisible({ timeout: READ })
+  await expect(head).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('the second line of the output')).toHaveCount(0)
+  await head.click()
+  await expect(head).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByText('the second line of the output')).toBeVisible()
+  await head.click()
+  await expect(head).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('the second line of the output')).toHaveCount(0)
+})
+
+test('cuts a long message at twelve lines, opens it in place and holds all of it in a sheet', async ({ page }) => {
+  await open(page)
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Paragraph ${String(index + 1)} of the long message.`)
+  await say(page, [['message', paragraphs.join('\n\n'), 1500]])
+  const row = page.locator('.m-node[data-row="message"]').last()
+  const clip = row.locator('.m-clip')
+  await expect(row.getByRole('button', { name: 'Show more' })).toBeVisible({ timeout: READ })
+
+  const lines = async (): Promise<{ height: number; line: number }> =>
+    clip.evaluate((element) => ({ height: element.clientHeight, line: Number.parseFloat(getComputedStyle(element).lineHeight) }))
+  const cut = await lines()
+  expect(cut.height, 'twelve lines at most').toBeLessThanOrEqual(12 * cut.line + 1)
+  await expect(row.getByText('1,500 bytes of this entry were not carried.')).toBeVisible()
+
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await expect(clip).toHaveAttribute('data-more', '')
+  const opened = await lines()
+  expect(opened.height, 'opened in place it shows more').toBeGreaterThan(cut.height)
+  expect(opened.height, 'and never more than forty lines').toBeLessThanOrEqual(40 * opened.line + 1)
+
+  // Still cut: the sheet holds all of it, the bytes that were not carried are said there too.
+  await row.getByRole('button', { name: 'Show all' }).click()
+  const sheet = page.getByTestId('stream-sheet')
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByText('Paragraph 70 of the long message.')).toBeVisible()
+  await expect(sheet.getByText('1,500 bytes of this entry were not carried.')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
+
+  await row.getByRole('button', { name: 'Show less' }).click()
+  await expect(clip).not.toHaveAttribute('data-more', '')
+})
+
+test('holds the text of a sheet as it was when the sheet opened', async ({ page }) => {
+  await open(page)
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Part ${String(index + 1)} of it.`)
+  await say(page, [['message', paragraphs.join('\n\n')]])
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await row.getByRole('button', { name: 'Show all' }).click()
+  const sheet = page.getByTestId('stream-sheet')
+  await expect(sheet.getByText('Part 70 of it.')).toBeVisible()
+  // The agent says one more thing while the sheet is open: the sheet keeps what it held.
+  await say(page, [['message', 'A later thing the agent said.']])
+  await expect(page.getByText('A later thing the agent said.')).toHaveCount(1, { timeout: READ })
+  await expect(sheet.getByText('Part 70 of it.')).toBeVisible()
+  await expect(sheet.getByText('A later thing the agent said.')).toHaveCount(0)
+})
+
+for (const screen of SCREENS) {
+  for (const text of TEXTS) {
+    test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {
+      await withSystemTextScale(page, text.scale)
+      await open(page, { width: screen.width, height: screen.height })
+      // A long conversation, so that the list has many places to be scrolled to.
+      const many = Array.from({ length: 420 }, (_, index) => ['message', `Message ${String(index + 1)} said.`] as const)
+      await say(page, many)
+      await expect(page.getByText('Message 420 said.')).toBeVisible({ timeout: READ })
+      await page.evaluate((session) => {
+        window.krTestHost?.records.withoutCapability(session, 'agent.approval')
+        window.krTestHost?.records.refuseHistory('The host cannot be contacted right now.')
+      }, SESSION)
+      const notices = page.getByTestId('chat-notices')
+      await expect(notices.getByText('This conversation could not be read')).toBeVisible({ timeout: READ })
+
+      // The notices stand outside the pane that scrolls, between the bar and the pane, and a touch at their middle reaches them.
+      await expect(page.locator('.m-pane [data-testid="chat-notices"]')).toHaveCount(0)
+      const places = [0, 0.25, 0.5, 0.75, 1] as const
+      for (const place of places) {
+        const seen = await page.evaluate((where) => {
+          const pane = document.querySelector<HTMLElement>('.m-pane')
+          const block = document.querySelector<HTMLElement>('[data-testid="chat-notices"]')
+          if (pane === null || block === null) return null
+          pane.scrollTop = where * (pane.scrollHeight - pane.clientHeight)
+          const at = block.getBoundingClientRect()
+          const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+          return {
+            above: at.bottom <= pane.getBoundingClientRect().top + 1,
+            reached: hit !== null && block.contains(hit),
+            height: at.height
+          }
+        }, place)
+        expect(seen, `the notices exist at the scroll place ${String(place)}`).not.toBeNull()
+        expect(seen?.height ?? 0, 'the notices have a height').toBeGreaterThan(0)
+        expect(seen?.above, `the notices lie above the list at the scroll place ${String(place)}`).toBe(true)
+        expect(seen?.reached, `the notices are in view at the scroll place ${String(place)}`).toBe(true)
+      }
+    })
+  }
+}
