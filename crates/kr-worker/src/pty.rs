@@ -1328,7 +1328,8 @@ mod tests {
     }
 
     /// The words a start was refused with, or none when it went ahead. A shell that a start
-    /// started is ended through its own handle.
+    /// started is ended through its own handle, and waited for within the same bound as the shell
+    /// of any other case, so that no case leaves a process behind.
     #[cfg(unix)]
     fn the_refusal_of(outcome: Result<RootShell>) -> Option<String> {
         match outcome {
@@ -1336,6 +1337,7 @@ mod tests {
             Err(other) => Some(other.to_string()),
             Ok(mut shell) => {
                 shell.force_stop().expect("ended through its own handle");
+                ends_within_its_bound(&mut shell);
                 None
             }
         }
