@@ -153,6 +153,25 @@ fn has_no_identity(error: &io::Error) -> bool {
     )
 }
 
+/// Whether a mount whose flags are `flags` is a local one, where `local` is the platform's flag for
+/// it. A mount that is not local (a network share, a user-space file system) can hold a call for as
+/// long as its server stays silent, and a folder on one carries no identity that a later start could
+/// find again: it has none, in the sense of [`has_no_identity`].
+///
+/// # Errors
+///
+/// Returns `Unsupported` for a mount that is not local.
+#[cfg(any(test, target_os = "macos"))]
+fn require_local(flags: u32, local: u32) -> io::Result<()> {
+    if flags & local == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the volume is not a local one",
+        ));
+    }
+    Ok(())
+}
+
 /// The identities that the reads of the mounts gave, and whether every read gave an answer: an
 /// identity, or the word that the mount has none ([`has_no_identity`]). A read that failed leaves
 /// the table in part, since an absence proves nothing of a table that skipped a mount.
@@ -607,9 +626,10 @@ mod platform {
         uuid: [u8; 16],
     }
 
-    /// The folder that the volume `path` is on is mounted at. The attributes of a volume are
-    /// answered only for the volume's root: asked at any other path, the call fails with `EINVAL`.
-    fn mount_point_of(path: &CStr) -> io::Result<CString> {
+    /// The folder that the volume `path` is on is mounted at, and the flags of that mount. The
+    /// attributes of a volume are answered only for the volume's root: asked at any other path, the
+    /// call fails with `EINVAL`.
+    fn mount_point_of(path: &CStr) -> io::Result<(CString, u32)> {
         // SAFETY: a `statfs` is plain integers and character arrays, for which all zeros is a
         // valid value.
         let mut found = unsafe { std::mem::zeroed::<libc::statfs>() };
@@ -620,13 +640,20 @@ mod platform {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the name is a terminated string inside the entry, which the call filled.
-        Ok(unsafe { CStr::from_ptr(found.f_mntonname.as_ptr()) }.to_owned())
+        let root = unsafe { CStr::from_ptr(found.f_mntonname.as_ptr()) }.to_owned();
+        Ok((root, found.f_flags))
     }
+
+    /// The flag of a mount that is local.
+    const LOCAL: u32 = libc::MNT_LOCAL as u32;
 
     pub(super) fn volume_of(path: &Path) -> io::Result<VolumeId> {
         let path = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        uuid_at_root(&mount_point_of(&path)?)
+        let (root, flags) = mount_point_of(&path)?;
+        // The table of mounts holds local mounts only, and so does a folder's own identity.
+        super::require_local(flags, LOCAL)?;
+        uuid_at_root(&root)
     }
 
     /// The UUID of the volume whose root is the folder `root`.
@@ -697,13 +724,12 @@ mod platform {
         // A mount that is not local (a network share, a user-space file system) can hold a call
         // for as long as its server stays silent, and a folder on one carries no identity that a
         // later start could find again. Only the local mounts are read.
-        let local = libc::MNT_LOCAL as u32;
         // A mount whose read failed for another reason than having no UUID leaves the table in
         // part. Each mount is one volume here.
         let (volumes, every_mount_read) = super::identities_of(
             mounts
                 .iter()
-                .filter(|mount| mount.f_flags & local != 0)
+                .filter(|mount| super::require_local(mount.f_flags, LOCAL).is_ok())
                 .map(|mount| {
                     // SAFETY: the name is a terminated string inside the entry, which the call
                     // filled.
@@ -773,6 +799,48 @@ mod tests {
         assert!(
             mounted.shown(text) >= 1,
             "the list of mounted volumes holds the volume of the folder"
+        );
+    }
+
+    /// `volume_of` on a real folder of the job, as the case above does on macOS. A disk that carries
+    /// no identity of its own (a memory file system, an overlay) answers with an error of the kind
+    /// that means so, and the case says what its disk gave and stands down.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_real_folder_has_the_identity_the_list_of_mounts_holds_where_its_disk_gives_one() {
+        let folder = std::env::temp_dir();
+        match super::volume_of(&folder) {
+            Ok(identity) => {
+                let mounted = super::mounted_volumes().expect("the list of mounts");
+                assert!(
+                    mounted.shown(identity.as_str()) >= 1,
+                    "the list of mounted volumes holds the volume of the folder"
+                );
+            }
+            Err(error) => {
+                assert!(
+                    super::has_no_identity(&error),
+                    "a disk with no identity says so by the kind of its error: {error}"
+                );
+                crate::testing::stand_down(&format!(
+                    "the disk of {} gives no identity: {error}",
+                    folder.display()
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn a_mount_that_is_not_local_has_no_identity() {
+        const LOCAL: u32 = 0x1000;
+        assert!(
+            super::require_local(0x4000 | LOCAL, LOCAL).is_ok(),
+            "control: a mount with the local flag among others is local"
+        );
+        let error = super::require_local(0x4000, LOCAL).expect_err("a mount that is not local");
+        assert!(
+            super::has_no_identity(&error),
+            "its answer is the answer of a volume with no identity: {error}"
         );
     }
 

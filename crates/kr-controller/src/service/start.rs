@@ -574,10 +574,10 @@ impl Controller {
         let boot_clock = crate::boots::BootClock::new(Arc::clone(&shared_clock), boot_epoch);
         let boot = setup.boot_identity.clone();
         let paths = setup.paths.clone();
-        let restore = Arc::new(crate::restore::Restore::open(
+        let restore = crate::restore::Restore::open(
             paths.state_dir().join(crate::restore::RESTORE_FILE),
             crate::restore::Seams::system(),
-        ));
+        );
         // Where the file could not be used, the notice stands until the daemon stops (a first
         // write does not clear it), and the log says it once, here.
         if let Some(notice) = restore.notice() {

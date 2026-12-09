@@ -1445,7 +1445,11 @@ pub struct Controller {
     /// in it.
     left_by_an_earlier_boot: std::sync::Mutex<std::collections::BTreeSet<SessionId>>,
     /// Where each session started and which sessions a restart closed: what a restore needs.
-    pub(crate) restore: Arc<crate::restore::Restore>,
+    ///
+    /// It is declared before `lock` and owned by the controller alone, and fields drop in the order
+    /// they are declared: the list's writer ends, after it has written the newest snapshot, before
+    /// the singleton lock is let go. Nothing may share the list or move this field below `lock`.
+    pub(crate) restore: crate::restore::Restore,
     /// What the daemon collects of the sessions that have closed, and the task that does it.
     collection: crate::collection::Collection,
     /// This daemon's side of an update of the host: its gate to new sessions, the creates under
