@@ -6154,7 +6154,8 @@ mod native_bridges {
 
     /// A person's change of a grant that is made while the index of the installation's catalogue
     /// cannot be read is refused, with words that name the cause and say that a disable works now,
-    /// and no record moves: a withdrawal would commit and reach no binding, because no state is
+    /// and the installation's record does not change: a withdrawal would commit and reach no
+    /// binding, because no state is
     /// sent for the release while its index cannot be read. A grant is refused the same way. A
     /// disable in the same state commits (its end reaching a worker is the case before this one),
     /// and once the index reads again and the package is enabled the withdrawal commits, a whole
@@ -6238,6 +6239,15 @@ mod native_bridges {
                 .admission_revision()
                 .expect("the revision reads")
         };
+        let installation = || async {
+            host.module
+                .catalogue()
+                .lock()
+                .await
+                .installation(environment_id, &claude_code())
+                .expect("the installation's record reads")
+                .expect("the package is installed")
+        };
         let narrower: Vec<String> = GRANT
             .iter()
             .filter(|name| **name != "upstream.action")
@@ -6285,10 +6295,13 @@ mod native_bridges {
         let wide = held_cap(&admissions).expect("the worker holds a state for the release");
         assert!(wide > 0, "the control: the cap is not empty");
 
-        // The index cannot be read: a withdrawal and a grant are each refused, and no record moves.
+        // The index cannot be read: a withdrawal and a grant are each refused, and the
+        // installation's record does not change. The admission revision is not the measure: it
+        // rises after any change that names a package, whether or not it committed, so that the
+        // native bridges follow what the installation now wants.
         let kept = kept_indexes(&host);
         assert!(spoil_every_index(&host) > 0, "the store holds an index");
-        let revision_before = revision().await;
+        let installed_before = installation().await;
         for (what, grant) in [("withdrawal", narrower.clone()), ("grant", full.clone())] {
             let error = refusal(grant_call(grant).await);
             assert_eq!(
@@ -6308,13 +6321,14 @@ mod native_bridges {
                 );
             }
             assert_eq!(
-                revision().await,
-                revision_before,
-                "the refused {what} moved no record"
+                installation().await,
+                installed_before,
+                "the refused {what} changed no installation record"
             );
         }
 
         // A disable in the same state commits.
+        let revision_before = revision().await;
         tokio::time::timeout(
             std::time::Duration::from_secs(30),
             host.module.catalogue().lock(),
