@@ -139,6 +139,23 @@ function afterTasks(page: Page): Promise<void> {
   )
 }
 
+/** Waits for `count` frames of the page (at most 10), so that a change that comes late shows. */
+function nextFrames(page: Page, count: number): Promise<void> {
+  return page.evaluate(
+    (frames) =>
+      new Promise<void>((done) => {
+        let left = Math.min(Math.max(frames, 1), 10)
+        const step = () => {
+          left -= 1
+          if (left <= 0) done()
+          else requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }),
+    count
+  )
+}
+
 /** Takes control through the switch, as a person does, and waits until the host has granted it. */
 async function takeControl(page: Page): Promise<void> {
   await page.getByRole('switch', { name: 'Take control' }).click()
@@ -469,5 +486,67 @@ test.describe('the foot under a thumb', () => {
     expect(tops.length, 'frames read').toBeGreaterThan(2)
     expect(Array.from(new Set(tops)), 'the foot’s top edge on each frame').toHaveLength(1)
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is as high with the field').toBeLessThanOrEqual(1.5)
+  })
+
+  test('keeps the control under a held pointer where it is while a focus change asks for the other row', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const composer = page.getByLabel('Message this session')
+    await composer.focus()
+    await expect(composer).toBeFocused()
+    await keyboard(page, 336)
+    const session = page.locator('.m-session')
+    await expect(session).toHaveAttribute('data-typing', 'composer')
+    const opener = page.getByTestId('composer-form')
+    await expect(opener).toBeVisible()
+    const box = await opener.boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+    // The foot's top edge and what stands under the pointer, on every frame (at most 600 are kept).
+    await page.evaluate(
+      ({ px, py }) => {
+        const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+        watch.frames = []
+        watch.watching = true
+        const read = () => {
+          const foot = document.querySelector('.m-session > .m-composer')
+          const under = document.elementFromPoint(px, py)
+          if (foot !== null) {
+            watch.frames.push({
+              top: Math.round(foot.getBoundingClientRect().top * 10) / 10,
+              held: under?.closest('[data-testid="composer-form"]') != null
+            })
+          }
+          if (watch.watching && watch.frames.length < 600) requestAnimationFrame(read)
+        }
+        requestAnimationFrame(read)
+      },
+      { px: x, py: y }
+    )
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // The program's field takes the focus while the pointer is down, which asks for the keys in place of the field.
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await expect(program).toBeFocused()
+    await nextFrames(page, 3)
+    await expect(session, 'which row stands while the pointer is down').toHaveAttribute('data-typing', 'composer')
+    const frames = await page.evaluate(() => {
+      const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+      watch.watching = false
+      return watch.frames
+    })
+    expect(frames.length, 'frames read').toBeGreaterThan(3)
+    expect(Array.from(new Set(frames.map((frame) => frame.top))), 'the foot’s top edge on each frame').toHaveLength(1)
+    expect(
+      frames.every((frame) => frame.held),
+      'the control stands under the pointer on each frame'
+    ).toBe(true)
+    // The pointer is let go away from the control, so the press does nothing of its own; the swap comes after.
+    await page.mouse.move(x, Math.max(y - 300, 1))
+    await page.mouse.up()
+    await expect(session, 'the row that the focus asked for, after the release').toHaveAttribute('data-typing', 'program')
+    await expect(page.getByRole('group', { name: 'Terminal keys' })).toBeVisible()
   })
 })
