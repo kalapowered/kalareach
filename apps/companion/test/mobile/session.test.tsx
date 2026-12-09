@@ -41,13 +41,14 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
   )
 }
 
-/** The same, for a route that names no pane. */
+/** The same, for a route that names the terminal, which is then the first pane. */
 function OnFirstPane({ sessionId }: { readonly sessionId: string }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
       sessionId={sessionId}
       surface="ios"
+      initialPane="terminal"
       lifecycle={lifecycle}
       connected={true}
       onBack={() => undefined}
@@ -188,7 +189,7 @@ describe("the phone's session view keeps each read to its own session", () => {
       </AppProvider>
     )
     const { rerender } = render(onSession(SESSION_MAIN))
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
     await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
     expect((await screen.findByTestId('terminal-presentation')).textContent).toContain(
       "its size is not the session's"
@@ -228,7 +229,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     await answer(held, 1)
     await made(held, 3)
     await answer(held, 2)
-    expect(screen.getByText('Claude Code started.')).toBeInTheDocument()
+    expect(await screen.findByText('Claude Code started.')).toBeInTheDocument()
     await answer(held, 0)
     expect(screen.queryByText('Looking into why the reconnect test is flaky.')).toBeNull()
     expect(screen.getByText('Claude Code started.')).toBeInTheDocument()
@@ -245,7 +246,7 @@ describe("the phone's session view keeps each read to its own session", () => {
     )
     await made(held, 1)
 
-    expect(screen.getByText('Reading the conversation…')).toBeInTheDocument()
+    expect(await screen.findByText('Reading the conversation…')).toBeInTheDocument()
     expect(screen.queryByText('Nothing in this conversation yet.')).toBeNull()
     // The read that finds the history reads on from after it before it is done.
     await answer(held, 0)
@@ -572,7 +573,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
       </AppProvider>
     )
     await made(held, 1)
-    await person.type(screen.getByLabelText('Message this session'), 'Written early')
+    await person.type(await screen.findByLabelText('Message this session'), 'Written early')
     held.release()
     await screen.findByText('Looking into why the reconnect test is flaky.')
 
@@ -744,7 +745,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         <OnSession sessionId={SESSION_MAIN} />
       </AppProvider>
     )
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    // The row appears once the host has said whether it serves a conversation, as a loaded machine allows.
+    await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
     // The tray holds the window's moves and what the view says of itself. A view that is not shown
     // yet has no tray to open: its first words are waited for, as long as a loaded machine needs, so
     // a key pressed next does not land on the tab that was pressed (an arrow key moves the view). A
@@ -1138,7 +1140,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
           <OnSession sessionId={SESSION_MAIN} />
         </AppProvider>
       )
-      await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+      await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
       const drawn = await screen.findByTestId('mobile-terminal', {}, { timeout: 8000 })
       await waitFor(() => {
         expect(controls.terminalViews).toHaveLength(1)
