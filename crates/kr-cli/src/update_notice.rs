@@ -585,8 +585,10 @@ mod tests {
 
     /// Waits, for 30 seconds at most, until the record's lock can be taken, and gives it back with
     /// an unlock. A lock belongs to the open file description, so a child that another case's
-    /// thread forked while an earlier command held it keeps the lock until the child runs a
-    /// program, and an unlock frees every copy at once. Under load that wait can be long.
+    /// thread forked while an earlier command held it keeps a copy of that lock until the child
+    /// runs a program or ends: the wait is for every copy to go. The unlock gives back this
+    /// helper's own lock, so that a child forked while the helper holds it takes no lasting copy.
+    /// Under load that wait can be long.
     fn until_no_copy_of_the_lock_stands(paths: &HostPaths) {
         let file = folder_of(paths).expect("the folder").join(LOCK_FILE);
         let began = Instant::now();
@@ -1046,6 +1048,7 @@ mod tests {
         );
 
         bytes_that_are_no_record();
+        until_no_copy_of_the_lock_stands(&paths);
         let lines = after(
             &paths,
             &places,
