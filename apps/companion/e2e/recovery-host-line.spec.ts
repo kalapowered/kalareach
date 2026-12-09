@@ -156,6 +156,25 @@ async function tallEnoughFor(page: Page, element: Locator): Promise<void> {
 }
 
 /**
+ * Takes a picture of the whole of `element` in a window as tall as it is, and puts the window back to the size it had.
+ * The picture needs the tall window; the steps after it do not, and in a window that tall every change of layout costs
+ * the engine two to three times what it costs at the first size (a frame after a part opens takes about a second
+ * there, on a quiet machine, and many times that on a slow one). A case that went on in the tall window spent its
+ * time limit on those frames, so it goes on in the window it began in.
+ */
+async function pictureInTallWindow(page: Page, element: Locator, path: string): Promise<void> {
+  const view = page.viewportSize()
+  await tallEnoughFor(page, element)
+  try {
+    // At a device scale of 2 this list passes WebKit's 32,767-pixel picture limit: take it at the CSS scale.
+    await element.screenshot({ path, scale: 'css' })
+  } finally {
+    if (view !== null) await page.setViewportSize(view)
+  }
+  await settled(page)
+}
+
+/**
  * What keeps the whole of `name` from being drawn by the line `line`, as a list of faults that is empty when
  * every character of it is on the page: the name is not one piece of the line's text, the line scrolls or
  * is clipped, a line of the name lies outside the line's box or the list, or a box that clips lies over it.
@@ -248,10 +267,9 @@ for (const width of [390, 1280]) {
       }) => {
         const { sheet, copies } = await atTheCopies(page, width, largest, scheme)
 
-        // The picture is taken first, so that a case that fails leaves it behind.
-        await tallEnoughFor(page, copies)
-        // At a device scale of 2 this list passes WebKit's 32,767-pixel picture limit: take it at the CSS scale.
-        await copies.screenshot({ path: shot(`${width}-${size}-${scheme}`), scale: 'css' })
+        // The picture is taken first, so that a case that fails leaves it behind. It needs the tall window;
+        // the clicks and the checks below do not, and the window is back at its first size for them.
+        await pictureInTallWindow(page, copies, shot(`${width}-${size}-${scheme}`))
 
         // The sentences are there, with the way beneath each of the three that a host causes.
         await expect(copies).toContainText(
@@ -261,8 +279,13 @@ for (const width of [390, 1280]) {
         await expect(copies).toContainText('a host that this device no longer lists')
         await expect(copies.locator('.archive-way')).toHaveCount(3)
 
-        // Each way is folded under its summary: open the three, so that the checks below read them too.
-        for (const summary of await copies.locator('details > summary').all()) await summary.click()
+        // Each way is folded under its summary: open the three, one after the other and each shown open
+        // before the next click, so that the checks below read them too.
+        const ways = copies.locator('details')
+        for (const [index, summary] of (await copies.locator('details > summary').all()).entries()) {
+          await summary.click()
+          await expect(ways.nth(index)).toHaveJSProperty('open', true)
+        }
         await expect(copies.locator('details[open]')).toHaveCount(3)
 
         // No line gives a reason it must not: no second claimant, no advice to forget a host.
