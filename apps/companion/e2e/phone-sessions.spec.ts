@@ -12,6 +12,7 @@ import { expect, test, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { overrunning } from './layout'
+import { withSystemTextScale } from './phone-sizes'
 
 const TARGET = 44
 
@@ -314,6 +315,53 @@ for (const scheme of ['light', 'dark'] as const) {
 // every control keeps its touch size in both directions.
 const LARGEST = 53 / 17
 const TARGETS = { ios: 44, android: 48 } as const
+
+// A share with no live screen at the largest text: its sentence takes most of the narrowest screen and the
+// way into the output stands under it, below the fold. A person reaches it by scrolling the view, which a
+// finger can do there because no screen owns the touch, and a screen reader reaches it after the sentence,
+// in the order of the page.
+test('reaches the way into the output under the sentence of a share with no live screen at the largest text, by a scroll and in order', async ({
+  page
+}) => {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await openWithoutLiveScreen(page)
+
+  const view = page.locator('.m-session[data-pane="terminal"] .ms-view')
+  const way = page.getByRole('button', { name: 'Open the output' })
+  const seen = await view.evaluate((node) => {
+    const sentence = node.querySelector('[data-testid="no-live-screen"]')
+    const button = Array.from(node.querySelectorAll('button')).find((one) => one.textContent?.trim() === 'Open the output')
+    const style = getComputedStyle(node)
+    return {
+      overflowY: style.overflowY,
+      touchAction: style.touchAction,
+      client: node.clientHeight,
+      scroll: node.scrollHeight,
+      follows:
+        sentence !== null && button !== undefined && (sentence.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    }
+  })
+  const said = JSON.stringify(seen)
+  // The way is below the fold, so the scroll below proves something.
+  expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
+  await expect(way).not.toBeInViewport()
+  // A finger scrolls the view (a touch there is the view's own to take), and the way follows the sentence.
+  expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
+  expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')
+  expect(seen.follows, `in the order of the page the way follows the sentence: ${said}`).toBe(true)
+  // The way is in the accessibility tree: a role query finds only what a screen reader reaches.
+  await expect(way).toHaveCount(1)
+
+  const box = await view.boundingBox()
+  if (box === null) throw new Error('the view has no box')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.wheel(0, 600)
+  await expect(way).toBeInViewport({ ratio: 1 })
+
+  await way.click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'output')
+})
 
 for (const surface of ['ios', 'android'] as const) {
   test(`keeps two computers, open details and the Forget question inside 320 points at the largest text, ${surface}`, async ({

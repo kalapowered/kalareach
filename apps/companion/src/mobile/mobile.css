@@ -814,6 +814,23 @@
 }
 
 /*
+ * Where the view holds words and no screen (a share without the live screen, a session that is not open),
+ * nothing owns the touch, so the view scrolls under a finger and the way on that stands under the words is
+ * reached at any size of text. It is the scroll container, so the body's own rule for a finger does not reach it.
+ */
+.m-session[data-pane='terminal'] .ms-view:has(> .m-empty) {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  touch-action: pan-y;
+}
+
+.m-session[data-pane='terminal'] .ms-view:has(> .m-empty)::-webkit-scrollbar {
+  display: none;
+}
+
+/*
  * The retained output fills the pane and scrolls within it, so the page keeps the view switch above
  * it. The composer is not drawn under it: the draft stays in the page and is there when the
  * conversation comes back. With no foot to carry it, the session itself keeps clear of the home
