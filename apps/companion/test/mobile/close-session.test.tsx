@@ -6,7 +6,7 @@
  * session screen, and an applied one leads back to the list with a message in passing.
  */
 
-import { useLayoutEffect, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
@@ -30,9 +30,16 @@ type Host = ReturnType<typeof fakeHost>
 type Port = Host['port']
 type Closed = Awaited<ReturnType<Port['sessionClose']>>
 
-/** The message in passing, as the application holds it. */
+/** Every message in passing that was said, in order, each time it was said. */
+const spoken: string[] = []
+
+/** The message in passing, as the application holds it, and the record of each one that was said. */
 function Said(): ReactNode {
   const { toast } = useApp()
+  useEffect(() => {
+    const text = toast?.text
+    if (text !== undefined) spoken.push(text)
+  }, [toast])
   return <p data-testid="said">{toast?.text ?? ''}</p>
 }
 
@@ -107,6 +114,7 @@ function draw(
   /** Holds the next reads of the session, or the next close, until the returned function is called. */
   readonly hold: (which: 'read' | 'close') => () => void
 } {
+  spoken.length = 0
   const host = fakeHost()
   if (given.phone === true) host.controls.reachAsPhone()
   const session = given.session ?? SESSION
@@ -647,5 +655,37 @@ describe('the question, while its sheet leaves', () => {
       await new Promise((resolve) => setTimeout(resolve, 30))
     })
     expect(closes).toHaveLength(0)
+  })
+})
+
+describe('a close that left and of which nobody knows what became', () => {
+  const UNKNOWN = 'Not known whether the session closed. The list shows it.'
+
+  it('goes the one way where the answer settles nothing: the sheet goes, one message, nothing sent again', async () => {
+    const { closes, onClosed } = draw({
+      answer: () => ({ receipt: null, value: null, action_id: null })
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('goes the same way where the wait fails after the request left', async () => {
+    const { closes, onClosed } = draw({ close: () => Promise.reject(new Error('the link broke')) })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
   })
 })
