@@ -21,7 +21,8 @@ import type { AgentSnapshotParams, PluginActionInvokeParams } from '@kalareach/p
 import tieRefusals from '../../../tests/fixtures/tie-refusals.json'
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
-import { fakeHost, type HeldReads } from '../src/host/fake'
+import { FakeHostError, fakeHost, type HeldReads } from '../src/host/fake'
+import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 import type { HostEvent, HostPort } from '../src/host/port'
 import { DraftBook } from '../src/model/draft-book'
 import { animationFrame } from '../src/model/frame'
@@ -767,6 +768,52 @@ describe("a package's control invokes its action on the session's worker (KR-REQ
     expect(await screen.findByText(/asks for input this view cannot take yet/)).toBeTruthy()
     expect(calls).toHaveLength(1)
   })
+
+  // An action has no fence on the host: after a failure of which nothing is known the control is not
+  // pressed again from this view, since the host may have run it. The computer's refusal and a call
+  // that never left leave it as it was.
+  for (const known of ['refused', 'not_sent', 'unknown'] as const) {
+    it(`${known === 'unknown' ? 'holds the control and says that nothing is known' : 'leaves the control pressable and says the failure’s words'} where the action fails and the failure says ${known}`, async () => {
+      const { port, controls } = fakeHost()
+      const calls: PluginActionInvokeParams[] = []
+      openConversation({
+        ...port,
+        pluginActionInvoke: (params) => {
+          calls.push(params)
+          return Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not do that.', known).toPayload())
+        }
+      })
+      await waitFor(() => {
+        expect(shown()).toEqual(HISTORY)
+      })
+      act(() => {
+        controls.appendNode(controlsNode())
+      })
+      await nextFrame()
+      const person = userEvent.setup()
+
+      await person.click(await screen.findByRole('button', { name: 'Refresh' }))
+      await waitFor(() => {
+        expect(calls).toHaveLength(1)
+      })
+      if (known === 'unknown') {
+        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeTruthy()
+        expect(screen.queryByText(/This device may not do that\./)).toBeNull()
+        // The second press calls nothing: the control stays held for the life of the view.
+        await person.click(screen.getByRole('button', { name: 'Refresh' }))
+        await nextFrame()
+        expect(calls).toHaveLength(1)
+      } else {
+        expect(await screen.findByText(/This device may not do that\./)).toBeTruthy()
+        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        await person.click(screen.getByRole('button', { name: 'Refresh' }))
+        await waitFor(() => {
+          expect(calls).toHaveLength(2)
+        })
+      }
+    })
+  }
+
   it('does not call an action for a control drawn under a conversation the agent has left', async () => {
     const { port, controls } = fakeHost()
     const calls: PluginActionInvokeParams[] = []
