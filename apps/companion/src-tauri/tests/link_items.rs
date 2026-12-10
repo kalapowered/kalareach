@@ -22,11 +22,11 @@ use kr_protocol::ids::{
 };
 use kr_protocol::method::Method;
 use kr_protocol::question::{
-    Question, QuestionKind, QuestionReadParams, QuestionReadResult, QuestionSource, QuestionState,
-    QuietItem,
+    Question, QuestionCancelParams, QuestionKind, QuestionReadParams, QuestionReadResult,
+    QuestionResolveResult, QuestionSource, QuestionState, QuietItem,
 };
 use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
-use scripted_worker::{Challenge, Link, ScriptedWorker};
+use scripted_worker::{CallKind, Challenge, Link, ScriptedWorker};
 use serde_json::{Value, json};
 use tauri::Manager as _;
 
@@ -147,8 +147,24 @@ async fn first_view(
     (link, told)
 }
 
-/// Presses Open on the item, with the worker listing `listed` at the fresh read. What the page was
-/// told.
+/// Presses Open on the item, with the worker listing `listed` at the fresh read. The page's call,
+/// still waiting for what comes after the read.
+async fn press(
+    page: &Page,
+    worker: &ScriptedWorker,
+    link: &mut Link,
+    revision: u64,
+    drawn: &str,
+    listed: Question,
+) -> tokio::task::JoinHandle<Result<Value, Value>> {
+    let asked = page.call("link_item_open", open_params(worker, revision, drawn));
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed)).await;
+    asked
+}
+
+/// Presses Open on an item that is not handed over, so that nothing follows the read. What the page
+/// was told.
 async fn pressed(
     page: &Page,
     worker: &ScriptedWorker,
@@ -157,10 +173,36 @@ async fn pressed(
     drawn: &str,
     listed: Question,
 ) -> Value {
-    let asked = page.call("link_item_open", open_params(worker, revision, drawn));
-    let call = link.expect(Method::QuestionRead).await;
-    link.answer(&call, &read_of(listed)).await;
+    let asked = press(page, worker, link, revision, drawn, listed).await;
     answered(asked).await.expect("the open's answer")
+}
+
+/// The call that ends the item on the computer, as the worker takes it: the narrow command, on the
+/// session, at `revision`. The call, for a case that does not answer it.
+async fn the_end_arrives(
+    worker: &ScriptedWorker,
+    link: &mut Link,
+    revision: u64,
+) -> scripted_worker::Call {
+    let call = link.expect(Method::QuestionCancel).await;
+    assert_eq!(call.kind, CallKind::Mutation, "an end is a mutation");
+    let ended: QuestionCancelParams = call.params();
+    assert_eq!(ended.session_id, worker.session_id);
+    assert_eq!(ended.question_id, item_id());
+    assert_eq!(
+        ended.expected_revision,
+        QuestionRevision::new(revision),
+        "the end names the revision that was read last"
+    );
+    call
+}
+
+/// The worker takes the end of the item at `revision`.
+async fn takes_the_end(worker: &ScriptedWorker, link: &mut Link, revision: u64) {
+    let call = the_end_arrives(worker, link, revision).await;
+    let ended = item(worker, revision + 1, QuestionState::Cancelled, ADDRESS);
+    link.answer(&call, &QuestionResolveResult::whole(ended))
+        .await;
 }
 
 /// An item that is pending and carries an address that this phone offers is told to the page as the
@@ -192,8 +234,11 @@ async fn an_open_of_a_pending_item_hands_over_the_kept_address() {
     let opened = opener(&page, true);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
-    let told = pressed(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    let asked = press(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    takes_the_end(&worker, &mut link, 2).await;
+    let told = answered(asked).await.expect("the open's answer");
     assert_eq!(told["outcome"], "opened", "{told}");
+    assert_eq!(told["ended"], true, "{told}");
     assert_eq!(opened_so_far(&opened), vec![ADDRESS.to_owned()]);
 }
 
@@ -260,7 +305,7 @@ async fn an_item_that_cannot_be_read_again_opens_nothing() {
     page.app
         .state::<companion_tauri::AppState>()
         .questions()
-        .exchange_within(Duration::from_millis(300));
+        .exchange_within(Duration::from_secs(1));
     let asked = page.call("link_item_open", open_params(&worker, 2, DRAWN));
     let _unanswered = link.expect(Method::QuestionRead).await;
     let told = answered(asked).await.expect("the open's answer");
@@ -314,22 +359,54 @@ async fn an_item_that_was_never_viewed_opens_nothing() {
     assert!(link.quiet_for(Duration::from_millis(300)).await);
 }
 
-/// The platform's one open is consumed: a second press after a good hand-off is refused as taken, and
-/// the opener has one call.
+/// The open is consumed: after a good hand-off and a confirmed end, a second press opens nothing,
+/// the worker is not asked, and the opener has one call.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_open_after_a_good_hand_off_is_refused_as_taken() {
+async fn a_second_open_after_a_good_hand_off_and_end_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
     let opened = opener(&page, true);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
-    let first = pressed(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    let asked = press(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    takes_the_end(&worker, &mut link, 2).await;
+    let first = answered(asked).await.expect("the open's answer");
     assert_eq!(first["outcome"], "opened", "{first}");
     let second = answered(page.call("link_item_open", open_params(&worker, 2, DRAWN)))
         .await
         .expect("the open's answer");
-    assert_eq!(second["refusal"]["kind"], "busy", "{second}");
+    assert_eq!(second["refusal"]["kind"], "changed", "{second}");
     assert_eq!(opened_so_far(&opened).len(), 1);
+    assert!(link.quiet_for(Duration::from_millis(300)).await);
+}
+
+/// The end's answer is lost: the item says the end was not confirmed, a second press is refused as
+/// taken, the opener keeps its one call, and nothing sends the end as another open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_to_the_end_never_opens_again() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let opened = opener(&page, true);
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    page.app
+        .state::<companion_tauri::AppState>()
+        .questions()
+        .exchange_within(Duration::from_secs(1));
+    let asked = press(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    let _lost = the_end_arrives(&worker, &mut link, 2).await;
+    let first = answered(asked).await.expect("the open's answer");
+    assert_eq!(first["outcome"], "opened", "{first}");
+    assert_eq!(first["ended"], false, "{first}");
+    let second = answered(page.call("link_item_open", open_params(&worker, 2, DRAWN)))
+        .await
+        .expect("the open's answer");
+    assert_eq!(second["refusal"]["kind"], "busy", "{second}");
+    assert_eq!(
+        opened_so_far(&opened).len(),
+        1,
+        "the opener has one call, whatever became of the end"
+    );
 }
 
 /// A platform that does not take the address leaves the item for another press.
@@ -392,4 +469,73 @@ async fn a_question_that_is_not_an_item_or_has_ended_is_refused_by_its_kind() {
     .await;
     let told = answered(asked).await.expect("a refusal");
     assert_eq!(told["refusal"]["kind"], "ended", "{told}");
+}
+
+/// Dismisses the item for the first time: the page calls, the worker's link arrives, and the worker
+/// lists `listed`. The link, and the page's call, still waiting for what comes after the read.
+async fn first_dismissal(
+    worker: &mut ScriptedWorker,
+    page: &Page,
+    listed: Question,
+) -> (Link, tokio::task::JoinHandle<Result<Value, Value>>) {
+    let asked = page.call("link_item_dismiss", params(worker, 2));
+    let mut link = worker.link().await;
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed)).await;
+    (link, asked)
+}
+
+/// A dismissal reads the item and ends it on the computer at the revision that was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissal_ends_the_item_at_the_revision_that_was_read() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let listed = item(&worker, 5, QuestionState::Pending, ADDRESS);
+    let (mut link, asked) = first_dismissal(&mut worker, &page, listed).await;
+    takes_the_end(&worker, &mut link, 5).await;
+    let told = answered(asked).await.expect("the dismissal's answer");
+    assert_eq!(told["outcome"], "ended", "{told}");
+}
+
+/// A dismissal of a question that is not an item sends no end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissal_of_a_question_that_is_not_an_item_sends_no_end() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let mut plain = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    plain.kind = QuestionKind::Select;
+    plain.item = Nullable::null();
+    let (mut link, asked) = first_dismissal(&mut worker, &page, plain).await;
+    let told = answered(asked).await.expect("the dismissal's answer");
+    assert_eq!(told["outcome"], "refused", "{told}");
+    assert_eq!(told["refusal"]["kind"], "not_an_item", "{told}");
+    assert!(
+        link.quiet_for(Duration::from_millis(300)).await,
+        "nothing is sent for a question that is not an item"
+    );
+}
+
+/// A dismissal of an item the computer no longer holds pending says it has ended, and sends no end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissal_of_an_item_that_is_not_pending_says_it_ended_and_sends_no_end() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let listed = item(&worker, 3, QuestionState::Expired, ADDRESS);
+    let (mut link, asked) = first_dismissal(&mut worker, &page, listed).await;
+    let told = answered(asked).await.expect("the dismissal's answer");
+    assert_eq!(told["outcome"], "ended", "{told}");
+    assert!(link.quiet_for(Duration::from_millis(300)).await);
+}
+
+/// An end the worker refuses is not told as ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissal_that_the_worker_refuses_is_not_told_as_ended() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, asked) = first_dismissal(&mut worker, &page, listed).await;
+    let call = the_end_arrives(&worker, &mut link, 2).await;
+    link.refuse(&call, "the item cannot be ended").await;
+    let told = answered(asked).await.expect("the dismissal's answer");
+    assert_eq!(told["outcome"], "refused", "{told}");
 }

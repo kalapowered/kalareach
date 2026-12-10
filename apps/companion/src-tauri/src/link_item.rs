@@ -21,7 +21,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kr_protocol::ids::{EnvironmentId, QuestionId, QuestionRevision, SessionId};
-use kr_protocol::question::{Question, QuestionKind, QuestionReadParams, QuestionState, QuietItem};
+use kr_protocol::question::{
+    Question, QuestionCancelParams, QuestionKind, QuestionReadParams, QuestionState, QuietItem,
+};
 use kr_protocol::scalars::{Nullable, TimestampMs};
 use serde::{Deserialize, Serialize};
 
@@ -343,6 +345,14 @@ impl LinkDesk {
         Ok(held.clone())
     }
 
+    /// Lets go of an item the computer has ended: its parsed value is no longer needed.
+    fn forget(&self, question_id: QuestionId) {
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&question_id);
+    }
+
     /// Moves an item's open from one state to another, where it stands in the first.
     fn move_taken(&self, question_id: QuestionId, from: Taken, to: Taken) {
         if let Some(held) = self
@@ -506,7 +516,8 @@ pub async fn view(
 
 /// Opens the address of one item on the platform, once. The item is read again on the computer
 /// first: nothing opens unless it is still pending and gives the address that was kept, and what
-/// opens is the kept value, never a string the page sent.
+/// opens is the kept value, never a string the page sent. After a good hand-off the item is ended on
+/// the computer by a command of its own, and the answer says whether that end was confirmed.
 pub async fn open(
     state: &AppState,
     links: &WorkerLinks,
@@ -539,13 +550,76 @@ pub async fn open(
         return refused(LinkRefusalKind::HandOffFailed);
     }
     claim.consume();
-    LinkItemOpened::Opened { ended: false }
+    // Opening and ending are two effects. The open is spent; the end is asked once, at the revision
+    // of the read that just agreed, and an end whose answer is lost is never sent as another open.
+    let ended = end(
+        state,
+        links,
+        opening,
+        params.session_id,
+        params.question_id,
+        question.revision,
+    )
+    .await;
+    if ended {
+        desk.forget(params.question_id);
+    }
+    LinkItemOpened::Opened { ended }
 }
 
-/// Ends one item on the computer. It refuses every question that is not an item.
-#[must_use]
-pub fn dismiss(_params: &LinkItemParams, _opening: Option<&str>) -> LinkItemDismissed {
-    LinkItemDismissed::Refused {
-        refusal: LinkRefusal::of(LinkRefusalKind::NotBuilt),
+/// Ends one item on the computer with the narrow `question.cancel` at `revision`: true when the
+/// computer says the item has ended.
+async fn end(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    session_id: SessionId,
+    question_id: QuestionId,
+    revision: QuestionRevision,
+) -> bool {
+    crate::questions::cancel(
+        state,
+        links,
+        opening,
+        QuestionCancelParams {
+            session_id,
+            question_id,
+            expected_revision: revision,
+        },
+    )
+    .await
+    .is_ok_and(|resolution| resolution.state.is_resolved())
+}
+
+/// Ends one item on the computer. It refuses every question that is not an item, and says an item
+/// that is no longer pending has ended.
+pub async fn dismiss(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    params: &LinkItemParams,
+) -> LinkItemDismissed {
+    let refused = |kind| LinkItemDismissed::Refused {
+        refusal: LinkRefusal::of(kind),
+    };
+    let question =
+        match one_question(state, links, opening, params.session_id, params.question_id).await {
+            Ok(question) => question,
+            Err(LinkRefusalKind::Ended) => return LinkItemDismissed::Ended,
+            Err(kind) => return refused(kind),
+        };
+    let ended = end(
+        state,
+        links,
+        opening,
+        params.session_id,
+        params.question_id,
+        question.revision,
+    )
+    .await;
+    if !ended {
+        return refused(LinkRefusalKind::Unreachable);
     }
+    state.link_items().forget(params.question_id);
+    LinkItemDismissed::Ended
 }
