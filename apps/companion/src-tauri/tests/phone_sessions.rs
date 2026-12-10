@@ -4053,14 +4053,25 @@ async fn a_wait_for_a_connection_that_was_never_asked_for_says_no_ask_was_made()
     );
 }
 
-/// As above, for a phone whose one ask for a connection is held: the report says that one ask has
-/// not ended, which one it is, and how long it has run.
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_wait_for_a_connection_that_is_held_says_one_ask_has_not_ended() {
-    let adopted = Adopted::start(1).await;
+/// A phone paired with the host whose first take-up is arranged before it dials. The pairing's own
+/// connection to the host goes through the same controlled link as the take-up's, so what a case
+/// does to the connections after the pairing cannot be set before it: the choice that the pairing
+/// makes of its own accord waits inside the gate, where the pairing's connection is over and the
+/// take-up has not dialled, while `arrange` sets what the control does to the connections that follow.
+async fn phone_whose_take_up_is_arranged(
+    adopted: &Adopted,
+    arrange: impl FnOnce(&LinkControl),
+) -> (Phone, Arc<LinkControl>) {
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
     let control = LinkControl::new();
-    control.hold();
     let phone = unpaired_phone_controlled(&adopted.host, &control);
+    let mut inside = phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .hold_the_choice_at(ChoicePoint::BeforeStart);
     pair_under(
         &phone,
         &adopted.host,
@@ -4068,6 +4079,21 @@ async fn a_wait_for_a_connection_that_is_held_says_one_ask_has_not_ended() {
         pairing(&[ActionRight::SessionView]),
     )
     .await;
+    tokio::time::timeout(WATCHDOG, inside.reached())
+        .await
+        .expect("the take-up reaches the choice");
+    arrange(&control);
+    inside.release();
+    (phone, control)
+}
+
+/// As above, for a phone whose one ask for a connection is held: the report says that one ask has
+/// not ended, which one it is, and how long it has run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wait_for_a_connection_that_is_held_says_one_ask_has_not_ended() {
+    let adopted = Adopted::start(1).await;
+    let (phone, control) =
+        phone_whose_take_up_is_arranged(&adopted, |control| control.hold()).await;
     let words = support::unconnected_within(&phone.companion, Duration::from_secs(3))
         .await
         .expect("a phone whose ask is held has no connection");
@@ -4083,16 +4109,8 @@ async fn a_wait_for_a_connection_that_is_held_says_one_ask_has_not_ended() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_wait_for_a_connection_that_is_refused_says_each_ask_and_the_gap_before_the_next() {
     let adopted = Adopted::start(1).await;
-    let control = LinkControl::new();
-    control.unreachable(true);
-    let phone = unpaired_phone_controlled(&adopted.host, &control);
-    pair_under(
-        &phone,
-        &adopted.host,
-        &adopted.owner,
-        pairing(&[ActionRight::SessionView]),
-    )
-    .await;
+    let (phone, _control) =
+        phone_whose_take_up_is_arranged(&adopted, |control| control.unreachable(true)).await;
     let words = support::unconnected_within(&phone.companion, Duration::from_secs(5))
         .await
         .expect("a phone whose asks fail has no connection");

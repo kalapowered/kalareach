@@ -3558,6 +3558,15 @@ struct TraceRecord {
 /// What a device's link was asked for, the dials and the questions of its pairing among them, and
 /// what each ask came to, as the device was told. A wait that runs out says it, so a pairing that
 /// stays at one state names why: which question or dial failed, when, and with what error.
+///
+/// Recorded: `dial`, `open_unpaired`, the three pre-authorisation questions (`pair.finish`,
+/// `pair.redeem`, `pair.status`), `connect_paired_transport`, `connect_paired` (one ask that spans
+/// the dial, the handshake and the first presentation of the membership) and `present_membership`
+/// as the product asks it again on a kept connection. Not recorded: `forget_host`, `relay_refusal`,
+/// the host's facts and the opening of a try (the product reads them on the session, not on the
+/// link), and what the transport does under a dial. The words inside the `Lost` and `Configuration`
+/// errors are printed; every maker of those words uses the shown-text type, so no key, token or
+/// code reaches a log through them.
 #[derive(Default)]
 pub struct LinkTrace {
     record: Mutex<TraceRecord>,
@@ -3948,8 +3957,15 @@ impl kr_client::pairing::link::HostLink for TracedLink {
         identity: &'a kr_transport::handshake::LocalIdentity,
         presentation: kr_client::pairing::link::Presentation,
     ) -> kr_client::pairing::BoxFuture<'a, Result<(), kr_client::pairing::link::LinkError>> {
-        self.inner
-            .present_membership(session, host, identity, presentation)
+        let asking = self.trace.begin("present_membership");
+        let call = self
+            .inner
+            .present_membership(session, host, identity, presentation);
+        Box::pin(async move {
+            let answer = call.await;
+            asking.answered(&answer);
+            answer
+        })
     }
 
     fn forget_host<'a>(
@@ -4095,6 +4111,25 @@ impl kr_client::pairing::link::HostLink for LosingLink {
         >,
     > {
         self.own.connect_paired_transport(host, identity)
+    }
+
+    fn present_membership<'a>(
+        &'a self,
+        session: &'a kr_client::session::Session,
+        host: &'a kr_client::pairing::paired::HostCredentials,
+        identity: &'a kr_transport::handshake::LocalIdentity,
+        presentation: kr_client::pairing::link::Presentation,
+    ) -> kr_client::pairing::BoxFuture<'a, Result<(), kr_client::pairing::link::LinkError>> {
+        self.own
+            .present_membership(session, host, identity, presentation)
+    }
+
+    fn relay_refusal(
+        &self,
+        network: &kr_protocol::pairing::NetworkConfig,
+        endpoint: &kr_protocol::scalars::EndpointKey,
+    ) -> Option<kr_client::services::RelayRefusal> {
+        self.own.relay_refusal(network, endpoint)
     }
 
     fn forget_host<'a>(
