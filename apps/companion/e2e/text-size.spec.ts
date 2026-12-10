@@ -1406,8 +1406,12 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
           await page.setViewportSize({ width, height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
           await page.getByRole('tab', { name: 'Chat' }).click()
-          // A session has no tab bar: its foot carries the platform's inset.
+          // A session has no tab bar: its foot carries the platform's inset, which a phone holds from the first
+          // frame (a home indicator, as a device in landscape has it), so the first reading is made against it.
           await expect(page.locator('.m-tabbar')).toHaveCount(0)
+          await page.evaluate(() => {
+            document.documentElement.style.setProperty('--safe-bottom', '21px')
+          })
           const opened = page.waitForEvent('filechooser')
           await chooseFiles(page)
           await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1443,8 +1447,8 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .toBe(true)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
 
-          // The platform's inset under the foot grows (a device turned, a home indicator): the foot is
-          // taller by it, and the message stays above it.
+          // The platform's inset under the foot grows (a device turned upright, a home indicator): the foot is
+          // taller by the difference, and the message stays above it.
           await page.evaluate(() => {
             document.documentElement.style.setProperty('--safe-bottom', '34px')
           })
