@@ -370,7 +370,13 @@ worker's launch, after every change that could alter it, and every 30 seconds wh
 not answered at the current admission revision or holds a release no installation describes. The
 whole set is the whole set less any enrolment whose index cannot be read: that enrolment's
 releases are held back, the worker is sent a round at each pass until it has answered a whole one,
-and the whole set follows on the first pass after the index can be read. A
+and the whole set follows on the first pass after the index can be read. This isolates an index and
+not a record: where an enrolment's own record cannot be read, a marked tester enrolment is not
+honoured and gets the empty cap and the end, but for the owner's enrolment, a seeded one in a build
+with no tester set, or one unreadable installation row of any environment the plan stops whole, so
+no worker is sent a round and an unrelated disable waits too; that is a named limit. The cache that
+serves a whole result from before the damage, and the fact that the return of the whole set is no
+deadline, are in [While an index cannot be read](runtime.md) in the plugin runtime. A
 worker binds only a package the admissions it holds admit, at the frame they were handed over in. It
 reads each admitted package itself, from its checked copy and with the check a publisher's build
 runs, so the match rules, the actions, the connector table and the command integration all come from
@@ -426,8 +432,14 @@ What a binding may do follows its installation. A grant the owner withdraws reac
 binding of the package, on every release it holds, and the next action that needs it is refused.
 While the index of an installation's catalogue cannot be read, a change of its grant is refused,
 with words that say so and say that a disable works now, because no state is sent for that
-installation's release until the index reads again; a release of that catalogue that a worker still
-holds and no installation describes is sent only the end that the host's own records decide. A
+installation's release until the index reads again (a disabled or an excluded installation is the
+exception: it gets the empty cap and the end, which the host's own records decide). The same holds
+for the catalogue of a release the package left, where the change would narrow what that release
+keeps and a worker may still hold it: a withdrawal through the catalogue the package moved to waits
+for the index of the one it left. A release of an enrolment this build does not honour has the empty
+cap whatever its index says, so no index is read for it. A release of a catalogue whose index
+cannot be read that a worker still holds and no installation describes is sent only the end that
+the host's own records and the build's pin decide. A
 grant the owner confirms reaches only bindings on the installed release: a release the installation
 left is held to what it could do when it was left, and never gains. A package disabled or removed,
 or one the organisation's adapter allowlist no longer names ([Applying a
@@ -439,8 +451,7 @@ closes within about 30 seconds of its last request finishing, with no other chan
 removal and the allowlist's exclusion also reach the worker while an enrolment's index cannot be
 read: the host's own records decide them with no entry of the index, so the end reaches the worker
 at the next pass. There the end empties the binding's cap at once, where a disable in a whole round
-keeps the grants until the binding closes, so an open action that needs a grant is refused at
-once.
+keeps the grants until the binding closes.
 
 `plugin.list` counts each installation's live bindings, and every release a worker still holds that
 no installation describes, from reports every worker makes after the read began. While a worker
@@ -451,8 +462,8 @@ or a record the host cannot hand to a worker, each by kind and in words that nam
 installation whose enrolment's index cannot be read is listed as not whole (or as disabled, or as
 not among the adapters the organisation allows, where the host's own records say so), and shows no
 revocation: nothing is known of it until the index reads. The answer and the companion name the
-cause; the command line's text form says only that the installation is not whole in this host's
-store. A live release of that enrolment that no installation describes is listed with `ending:
+cause; the command line's text and JSON forms say only that the installation is not whole in this
+host's store. A live release of that enrolment that no installation describes is listed with `ending:
 false` also where the worker reports that it ends, unless the host's own records end it: that is a
 named limit of the list.
 
@@ -460,8 +471,11 @@ A damaged index document is repaired by `kr plugin repo sync <catalogue>`, which
 generation's document again while the repository is reachable. The tester catalogue is a named
 limit of its own: a repository sync of it is refused, and the seed at a start passes over a
 generation the store already holds (it reads and rewrites nothing), so where the document of the
-generation that the build carries is damaged, no command of this build repairs it; an update of
-the host to a build that carries a newer generation does.
+generation that the build carries is damaged, no command of this build repairs it. An update of
+the host to a build that carries a newer generation does, where the seed manages the catalogue and
+nothing pins it to a generation: a pin makes the seed skip the newer bundle, and an enrolment the
+owner made whose root names a key of the tester set is not the seed's. For those two the advice
+names no update.
 `plugin.remove` answers with the bindings its own refresh found, which are the ones the workers are
 told to end, and with null when a worker did not answer or the admissions moved before the removal
 committed.
