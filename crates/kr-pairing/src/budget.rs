@@ -1435,8 +1435,9 @@ mod tests {
     const SANDBOX_FOLDER: &str = "KR_PAIRING_BUDGET_SANDBOX_FOLDER";
 
     /// Run by the sandbox case in a child process of its own, under a profile of the system's
-    /// sandbox: says whether the refused directory can be opened, walks the path to the directory
-    /// `walk`, and opens a budget in the directory `budget`, and prints how each ended.
+    /// sandbox: says whether the system's directory and the case's own directory can be opened,
+    /// walks the path to the directory `walk`, and opens a budget in the directory `budget`, and
+    /// prints how each ended.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "a child of a_refused_directory_on_the_way_is_passed_over_and_a_refused_last_one_is_not"]
@@ -1450,9 +1451,14 @@ mod tests {
         let directory = PathBuf::from(directory);
         // On a line of its own: the harness writes the test's name on the line it starts.
         println!();
-        match File::open(&folder) {
-            Ok(_) => println!("folder opened"),
-            Err(error) => println!("folder {:?}", error.kind()),
+        for (name, path) in [
+            ("folder", folder.as_os_str()),
+            ("scratch", directory.as_os_str()),
+        ] {
+            match File::open(path) {
+                Ok(_) => println!("{name} opened"),
+                Err(error) => println!("{name} {:?}", error.kind()),
+            }
         }
         match kr_ipc::paths::flush_path_names(&directory.join("walk")) {
             Ok(()) => println!("walk flushed"),
@@ -1466,18 +1472,23 @@ mod tests {
 
     /// The profile of a sandbox that lets a program do everything except read or write the
     /// directories `refused` themselves. The directories below them stay open, as the system's own
-    /// sandbox lets an application reach through the directories above its container.
+    /// sandbox lets an application reach through the directories above its container. `None` where
+    /// a path cannot be written in the profile's language without a doubt of its meaning: it is not
+    /// text, or it holds a quote, a backslash or a control character.
     #[cfg(target_os = "macos")]
-    fn refusing(refused: &[&Path]) -> String {
-        let named: String = refused
+    fn refusing(refused: &[&Path]) -> Option<String> {
+        let named = refused
             .iter()
             .map(|path| {
-                let path = path.to_str().expect("a path of text");
-                assert!(!path.contains(['"', '\\']), "{path} needs no quoting");
-                format!(" (literal \"{path}\")")
+                let text = path.to_str().filter(|text| {
+                    !text.contains(|c: char| c.is_control() || c == '"' || c == '\\')
+                })?;
+                Some(format!(" (literal \"{text}\")"))
             })
-            .collect();
-        format!("(version 1)(allow default)(deny file-read-data file-write*{named})")
+            .collect::<Option<String>>()?;
+        Some(format!(
+            "(version 1)(allow default)(deny file-read-data file-write*{named})"
+        ))
     }
 
     /// Runs the sandbox child under `profile`, within the deadline, and returns the lines it
@@ -1485,7 +1496,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn sandboxed(profile: &str, directory: &Path, folder: &Path) -> Option<Vec<String>> {
         let program = std::env::current_exe().expect("this test program");
-        let child = match std::process::Command::new("sandbox-exec")
+        let child = match std::process::Command::new("/usr/bin/sandbox-exec")
             .arg("-p")
             .arg(profile)
             .arg(&program)
@@ -1522,37 +1533,66 @@ mod tests {
             .unwrap_or_else(|| panic!("the child said nothing of {what}: {lines:?}"))
     }
 
-    /// A sandbox that refuses a program the system's directory on the way to its records, as an
-    /// iPhone's does an application, does not stop the walk of a path or the open of the attempt
-    /// budget, and does stop each at the directory it ends in. Both run in a child process of this
-    /// test program under the system's own sandbox, which refuses reading and writing of the
-    /// directory just below the root that holds the scratch directory (`/private` on macOS). The
-    /// first profile refuses that directory alone. The second refuses the two directories the walk
-    /// and the budget end in as well, so a walk that passed over every refusal would be caught.
-    /// Where the system has no `sandbox-exec` the case says so and stands down.
+    /// A sandbox that refuses a program the directories on the way to its records, as an iPhone's
+    /// does an application, does not stop the walk of a path or the open of the attempt budget,
+    /// and does stop each at the directory it ends in. Both run in a child process of this test
+    /// program under the system's own sandbox, which refuses reading and writing of two
+    /// directories on the way: the first directory below the root on the scratch directory's path
+    /// (`/private` on macOS), which the system's account owns, and the scratch directory itself,
+    /// which this account owns, the half that an owner test alone would not pass over. The walk
+    /// ends in the directory `walk` and the budget in `budget`, both made here before the first
+    /// child, so that no child adds a name to a directory whose flush it passes over. The first
+    /// profile refuses the two directories on the way alone. The second refuses the two end
+    /// directories as well, so a walk that passed over every refusal would be caught. Where the
+    /// system has no `sandbox-exec`, or the scratch directory's path cannot be written in the
+    /// profile, the case says so and stands down.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_directory_on_the_way_is_passed_over_and_a_refused_last_one_is_not() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        const CASE: &str =
+            "a_refused_directory_on_the_way_is_passed_over_and_a_refused_last_one_is_not";
         let scratch = Scratch::new("sandbox");
         let directory =
             std::fs::canonicalize(&scratch.0).expect("the directory as the walk finds it");
         let Some(std::path::Component::Normal(first)) = directory.components().nth(1) else {
-            panic!("{} lies below the root", directory.display());
+            println!(
+                "{CASE}: skipped, because {} has no directory of its own below the root",
+                directory.display()
+            );
+            return;
         };
         let folder = Path::new("/").join(first);
         let walk = directory.join("walk");
         let budget = directory.join("budget");
         std::fs::create_dir(&walk).expect("the directory the walk ends in");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&budget)
+            .expect("the directory the budget ends in");
 
-        let Some(said_by_child) = sandboxed(&refusing(&[&folder]), &directory, &folder) else {
-            eprintln!("sandbox-exec is not on this system: the sandbox case stands down");
+        let (Some(first_profile), Some(second_profile)) = (
+            refusing(&[&folder, &directory]),
+            refusing(&[&folder, &directory, &walk, &budget]),
+        ) else {
+            println!(
+                "{CASE}: skipped, because {} cannot be written in a sandbox profile",
+                directory.display()
+            );
             return;
         };
-        assert_eq!(
-            said(&said_by_child, "folder"),
-            "PermissionDenied",
-            "the profile refuses the system's directory: {said_by_child:?}"
-        );
+        let Some(said_by_child) = sandboxed(&first_profile, &directory, &folder) else {
+            println!("{CASE}: skipped, because sandbox-exec is not on this system");
+            return;
+        };
+        for refused in ["folder", "scratch"] {
+            assert_eq!(
+                said(&said_by_child, refused),
+                "PermissionDenied",
+                "the profile refuses it: {said_by_child:?}"
+            );
+        }
         assert_eq!(said(&said_by_child, "walk"), "flushed", "{said_by_child:?}");
         assert_eq!(
             said(&said_by_child, "budget"),
@@ -1560,15 +1600,15 @@ mod tests {
             "{said_by_child:?}"
         );
 
-        // The first child's store made the budget's directory, with its lock and slots in it.
-        assert!(budget.is_dir(), "the directory the budget ends in");
-        let said_by_child = sandboxed(&refusing(&[&folder, &walk, &budget]), &directory, &folder)
-            .expect("sandbox-exec ran a moment ago");
-        assert_eq!(
-            said(&said_by_child, "folder"),
-            "PermissionDenied",
-            "{said_by_child:?}"
-        );
+        let said_by_child =
+            sandboxed(&second_profile, &directory, &folder).expect("sandbox-exec ran a moment ago");
+        for refused in ["folder", "scratch"] {
+            assert_eq!(
+                said(&said_by_child, refused),
+                "PermissionDenied",
+                "{said_by_child:?}"
+            );
+        }
         assert_eq!(
             said(&said_by_child, "walk"),
             "PermissionDenied",
@@ -1576,9 +1616,9 @@ mod tests {
         );
         let refused = said(&said_by_child, "budget");
         assert!(
-            refused.contains(&*budget.to_string_lossy())
+            refused.contains(&format!("flush {}: ", budget.display()))
                 && refused.contains("Operation not permitted"),
-            "the budget names the directory it ends in: {refused}"
+            "the budget reports the flush of the directory it ends in: {refused}"
         );
     }
 
