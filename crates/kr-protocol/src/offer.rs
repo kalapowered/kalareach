@@ -362,8 +362,9 @@ const REFUSED_MARKS: &[char] = &['/', '\\', ':', '<', '>', '"', '|', '?', '*'];
 /// Returns the name a phone is shown, and saves a file under, for the file a program offered.
 ///
 /// The raw name is decoded as text, with each byte that is not text replaced. Control, format,
-/// line and paragraph separator characters, and every space that is not the plain space, are
-/// dropped. A slash, a backslash, a colon and the marks the destination refuses (`<`, `>`, `"`,
+/// line and paragraph separator characters, every space that is not the plain space, and the
+/// characters that draw nothing (the combining grapheme joiner, the Hangul fillers and the variation
+/// selectors) are dropped. A slash, a backslash, a colon and the marks the destination refuses (`<`, `>`, `"`,
 /// `|`, `?`, `*`) become an underscore. A trailing dot or space is removed, and a device stem
 /// (`aux`, `com1`, `CONIN$`, as Windows reads them, up to the first dot) gets an underscore before
 /// it. A
@@ -400,8 +401,20 @@ pub fn cleaned_name(raw: &[u8]) -> String {
     }
 }
 
+/// Characters that draw nothing yet are not control, format or separator characters: the combining
+/// grapheme joiner, the Hangul fillers and the variation selectors.
+fn draws_nothing(character: char) -> bool {
+    matches!(
+        character,
+        '\u{034F}' | '\u{115F}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}'
+    )
+}
+
 /// Whether the name is made without this character.
 fn dropped(character: char) -> bool {
+    if draws_nothing(character) {
+        return true;
+    }
     match get_general_category(character) {
         GeneralCategory::Control
         | GeneralCategory::Format
@@ -552,6 +565,24 @@ mod tests {
     fn two_dots_then_a_zero_width_space_become_the_fallback() {
         assert_eq!(cleaned("..\u{200B}"), OFFER_NAME_FALLBACK);
         assert_eq!(cleaned(".\u{200B}."), OFFER_NAME_FALLBACK);
+    }
+
+    /// The other characters that draw nothing are dropped with the zero-width space: two dots
+    /// followed by one of them are no name, and inside a name they leave the rest of it.
+    #[test]
+    fn dots_then_a_filler_a_joiner_or_a_variation_selector_become_the_fallback() {
+        for hidden in ['\u{034F}', '\u{115F}', '\u{3164}', '\u{FFA0}'] {
+            assert_eq!(cleaned(&format!("..{hidden}")), OFFER_NAME_FALLBACK);
+            assert_eq!(cleaned(&format!(".{hidden}.")), OFFER_NAME_FALLBACK);
+            assert_eq!(cleaned(&format!("a{hidden}b.txt")), "ab.txt");
+        }
+        for selector in '\u{FE00}'..='\u{FE0F}' {
+            assert_eq!(cleaned(&format!("..{selector}")), OFFER_NAME_FALLBACK);
+            assert_eq!(cleaned(&format!("a{selector}b.txt")), "ab.txt");
+        }
+        // The characters next to the set stay.
+        assert_eq!(cleaned("a\u{FE10}b"), "a\u{FE10}b");
+        assert_eq!(cleaned("a\u{FDFC}b"), "a\u{FDFC}b");
     }
 
     #[test]
