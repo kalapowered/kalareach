@@ -36,8 +36,8 @@ const SIZES = [
 const TITLE = 'Started'
 const DETAIL = '1 action with no confirmed outcome. Nothing was sent again.'
 
-/** Opens the session on the phone, at the text size, with the notices of an action that has no outcome. */
-async function openWithNotices(page: Page, phone: Phone, size: string): Promise<void> {
+/** Has the page start with an action that has no confirmed outcome, kept as a device keeps one across a restart, at the text size. */
+async function seedNotices(page: Page, size: string): Promise<void> {
   const unconfirmed: Submission = {
     localId: `local:${SESSION}:1`,
     actionId: null,
@@ -65,6 +65,11 @@ async function openWithNotices(page: Page, phone: Phone, size: string): Promise<
     },
     { key: SUBMISSIONS_KEY, record: { version: RECORD_VERSION, value: [unconfirmed] }, scale: size }
   )
+}
+
+/** Opens the session on the phone, at the text size, with the notices of an action that has no outcome. */
+async function openWithNotices(page: Page, phone: Phone, size: string): Promise<void> {
+  await seedNotices(page, size)
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await page.getByRole('tab', { name: 'Conversation' }).click()
@@ -91,7 +96,8 @@ async function titleAndDetail(notice: Locator) {
     const walker = document.createTreeWalker(words, NodeFilter.SHOW_TEXT)
     let detail: Text | null = null
     for (let at = walker.nextNode(); at !== null; at = walker.nextNode()) {
-      if ((at.textContent ?? '').includes('action with no confirmed outcome')) {
+      // The first words that are not the title's: the detail.
+      if ((at.textContent ?? '').trim() !== '' && at.parentElement !== title) {
         detail = at as Text
         break
       }
@@ -409,18 +415,45 @@ async function picture(page: Page, name: string): Promise<void> {
   console.log([`PNG-BEGIN ${file}.png`, ...lines, 'PNG-END'].join('\n'))
 }
 
-// The three forms of the stack, at both phones and at the ordinary and the largest text: the one-line
-// form, the notice with its Dismiss control in view, and the open form.
-for (const phone of PHONES) {
-  for (const [sizeName, size] of [SIZES[0], SIZES[2]]) {
-    test(`pictures of the stack's three forms on ${phone.label} at ${sizeName}`, async ({ page }) => {
-      const key = `${String(phone.width)}x${String(phone.height)}-${size === '100%' ? 'ordinary' : 'largest'}`
-      await openWithNotices(page, phone, size)
-      await picture(page, `${key}-one-line`)
-      await restartNotice(page).getByRole('button', { name: 'Dismiss' }).scrollIntoViewIfNeeded()
-      await picture(page, `${key}-dismiss`)
-      await openStack(page)
-      await picture(page, `${key}-open`)
-    })
-  }
+// The closed form and the open form of the stack on the smallest phone at the ordinary size, at 150 per
+// cent and at the largest text, and at the largest text the stack scrolled to its end.
+for (const [sizeName, size] of SIZES) {
+  test(`pictures of the stack's closed and open forms on 320 by 568 at ${sizeName}`, async ({ page }) => {
+    const key = `320x568-${size.replace('%', '')}`
+    await openWithNotices(page, SMALL, size)
+    await picture(page, `${key}-closed`)
+    if (size === '312%') {
+      await page.locator('.ms-banners').evaluate((node) => {
+        node.scrollTop = node.scrollHeight
+      })
+      await expect.poll(async () => (await stackOf(page)).below, { message: 'the mark of more below at the end' }).toBe(false)
+      await picture(page, `${key}-end`)
+      await page.locator('.ms-banners').evaluate((node) => {
+        node.scrollTop = 0
+      })
+    }
+    await openStack(page)
+    await picture(page, `${key}-open`)
+  })
 }
+
+// A banner on the desktop reads as it did: the title on a line of its own and the detail under it, flush
+// with it, in a window narrow enough for the detail to take two lines.
+test('pictures of a desktop banner: the title on a line of its own and the detail under it', async ({ page }) => {
+  await seedNotices(page, '100%')
+  await page.setViewportSize({ width: 760, height: 720 })
+  await page.goto('/harness.html')
+  await page.waitForSelector('.app-shell')
+  await page.getByRole('button', { name: 'Sessions' }).click()
+  await page.getByTestId('session-row-1').click()
+  await page.getByTestId('conversation').waitFor()
+  await page.evaluate(() => {
+    window.krTestHost?.setConnected(false)
+  })
+  const banner = page.locator('.banner', { hasText: 'Not in contact with this host' }).first()
+  await expect(banner).toBeVisible()
+  const read = await titleAndDetail(banner)
+  expect(read?.below ?? -99, 'the detail stands under the title').toBeGreaterThanOrEqual(-1)
+  expect(Math.abs(read?.indent ?? 99), 'the detail starts where the title starts').toBeLessThanOrEqual(1)
+  await picture(page, 'desktop-banner')
+})
