@@ -1738,10 +1738,25 @@ fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
         .and_then(|(start, _)| element[start + prefix.len()..].split('"').next())
 }
 
+/// What an `<exclude>` tag holds, after its name, besides a `domain` and a `path` attribute with a
+/// double-quoted value each: another attribute, such as `requireFlags`, which makes a rule
+/// conditional, or text that is no attribute.
+fn foreign_parts(rest: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = rest.split('"').step_by(2).map(str::trim).collect();
+    // What follows the last closing quote is nothing, or the `/` that ends an empty element.
+    let last = parts.pop().unwrap_or_default();
+    parts.retain(|part| !matches!(*part, "domain=" | "path="));
+    if !matches!(last, "" | "/") {
+        parts.push(last);
+    }
+    parts
+}
+
 /// The forms in a rules file that the cases' text reading could take for something else: a CDATA
 /// section holds text that is no element, a single quote or white space around an `=` writes an
-/// attribute that the reading does not find. The files are ours, so a form out of the ordinary is
-/// a fault of the file and not a form to read.
+/// attribute that the reading does not find, an element whose name only begins as `<exclude` is
+/// no exclude, and an exclude with an attribute besides `domain` and `path` can be conditional. The
+/// files are ours, so a form out of the ordinary is a fault of the file and not a form to read.
 fn unread_forms(document: &str) -> Vec<String> {
     let mut found = Vec::new();
     if document.contains("<![CDATA[") {
@@ -1763,6 +1778,19 @@ fn unread_forms(document: &str) -> Vec<String> {
         });
         if spaced {
             found.push(format!("white space around an = in <{tag}>"));
+        }
+        if let Some(rest) = tag.strip_prefix("exclude") {
+            if rest.starts_with(char::is_whitespace) {
+                for part in foreign_parts(rest) {
+                    found.push(format!(
+                        "{part:?} in <{tag}>, where an exclude holds a domain and a path only"
+                    ));
+                }
+            } else {
+                found.push(format!(
+                    "an element that begins as <exclude> and has another name, <{tag}>"
+                ));
+            }
         }
     }
     found
@@ -1812,9 +1840,12 @@ fn android_rule_sections<'a>(
 }
 
 /// The text of each `<exclude>` element in a section's body, between its name and its closing `>`.
+/// The name ends at white space: the platform matches it exactly and ignores `<excludes ...>` or
+/// `<exclude-all ...>`, so they are no exclude here.
 fn excludes(body: &str) -> impl Iterator<Item = &str> {
     body.split("<exclude")
         .skip(1)
+        .filter(|element| element.starts_with(char::is_whitespace))
         .map(|element| element.split('>').next().unwrap_or_default())
 }
 
@@ -1951,9 +1982,10 @@ fn each_section_of_the_android_rules_excludes_every_domain_whole() {
 }
 
 /// The cases read the rules files as text, so a file is held to the forms that reading takes for
-/// what they are: no CDATA section, no single-quoted attribute, no white space around an `=`, and
-/// each section once. A file in another form fails here, in words that say so, and is written in
-/// the accepted form.
+/// what they are: no CDATA section, no single-quoted attribute, no white space around an `=`, an
+/// element named `exclude` and nothing that only begins so, an exclude that holds a domain and a
+/// path and no other attribute, and each section once. A file in another form fails here, in words
+/// that say so, and is written in the accepted form.
 #[test]
 fn the_android_rules_files_are_written_in_the_forms_the_cases_read() {
     let extraction = android_rules("dataExtractionRules");
