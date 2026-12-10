@@ -43,6 +43,9 @@ export const NOT_STARTED = 'The session was not started'
 /** What is said when the host did not say whether the session was started. */
 export const NOT_KNOWN = 'Not known whether the session started. The list shows it if it did.'
 
+/** What is said of a session that was made while the terminal window on the computer did not open. */
+export const NO_WINDOW = 'The terminal window did not open on the computer.'
+
 /** What the sheet says when the computer did not answer before any request was sent. */
 export const NO_ANSWER = 'The computer did not answer.'
 
@@ -205,7 +208,13 @@ interface Failure {
 /** How one press of `Start` ended. */
 type Outcome =
   /** The host made the session. */
-  | { readonly kind: 'started'; readonly sessionId: string; readonly number: string }
+  | {
+      readonly kind: 'started'
+      readonly sessionId: string
+      readonly number: string
+      /** The session is made, and the terminal window on the computer did not open. */
+      readonly windowFailed: boolean
+    }
   /** The host did not make it, or nothing was sent: the words say why. */
   | { readonly kind: 'failed'; readonly words: string }
   /** The request left and no answer says what became of it. */
@@ -323,10 +332,17 @@ export function NewSessionSheet({
         const created = answer.value?.session ?? null
         const state = answeredState(answer)
         if (state === 'applied' && created !== null) {
-          return { kind: 'started', sessionId: created.session_id, number: created.display_number }
+          return {
+            kind: 'started',
+            sessionId: created.session_id,
+            number: created.display_number,
+            windowFailed: (answer.value?.presentation_error ?? null) !== null
+          }
         }
         if (state === 'refused' || state === 'rejected' || state === 'not_taken') {
-          return { kind: 'failed', words: outcomeMessage('Started', answer) }
+          // The receipt's own words are the reason; the generic line is only for a receipt with none.
+          const reason = answer.receipt?.error
+          return { kind: 'failed', words: reason ? failureMessage(reason) : outcomeMessage('Started', answer) }
         }
         return { kind: 'unknown' }
       } catch (error: unknown) {
@@ -347,8 +363,11 @@ export function NewSessionSheet({
           if (present) {
             onClose()
             onStarted(outcome.sessionId)
+            if (outcome.windowFailed) say(NO_WINDOW, 'danger')
           } else {
-            say(`Session ${outcome.number} started.`, 'success')
+            const done = `Session ${outcome.number} started.`
+            if (outcome.windowFailed) say(`${done} ${NO_WINDOW}`, 'danger')
+            else say(done, 'success')
           }
           return
         case 'failed':
