@@ -199,6 +199,14 @@ describe('the control for a session’s actions', () => {
     expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull()
   })
 
+  it('is not drawn under a share: a close waits for a read of the session that goes on the opening', async () => {
+    const { closes } = draw({ grantId: SHARE })
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Session actions' })).toBeNull()
+    })
+    expect(closes).toHaveLength(0)
+  })
+
   it('opens a sheet with one action, Close session, in the destructive tone', async () => {
     draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
@@ -233,20 +241,6 @@ describe('the question closing asks', () => {
     await waitFor(() => {
       expect(WORDS()).toBe(`Its terminal on ${computer ?? ''} ends. A program that runs in it stops.`)
     })
-  })
-
-  it('calls the computer “the computer” under a share, and never names the computer in use', async () => {
-    const { host, closes } = draw({ grantId: SHARE })
-    const view = await host.port.pairingView()
-    const inUse = view.hosts.find((each) => each.in_use)?.name
-    expect(inUse).toBeTruthy()
-    await ask()
-    await waitFor(() => {
-      expect(WORDS()).toBe('Its terminal on the computer ends. Claude Code stops, and its work ends.')
-    })
-    // The pairing is read while the sheet is open; it is no name for a share's computer.
-    expect(WORDS()).not.toContain(inUse ?? '')
-    expect(closes).toHaveLength(0)
   })
 
   it('puts the focus on Cancel as the question takes the place of the control that was pressed', async () => {
