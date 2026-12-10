@@ -528,6 +528,24 @@ impl OnTerminal {
         self.writer.flush().expect("flushes the keys");
     }
 
+    /// Waits for the command to end for at most `bound`, and returns its exit code and what it
+    /// printed, or nothing where it still runs: a case that expects the end says so in its own
+    /// words.
+    fn ends_within(&mut self, bound: Duration) -> Option<(u32, String)> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the command's state") {
+                // Whatever the command wrote before it ended is read before the reader is judged.
+                std::thread::sleep(Duration::from_millis(200));
+                return Some((status.exit_code(), self.output.text()));
+            }
+            if started.elapsed() >= bound {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits for the command to end, and returns whether it succeeded and what it printed.
     fn finish(self) -> (bool, String) {
         let (code, printed) = self.finish_with_code();
@@ -1202,6 +1220,10 @@ const NOTHING_CHANGED: &str = "Nothing was changed.";
 const END_OF_INPUT: u8 = 0x04;
 const INTERRUPT: u8 = 0x03;
 
+/// How long a case gives `kr setup` to end after the key that stops it: far longer than the end
+/// takes, and far shorter than the pairing that a run which went on would wait in.
+const SETUP_STOPS_WITHIN: Duration = Duration::from_secs(20);
+
 /// An Enter that was typed before `kr setup` started is not the answer to its opening: the prompt
 /// throws away what stood in the terminal's queue. The end of the input that follows the prompt
 /// ends the run with nothing changed, and the host holds no invitation: the pairing never started.
@@ -1213,8 +1235,13 @@ async fn an_enter_typed_before_setup_started_is_not_the_answer_to_its_opening() 
         .output
         .expect(OPENING_PROMPT, "setup asks at its opening");
     terminal.type_keys(&[END_OF_INPUT]);
-    let (succeeded, printed) = terminal.finish();
-    assert!(succeeded, "setup ended with a failure: {printed}");
+    let Some((code, printed)) = terminal.ends_within(SETUP_STOPS_WITHIN) else {
+        panic!(
+            "the queued Enter answered the opening, and setup went on: {}",
+            terminal.output.text()
+        );
+    };
+    assert_eq!(code, 0, "setup ended with a failure: {printed}");
     assert!(printed.contains(NOTHING_CHANGED), "{printed}");
     host.no_invitation_is_open("a queued Enter does not answer the opening");
 }
@@ -1247,8 +1274,13 @@ async fn another_terminal_as_standard_input_cannot_answer_the_opening_of_setup()
         .expect("types an Enter on the other terminal");
     typed_there.flush().expect("flushes the Enter");
     terminal.type_keys(&[END_OF_INPUT]);
-    let (succeeded, printed) = terminal.finish();
-    assert!(succeeded, "setup ended with a failure: {printed}");
+    let Some((code, printed)) = terminal.ends_within(SETUP_STOPS_WITHIN) else {
+        panic!(
+            "the Enter on the other terminal answered the opening, and setup went on: {}",
+            terminal.output.text()
+        );
+    };
+    assert_eq!(code, 0, "setup ended with a failure: {printed}");
     assert!(
         printed.contains(NOTHING_CHANGED),
         "the Enter on the other terminal answered the opening: {printed}"
@@ -1268,7 +1300,9 @@ async fn an_interrupt_at_the_opening_of_setup_changes_nothing_and_writes_no_reco
         .output
         .expect(OPENING_PROMPT, "setup asks at its opening");
     terminal.type_keys(&[INTERRUPT]);
-    let (code, printed) = terminal.finish_with_code();
+    let Some((code, printed)) = terminal.ends_within(SETUP_STOPS_WITHIN) else {
+        panic!("an interrupt did not end setup: {}", terminal.output.text());
+    };
     assert_ne!(code, 0, "an interrupt is not an answer: {printed}");
     assert!(
         !host
