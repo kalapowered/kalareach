@@ -3150,7 +3150,8 @@ test.describe("the phone's room for its terminal", () => {
   }) => {
     await page.setViewportSize({ width: 480, height: 520 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
-    await page.getByRole('tab', { name: 'Terminal' }).click()
+    // The terminal is the first pane. On a window this short its pane collapses the tab row, so no tab is pressed here.
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
     // The page has told the host the grid its surface shows: its layout has come to rest.
