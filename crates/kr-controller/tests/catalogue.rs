@@ -6152,6 +6152,20 @@ mod native_bridges {
         }
     }
 
+    /// The refusal that a response frame carries, or `None` where the frame answers: a case that
+    /// expects a refusal asserts on this, so that a frame that answers fails the case's own
+    /// assertion and not a helper's.
+    #[cfg(unix)]
+    fn refusal_if_any(frame: ControlFrame) -> Option<kr_protocol::error::ProtocolError> {
+        match frame {
+            ControlFrame::Response(response) => match response.outcome {
+                Outcome::Error(error) => Some(error),
+                Outcome::Ok(_) => None,
+            },
+            other => panic!("not a response: {other:?}"),
+        }
+    }
+
     /// A person's change of a grant that is made while the index of the installation's catalogue
     /// cannot be read is refused, with words that name the cause and say that a disable works now,
     /// and the installation's record does not change: a withdrawal would commit and reach no
@@ -6303,7 +6317,12 @@ mod native_bridges {
         assert!(spoil_every_index(&host) > 0, "the store holds an index");
         let installed_before = installation().await;
         for (what, grant) in [("withdrawal", narrower.clone()), ("grant", full.clone())] {
-            let error = refusal(grant_call(grant).await);
+            let refused = refusal_if_any(grant_call(grant).await);
+            assert!(
+                refused.is_some(),
+                "the {what} was refused, and not answered"
+            );
+            let error = refused.expect("a refusal");
             assert_eq!(
                 error.code,
                 ErrorCode::StorageUnavailable,
