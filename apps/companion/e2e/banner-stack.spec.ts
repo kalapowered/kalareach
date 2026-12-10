@@ -410,6 +410,45 @@ test('at the largest text on 320 by 568 the stack keeps to half of the pane, scr
   await expect(restartNotice(page)).toHaveCount(0)
 })
 
+// The state of the fault itself: at the largest text on the smallest phone an open notice must not fill
+// the pane. The open form keeps the stack's bound, scrolls inside it, and what lies beyond the edge (the
+// control of the last notice and the toggle) is reached by the wheel.
+test('at the largest text on 320 by 568 the open stack keeps to half of the pane, scrolls, and its controls are reached by the wheel', async ({
+  page
+}) => {
+  await openWithNotices(page, SMALL, '312%')
+  await openStack(page)
+  const open = await stackOf(page)
+  expect(open.height, 'the height of the open stack').toBeGreaterThan(0)
+  expect(open.height, "the open stack's height against half of the pane").toBeLessThanOrEqual(open.pane / 2 + 1)
+  expect(open.more, 'the text that the open stack holds beyond its box').toBeGreaterThan(1)
+
+  const stack = page.locator('.ms-banners')
+  await stack.scrollIntoViewIfNeeded()
+  const box = await stack.boundingBox()
+  expect(box, 'the stack is drawn').not.toBeNull()
+  await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2)
+  await page.mouse.wheel(0, 5000)
+  await expect
+    .poll(() => stack.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop), {
+      message: 'the text left under the open stack after a scroll to its end'
+    })
+    .toBeLessThanOrEqual(1)
+  // At the end the last notice's control and the toggle both lie inside the stack's box.
+  const reached = await stack.evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    return Array.from(node.querySelectorAll('button')).map((control) => {
+      const at = control.getBoundingClientRect()
+      return { name: control.textContent ?? '', inside: at.top >= box.top - 1 && at.bottom <= box.bottom + 1 }
+    })
+  })
+  expect(reached.map((control) => control.name).sort(), 'the controls of the open stack').toEqual(['Dismiss', 'Less'])
+  expect(
+    reached.filter((control) => !control.inside).map((control) => control.name),
+    'the controls that lie outside the open stack at its end'
+  ).toEqual([])
+})
+
 // With the keyboard up at the largest text and the stack open, the stack takes nothing of the session's own
 // controls: the control that shows the conversation lies clear of the stack's box, is what a hit test at
 // its centre finds once the page is scrolled to it above the keyboard, and takes a tap.
