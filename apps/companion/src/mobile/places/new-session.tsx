@@ -203,7 +203,7 @@ export function NewSessionSheet({
   folders,
   onClose,
   onOpenComputers,
-  onOpen,
+  onStarted,
   onUnknown
 }: {
   readonly open: boolean
@@ -217,8 +217,8 @@ export function NewSessionSheet({
   readonly onClose: () => void
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
-  /** Opens the screen of the session that was made. */
-  readonly onOpen: (sessionId: string) => void
+  /** Opens the screen of the session that was made, as one that this phone has just started. */
+  readonly onStarted: (sessionId: string) => void
   /** Called when the host did not say whether a session was made, so that the list is read again. */
   readonly onUnknown: () => void
 }): ReactNode {
@@ -286,7 +286,7 @@ export function NewSessionSheet({
         const state = answeredState(answer)
         if (state === 'applied' && created !== null) {
           onClose()
-          onOpen(created.session_id)
+          onStarted(created.session_id)
           return
         }
         if (state === 'refused' || state === 'rejected' || state === 'not_taken') {

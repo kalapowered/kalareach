@@ -2,7 +2,8 @@
  * Starting a session from the phone: the control at the end of the sessions place is reached and has
  * the size of a finger, the sheet it opens holds its choices and `Start` whole in the screen or
  * within the sheet's own scroll with no line past the right edge, a start opens the new session's
- * screen, and a refusal keeps the sheet and says the host's reason.
+ * screen on its terminal with control taken, a session opened from the list takes no control by
+ * itself, and a refusal keeps the sheet and says the host's reason.
  *
  * It runs on both profiles of the phone, at 390 by 844 with the default text and at 320 by 568 with
  * the largest text. The scripted host stands in for native code.
@@ -157,6 +158,68 @@ for (const surface of ['ios', 'android'] as const) {
     )
     // The first choice is the home folder, which sends no folder, and the switch is off at first.
     expect(sent).toEqual([{ cwd: null, presentation: 'invisible' }])
+  })
+
+  for (const size of SIZES) {
+    test(`opens a started session on its terminal with control taken and both agents reached, ${size.name}, ${surface}`, async ({
+      page
+    }) => {
+      await openPlace(page, surface, size)
+      await page.evaluate(() => {
+        window.krTestHost?.withDefaultShell('managed', 'default')
+        window.krTestHost?.offerAgents(2)
+      })
+      await openSheet(page)
+      await page.getByRole('button', { name: 'Start' }).click()
+
+      // Nothing is pressed after Start: the terminal shows, the switch says the phone has control,
+      // and the row of agents stands at the ready prompt.
+      await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
+      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      const row = page.getByRole('group', { name: 'Start an agent' })
+      await expect(row).toBeVisible()
+      await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+        const control = row.getByRole('button', { name })
+        await control.scrollIntoViewIfNeeded()
+        await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
+      }
+      const takes = await page.evaluate(
+        () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
+      )
+      expect(takes, 'control was taken once, by the screen').toBe(1)
+    })
+  }
+
+  test(`takes no control by itself in a session opened from the list, ${surface}`, async ({ page }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.offerAgents(2)
+    })
+    await page.locator('.pl-row[data-session]').first().click()
+    await expect(page.locator('.m-session')).toBeVisible()
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    const take = page.getByRole('switch', { name: 'Take control' })
+    await expect(take).toBeEnabled()
+    // Give a take the screen would make by itself the time to show.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          let frames = 0
+          const look = (): void => {
+            frames += 1
+            if (frames >= 12) setTimeout(resolve, 200)
+            else requestAnimationFrame(look)
+          }
+          requestAnimationFrame(look)
+        })
+    )
+    await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+    const takes = await page.evaluate(
+      () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
+    )
+    expect(takes, 'no take was made by the screen').toBe(0)
+    await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
   })
 
   test(`asks for a window when the switch is on, and keeps the switch for the next start, ${surface}`, async ({

@@ -354,7 +354,12 @@ describe("the phone's lists show their newest read", () => {
   function sessionsThrough(port: HostPort): ReactNode {
     return (
       <AppProvider port={port}>
-        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} />
+        <MobileSessions
+          surface="ios"
+          onOpen={() => undefined}
+          onOpenStarted={() => undefined}
+          onOpenComputers={() => undefined}
+        />
       </AppProvider>
     )
   }

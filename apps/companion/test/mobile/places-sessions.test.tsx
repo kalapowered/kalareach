@@ -85,6 +85,7 @@ function showConnected(port: HostPort, connected: boolean, onOpenComputers: () =
       <MobileSessions
         surface="ios"
         onOpen={() => undefined}
+        onOpenStarted={() => undefined}
         onOpenComputers={onOpenComputers}
         connected={connected}
       />
@@ -118,7 +119,12 @@ function show(
 ): void {
   render(
     <AppProvider port={port}>
-      <MobileSessions surface="ios" onOpen={onOpen} onOpenComputers={onOpenComputers} />
+      <MobileSessions
+        surface="ios"
+        onOpen={onOpen}
+        onOpenStarted={() => undefined}
+        onOpenComputers={onOpenComputers}
+      />
     </AppProvider>
   )
 }
@@ -485,7 +491,13 @@ describe('the way to start a session in the sessions place', () => {
     const { port } = fakeHost()
     render(
       <AppProvider port={{ ...port, watchConnection: () => () => undefined }}>
-        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} connected />
+        <MobileSessions
+          surface="ios"
+          onOpen={() => undefined}
+          onOpenStarted={() => undefined}
+          onOpenComputers={() => undefined}
+          connected
+        />
       </AppProvider>
     )
     await rowsShown()
