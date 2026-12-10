@@ -5392,6 +5392,12 @@ mod tests {
                 "question_settle",
                 "question_send_kept",
                 "question_dismiss_kept",
+                // The quiet items that ask this phone to open a web address. The page names an
+                // item and the line it drew, never a method: native code reads the item again on
+                // the session's worker and ends it by the narrow cancel (see `NATIVE_METHODS`).
+                "link_item_view",
+                "link_item_open",
+                "link_item_dismiss",
                 // The uploads to a paired host that this device holds open: read, and cancelled
                 // after the host's record of each is read.
                 "uploads_open",
