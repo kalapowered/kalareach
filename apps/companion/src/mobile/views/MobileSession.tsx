@@ -1301,9 +1301,13 @@ export function MobileSession({
     () => submissions.filter((submission) => isForSession(submission.localId, sessionId)),
     [submissions, sessionId]
   )
-  // A send the host had held that did not come to be done is said once; a refusal at the press is said by
-  // the passing message of the send path.
-  useSayUnsent(mine)
+  // A message that did not come to be done is said once, where the passing message of the send path did
+  // not say it: that one speaks only while the screen holds the opening the press was made under.
+  const openingIsCurrent = useCallback(
+    (opening: string | undefined) => openings.isCurrent(sessionId, opening),
+    [openings, sessionId]
+  )
+  useSayUnsent(mine, openingIsCurrent)
   // An action the host never confirmed is asked about, so it ends even though nothing here hears
   // the host's events.
   const submissionsNow = useRef(mine)

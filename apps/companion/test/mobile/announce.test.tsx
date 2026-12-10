@@ -152,15 +152,28 @@ describe('what a session says of the agent’s messages', () => {
 
 type Sends = Parameters<typeof useSayUnsent>[0]
 
+/** The opening the screen holds in these cases; a send made under another one was made before it was opened again. */
+const CURRENT = 'opening-now'
+const REPLACED = 'opening-before'
+const isCurrent = (opening: string | undefined): boolean => opening === CURRENT
+
 function Unsent({ sends }: { readonly sends: Sends }): ReactNode {
-  useSayUnsent(sends)
+  useSayUnsent(sends, isCurrent)
   return null
 }
 
-const sendOf = (localId: string, state: InputState): Sends[number] => ({
+const sendOf = (localId: string, state: InputState, opening = CURRENT): Sends[number] => ({
   localId,
   state,
+  opening,
   shown: { after: null, files: false, queued: false }
+})
+
+/** An interrupt is a send whose record has no row to show. */
+const interruptOf = (localId: string, state: InputState, opening = CURRENT): Sends[number] => ({
+  localId,
+  state,
+  opening
 })
 
 const unsent = (...sends: Sends): ReactNode => (
@@ -168,6 +181,26 @@ const unsent = (...sends: Sends): ReactNode => (
     <Unsent sends={sends} />
   </AnnouncementScope>
 )
+
+/**
+ * Watches the live region of the scope that is drawn, and gives back each paragraph that was INSERTED
+ * since it was made, in order: what a screen reader would say over time, and not what stands at the end.
+ */
+function listen(): () => string[] {
+  const region = document.querySelector('[data-announcements]')
+  if (region === null) throw new Error('the scope draws no live region')
+  const inserted: string[] = []
+  const observer = new MutationObserver(() => undefined)
+  observer.observe(region, { childList: true, subtree: true, characterData: true })
+  return () => {
+    for (const record of observer.takeRecords()) {
+      for (const node of Array.from(record.addedNodes)) {
+        if (node instanceof HTMLParagraphElement) inserted.push(node.textContent ?? '')
+      }
+    }
+    return [...inserted]
+  }
+}
 
 describe('what a session says of a message that was not sent', () => {
   it('says_nothing_for_the_sends_that_stand_at_the_first_drawing', () => {
@@ -177,25 +210,85 @@ describe('what a session says of a message that was not sent', () => {
 
   it('says_one_paragraph_when_a_held_send_is_refused', () => {
     const view = render(unsent(sendOf('a', 'sent')))
+    const heard = listen()
     view.rerender(unsent(sendOf('a', 'not_taken')))
-    expect(said()).toEqual([SESSION_FACTS['send-refused']])
+    expect(heard()).toEqual([SESSION_FACTS['send-refused']])
+    view.rerender(unsent(sendOf('a', 'not_taken')))
+    expect(heard()).toEqual([SESSION_FACTS['send-refused']])
   })
 
   it('says_that_nobody_can_say_what_became_of_a_held_send_whose_outcome_is_lost', () => {
     const view = render(unsent(sendOf('a', 'sent')))
+    const heard = listen()
     view.rerender(unsent(sendOf('a', 'unknown')))
-    expect(said()).toEqual([SESSION_FACTS['send-unknown']])
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown']])
+    view.rerender(unsent(sendOf('a', 'unknown')))
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown']])
   })
 
-  it('says_nothing_for_a_send_that_was_never_held_here_or_that_was_done', () => {
-    const view = render(unsent(sendOf('a', 'queued'), sendOf('b', 'sent')))
-    view.rerender(unsent(sendOf('a', 'refused'), sendOf('b', 'applied')))
-    expect(said()).toEqual([])
+  it('says_a_refusal_that_answers_a_press_made_under_an_opening_that_was_replaced', () => {
+    const view = render(unsent(sendOf('a', 'queued', REPLACED)))
+    const heard = listen()
+    view.rerender(unsent(sendOf('a', 'refused', REPLACED)))
+    expect(heard()).toEqual([SESSION_FACTS['send-refused']])
+    view.rerender(unsent(sendOf('a', 'refused', REPLACED)))
+    expect(heard()).toEqual([SESSION_FACTS['send-refused']])
   })
 
-  it('says_one_paragraph_for_two_held_sends_that_fail_together', () => {
+  it('says_an_unknown_that_answers_a_press_made_under_an_opening_that_was_replaced', () => {
+    const view = render(unsent(sendOf('a', 'queued', REPLACED)))
+    const heard = listen()
+    view.rerender(unsent(sendOf('a', 'unknown', REPLACED)))
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown']])
+    view.rerender(unsent(sendOf('a', 'unknown', REPLACED)))
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown']])
+  })
+
+  it('says_a_kept_unknown_send_that_the_host_then_refuses', () => {
+    const view = render(unsent(sendOf('a', 'sent')))
+    const heard = listen()
+    view.rerender(unsent(sendOf('a', 'unknown')))
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown']])
+    view.rerender(unsent(sendOf('a', 'unknown')))
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown']])
+    view.rerender(unsent(sendOf('a', 'rejected')))
+    expect(heard()).toEqual([SESSION_FACTS['send-unknown'], SESSION_FACTS['send-refused']])
+  })
+
+  it('says_a_refusal_and_an_unknown_that_arrive_in_one_update_each_in_a_paragraph_of_its_own', () => {
     const view = render(unsent(sendOf('a', 'sent'), sendOf('b', 'sent')))
+    const heard = listen()
     view.rerender(unsent(sendOf('a', 'rejected'), sendOf('b', 'unknown')))
-    expect(said()).toEqual([SESSION_FACTS['send-refused']])
+    expect(heard()).toEqual([SESSION_FACTS['send-refused'], SESSION_FACTS['send-unknown']])
+  })
+
+  it('says_one_paragraph_for_two_held_sends_that_are_refused_together', () => {
+    const view = render(unsent(sendOf('a', 'sent'), sendOf('b', 'sent')))
+    const heard = listen()
+    view.rerender(unsent(sendOf('a', 'rejected'), sendOf('b', 'refused')))
+    expect(heard()).toEqual([SESSION_FACTS['send-refused']])
+  })
+
+  it('does_not_say_again_the_refusal_that_the_composer_said_at_the_press', () => {
+    const view = render(unsent(sendOf('a', 'queued')))
+    const heard = listen()
+    view.rerender(unsent(sendOf('a', 'refused')))
+    view.rerender(unsent(sendOf('a', 'refused')))
+    expect(heard()).toEqual([])
+  })
+
+  it('says_nothing_for_a_send_that_was_done', () => {
+    const view = render(unsent(sendOf('a', 'queued'), sendOf('b', 'sent')))
+    const heard = listen()
+    view.rerender(unsent(sendOf('a', 'applied'), sendOf('b', 'applied')))
+    expect(heard()).toEqual([])
+  })
+
+  it('says_nothing_for_an_interrupt_that_fails', () => {
+    const view = render(unsent(interruptOf('a', 'sent'), interruptOf('b', 'queued', REPLACED)))
+    const heard = listen()
+    view.rerender(unsent(interruptOf('a', 'unknown'), interruptOf('b', 'refused', REPLACED)))
+    view.rerender(unsent(interruptOf('a', 'refused'), interruptOf('b', 'refused', REPLACED)))
+    expect(heard()).toEqual([])
   })
 })

@@ -10,8 +10,9 @@
 import { useCallback, useEffect, useId, useRef } from 'react'
 
 import { useAnnouncer } from '../../components/announcements'
+import type { Submission } from '../../model/receipts'
 import { useNeedsYouKeys } from '../model/needs-you-reader'
-import { phaseOf, type OwnSend } from '../model/stream'
+import { phaseOf, type OwnSend, type Phase } from '../model/stream'
 import { newKeys } from '../model/waiting-keys'
 
 /** The facts a session says, and the fixed words for each. */
@@ -103,27 +104,46 @@ export function useSayNewReply(newest: string | null, ready: boolean): void {
   }, [newest, ready, say])
 }
 
+/** What the hook reads of a send: the phase's state, whether it is a message, and the opening it was made under. */
+type SendRecord = Pick<OwnSend, 'localId' | 'state' | 'shown'> & Pick<Submission, 'opening'>
+
 /**
- * Says that a send the host had held did not come to be done, once. A refusal that answers the press
- * itself is said by the passing message that the composer shows, which is its one speaker; this says
- * what nothing else does: the later word that a held send was refused, or that nobody can say what
- * became of it. The sends that stand when the screen first draws, and a send that was never held
- * here, say nothing.
+ * Says each change of a message send into refused or unknown that the composer's passing message did
+ * not say, once. The composer says the answer to a press itself, but only while the screen still
+ * holds the opening the press was made under: an answer that comes after the session was opened
+ * again, the later word that a held send was refused or is unknown, and a kept unknown send that is
+ * refused after all are said here. A refusal and an unknown in one update are both said, each in
+ * its own paragraph. An interrupt is no message and says nothing; the sends that stand when the screen
+ * first draws, and a send first seen already ended, say nothing.
+ *
+ * `openingIsCurrent` says whether an opening of the session is the one the screen holds now.
  */
-export function useSayUnsent(sends: readonly Pick<OwnSend, 'localId' | 'state' | 'shown'>[]): void {
-  const say = useSpeech()
-  const before = useRef<ReadonlyMap<string, string> | null>(null)
+export function useSayUnsent(
+  sends: readonly SendRecord[],
+  openingIsCurrent: (opening: string | undefined) => boolean
+): void {
+  const sayRefused = useSpeech()
+  const sayUnknown = useSpeech()
+  const before = useRef<ReadonlyMap<string, Phase> | null>(null)
   useEffect(() => {
-    const now = new Map(sends.map((send) => [send.localId, phaseOf(send)]))
     const was = before.current
-    before.current = now
-    if (was === null) return
-    let fact: SessionFact | null = null
-    for (const [id, phase] of now) {
-      if (was.get(id) !== 'held') continue
-      if (phase === 'refused') fact = 'send-refused'
-      else if (phase === 'unknown' && fact === null) fact = 'send-unknown'
+    const now = new Map<string, Phase>()
+    let refused = false
+    let unknown = false
+    for (const send of sends) {
+      if (send.shown === undefined) continue
+      const phase = phaseOf(send)
+      now.set(send.localId, phase)
+      const earlier = was?.get(send.localId)
+      if (earlier === undefined || earlier === phase) continue
+      // A press that is still under way has the composer's passing message to say how it ended, while
+      // its opening is the current one.
+      const unsaid = earlier === 'held' || (earlier === 'pending' && !openingIsCurrent(send.opening))
+      if (phase === 'refused' && (unsaid || earlier === 'unknown')) refused = true
+      else if (phase === 'unknown' && unsaid) unknown = true
     }
-    if (fact !== null) say(SESSION_FACTS[fact])
-  }, [sends, say])
+    before.current = now
+    if (refused) sayRefused(SESSION_FACTS['send-refused'])
+    if (unknown) sayUnknown(SESSION_FACTS['send-unknown'])
+  }, [sends, openingIsCurrent, sayRefused, sayUnknown])
 }
