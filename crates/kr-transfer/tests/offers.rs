@@ -310,6 +310,11 @@ fn a_closed_row_keeps_no_digest_of_the_content() {
     assert_eq!(chunks, 0, "the chunk digests are gone");
 }
 
+/// A row, the journal and the refusal of a changed file hold no name and no path. The refusal's
+/// text is a fixed sentence at its source, so this case shows what stands in the places it reads
+/// and does not reach `without_detail`, the replacement of a detail that could hold a name: the
+/// case of the held journal reaches it for the store's text, and no case reaches it for a failure
+/// of the staging area.
 #[test]
 fn no_name_and_no_path_stands_in_a_row_a_journal_or_an_error() {
     let harness = harness_with_a_small_cap();
@@ -391,6 +396,12 @@ fn a_journal_held_before_its_migration_ends_takes_no_offer_and_leaves_no_payload
     assert!(
         matches!(refused, TransferError::StoreUnavailable { .. }),
         "{refused:?}"
+    );
+    // The store's own text is replaced on its way out of the staging (`without_detail`).
+    let text = refused.to_string();
+    assert!(
+        text.contains("could not be recorded") && !text.contains("schema version"),
+        "{text}"
     );
     assert_eq!(snapshots(), 0, "no row was made");
     assert_eq!(payloads_on_disk(&harness), 0, "no copy was made");
@@ -920,6 +931,9 @@ fn a_row_made_while_the_host_cannot_vouch_for_its_boot_ends_by_its_wall_time_alo
     let mut offer = offer_of(&harness, &pattern(1000));
     let begun = begun(&harness, &mut offer);
     let expiry = facts(&harness, begun.transfer_id).expires_at_ms;
+    // The host vouches for a boot again after the begin, so a reading with a counter reaches a row
+    // that has none, and only the row's own lack of a boot life keeps it from being renewed.
+    harness.clock.set_boot(1, 10 * MINUTE);
     harness.clock.set(START_MS + 10 * MINUTE);
     assert!(chunk(&harness, begun.transfer_id, 0).is_ok());
     assert_eq!(
