@@ -211,14 +211,27 @@ pub enum Command {
         "/blob/main/docs/host/remove.md"
     ))]
     Host(HostArguments),
-    /// Set this host up after its first install: one guided run that checks the system, puts `kr`
-    /// on the search path, sets up the shell, chooses how the host starts, joins the network,
-    /// starts the host's daemon, offers to have the host start by itself when you sign in or when
-    /// the system starts (and on Linux to turn lingering on for that), offers to keep a laptop
-    /// awake, and offers to connect the agents it finds. Each of those offers has its own question,
-    /// and its answer is no unless you say yes. Each step can be skipped, and a second run says
-    /// what is already done. `--json` is a form of output, not a dry run: it needs `--yes`, then
-    /// does the steps whose default answer is yes and prints one document.
+    /// Set this host up after its first install: in a terminal it lists what it will do, waits for
+    /// your Enter, then runs every step with no question (the path, the shell, the start of the
+    /// host, its start when you sign in or when the system starts, staying awake on mains power,
+    /// the agents it finds), signs this computer in and pairs your phone. Each step can be
+    /// skipped, and a second run changes nothing that is done. `--json` is a form of output, not a
+    /// dry run: it needs `--yes`, then does the steps and prints one document.
+    #[command(after_help = "\
+Each step has its own command, to run it by hand later:
+  path     add the folder of `kr` to PATH in your shell's startup file
+  shell    kr shell install
+  startup  kr host startup --set standalone
+  network  kr host network --join
+  start    kr host restart
+  login    kr host login-item install
+  boot     kr host startup --set service --boot
+  linger   kr host linger --enable
+  power    kr host power --set mains_only
+  agents   kr skill install --agent claude-code --scope user (and --agent codex)
+  account  kr account sign-in
+  pair     kr pair
+Setup adds no terminal profile: `kr host terminal-profile install` does.")]
     Setup(SetupArguments),
     /// Set up the managed shell integration, or report what it is.
     Shell(ShellArguments),

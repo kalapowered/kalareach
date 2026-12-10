@@ -1925,11 +1925,7 @@ fn the_login_item_is_made_on_a_desktop_and_a_mac_and_left_alone_where_it_stands(
     let (outcome, pauses, calls, said) = ask(true, true, &[]);
     assert_eq!((outcome.as_str(), pauses), ("Done", 0));
     assert!(calls.contains(&Call::LoginItemInstall));
-    assert!(
-        said.iter()
-            .any(|line| line.contains("only while someone is signed in")),
-        "{said:?}"
-    );
+    assert_eq!(said, ["It starts each time you sign in."]);
     let (outcome, pauses, calls, _) = ask(true, true, &["login"]);
     assert_eq!((outcome.as_str(), pauses), ("AlreadyDone", 0));
     assert!(!calls.contains(&Call::LoginItemInstall));
@@ -2398,10 +2394,9 @@ fn a_computer_that_is_signed_in_is_not_asked_and_starts_no_sign_in() {
         assert!(!stand.sign_in_started());
         assert_eq!(stand.account_reads(), 1);
         assert!(
-            stand
-                .said()
-                .iter()
-                .any(|line| line.contains("signed in already"))
+            stand.said().iter().all(|line| !line.contains("signed in")),
+            "a computer that is signed in already says nothing of it: {:?}",
+            stand.said()
         );
     }
 }
@@ -3427,7 +3422,7 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
             .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
         let ending = words
             .iter()
-            .position(|line| line == "Setup is done." || line.contains("step(s)"))
+            .position(|line| line.contains("is ready") || line.contains("step(s)"))
             .unwrap_or_else(|| panic!("the run {name} ended with closing words: {words:?}"));
         // The lines after what the run came to, that say something of the account step.
         let after = &words[ending + 1..];
@@ -4139,6 +4134,71 @@ fn after_the_opening_only_the_pairing_waits_for_the_person() {
     assert_eq!(prompts[0], OPENING_PROMPT);
     // No step waits after the opening, and the pairing's own wait goes with the next change.
     assert!(prompts.len() <= 2, "{prompts:?}");
+}
+
+#[test]
+fn each_step_that_changes_something_says_one_short_line() {
+    let world = World::new();
+    world.program("git");
+    world.program("claude");
+    world.program("codex");
+    let host = linux(&world, true, true);
+    let stand = Stand::new().holding("keys-directory");
+    let mut record = Record::default();
+    execute(&host, &skipping(&["pair"]), &stand, &mut record);
+    assert_eq!(
+        stand.said(),
+        [
+            "kr is on your search path. Open a new terminal to use it.",
+            "Your shell has the KalaReach entry.",
+            "KalaReach is running.",
+            "It starts each time you sign in.",
+            "It starts each time this computer starts.",
+            "This computer stays awake while an agent works, on mains power only.",
+            "Claude Code is connected.",
+            "Codex is connected.",
+            "The sign-in finishes in the browser. Setup reads where it stands when this run ends.",
+            "This computer is signed in.",
+        ]
+    );
+}
+
+#[test]
+fn a_step_that_found_its_work_done_or_had_none_says_nothing() {
+    let world = World::new();
+    world.program("git");
+    world.program("claude");
+    world.program("codex");
+    let host = linux(&world, false, false);
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let stand = Stand::new().already(&[
+        "shell",
+        "startup",
+        "claude-code",
+        "codex",
+        "daemon",
+        "signed-in",
+        "keys-keyring",
+    ]);
+    let mut record = Record::default();
+    record.steps.insert("network".to_owned(), "done".to_owned());
+    execute(&host, &skipping(&["pair"]), &stand, &mut record);
+    assert!(stand.said().is_empty(), "{:?}", stand.said());
+}
+
+#[test]
+fn a_step_that_could_not_finish_keeps_its_full_reason() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().failing("kr host network --join");
+    execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
+    let lines = stand.said();
+    assert!(
+        lines.iter().any(|line| line
+            == "Join the network: not done yet: not joined: `kr host network --join` did not finish; run it when you can"),
+        "{lines:?}"
+    );
 }
 
 #[test]

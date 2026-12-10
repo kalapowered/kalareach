@@ -290,10 +290,10 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &Recorded) {
     }
 }
 
-/// The lines a run ends with, in the order they are said. A run that is done ends with the one thing
-/// to do next: type `kr` in a terminal. It adds that the session shows on the phone only where this
-/// run paired a phone; a phone that an earlier run paired is not known here. A new terminal comes
-/// first where this run wrote the files that a new terminal reads.
+/// The lines a run ends with, in the order they are said. A run that is ready ends with the one
+/// thing to do next: type `kr` in a terminal. The sign-in and the pairing are the person's own acts
+/// and may come later, so a run that waits for only those is ready too, and says what to run for
+/// the sign-in. The last line names where the choices can be changed.
 fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown> {
     let refused = results
         .iter()
@@ -307,7 +307,10 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         .count();
     let pending = results
         .iter()
-        .filter(|(_, outcome)| matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_)))
+        .filter(|(step, outcome)| {
+            !matches!(step, Step::Account | Step::Pair)
+                && matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_))
+        })
         .count();
     let mut words = vec![Shown::said("")];
     // What could not be kept is said before anything that says the run is done.
@@ -320,7 +323,7 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
     if let Recorded::Written(Some(note)) = recorded {
         words.push(note.clone());
     }
-    let done = failed == 0 && pending == 0 && !unrecorded;
+    let ready = failed == 0 && pending == 0 && !unrecorded;
     if failed > 0 {
         words.push(shown!(
             "{} step(s) failed. Run `kr setup` again after you fix what each one says.",
@@ -331,30 +334,17 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
             "{} step(s) are not done yet. Each one says what to run when you can.",
             pending
         ));
-    } else if done {
-        words.push(Shown::said("Setup is done."));
+    } else if ready {
+        words.push(Shown::said(
+            "KalaReach is ready. Type kr to start a session.",
+        ));
     }
     if let Some(line) = plan::account_later(results) {
         words.push(line);
     }
-    // A new terminal reads the files that setup wrote for the search path and the shell entry.
-    if results.iter().any(|(step, outcome)| {
-        matches!(step, Step::Path | Step::Shell) && matches!(outcome, Outcome::Done)
-    }) {
-        words.push(Shown::said(
-            "Open a new terminal so that the search path and the shell entry apply.",
-        ));
-    }
-    if done {
-        let paired = results
-            .iter()
-            .any(|(step, outcome)| *step == Step::Pair && matches!(outcome, Outcome::Done));
-        words.push(Shown::said(if paired {
-            "Type `kr` in a terminal to start a session. It shows on your phone."
-        } else {
-            "Type `kr` in a terminal to start a session."
-        }));
-    }
+    words.push(Shown::said(
+        "To change a choice later, see kr setup --help.",
+    ));
     words
 }
 
@@ -732,62 +722,59 @@ mod closing {
             .collect()
     }
 
-    /// A run that is done ends with the one thing to do next, and says nothing of a phone that it
-    /// did not pair.
+    /// A run that is ready ends with the one thing to do next, then the line that says where the
+    /// choices can be changed, and says nothing of a phone, a new terminal or a finished setup.
     #[test]
-    fn a_run_that_is_done_ends_by_telling_the_person_to_type_kr() {
-        let results = vec![(Step::Check, Outcome::Done), (Step::Pair, Outcome::Skipped)];
+    fn a_run_that_is_ready_ends_by_telling_the_person_to_type_kr() {
+        for pair in [Outcome::Skipped, Outcome::Done] {
+            let results = vec![(Step::Path, Outcome::Done), (Step::Pair, pair)];
+            assert_eq!(
+                said(&results),
+                [
+                    "",
+                    "KalaReach is ready. Type kr to start a session.",
+                    "To change a choice later, see kr setup --help."
+                ]
+            );
+        }
+    }
+
+    /// A run whose sign-in or pairing is left for later is ready: those are the person's own acts.
+    /// The sign-in's own sentence follows the ready line.
+    #[test]
+    fn a_sign_in_that_did_not_finish_leaves_the_run_ready_and_names_the_sign_in() {
+        let results = vec![
+            (Step::Check, Outcome::Done),
+            (Step::Account, Outcome::Pending(Shown::said("later"))),
+            (Step::Pair, Outcome::Pending(Shown::said("later"))),
+        ];
         assert_eq!(
             said(&results),
             [
                 "",
-                "Setup is done.",
-                "Type `kr` in a terminal to start a session."
+                "KalaReach is ready. Type kr to start a session.",
+                "To use your phone from another network, run `kr account sign-in`.",
+                "To change a choice later, see kr setup --help."
             ]
         );
     }
 
-    /// Where this run paired a phone, the session shows there, and the line says so.
+    /// A run that has a step that failed, or that could not finish, says what is left and does not
+    /// say that it is ready.
     #[test]
-    fn a_run_that_paired_a_phone_says_that_the_session_shows_on_it() {
-        let results = vec![(Step::Check, Outcome::Done), (Step::Pair, Outcome::Done)];
-        assert_eq!(
-            said(&results),
-            [
-                "",
-                "Setup is done.",
-                "Type `kr` in a terminal to start a session. It shows on your phone."
-            ]
-        );
-    }
-
-    /// Where this run wrote a start file, its own sentence about a new terminal comes before the
-    /// one that says to type `kr`.
-    #[test]
-    fn a_new_terminal_comes_before_the_words_that_say_to_type_kr() {
-        let results = vec![(Step::Path, Outcome::Done), (Step::Pair, Outcome::Skipped)];
-        assert_eq!(
-            said(&results),
-            [
-                "",
-                "Setup is done.",
-                "Open a new terminal so that the search path and the shell entry apply.",
-                "Type `kr` in a terminal to start a session."
-            ]
-        );
-    }
-
-    /// A run that is not done says what is left and does not say to type `kr`.
-    #[test]
-    fn a_run_that_is_not_done_does_not_say_to_type_kr() {
+    fn a_run_that_is_not_ready_does_not_say_so() {
         for step in [
             Outcome::Failed(Shown::said("it failed")),
             Outcome::Pending(Shown::said("later")),
         ] {
-            let said = said(&[(Step::Check, Outcome::Done), (Step::Pair, step)]);
+            let said = said(&[(Step::Check, Outcome::Done), (Step::Start, step)]);
             assert!(
-                said.iter().all(|line| !line.contains("Type `kr`")),
+                said.iter().all(|line| !line.contains("is ready")),
                 "{said:?}"
+            );
+            assert_eq!(
+                said.last().map(String::as_str),
+                Some("To change a choice later, see kr setup --help.")
             );
         }
     }
