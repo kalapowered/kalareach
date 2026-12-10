@@ -94,6 +94,23 @@
   overflow-wrap: normal;
 }
 
+/* A refused import says so on one line of its own under the control, in the words the refusal gave. */
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder .md-image-failure {
+  flex: 1 0 100%;
+  color: var(--danger);
+}
+
+/*
+ * An image that the person asked for stays inside the width of its row and takes no more than half of the
+ * screen's height, whole: a tall picture is shown smaller and never cut or stretched.
+ */
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image {
+  max-inline-size: 100%;
+  block-size: auto;
+  max-block-size: 50vh;
+  object-fit: contain;
+}
+
 /* ---- What the person sent from here: a bubble on the trailing side, and what became of it ------------- */
 
 .m-own {

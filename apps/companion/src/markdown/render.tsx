@@ -28,6 +28,8 @@ export interface MarkdownContext {
   importImage(url: string): void
   /** The image bytes already imported, keyed by URL. */
   importedImages: ReadonlyMap<string, string>
+  /** What a refused import said, by URL: shown on one line under the control that asked. */
+  importFailures?: ReadonlyMap<string, string>
 }
 
 /** How much Markdown one node may carry before it is truncated. */
@@ -236,6 +238,7 @@ function renderImage(image: Tokens.Image, context: MarkdownContext, key: string)
   }
   // Nothing is fetched because an agent printed a URL. The person is shown what it is and can
   // ask for it.
+  const failure = context.importFailures?.get(image.href)
   return (
     <span key={key} className="md-image-placeholder" title={image.href}>
       <span className="faint">Image not loaded: {displayTarget(image.href)}</span>
@@ -250,6 +253,11 @@ function renderImage(image: Tokens.Image, context: MarkdownContext, key: string)
           Load this image
         </button>
       ) : null}
+      {failure === undefined ? null : (
+        <span className="md-image-failure" role="alert">
+          {failure}
+        </span>
+      )}
     </span>
   )
 }

@@ -703,6 +703,11 @@ function openedLinks(page: Page): Promise<string[]> {
   return page.evaluate(() => window.krTestHost?.openedLinks.slice() ?? [])
 }
 
+/** The addresses that the stand-in host has been asked to import as images, in order. */
+function importedImages(page: Page): Promise<string[]> {
+  return page.evaluate(() => window.krTestHost?.importedImages.slice() ?? [])
+}
+
 /** A message of seventy paragraphs, so that its row is cut and a sheet holds all of it, with `tail` as its last paragraph. */
 function longMessage(tail: string): string {
   return [...Array.from({ length: 70 }, (_, index) => `Paragraph ${String(index + 1)} of the message.`), tail].join('\n\n')
@@ -743,6 +748,39 @@ test('keeps the control of an image in a link apart from the link, in the row an
   expect(await openedLinks(page), 'links opened by a press on the control of an image in the sheet').toEqual([target])
   await sheet.getByRole('button', { name: target }).click()
   await expect.poll(() => openedLinks(page), 'the link of the sheet opened by its own press').toEqual([target, target])
+})
+
+test('imports an image only when its control is pressed, says why a refused import failed, and shows the image in the sheet too', async ({ page }) => {
+  await open(page)
+  const image = 'https://a.test/photo.png'
+
+  await say(page, [['message', `Here it is.\n\n![a photo](${image})`]])
+  await expect(page.getByText(`Image not loaded: ${image}`)).toHaveCount(1, { timeout: READ })
+  expect(await importedImages(page), 'imports before any press').toEqual([])
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Load this image' }).click()
+  await expect.poll(() => importedImages(page), 'the imports after the press').toEqual([image])
+  const shown = row.locator('img.md-image')
+  await expect(shown).toHaveCount(1)
+  await expect(shown).toHaveAttribute('src', /^blob:/)
+  await expect(shown).toHaveAttribute('alt', 'a photo')
+  await expect(row.getByRole('button', { name: 'Load this image' })).toHaveCount(0)
+
+  // A refused import says so, once, under its control, in the words of the refusal.
+  await say(page, [['message', 'Another.\n\n![x](mailto:a@b.test)']])
+  await expect(page.getByText('Image not loaded: mailto:a@b.test')).toHaveCount(1, { timeout: READ })
+  const refused = page.locator('.m-node[data-row="message"]').last()
+  await refused.getByRole('button', { name: 'Load this image' }).click()
+  await expect(refused.getByRole('alert')).toHaveCount(1)
+  await expect(refused.getByRole('alert')).toContainText('An image is imported over https and nothing else.')
+  expect(await importedImages(page), 'a refused import is no import').toEqual([image])
+
+  // The sheet reads the same images: the one that is imported is drawn there, and nothing is asked for again.
+  await say(page, [['message', longMessage(`![a photo](${image})`)]])
+  await expect(page.getByText('Paragraph 70 of the message.')).toHaveCount(1, { timeout: READ })
+  await openSheet(page)
+  await expect(page.getByTestId('stream-sheet').locator('img.md-image')).toHaveCount(1)
+  expect(await importedImages(page), 'the sheet asks for nothing that was imported').toEqual([image])
 })
 
 for (const screen of SCREENS) {

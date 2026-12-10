@@ -1853,6 +1853,7 @@ export function MobileSession({
                     : 'Reading the conversation…'
             }
             openLink={openLink}
+            opening={token ?? ''}
           />
         ) : pane === 'output' ? (
           // What the session wrote, as the host keeps it: read as the desktop reads it, under this

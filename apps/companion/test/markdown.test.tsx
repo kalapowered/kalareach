@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { openableScheme, renderMarkdown } from '../src/markdown/render'
@@ -89,6 +89,23 @@ describe('the Markdown renderer', () => {
     const { context } = show('![a screenshot](https://example.org/a.png)')
     await userEvent.click(screen.getByRole('button', { name: 'Load this image' }))
     expect(context.importImage).toHaveBeenCalledWith('https://example.org/a.png')
+  })
+
+  it('says why an import was refused on one line under the control that asked', () => {
+    show('![a screenshot](https://example.org/a.png)', {
+      importFailures: new Map([['https://example.org/a.png', 'The host refused that address.']])
+    })
+    const placeholder = screen.getByTestId('out').querySelector('.md-image-placeholder')
+    expect(within(placeholder as HTMLElement).getAllByRole('alert')).toHaveLength(1)
+    expect(within(placeholder as HTMLElement).getByRole('alert')).toHaveTextContent('The host refused that address.')
+    expect(within(placeholder as HTMLElement).getByRole('button', { name: 'Load this image' })).toBeInTheDocument()
+  })
+
+  it('shows no failure line for an image that nothing refused', () => {
+    show('![a screenshot](https://example.org/a.png)', {
+      importFailures: new Map([['https://example.org/b.png', 'Another image was refused.']])
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('shows an image once it has been imported', () => {

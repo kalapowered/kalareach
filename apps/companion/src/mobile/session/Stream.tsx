@@ -10,9 +10,10 @@
 
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
+import { useApp } from '../../app/state'
 import { Sheet } from '../../components/ui'
 import type { ConversationItem } from '../../model/conversation'
-import { renderMarkdown } from '../../markdown/render'
+import { renderMarkdown, type MarkdownContext } from '../../markdown/render'
 import {
   buildStream,
   phaseWords,
@@ -24,11 +25,19 @@ import {
   type Row
 } from '../model/stream'
 import type { Keeper } from './stream-keeper'
+import { useImages, type Images } from './use-images'
 import { useReaderPlace } from './use-place'
 import './stream.css'
 
-/** No image has been imported: a renderer never fetches one on a person's behalf. */
-const NO_IMAGES: ReadonlyMap<string, string> = new Map()
+/** What the renderer needs of the stream: a link opens through the host, an image is imported only when asked for. */
+function contextOf(openLink: (url: string) => void, images: Images): MarkdownContext {
+  return {
+    openLink,
+    importImage: images.importImage,
+    importedImages: images.urls,
+    importFailures: images.failures
+  }
+}
 
 /** The text of one row as the sheet holds it: what it was when the person opened it. */
 interface Snapshot {
@@ -46,6 +55,7 @@ export function Stream({
   panel,
   emptyWords,
   openLink,
+  opening,
   keeper,
   sends,
   aim,
@@ -67,8 +77,12 @@ export function Stream({
   /** What an empty conversation says, or null where something else already says why it is empty. */
   readonly emptyWords: string | null
   readonly openLink: (url: string) => void
+  /** The screen's opening of the session, or the empty string before it has one: what the stream holds of it ends with it. */
+  readonly opening: string
   readonly keeper: Keeper
 }): ReactNode {
+  const { port } = useApp()
+  const images = useImages(port, opening)
   const { view, setView } = keeper
   const stream = useMemo(() => buildStream(items, sends, view, aim), [items, sends, view, aim])
   const root = useRef<HTMLDivElement | null>(null)
@@ -178,6 +192,7 @@ export function Stream({
                 row={row}
                 keeper={kept}
                 openLink={openLink}
+                images={images}
                 showAll={showAll}
                 fading={fading.has(row.id)}
                 faded={() => {
@@ -210,7 +225,7 @@ export function Stream({
       >
         <div className="m-sheet-text" data-testid="stream-sheet">
           {snapshot === null ? null : snapshot.markdown ? (
-            renderMarkdown(snapshot.text, { openLink, importImage: () => undefined, importedImages: NO_IMAGES })
+            renderMarkdown(snapshot.text, contextOf(openLink, images))
           ) : (
             <p className="m-pre">{snapshot.text}</p>
           )}
@@ -225,6 +240,7 @@ function RowView({
   row,
   keeper,
   openLink,
+  images,
   showAll,
   fading,
   faded
@@ -232,13 +248,14 @@ function RowView({
   readonly row: Row
   readonly keeper: Keeper
   readonly openLink: (url: string) => void
+  readonly images: Images
   readonly showAll: (from: HTMLElement, held: Snapshot) => void
   /** Whether the row is the person's own and first stands here, so that it fades in. */
   readonly fading: boolean
   readonly faded: () => void
 }): ReactNode {
   if (row.kind === 'own') return <OwnRowView row={row} keeper={keeper} showAll={showAll} fading={fading} faded={faded} />
-  return <HostRowView row={row} keeper={keeper} openLink={openLink} showAll={showAll} />
+  return <HostRowView row={row} keeper={keeper} openLink={openLink} images={images} showAll={showAll} />
 }
 
 /**
@@ -294,11 +311,13 @@ function HostRowView({
   row,
   keeper,
   openLink,
+  images,
   showAll
 }: {
   readonly row: HostRow
   readonly keeper: Keeper
   readonly openLink: (url: string) => void
+  readonly images: Images
   readonly showAll: (from: HTMLElement, held: Snapshot) => void
 }): ReactNode {
   switch (row.kind) {
@@ -315,7 +334,7 @@ function HostRowView({
             }}
           >
             <div className="m-text">
-              {renderMarkdown(row.text, { openLink, importImage: () => undefined, importedImages: NO_IMAGES })}
+              {renderMarkdown(row.text, contextOf(openLink, images))}
             </div>
           </Clipped>
           <Omitted bytes={row.omitted} />
