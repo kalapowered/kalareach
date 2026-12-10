@@ -13,10 +13,11 @@ import userEvent from '@testing-library/user-event'
 
 import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
-import { fakeHost, type FakeHostControls } from '../src/host/fake'
+import { FakeHostError, fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { QUESTION_CONFIRM, QUESTION_SELECT } from '../src/host/fake-questions'
 import { earlierWords, keptRefusalWords, landedWords, refusalWords } from '../src/model/questions'
+import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
 
@@ -299,6 +300,112 @@ describe('a question panel that opens after contact with the host ended', () => 
     expect(await screen.findByText('Your answer was recorded.')).toBeInTheDocument()
     expect(controls.questions.sent).toHaveLength(1)
   })
+})
+
+/** Lets every answer that is on its way reach the page: a macrotask passes after every microtask. */
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+// What is known of an answer whose send failed decides what the question offers: the computer's
+// word, and a send that never left, give the question back; a failure of which nothing is known
+// holds it, in the page's own words, since the answer may have arrived.
+describe('an answer whose send failed', () => {
+  for (const known of ['refused', 'not_sent', 'unknown'] as const) {
+    it(`${known === 'unknown' ? 'holds the question and says that nothing is known' : 'gives the question back with the failure’s words'} where the failure says ${known}`, async () => {
+      const { port } = fakeHost()
+      let sends = 0
+      render(
+        <AppProvider
+          port={{
+            ...port,
+            questionAnswer: () => {
+              sends += 1
+              return Promise.reject(
+                new FakeHostError('STORAGE_UNAVAILABLE', 'The host store is full.', known).toPayload()
+              )
+            }
+          }}
+          initialPlace={{ view: 'attention' }}
+        >
+          <App />
+        </AppProvider>
+      )
+      const question = await questionAbout(WHICH_BRANCH)
+      const person = userEvent.setup()
+      await person.click(within(question).getByRole('radio', { name: 'main' }))
+      await person.click(within(question).getByRole('button', { name: 'Send answer' }))
+
+      if (known === 'unknown') {
+        expect(await within(question).findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        expect(within(question).queryByText(/The host store is full\./)).toBeNull()
+        await settle()
+        expect(within(question).getByRole('button', { name: 'Send answer' })).toBeDisabled()
+      } else {
+        expect(await within(question).findByText(/The host store is full\./)).toBeInTheDocument()
+        expect(within(question).queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        await settle()
+        expect(within(question).getByRole('button', { name: 'Send answer' })).toBeEnabled()
+      }
+      expect(sends).toBe(1)
+    })
+  }
+
+  // A kept answer is sent only when the person sends it. After a failure of which nothing is known
+  // its row stays locked until a read no longer lists it; a host that did not take it keeps it
+  // listed, so the row stays locked until the person leaves the view and comes back.
+  for (const known of ['refused', 'not_sent', 'unknown'] as const) {
+    it(`${known === 'unknown' ? 'holds the kept answer and says that nothing is known' : 'gives the kept answer back with the failure’s words'} where its send fails and the failure says ${known}`, async () => {
+      const { port, controls } = fakeHost()
+      let sends = 0
+      render(
+        <AppProvider
+          port={{
+            ...port,
+            questionSendKept: () => {
+              sends += 1
+              return Promise.reject(
+                new FakeHostError('STORAGE_UNAVAILABLE', 'The host store is full.', known).toPayload()
+              )
+            }
+          }}
+          initialPlace={{ view: 'attention' }}
+        >
+          <App />
+        </AppProvider>
+      )
+      const question = await questionAbout(WHICH_BRANCH)
+      const person = userEvent.setup()
+      await person.click(within(question).getByRole('radio', { name: 'main' }))
+      act(() => {
+        controls.questions.setReachable(false)
+      })
+      await person.click(within(question).getByRole('button', { name: 'Send answer' }))
+      await screen.findByTestId('kept-answer')
+      act(() => {
+        controls.questions.setReachable(true)
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId('kept-answer')).toHaveAttribute('data-standing', 'offered')
+      })
+      await person.click(screen.getByRole('button', { name: 'Send it now' }))
+
+      if (known === 'unknown') {
+        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        expect(screen.queryByText(/The host store is full\./)).toBeNull()
+        await settle()
+        expect(screen.getByRole('button', { name: 'Send it now' })).toBeDisabled()
+      } else {
+        expect(await screen.findByText(/The host store is full\./)).toBeInTheDocument()
+        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        await settle()
+        expect(screen.getByRole('button', { name: 'Send it now' })).toBeEnabled()
+      }
+      expect(sends).toBe(1)
+    })
+  }
 })
 
 describe('who may answer (KR-REQ-23.32)', () => {
