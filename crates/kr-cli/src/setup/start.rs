@@ -136,12 +136,11 @@ pub(super) fn daemon_answers(host: &Host, surface: &dyn Surface) -> bool {
 /// Starts the host's daemon with no session, where none answers yet.
 pub(super) fn start_daemon(host: &Host, surface: &dyn Surface) -> Outcome {
     if daemon_answers(host, surface) {
-        surface.say(&Shown::said("   the host's daemon already answers"));
         return Outcome::AlreadyDone;
     }
     if host.macos && host.machine.remote {
         surface.say(&Shown::said(
-            "   You are connected over SSH. On a Mac the host's keys are in the login keychain, \
+            "You are connected over SSH. On a Mac the host's keys are in the login keychain, \
              which a remote shell cannot use, so the daemon's start may fail at its first key. If \
              it does, run `kr setup` again in Terminal on the Mac itself.",
         ));

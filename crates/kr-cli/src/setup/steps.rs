@@ -409,10 +409,44 @@ fn unread(call: &Call) -> Outcome {
     ))
 }
 
-/// Says why a step did not finish, with the step's name: its outcome and the words that say what to
-/// run. A step that finished, or that found nothing to do, says nothing here.
-fn say_what_is_left(surface: &dyn Surface, step: Step, outcome: &Outcome) {
-    if let Some(detail) = outcome.detail() {
+/// The one short line of a step that changed something. A step that found its work done, or had
+/// none, says nothing. The boot start, with lingering that it needs, is one line: it is said where
+/// the lingering step ends, and not before.
+fn done_line(step: Step, outcome: &Outcome, results: &[(Step, Outcome)]) -> Option<&'static str> {
+    let boot_made = results
+        .iter()
+        .any(|(one, came)| *one == Step::Boot && matches!(came, Outcome::Done));
+    match (step, outcome) {
+        (Step::Path, Outcome::Done) => {
+            Some("kr is on your search path. Open a new terminal to use it.")
+        }
+        (Step::Shell, Outcome::Done) => Some("Your shell has the KalaReach entry."),
+        (Step::Start, Outcome::Done) => Some("KalaReach is running."),
+        (Step::Login, Outcome::Done) => Some("It starts each time you sign in."),
+        (Step::Linger, Outcome::Done) => Some("It starts each time this computer starts."),
+        (Step::Linger, Outcome::AlreadyDone) if boot_made => {
+            Some("It starts each time this computer starts.")
+        }
+        (Step::Power, Outcome::Done) => {
+            Some("This computer stays awake while an agent works, on mains power only.")
+        }
+        (Step::Account, Outcome::Done) => Some("This computer is signed in."),
+        _ => None,
+    }
+}
+
+/// Says what a step came to: one short line where it changed something, and, where it did not
+/// finish, its name and the words that say what to run. A step that found its work done, or that
+/// had none, says nothing.
+fn say_the_end_of(
+    surface: &dyn Surface,
+    step: Step,
+    outcome: &Outcome,
+    results: &[(Step, Outcome)],
+) {
+    if let Some(line) = done_line(step, outcome, results) {
+        surface.say(&Shown::said(line));
+    } else if let Some(detail) = outcome.detail() {
         surface.say(&shown!(
             "{}: {}: {}",
             step.title(),
@@ -475,7 +509,11 @@ pub fn execute(
                 &mut sign_in_started,
             )
         };
-        say_what_is_left(surface, step, &outcome);
+        // A sign-in that was started finishes in the browser: the read after the last step says
+        // where it stands, and nothing is said before it.
+        if !(step == Step::Account && sign_in_started) {
+            say_the_end_of(surface, step, &outcome, &results);
+        }
         record.note(step, &outcome);
         results.push((step, outcome));
     }
@@ -483,15 +521,15 @@ pub fn execute(
         && let Some(index) = results.iter().position(|(step, _)| *step == Step::Account)
     {
         let outcome = read_the_sign_in(host, surface, &results);
-        say_what_is_left(surface, Step::Account, &outcome);
+        say_the_end_of(surface, Step::Account, &outcome, &results);
         record.note(Step::Account, &outcome);
         results[index].1 = outcome;
     }
-    // The notice reads nothing until the mark stands, and setup writes nothing before a yes: the
-    // mark goes down where its words were shown and a step ran.
+    // The notice reads nothing until the mark stands, and setup writes nothing before the person's
+    // Enter: the mark goes down where its words were shown and a step ran.
     if told && super::plan::acted(&results) && update_notice::mark_told(&host.state_root).is_err() {
         surface.say(&Shown::said(
-            "   could not record that you were told about the daily read, so it stays off until \
+            "could not record that you were told about the daily read, so it stays off until \
              setup runs again",
         ));
     }
@@ -524,16 +562,11 @@ fn run_step(
         // is recorded: that read is not made before a yes, and nothing has started yet.
         Step::Boot if nothing_started(host, results) => {
             surface.say(&Shown::said(
-                "   the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
+                "the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
             ));
             Outcome::NotNeeded
         }
-        Step::Linger if nothing_started(host, results) => {
-            surface.say(&Shown::said(
-                "   lingering matters only with the boot start, which is not chosen and enabled",
-            ));
-            Outcome::NotNeeded
-        }
+        Step::Linger if nothing_started(host, results) => Outcome::NotNeeded,
         Step::Boot => login::boot_start(host, surface),
         Step::Linger => login::lingering(host, surface),
         Step::Power => login::keep_awake(host, surface),
@@ -556,29 +589,21 @@ fn nothing_started(host: &Host, results: &[(Step, Outcome)]) -> bool {
     !host.macos && no_identity(host, results)
 }
 
+/// Reads the system, the program store and whether Git is there. It changes nothing and says only
+/// what the person has to put right.
 fn check(host: &Host, surface: &dyn Surface) -> Outcome {
-    let system = if host.macos { "macOS" } else { "Linux" };
-    surface.say(&shown!("   system: {}", system));
-    surface.say(&shown!(
-        "   kr: {}",
-        Shown::root(&host.kr_directory.join("kr"))
-    ));
     if !host.in_store {
         surface.say(&Shown::said(
-            "   this kr is not part of a store, so the search path block names its own directory, which no update keeps",
+            "this kr is not part of a store, so the search path block names its own directory, which no update keeps",
         ));
     }
-    let git = if host.on_path("git").is_some() {
-        "Git: found"
-    } else if host.macos {
-        "Git: not found. Projects need it: run `xcode-select --install`"
-    } else {
-        "Git: not found. Projects need it: install your system's git package"
-    };
-    surface.say(&shown!("   {}", git));
-    surface.say(&Shown::said(
-        "   setup changes nothing as root, and runs as your own user",
-    ));
+    if host.on_path("git").is_none() {
+        surface.say(&Shown::said(if host.macos {
+            "Git is not found. Projects need it: run `xcode-select --install`"
+        } else {
+            "Git is not found. Projects need it: install your system's git package"
+        }));
+    }
     Outcome::Done
 }
 
@@ -641,33 +666,17 @@ fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record) -> Outco
             Err(reason) => return Outcome::Failed(reason),
         }
     }
-    let named = |profiles: &[&path::Profile]| {
-        Shown::joined(
-            profiles.iter().map(|profile| Shown::root(&profile.file)),
-            " and ",
-        )
-    };
     let here: Vec<PathBuf> = files.iter().map(|profile| profile.file.clone()).collect();
     if missing.is_empty() {
-        surface.say(&shown!(
-            "   {} already hold the block",
-            named(&files.iter().collect::<Vec<_>>())
-        ));
         record.path_files = here;
         return Outcome::AlreadyDone;
     }
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory) {
-            Ok(path::Added::Written) => {
-                surface.say(&shown!(
-                    "   added the block to {}; open a new terminal to use it",
-                    Shown::root(&profile.file)
-                ));
-            }
-            Ok(path::Added::Already) => {}
+            Ok(path::Added::Written | path::Added::Already) => {}
             Err(reason) => {
                 surface.say(&shown!(
-                    "   to do it yourself, put {} on your search path",
+                    "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
                 ));
                 return Outcome::Failed(reason);
@@ -698,7 +707,6 @@ fn shell_entry(surface: &dyn Surface) -> Outcome {
         return unread(&Call::ShellStatus);
     };
     if entries_in_place(&document) {
-        surface.say(&Shown::said("   the shell entry is already in place"));
         return Outcome::AlreadyDone;
     }
     act(surface, &Call::ShellInstall)
@@ -731,14 +739,9 @@ fn choose_start(host: &Host, surface: &dyn Surface) -> Outcome {
         }
     };
     match chosen.as_deref().and_then(ControllerStartup::from_wire) {
-        Some(ControllerStartup::Standalone) => {
-            surface.say(&Shown::said("   the host already starts as standalone"));
-            return Outcome::AlreadyDone;
-        }
-        Some(ControllerStartup::Service) => {
-            surface.say(&Shown::said(
-                "   you already chose a service start; setup leaves it",
-            ));
+        // A start that is chosen already stands: a service start is the person's own, and setup
+        // leaves it.
+        Some(ControllerStartup::Standalone | ControllerStartup::Service) => {
             return Outcome::AlreadyDone;
         }
         None => {}
@@ -748,9 +751,6 @@ fn choose_start(host: &Host, surface: &dyn Surface) -> Outcome {
 
 fn join_network(surface: &dyn Surface, record: &Record) -> Outcome {
     if record.holds(Step::Network) {
-        surface.say(&Shown::said(
-            "   an earlier setup already joined the network",
-        ));
         return Outcome::AlreadyDone;
     }
     if surface.act(&Call::NetworkJoin) {
@@ -805,25 +805,15 @@ fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
     let mut unread_call = None;
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
-            surface.say(&shown!(
-                "   {}: `{}` is not on your search path",
-                agent.label(),
-                agent.program()
-            ));
             continue;
         }
         found += 1;
         match agent_status(host, surface, agent) {
             Connected::Yes => {
-                surface.say(&shown!("   {}: already connected", agent.label()));
                 already += 1;
                 continue;
             }
             Connected::Unread => {
-                surface.say(&shown!(
-                    "   {}: could not read whether it is connected",
-                    agent.label()
-                ));
                 unread_call.get_or_insert(Call::SkillStatus(agent));
                 continue;
             }
@@ -832,7 +822,7 @@ fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
         match act(surface, &Call::SkillInstall(agent)) {
             Outcome::Failed(reason) => failed = Some(reason),
             _ => {
-                surface.say(&shown!("   {}: connected", agent.label()));
+                surface.say(&shown!("{} is connected.", agent.label()));
                 connected += 1;
             }
         }
@@ -1211,12 +1201,7 @@ fn account(
         return no_host_yet();
     }
     match standing(&surface.invoke(&Call::AccountShow)) {
-        Standing::SignedIn => {
-            surface.say(&Shown::said(
-                "   this computer is signed in already; `kr account show` names the account",
-            ));
-            return Outcome::AlreadyDone;
-        }
+        Standing::SignedIn => return Outcome::AlreadyDone,
         Standing::NoRelayRight => return without_the_relay_right(surface, results, false),
         Standing::Withheld => return withheld(),
         Standing::Unavailable => return unavailable(),
@@ -1234,25 +1219,25 @@ fn account(
     }
     if host.in_session {
         surface.say(&Shown::said(
-            "   setup runs inside a KalaReach session, and the sign-in needs a terminal outside every session",
+            "setup runs inside a KalaReach session, and the sign-in needs a terminal outside every session",
         ));
         return later();
     }
     if plan.yes() {
         surface.say(&Shown::said(
-            "   --yes and --json stop before the sign-in: it needs you at the keyboard",
+            "--yes and --json stop before the sign-in: it needs you at the keyboard",
         ));
         return later();
     }
     // A Mac reached over a remote shell has a desktop, and the browser would open on its own
     // screen: the person's terminal is what counts.
     if !host.machine.desktop || host.machine.remote {
-        surface.say(&shown!("   {}", no_display_sentence()));
+        surface.say(&no_display_sentence());
     }
     surface.say(&Shown::said(if plan.skips(Step::Pair) {
-        "   The sign-in finishes in the browser. Setup reads where it stands when this run ends."
+        "The sign-in finishes in the browser. Setup reads where it stands when this run ends."
     } else {
-        "   The sign-in finishes in the browser. Come back to this terminal for your phone: setup \
+        "The sign-in finishes in the browser. Come back to this terminal for your phone: setup \
          reads where the sign-in stands after the pairing."
     }));
     // The command asks the host's daemon, opens the browser detached, prints where to open the
@@ -1282,12 +1267,7 @@ fn read_the_sign_in(host: &Host, surface: &dyn Surface, results: &[(Step, Outcom
         return no_host_yet();
     }
     match standing(&surface.invoke(&Call::AccountShow)) {
-        Standing::SignedIn => {
-            surface.say(&Shown::said(
-                "   signed in; `kr account show` names the account",
-            ));
-            Outcome::Done
-        }
+        Standing::SignedIn => Outcome::Done,
         Standing::NoRelayRight => without_the_relay_right(surface, results, true),
         Standing::Withheld => withheld(),
         Standing::Unavailable => unavailable(),

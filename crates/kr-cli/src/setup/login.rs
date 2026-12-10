@@ -119,20 +119,10 @@ pub(super) fn login_item_has_work(host: &Host, surface: &dyn Surface) -> bool {
 /// Installs the login item, on macOS and on a Linux desktop.
 pub(super) fn login_item(host: &Host, surface: &dyn Surface) -> Outcome {
     if !(host.macos || host.machine.desktop) {
-        surface.say(&Shown::said(
-            "   no desktop session here, so there is no login item; on a Linux server the boot \
-             start below starts the host at boot",
-        ));
         return Outcome::NotNeeded;
     }
     if login_item_installed(surface) {
-        surface.say(&Shown::said("   the login item is already installed"));
         return Outcome::AlreadyDone;
-    }
-    if host.macos {
-        surface.say(&Shown::said(
-            "   A Mac host serves only while someone is signed in to it.",
-        ));
     }
     act(surface, &Call::LoginItemInstall)
 }
@@ -171,9 +161,6 @@ pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface) -> bool {
 /// Starts the host at boot on Linux, where the first start recorded the owner-only directory.
 pub(super) fn boot_start(host: &Host, surface: &dyn Surface) -> Outcome {
     if host.macos {
-        surface.say(&Shown::said(
-            "   macOS has no start at boot: the login item starts the host when you sign in",
-        ));
         return Outcome::NotNeeded;
     }
     let Some(boot) = read_boot(surface) else {
@@ -182,37 +169,19 @@ pub(super) fn boot_start(host: &Host, surface: &dyn Surface) -> Outcome {
         ));
     };
     if boot.chosen && boot.enabled {
-        surface.say(&Shown::said(
-            "   the boot start is already chosen and enabled",
-        ));
         return Outcome::AlreadyDone;
     }
+    // Where no user service manager answers (a container, or a system without systemd) there is no
+    // boot start to make: it is a unit of that manager. Where the record has the choice and the
+    // manager does not say that the unit is enabled, an enable failed or was ended, and it is made
+    // again.
     if !boot.manager {
-        // Nothing to ask, and nothing the person can do here: the boot start is a unit of the
-        // user's service manager, which does not answer.
-        surface.say(&Shown::said(
-            "   No user service manager answers on this computer (a container, or a system \
-             without systemd), so there is no boot start to set up; nothing to do",
-        ));
         return Outcome::NotNeeded;
-    }
-    if boot.chosen {
-        // The record has the choice and the manager does not say the unit is enabled: an enable
-        // that failed or was ended. It is asked for again, with its own yes.
-        surface.say(&Shown::said(
-            "   The boot start is chosen, but the service manager does not say that it is enabled, \
-             so nothing starts the host at boot yet.",
-        ));
     }
     match boot.keys.as_deref() {
         Some("directory") => {}
-        Some("keyring") => {
-            surface.say(&Shown::said(
-                "   This host keeps its keys in the system's keyring, which opens only while you are \
-                 signed in, so it cannot start at boot.",
-            ));
-            return Outcome::NotNeeded;
-        }
+        // A keyring opens only while the person is signed in, so the host cannot start at boot.
+        Some("keyring") => return Outcome::NotNeeded,
         Some("not_chosen") => {
             return Outcome::Pending(Shown::said(
                 "the host's first start left no record of where it keeps its keys; start the \
@@ -231,14 +200,11 @@ pub(super) fn boot_start(host: &Host, surface: &dyn Surface) -> Outcome {
 
 /// Turns lingering on after a boot start, where it is off.
 pub(super) fn lingering(host: &Host, surface: &dyn Surface) -> Outcome {
+    // Lingering matters only with the boot start, which has to be chosen and enabled.
     if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled) {
-        surface.say(&Shown::said(
-            "   lingering matters only with the boot start, which is not chosen and enabled",
-        ));
         return Outcome::NotNeeded;
     }
     if linger_on(surface) {
-        surface.say(&Shown::said("   lingering is already on"));
         return Outcome::AlreadyDone;
     }
     let uid = host.machine.uid;
@@ -247,10 +213,7 @@ pub(super) fn lingering(host: &Host, surface: &dyn Surface) -> Outcome {
     // system's refusal.
     match enable_end(&surface.invoke(&Call::LingerEnable)) {
         Some(End::TurnedOnAndRecorded) => Outcome::Done,
-        Some(End::AlreadyOn) => {
-            surface.say(&Shown::said("   lingering is already on"));
-            Outcome::AlreadyDone
-        }
+        Some(End::AlreadyOn) => Outcome::AlreadyDone,
         Some(End::RefusedBySystem) => Outcome::Pending(shown!(
             "the system refused: ask an administrator to run `sudo loginctl enable-linger {}`, \
              then run `kr setup` again",
@@ -314,7 +277,6 @@ pub(super) fn keep_awake_has_work(host: &Host, surface: &dyn Surface) -> bool {
 /// Keeps a computer with a battery awake on mains power, after the daemon runs.
 pub(super) fn keep_awake(host: &Host, surface: &dyn Surface) -> Outcome {
     if !host.machine.battery {
-        surface.say(&Shown::said("   this computer has no battery"));
         return Outcome::NotNeeded;
     }
     let ran = surface.invoke(&Call::PowerShow);
@@ -324,7 +286,6 @@ pub(super) fn keep_awake(host: &Host, surface: &dyn Surface) -> Outcome {
         ));
     }
     if power_chosen(&ran) {
-        surface.say(&Shown::said("   the power setting is already chosen"));
         return Outcome::AlreadyDone;
     }
     // Setup keeps the computer awake on mains power only; the battery choice is the person's own.
