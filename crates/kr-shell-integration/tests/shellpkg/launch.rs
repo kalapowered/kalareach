@@ -999,12 +999,13 @@ pub fn a_launch_of_command_is_refused_where_a_program_is_hashed_by_hand(kind: Sh
                 session.terminal_output()
             );
 
+            // The line names the entry, so the word it waits for is one the line cannot echo.
             let line = format!(
                 "hash kr-hashed=/usr/bin/true && {}",
-                print_assembled(kind, "kr-hashed")
+                print_assembled(kind, "kr-entry-taken")
             );
             assert!(
-                session.run(&line, "kr-hashed"),
+                session.run(&line, "kr-entry-taken"),
                 "the shell did not take the hash entry:\n{}",
                 session.terminal_output()
             );
