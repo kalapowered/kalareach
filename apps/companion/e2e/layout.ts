@@ -349,7 +349,7 @@ export function roomSums(page: Page): Promise<RoomSums> {
  * inside the window above the keyboard's top edge, with a hit test at the centre of each finding it. Where the sum
  * of the floors fits, the body keeps its floor (the switch row and one terminal row). Where it cannot fit, the body
  * is given less than its floor, and the switch row, where a switch is drawn, is reached by one scroll of the session's
- * scrolling areas, or, where that leaves it covered, by closing the keyboard. Returns whether the keyboard was closed
+ * body, or, where that leaves it covered, by closing the keyboard. Returns whether the keyboard was closed
  * to reach it, so that a case that goes on reads the keyboard's edge anew.
  */
 export async function expectGivingWay(page: Page, sums: RoomSums, what: string): Promise<{ readonly keyboardClosed: boolean }> {
@@ -424,11 +424,11 @@ export async function expectGivingWay(page: Page, sums: RoomSums, what: string):
       }
       return missed
     })
-  // One scroll of the session's scrolling areas to their start.
+  // One scroll of the session's body to its start. The page's own scrolling area is left where it stands: the terminal
+  // view never scrolls it.
   await page.evaluate(() => {
-    for (const area of [document.querySelector<HTMLElement>('.ms-body'), document.querySelector<HTMLElement>('.m-main')]) {
-      if (area !== null) area.scrollTop = 0
-    }
+    const body = document.querySelector<HTMLElement>('.ms-body')
+    if (body !== null) body.scrollTop = 0
   })
   const first = await unreached()
   if (first.length === 0) return { keyboardClosed: false }
