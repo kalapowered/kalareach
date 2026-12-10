@@ -14,7 +14,7 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
 /** The one file that asks the framework for the Back event, by its path under `src`. */
-const BACK_EVENT_FILE = 'host/back-event.ts'
+const BACK_EVENT_FILE = 'host/tauri.ts'
 
 const HISTORY_CALLS = new Set(['pushState', 'replaceState', 'go', 'back', 'forward'])
 const BROWSER_MOVES = new Set(['popstate', 'hashchange'])

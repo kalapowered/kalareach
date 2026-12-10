@@ -1,14 +1,26 @@
 /**
- * The platform's Back as the framework gives it to the page: asked for once for each page load, on
- * Android only, and never taken back.
+ * The platform's Back as the framework gives it to the page: asked for once for each page load, when
+ * the host port is built, on Android only, and never taken back.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { HostPort } from '../src/host/port'
 
 const asked = vi.hoisted(() =>
   vi.fn<(callback: () => void) => Promise<{ readonly unregister: () => Promise<void> }>>()
 )
 vi.mock('@tauri-apps/api/app', () => ({ onBackButtonPress: asked }))
+// The port is built whole, so the rest of the bridge answers with nothing.
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: () => Promise.resolve(null),
+  Channel: class {
+    onmessage: (message: unknown) => void = () => undefined
+  }
+}))
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: () => Promise.resolve(() => undefined)
+}))
 
 const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36'
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'
@@ -19,11 +31,15 @@ afterEach(() => {
   asked.mockReset()
 })
 
-/** A fresh copy of the module, which holds the one request of a page load, on a device with this agent. */
-async function pageLoad(agent: string): Promise<typeof import('../src/host/back-event')> {
+/**
+ * A fresh copy of the port module, which holds the one request of a page load, on a device with this
+ * agent. `build` builds a port of that page load, as the page does when it starts.
+ */
+async function pageLoad(agent: string): Promise<{ readonly build: () => HostPort }> {
   vi.resetModules()
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(agent)
-  return import('../src/host/back-event')
+  const { tauriPort } = await import('../src/host/tauri')
+  return { build: tauriPort }
 }
 
 /** The function that the framework calls at each Back: the one the module gave to the request. */
@@ -37,13 +53,13 @@ describe('the Back event of the framework', () => {
   it('is asked for once on Android, however often the page asks, and never taken back', async () => {
     const unregister = vi.fn(() => Promise.resolve())
     asked.mockResolvedValue({ unregister })
-    const { startBackEvent, subscribeBack } = await pageLoad(ANDROID)
-    startBackEvent()
-    startBackEvent()
+    const { build } = await pageLoad(ANDROID)
+    build()
+    build()
     const heard = vi.fn()
-    const stop = subscribeBack(heard)
+    const stop = build().onBack(heard)
     stop()
-    subscribeBack(heard)
+    build().onBack(heard)
     await Promise.resolve()
     expect(asked).toHaveBeenCalledTimes(1)
     expect(unregister).not.toHaveBeenCalled()
@@ -51,12 +67,12 @@ describe('the Back event of the framework', () => {
 
   it('reaches each listener that stands at the Back, and none that has stopped', async () => {
     asked.mockResolvedValue({ unregister: () => Promise.resolve() })
-    const { startBackEvent, subscribeBack } = await pageLoad(ANDROID)
-    startBackEvent()
+    const { build } = await pageLoad(ANDROID)
+    const port = build()
     const first = vi.fn()
     const second = vi.fn()
-    subscribeBack(first)
-    const stop = subscribeBack(second)
+    port.onBack(first)
+    const stop = port.onBack(second)
     frameworkBack()()
     expect(first).toHaveBeenCalledTimes(1)
     expect(second).toHaveBeenCalledTimes(1)
@@ -73,10 +89,10 @@ describe('the Back event of the framework', () => {
         answer = resolve
       })
     )
-    const { startBackEvent, subscribeBack } = await pageLoad(ANDROID)
-    startBackEvent()
+    const { build } = await pageLoad(ANDROID)
+    const port = build()
     const heard = vi.fn()
-    subscribeBack(heard)
+    port.onBack(heard)
     frameworkBack()()
     answer({ unregister: () => Promise.resolve() })
     await Promise.resolve()
@@ -87,8 +103,8 @@ describe('the Back event of the framework', () => {
   it('is asked for on an iPhone and on a computer no time at all', async () => {
     for (const agent of [IPHONE, DESKTOP]) {
       asked.mockClear()
-      const { startBackEvent } = await pageLoad(agent)
-      startBackEvent()
+      const { build } = await pageLoad(agent)
+      build()
       expect(asked, agent).not.toHaveBeenCalled()
     }
   })
@@ -96,15 +112,15 @@ describe('the Back event of the framework', () => {
   it('logs a request that fails once, asks no more, and still reaches the listeners', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     asked.mockRejectedValue(new Error('no listener may be registered'))
-    const { startBackEvent, subscribeBack } = await pageLoad(ANDROID)
-    startBackEvent()
-    startBackEvent()
+    const { build } = await pageLoad(ANDROID)
+    build()
+    build()
     await vi.waitFor(() => {
       expect(logged).toHaveBeenCalledTimes(1)
     })
     expect(asked).toHaveBeenCalledTimes(1)
     const heard = vi.fn()
-    subscribeBack(heard)
+    build().onBack(heard)
     frameworkBack()()
     expect(heard).toHaveBeenCalledTimes(1)
   })

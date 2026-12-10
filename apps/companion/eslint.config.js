@@ -55,7 +55,7 @@ const noHistory = [
 const noBackEventRequest = [
   {
     selector: 'Identifier[name="onBackButtonPress"]',
-    message: 'Only src/host/back-event.ts asks the framework for the Back event.'
+    message: 'Only src/host/tauri.ts asks the framework for the Back event.'
   }
 ]
 
@@ -111,7 +111,7 @@ export default tseslint.config(
     }
   },
   {
-    files: ['src/host/back-event.ts'],
+    files: ['src/host/tauri.ts'],
     rules: {
       'no-restricted-syntax': ['error', ...noMarkup, ...noHistory]
     }
