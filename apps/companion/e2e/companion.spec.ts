@@ -320,6 +320,37 @@ async function ringHidden(locator: Locator): Promise<number> {
   })
 }
 
+/** Waits for the page to draw two frames, so that a layout or a scroll that began has been painted. */
+async function twoFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            resolve()
+          })
+        })
+      })
+  )
+}
+
+/**
+ * Waits until `locator`'s box is the same on two reads with a settle of two frames between them: a control
+ * that is still moving (a keyboard that comes up, a scroll that has not ended) is not where a finger meets it.
+ */
+async function atRest(page: Page, locator: Locator, what: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const first = await locator.boundingBox()
+        await twoFrames(page)
+        return JSON.stringify(first) === JSON.stringify(await locator.boundingBox())
+      },
+      { message: `${what} comes to rest` }
+    )
+    .toBe(true)
+}
+
 test.describe('the attention inbox', () => {
   test('shows the four states and never calls a lost connection a failure', async ({ page }) => {
     await open(page)
@@ -3165,6 +3196,114 @@ test.describe("the phone's room for its terminal", () => {
     }
   }
 
+  /** The most wheel turns a person is given to bring a control under a finger. */
+  const WHEEL_TURNS = 40
+
+  /**
+   * Brings `control` under a finger as a person does: by the wheel, a turn at a time, over a place on the box that
+   * scrolls around it where no other scroller would take the turn, and by no turn at all where the control already
+   * stands whole in view with a hit test at the centre of its box finding it. A scroll that a script sets
+   * (`scrollIntoView`, a `scrollTop` set from the page) reaches what no finger can. With `toEnd` the turns go on to
+   * the end of the box, as a person scrolls to the foot of a page. It ends with the control whole in view and found
+   * at its centre, or fails and names what stands over it, or what had no way to be scrolled.
+   */
+  async function reachWithWheel(page: Page, control: Locator, name: string, toEnd = false): Promise<void> {
+    const look = () =>
+      control.evaluate((node, carryOn) => {
+        type Edges = { top: number; bottom: number; left: number; right: number }
+        const box = node.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        const found = hit !== null && node.contains(hit)
+        const at = hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
+        const cut = (edges: Edges, around: Element): Edges => {
+          const clip = around.getBoundingClientRect()
+          return {
+            top: Math.max(edges.top, clip.top),
+            bottom: Math.min(edges.bottom, clip.bottom),
+            left: Math.max(edges.left, clip.left),
+            right: Math.min(edges.right, clip.right)
+          }
+        }
+        const clips = (element: Element): boolean => {
+          const style = getComputedStyle(element)
+          return style.overflowY !== 'visible' || style.overflowX !== 'visible'
+        }
+        // Whether a wheel turn over `element` moves it toward the end (`down`) or the start.
+        const moves = (element: Element, down: boolean): boolean => {
+          const style = getComputedStyle(element)
+          if (style.overflowY !== 'auto' && style.overflowY !== 'scroll') return false
+          return down ? element.scrollTop + element.clientHeight < element.scrollHeight - 1 : element.scrollTop > 1
+        }
+        const whole: Edges = { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth }
+        // What a person sees of the control: the window, cut by each box around it that clips.
+        let seen = whole
+        const around: HTMLElement[] = []
+        for (let up = node.parentElement; up !== null; up = up.parentElement) {
+          if (!clips(up)) continue
+          seen = cut(seen, up)
+          around.push(up)
+        }
+        const below = Math.max(0, box.bottom - seen.bottom)
+        const above = Math.max(0, seen.top - box.top)
+        const toward: 'down' | 'up' | 'none' = below > 1 ? 'down' : above > 1 ? 'up' : carryOn ? 'down' : 'none'
+        const further = carryOn && around.some((element) => moves(element, true))
+        const reached = found && below + above <= 1 && !further
+        // A place where a wheel turn scrolls `scroller`: inside what a person sees of it, with nothing between
+        // the place and the scroller that would take the turn first.
+        const placeOn = (scroller: HTMLElement): { x: number; y: number; step: number } | null => {
+          let room = whole
+          for (let up: Element | null = scroller; up !== null; up = up.parentElement) {
+            if (up === scroller || clips(up)) room = cut(room, up)
+          }
+          for (const along of [0.5, 0.15, 0.85, 0.3, 0.7]) {
+            for (const across of [0.5, 0.15, 0.85]) {
+              const x = room.left + (room.right - room.left) * across
+              const y = room.top + (room.bottom - room.top) * along
+              const met = document.elementFromPoint(x, y)
+              if (met === null || !scroller.contains(met)) continue
+              let free = true
+              for (let each: Element | null = met; each !== null && each !== scroller; each = each.parentElement) {
+                if (moves(each, toward === 'down')) free = false
+              }
+              if (free) return { x, y, step: Math.max(24, Math.round((room.bottom - room.top) / 3)) }
+            }
+          }
+          return null
+        }
+        const scroller = toward === 'none' ? undefined : around.find((element) => moves(element, toward === 'down'))
+        return {
+          reached,
+          found,
+          at,
+          hidden: below + above,
+          toward,
+          scrolls: scroller === undefined ? null : `${scroller.tagName.toLowerCase()}.${scroller.className}`,
+          place: scroller === undefined ? null : placeOn(scroller)
+        }
+      }, toEnd)
+    let read = await look()
+    let turns = 0
+    while (!read.reached && read.place !== null && turns < WHEEL_TURNS) {
+      await page.mouse.move(read.place.x, read.place.y)
+      await page.mouse.wheel(0, read.toward === 'up' ? -read.place.step : read.place.step)
+      turns += 1
+      await atRest(page, control, `${name} after a turn of the wheel`)
+      read = await look()
+    }
+    const why =
+      read.toward === 'none'
+        ? 'it stands in view, and what stands over its centre cannot be scrolled away'
+        : read.scrolls === null
+          ? `no box around it scrolls ${read.toward}`
+          : read.place === null
+            ? `no place on ${read.scrolls} takes a wheel turn`
+            : 'the turns ran out'
+    expect(
+      read.reached,
+      `${name}: after ${String(turns)} turns of the wheel a hit test at the centre finds ${read.at}, ${String(Math.round(read.hidden))} px of it is out of view; ${why}`
+    ).toBe(true)
+  }
+
   // While an action has no confirmed outcome, sending is held back and a sentence says why. The
   // sentence sits above the field's line, so however long it runs the line keeps the composer's
   // floor: once the page is scrolled to the composer, the field and Send are whole in view, with the
@@ -3189,10 +3328,10 @@ test.describe("the phone's room for its terminal", () => {
         await field.fill('keep going')
         await expect(send).toBeDisabled()
         await expect(field).toHaveAttribute('aria-describedby', (await reason.getAttribute('id')) ?? 'no reason')
-        // Down to the composer, as a person scrolls: the composer's own scroll stays where it starts.
-        await page.locator('.m-main').evaluate((main) => {
-          main.scrollTop = main.scrollHeight
-        })
+        // Down to the composer, as a person scrolls: the wheel over the page, to its foot; the composer's own scroll
+        // stays where it starts.
+        await reachWithWheel(page, field, 'the field', true)
+        await reachWithWheel(page, send, 'Send', true)
         expect(await hiddenPart(field), 'the field is whole in view').toBeLessThanOrEqual(1)
         expect(await hiddenPart(send), 'Send is whole in view').toBeLessThanOrEqual(1)
         const reasonBox = await reason.boundingBox()
@@ -3219,8 +3358,33 @@ test.describe("the phone's room for its terminal", () => {
           `REASONS-BOX ${test.info().project.name}, ${surface}, ${String(phone.width)}x${String(phone.height)}, text at ${scale}: shows ${String(box.shown)} px of ${String(box.held)} px, bound ${box.bound}`
         )
         const release = page.getByRole('button', { name: 'I checked; send anyway' })
-        await release.scrollIntoViewIfNeeded()
+        await reachWithWheel(page, release, 'the way past the reason')
         expect(await hiddenPart(release), 'the way past the reason is whole in view once the box is scrolled to it').toBeLessThanOrEqual(1)
+        // In that same state the field's line and the key row stand whole in the window, and neither lies under the other.
+        const foot = await page.evaluate(() => {
+          const named = [
+            ['the field line', '.ms-composer-line'],
+            ['the key row', '.ms-keyrow']
+          ] as const
+          const drawn = named.flatMap(([part, selector]) => {
+            const node = document.querySelector<HTMLElement>(selector)
+            return node === null || getComputedStyle(node).display === 'none'
+              ? []
+              : [{ part, box: node.getBoundingClientRect() }]
+          })
+          const [line, keys] = drawn
+          const across = line && keys ? Math.min(line.box.right, keys.box.right) - Math.max(line.box.left, keys.box.left) : 0
+          const down = line && keys ? Math.min(line.box.bottom, keys.box.bottom) - Math.max(line.box.top, keys.box.top) : 0
+          return { seen: drawn.map((one) => one.part), over: across > 1 && down > 1 }
+        })
+        expect(foot.seen, 'the parts of the foot that are drawn').toEqual(['the field line', 'the key row'])
+        expect(foot.over, 'the field line and the key row do not lie over each other').toBe(false)
+        for (const [part, selector] of [
+          ['the field line', '.ms-composer-line'],
+          ['the key row', '.ms-keyrow']
+        ] as const) {
+          expect(await hiddenPart(page.locator(selector).first()), `${part} is whole in view`).toBeLessThanOrEqual(1)
+        }
       })
     }
   }
