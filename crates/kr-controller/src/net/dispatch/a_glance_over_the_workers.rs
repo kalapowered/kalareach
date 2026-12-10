@@ -8,6 +8,8 @@
 //! has a deadline of its own on the real clock, the stand-ins' bounds are injected at 100 ms, and
 //! every task a stand-in starts ends with it.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -43,8 +45,12 @@ const SHORT: Duration = Duration::from_millis(100);
 const LONG: Duration = Duration::from_secs(30);
 
 /// The bound that must not be the one to end a read: it is longer than a case may run, so that a
-/// read it would have to end runs the case out of its deadline instead.
+/// read it would have to end is left to the case's own bound.
 const NEVER: Duration = Duration::from_secs(600);
+
+/// How long a case lets a glance run that the injected bounds must end: a glance still running
+/// then has no bound that works, and the case says so by an assertion of its own.
+const TEN_SECONDS: Duration = Duration::from_secs(10);
 
 /// How a stand-in answers a forwarded glance.
 #[derive(Clone, Copy)]
@@ -63,8 +69,18 @@ enum Mode {
 type Seen = Arc<Mutex<Vec<ForwardedRequest>>>;
 
 /// What a case does while the host waits for a worker: it runs after the worker has noted a read
-/// and before the worker answers it.
-type Step = Arc<dyn Fn() + Send + Sync>;
+/// and before the worker answers it. It is awaited, so what it changes has changed by the time the
+/// worker answers.
+type Step = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// A [`Step`] that runs the future `make` makes each time a worker meets it.
+fn a_step<F, Fut>(make: F) -> Step
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Arc::new(move || -> Pin<Box<dyn Future<Output = ()> + Send>> { Box::pin(make()) })
+}
 
 /// An endpoint that proves itself as a worker and answers each forwarded glance as `mode` says.
 /// Every connection it accepts is a task of its own, which ends when the endpoint's task does.
@@ -137,7 +153,7 @@ fn glance_worker_stepping(
                             .unwrap_or_else(PoisonError::into_inner)
                             .push((*read).clone());
                         if let Some(step) = &step {
-                            step();
+                            step().await;
                         }
                         let asked: SessionGlanceParams = read
                             .request
@@ -215,21 +231,24 @@ async fn another_worker(
     mode: Mode,
     level: kr_protocol::retained::Level,
 ) -> (SessionId, Seen, tokio::task::JoinHandle<()>) {
-    another_worker_stepping(world, mode, level, None).await
+    let session_id = SessionId::new(kr_ipc::new_uuid());
+    another_worker_stepping(world, session_id, 2, mode, level, None).await
 }
 
-/// As [`another_worker`], with a `step` that the worker runs after it has noted a read and before
-/// it answers.
+/// As [`another_worker`], for the session `session_id` on the display `display`, with a `step` that
+/// the worker runs after it has noted a read and before it answers. Two workers of one daemon need
+/// two displays.
 async fn another_worker_stepping(
     world: &Silent,
+    session_id: SessionId,
+    display: u64,
     mode: Mode,
     level: kr_protocol::retained::Level,
     step: Option<Step>,
 ) -> (SessionId, Seen, tokio::task::JoinHandle<()>) {
-    let session_id = SessionId::new(kr_ipc::new_uuid());
     let environment = world._temp.environment();
     let endpoint = environment
-        .worker_endpoint(DisplayNumber::new(2))
+        .worker_endpoint(DisplayNumber::new(display))
         .expect("an endpoint");
     let identity = Arc::new(
         WorkerIdentity::generate(
@@ -246,7 +265,7 @@ async fn another_worker_stepping(
         session_id,
         session_epoch: SessionEpoch::V1,
         environment_id: world.environment_id,
-        display_number: DisplayNumber::new(2),
+        display_number: DisplayNumber::new(display),
         boot_identity: identity.boot_identity().clone(),
         process_start_identity: identity.process_start_identity().clone(),
         protocol_version: kr_protocol::hello::PROTOCOL_VERSION,
@@ -450,6 +469,26 @@ async fn a_session_the_grant_does_not_admit_has_no_entry_and_its_worker_is_never
             "the worker of a session not admitted was never asked"
         );
 
+        // A session not admitted never reaches the directory: with the directory held, and the
+        // worker's bound at never, a glance of such sessions still ends at once with no entry.
+        let held = world.controller.directory.lock().await;
+        let ended = tokio::time::timeout(
+            TEN_SECONDS,
+            glance_within(
+                &connection,
+                &glance_request(4, &[world.session_id, absent]),
+                bounds(NEVER, SHORT),
+            ),
+        )
+        .await;
+        drop(held);
+        assert!(
+            ended.is_ok(),
+            "a session not admitted waited for the directory"
+        );
+        let held_answer = ended.expect("the glance ended");
+        assert_eq!(told(&held_answer), Ok(Vec::new()));
+
         // The list keeps the order of the call and leaves the denied one out.
         let mixed = glance_within(
             &connection,
@@ -528,12 +567,17 @@ async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_work
         let device = paired(&world.controller, 13, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let without = SessionId::new(kr_ipc::new_uuid());
-        let answer = glance_within(
-            &connection,
-            &glance_request(1, &[world.session_id, wrong, without]),
-            bounds(SHORT, NEVER),
+        let ended = tokio::time::timeout(
+            TEN_SECONDS,
+            glance_within(
+                &connection,
+                &glance_request(1, &[world.session_id, wrong, without]),
+                bounds(SHORT, NEVER),
+            ),
         )
         .await;
+        assert!(ended.is_ok(), "the worker's own bound ended the glance");
+        let answer = ended.expect("the glance ended");
         let entries = told(&answer).expect("the call is answered");
         assert_eq!(entries.len(), 2, "the session with no worker has no entry");
         for (entry, session_id) in entries.iter().zip([world.session_id, wrong]) {
@@ -561,7 +605,13 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
         let device = paired(&world.controller, 14, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let request = glance_request(1, &[world.session_id]);
-        let stalled = glance_within(&connection, &request, bounds(NEVER, SHORT)).await;
+        let ended = tokio::time::timeout(
+            TEN_SECONDS,
+            glance_within(&connection, &request, bounds(NEVER, SHORT)),
+        )
+        .await;
+        assert!(ended.is_ok(), "the batch's bound ended a stalled worker");
+        let stalled = ended.expect("the glance ended");
         assert_eq!(
             told(&stalled)
                 .expect("answered")
@@ -572,8 +622,14 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
         );
         // The directory held: the lookup inside the batch waits, and the batch's bound ends it.
         let held = world.controller.directory.lock().await;
-        let lookup = glance_within(&connection, &request, bounds(NEVER, SHORT)).await;
+        let ended = tokio::time::timeout(
+            TEN_SECONDS,
+            glance_within(&connection, &request, bounds(NEVER, SHORT)),
+        )
+        .await;
         drop(held);
+        assert!(ended.is_ok(), "the batch's bound ended a stalled lookup");
+        let lookup = ended.expect("the glance ended");
         assert_eq!(
             told(&lookup)
                 .expect("answered")
@@ -622,15 +678,20 @@ async fn a_worker_whose_level_cannot_read_a_glance_is_sent_nothing() {
     .expect("the case ends in time");
 }
 
-/// Opens `connection` for `session_id`, or for the host where it is none.
-async fn open(connection: &super::RemoteConnection, session_id: Option<SessionId>) {
+/// Opens `connection` for `session_id` under `grant_id` (the pairing grant where it is none), or
+/// for the host where no session is named.
+async fn open(
+    connection: &super::RemoteConnection,
+    session_id: Option<SessionId>,
+    grant_id: Option<kr_protocol::ids::GrantId>,
+) {
     let request = Request {
         request_id: RequestId::new(90),
         method: Method::SessionOpen.into(),
         method_version: MethodVersion::V1,
         params: ParamsValue::from_typed(&kr_protocol::session::SessionOpenParams {
             session_id: Nullable(session_id),
-            grant_id: Nullable::null(),
+            grant_id: Nullable(grant_id),
         })
         .expect("encodes"),
     };
@@ -658,7 +719,7 @@ async fn a_connection_scoped_to_a_session_or_to_the_host_is_served_as_its_scope_
             another_worker(&world, Mode::Working, Level::this()).await;
         let controller = &world.controller;
         let scoped = super::RemoteConnection::for_test(controller, paired(controller, 17, |_| {}));
-        open(&scoped, Some(world.session_id)).await;
+        open(&scoped, Some(world.session_id), None).await;
         let answer = glance_within(
             &scoped,
             &glance_request(2, &[other, world.session_id]),
@@ -682,7 +743,7 @@ async fn a_connection_scoped_to_a_session_or_to_the_host_is_served_as_its_scope_
         );
 
         let hosted = super::RemoteConnection::for_test(controller, paired(controller, 18, |_| {}));
-        open(&hosted, None).await;
+        open(&hosted, None, None).await;
         let answer = glance_within(&hosted, &glance_request(3, &[other]), bounds(LONG, LONG)).await;
         assert_eq!(told(&answer).expect("answered").len(), 1);
         assert_eq!(
@@ -881,14 +942,19 @@ async fn a_call_the_decision_refuses_after_the_batch_is_refused_whole_and_the_wo
         let ending = Arc::new(AtomicBool::new(false));
         let step: Step = {
             let (ending, wall) = (Arc::clone(&ending), Arc::clone(&wall));
-            Arc::new(move || {
-                if ending.load(Ordering::SeqCst) {
-                    wall.store(expires_at_ms + 1_000, Ordering::SeqCst);
+            a_step(move || {
+                let (ending, wall) = (Arc::clone(&ending), Arc::clone(&wall));
+                async move {
+                    if ending.load(Ordering::SeqCst) {
+                        wall.store(expires_at_ms + 1_000, Ordering::SeqCst);
+                    }
                 }
             })
         };
+        let other = SessionId::new(kr_ipc::new_uuid());
         let (other, other_seen, other_serving) =
-            another_worker_stepping(&world, Mode::Working, Level::this(), Some(step)).await;
+            another_worker_stepping(&world, other, 2, Mode::Working, Level::this(), Some(step))
+                .await;
         let device = paired(controller, 22, |grant| {
             grant.expiry = kr_protocol::grant::GrantExpiry::At {
                 expires_at_ms: kr_protocol::scalars::TimestampMs::new(expires_at_ms),
@@ -933,6 +999,320 @@ async fn a_call_the_decision_refuses_after_the_batch_is_refused_whole_and_the_wo
         );
         other_serving.abort();
         world.serving.abort();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A share of `session_id` issued to `device` for viewing, active, ending at `expiry`, with a
+/// history scope that the pairing grant's is not, so that a read that carries the one can be told
+/// from a read that carries the other.
+fn a_share_of(
+    controller: &crate::service::Controller,
+    device: &crate::service::net::devices::DeviceRecord,
+    session_id: SessionId,
+    expiry: kr_protocol::grant::GrantExpiry,
+) -> kr_protocol::grant::Grant {
+    let (mut grant, _) =
+        crate::service::net::tests::granted(expiry, controller.policy().authority_revision());
+    grant.issuer_device_id = controller.sharing().host_device_id();
+    grant.recipient_device_id = device.device_id;
+    grant.session_selector = kr_protocol::grant::SessionSelector::These {
+        session_ids: [session_id].into_iter().collect(),
+    };
+    grant.actions = [kr_protocol::rights::ActionRight::SessionView]
+        .into_iter()
+        .collect();
+    grant.history.include_live_screen = true;
+    controller
+        .sharing()
+        .grants()
+        .issue(
+            &crate::grants::GrantRecord {
+                grant: grant.clone(),
+                session_id: Some(session_id),
+                issued_at_ms: 1,
+                activated_at_ms: Some(2),
+                revoked_at_ms: None,
+                revoked_by_parent: None,
+            },
+            || Ok(()),
+        )
+        .expect("the share is written");
+    grant
+}
+
+/// A device whose pairing grant admits no session and which holds one active share of a session,
+/// with the worker of that session and the worker of another session in the daemon.
+struct Guest {
+    world: Silent,
+    device: crate::service::net::devices::DeviceRecord,
+    share: kr_protocol::grant::Grant,
+    shared: SessionId,
+    shared_seen: Seen,
+    other: SessionId,
+    other_seen: Seen,
+    servings: [tokio::task::JoinHandle<()>; 2],
+}
+
+impl Guest {
+    /// Ends every task the guest's workers and the daemon's worker run.
+    fn end(self) {
+        for serving in &self.servings {
+            serving.abort();
+        }
+        self.world.serving.abort();
+    }
+}
+
+/// Makes a [`Guest`] in `world`, the share ending at `expiry`. `during` is given the daemon and the
+/// share's identity, and may return what the shared session's worker does while it answers.
+async fn a_guest(
+    world: Silent,
+    expiry: kr_protocol::grant::GrantExpiry,
+    during: impl FnOnce(&Arc<crate::service::Controller>, kr_protocol::ids::GrantId) -> Option<Step>,
+) -> Guest {
+    let controller = &world.controller;
+    let shared = fake::open_session(controller).await;
+    let device = paired(controller, 23, |grant| {
+        grant.session_selector = kr_protocol::grant::SessionSelector::None;
+    });
+    let share = a_share_of(controller, &device, shared, expiry);
+    let step = during(controller, share.grant_id);
+    let (shared, shared_seen, shared_serving) =
+        another_worker_stepping(&world, shared, 2, Mode::Working, Level::this(), step).await;
+    let other = SessionId::new(kr_ipc::new_uuid());
+    let (other, other_seen, other_serving) =
+        another_worker_stepping(&world, other, 3, Mode::Working, Level::this(), None).await;
+    Guest {
+        world,
+        device,
+        share,
+        shared,
+        shared_seen,
+        other,
+        other_seen,
+        servings: [shared_serving, other_serving],
+    }
+}
+
+/// A guest on the connection opened for its share's session is told of that session alone, and the
+/// worker is asked as the share: its identity and its history scope, not the pairing grant's. The
+/// worker of the other session named in the same call is asked nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_on_its_shares_connection_is_told_of_the_shared_session_alone_and_as_the_share() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, _seen) = world(Mode::Stalled).await;
+        let guest = a_guest(world, kr_protocol::grant::GrantExpiry::Never, |_, _| None).await;
+        let connection =
+            super::RemoteConnection::for_test(&guest.world.controller, guest.device.clone());
+        open(&connection, Some(guest.shared), Some(guest.share.grant_id)).await;
+        let answer = glance_within(
+            &connection,
+            &glance_request(2, &[guest.other, guest.shared]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            told(&answer).map(|entries| entries
+                .iter()
+                .map(|entry| entry.session_id)
+                .collect::<Vec<_>>()),
+            Ok(vec![guest.shared]),
+            "the shared session, and no other: {answer:?}"
+        );
+        let sent = reads(&guest.shared_seen);
+        assert_eq!(sent.len(), 1, "the shared session's worker was asked once");
+        assert_eq!(
+            sent[0].actor.grant_id,
+            Nullable::some(guest.share.grant_id),
+            "as the share"
+        );
+        assert_eq!(
+            sent[0].actor.device_id,
+            Nullable::some(guest.device.device_id)
+        );
+        assert_ne!(
+            guest.share.history, guest.device.grant.history,
+            "the two histories differ, so that the next assertion tells them apart"
+        );
+        assert_eq!(
+            sent[0].history.as_ref(),
+            Some(&guest.share.history),
+            "under the share's history scope"
+        );
+        assert_eq!(
+            reads(&guest.other_seen).len(),
+            0,
+            "the other session's worker was never asked"
+        );
+        guest.end();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The same guest on a connection opened for the host is told of no session, and no worker is read:
+/// its pairing grant admits none, and a share is not chosen on its behalf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_on_a_host_connection_is_told_of_no_session_and_no_worker_is_read() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (world, _seen) = world(Mode::Stalled).await;
+        let guest = a_guest(world, kr_protocol::grant::GrantExpiry::Never, |_, _| None).await;
+        let connection =
+            super::RemoteConnection::for_test(&guest.world.controller, guest.device.clone());
+        open(&connection, None, None).await;
+        let answer = glance_within(
+            &connection,
+            &glance_request(2, &[guest.shared, guest.other]),
+            bounds(LONG, LONG),
+        )
+        .await;
+        assert_eq!(
+            told(&answer),
+            Ok(Vec::new()),
+            "no entry for a session only a share admits: {answer:?}"
+        );
+        assert_eq!(reads(&guest.shared_seen).len(), 0);
+        assert_eq!(reads(&guest.other_seen).len(), 0);
+        guest.end();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// How a guest's share ends while the worker of its session answers.
+#[derive(Clone, Copy)]
+enum ShareEnds {
+    Revoked,
+    Expires,
+}
+
+/// A guest on its share's connection makes a call that is answered, and then a second call during
+/// whose read the share ends as `ends` says. Returns the guest and the second call's answer.
+async fn a_guest_whose_share_ends_while_the_worker_answers(
+    ends: ShareEnds,
+) -> (Guest, ControlFrame) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (continuous, wall, clocks) = crate::service::net::tests::manual_clocks();
+    let (world, _seen) = world_on(clocks, Mode::Stalled).await;
+    let expires_at_ms = wall.load(Ordering::SeqCst) + 10 * 60 * 1000;
+    let ending = Arc::new(AtomicBool::new(false));
+    let guest = a_guest(
+        world,
+        kr_protocol::grant::GrantExpiry::At {
+            expires_at_ms: kr_protocol::scalars::TimestampMs::new(expires_at_ms),
+        },
+        {
+            let ending = Arc::clone(&ending);
+            move |controller, share_id| {
+                let controller = Arc::clone(controller);
+                Some(a_step(move || {
+                    let (ending, wall, continuous, controller) = (
+                        Arc::clone(&ending),
+                        Arc::clone(&wall),
+                        continuous.clone(),
+                        Arc::clone(&controller),
+                    );
+                    async move {
+                        if !ending.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        match ends {
+                            ShareEnds::Revoked => {
+                                controller
+                                    .revoke_grant(
+                                        share_id,
+                                        crate::service::Audience::Host,
+                                        None,
+                                        None,
+                                    )
+                                    .await
+                                    .expect("the share is revoked");
+                            }
+                            ShareEnds::Expires => {
+                                wall.store(expires_at_ms + 1_000, Ordering::SeqCst);
+                                continuous.advance(Duration::from_secs(11 * 60));
+                            }
+                        }
+                    }
+                }))
+            }
+        },
+    )
+    .await;
+    let connection =
+        super::RemoteConnection::for_test(&guest.world.controller, guest.device.clone());
+    open(&connection, Some(guest.shared), Some(guest.share.grant_id)).await;
+    let control = glance_within(
+        &connection,
+        &glance_request(2, &[guest.shared]),
+        bounds(LONG, LONG),
+    )
+    .await;
+    assert_eq!(
+        told(&control)
+            .expect("the share stands, and the call is answered")
+            .len(),
+        1
+    );
+    assert_eq!(
+        reads(&guest.shared_seen).len(),
+        1,
+        "the control's worker was asked"
+    );
+    ending.store(true, Ordering::SeqCst);
+    let refused = glance_within(
+        &connection,
+        &glance_request(3, &[guest.shared]),
+        bounds(LONG, LONG),
+    )
+    .await;
+    (guest, refused)
+}
+
+/// A share that is revoked while the worker of its session answers refuses the whole call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_revoked_while_its_worker_answers_refuses_the_whole_call() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (guest, refused) =
+            a_guest_whose_share_ends_while_the_worker_answers(ShareEnds::Revoked).await;
+        assert_eq!(
+            reads(&guest.shared_seen).len(),
+            2,
+            "the worker was asked, and answered before the share was revoked"
+        );
+        assert_eq!(
+            told(&refused),
+            Err(ErrorCode::PermissionDenied),
+            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
+        );
+        guest.end();
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// A share that runs out while the worker of its session answers refuses the whole call. Nothing
+/// but the decision after the batch can find it: the registration stands, and the pairing grant
+/// has no end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_that_runs_out_while_its_worker_answers_refuses_the_whole_call() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (guest, refused) =
+            a_guest_whose_share_ends_while_the_worker_answers(ShareEnds::Expires).await;
+        assert_eq!(
+            reads(&guest.shared_seen).len(),
+            2,
+            "the worker was asked, and answered before the share ran out"
+        );
+        assert_eq!(
+            told(&refused),
+            Err(ErrorCode::PermissionDenied),
+            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
+        );
+        guest.end();
     })
     .await
     .expect("the case ends in time");
