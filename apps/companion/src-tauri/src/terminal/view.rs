@@ -106,6 +106,32 @@ impl Written {
     }
 }
 
+/// What the write of a launch leaves to do, and whether the view ends with it.
+///
+/// A frame that could not be built left nothing: the launch is answered at once as not sent, and the
+/// view stays open. A write that failed may have left in part: the launch stays among `launches`,
+/// where the end of the view answers it as unknown, and the view ends. A whole write keeps the
+/// launch until the session answers it.
+fn launch_written(
+    written: &Written,
+    launches: &mut BTreeMap<RequestId, Reply<ShellLaunchResult>>,
+    request_id: RequestId,
+) -> bool {
+    match written {
+        Written::Whole => false,
+        Written::NotBuilt => {
+            if let Some(reply) = launches.remove(&request_id) {
+                let _ = reply.send(Err(CommandError::local_failure(
+                    "This launch could not be written.",
+                )
+                .not_sent()));
+            }
+            false
+        }
+        Written::Failed => true,
+    }
+}
+
 /// How many recoveries in a row may pass without a complete screen before the view ends.
 ///
 /// A recovery asks the session for a fresh screen. A host whose screens never decode would have the
@@ -1444,25 +1470,13 @@ impl View {
         // Kept before the write: a write that failed may have left in part, and the launch is then
         // not known to have failed.
         self.launches.insert(request_id, reply);
-        match self
+        let written = self
             .mutation(request_id, Method::ShellLaunch, &params)
-            .await
-        {
-            Written::Whole => None,
-            // The frame was never built, so nothing of the launch left: the view stays open and
-            // the person is told that nothing was sent.
-            Written::NotBuilt => {
-                if let Some(reply) = self.launches.remove(&request_id) {
-                    let _ = reply.send(Err(CommandError::local_failure(
-                        "This launch could not be written.",
-                    )
-                    .not_sent()));
-                }
-                None
-            }
-            // A write that failed may have left in part, so the launch is answered as unknown
-            // when the view ends.
-            Written::Failed => Some(self.lost()),
+            .await;
+        if launch_written(&written, &mut self.launches, request_id) {
+            Some(self.lost())
+        } else {
+            None
         }
     }
 
@@ -1593,12 +1607,70 @@ impl View {
 
 #[cfg(test)]
 mod tests {
-    use super::{LaunchReadStage, Step, build_name, launch_read_step, not_opened};
+    use super::{
+        LaunchReadStage, Step, Written, build_name, launch_read_step, launch_written, not_opened,
+    };
     use crate::launch::LaunchSurfaceAnswer;
+    use kr_client::error::Known;
     use kr_protocol::envelope::{Outcome, ParamsValue};
     use kr_protocol::error::{ErrorCode, ProtocolError};
-    use kr_protocol::ids::BuildId;
+    use kr_protocol::ids::{BuildId, RequestId};
+    use kr_protocol::root::ShellLaunchResult;
     use kr_protocol::scalars::Nullable;
+    use std::collections::BTreeMap;
+    use tokio::sync::oneshot::{self, error::TryRecvError};
+
+    type Launches = BTreeMap<RequestId, super::Reply<ShellLaunchResult>>;
+    type Told = oneshot::Receiver<Result<ShellLaunchResult, crate::error::CommandError>>;
+
+    /// A launch waiting for its answer, as a view holds it, and where its answer will be said.
+    fn waiting() -> (Launches, Told, RequestId) {
+        let (reply, answered) = oneshot::channel();
+        let request_id = RequestId::new(7);
+        (BTreeMap::from([(request_id, reply)]), answered, request_id)
+    }
+
+    /// A launch whose frame could not be built left nothing: it is answered at once as not sent,
+    /// nothing waits for the session any more, and the view stays open.
+    #[test]
+    fn a_launch_whose_frame_could_not_be_built_is_answered_as_not_sent_and_the_view_stays_open() {
+        let (mut launches, mut answered, request_id) = waiting();
+
+        let ends = launch_written(&Written::NotBuilt, &mut launches, request_id);
+
+        assert!(!ends, "the view stays open");
+        assert!(launches.is_empty(), "nothing waits for the session");
+        let told = answered
+            .try_recv()
+            .expect("the launch is answered")
+            .expect_err("as a failure");
+        assert_eq!(told.outcome, Known::NotSent, "{told:?}");
+    }
+
+    /// A write that failed may have left in part: the launch stays held, so that the end of the view
+    /// answers it as unknown, and the view ends.
+    #[test]
+    fn a_launch_whose_write_failed_stays_held_for_the_end_of_the_view_and_the_view_ends() {
+        let (mut launches, mut answered, request_id) = waiting();
+
+        let ends = launch_written(&Written::Failed, &mut launches, request_id);
+
+        assert!(ends, "the view ends");
+        assert!(launches.contains_key(&request_id), "the launch stays held");
+        assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    /// A launch written whole waits for the session's answer, and the view goes on.
+    #[test]
+    fn a_launch_written_whole_waits_for_the_session_and_the_view_goes_on() {
+        let (mut launches, mut answered, request_id) = waiting();
+
+        let ends = launch_written(&Written::Whole, &mut launches, request_id);
+
+        assert!(!ends, "the view goes on");
+        assert!(launches.contains_key(&request_id), "the launch stays held");
+        assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+    }
 
     /// A build identifier is said when it is a program's name and a release, and any other text a
     /// worker states is replaced rather than repeated.
