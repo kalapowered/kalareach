@@ -8,7 +8,16 @@
  * transition and animation under it.
  */
 
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject
+} from 'react'
 
 import { useApp } from '../../app/state'
 import { Sheet } from '../../components/ui'
@@ -39,12 +48,23 @@ function contextOf(openLink: (url: string) => void, images: Images): MarkdownCon
   }
 }
 
-/** The text of one row as the sheet holds it: what it was when the person opened it. */
-interface Snapshot {
+/** What a row gives the sheet: the words of the entry it shows, as they are when the person asks for all of them. */
+interface Held {
+  /** The entry's identity in the stream: the host's row, or the send of this device. */
+  readonly id: string
   readonly title: string
   readonly text: string
   readonly markdown: boolean
   readonly omitted: number
+}
+
+/**
+ * The copy of one entry's words that the sheet holds. It stays a copy: a later revision of the entry
+ * changes the row and not the sheet. It carries the opening it was taken under, and ends with that opening
+ * and with the entry.
+ */
+interface Snapshot extends Held {
+  readonly opening: string
 }
 
 /** What the conversation holds, and what stands about it that a row cannot say. */
@@ -56,6 +76,7 @@ export function Stream({
   emptyWords,
   openLink,
   opening,
+  over,
   keeper,
   sends,
   aim,
@@ -79,6 +100,8 @@ export function Stream({
   readonly openLink: (url: string) => void
   /** The screen's opening of the session, or the empty string before it has one: what the stream holds of it ends with it. */
   readonly opening: string
+  /** Whether the opening has ended or been refused, so that nothing more may be sent and what a sheet holds is not kept. */
+  readonly over: boolean
   readonly keeper: Keeper
 }): ReactNode {
   const { port } = useApp()
@@ -93,6 +116,26 @@ export function Stream({
   const opener = useRef<HTMLElement | null>(null)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
+  // What the opening stands for: its token, and whether it still lets the person read. Each of its changes ends a copy.
+  const standing = `${opening}|${over ? 'over' : 'open'}`
+  // Every entry that the stream holds, drawn or not: the host's rows of the log and the sends of this device.
+  const holds = useMemo(() => new Set([...stream.ids, ...sends.map((send) => send.localId)]), [stream.ids, sends])
+  // The copy is the sheet's only while the entry it was taken from is held and the opening it was taken under stands.
+  const copy = snapshot !== null && snapshot.opening === standing && holds.has(snapshot.id) ? snapshot : null
+  // A copy that has ended is cleared in the render that finds it so, never drawn once more, and its sheet closes.
+  if (snapshot !== null && copy === null) {
+    setSnapshot(null)
+    setSheetOpen(false)
+  }
+  // Whether the sheet is wanted open, read by the cleanup of its words when the sheet has gone.
+  const sheetWanted = useRef(false)
+  useEffect(() => {
+    sheetWanted.current = sheetOpen && copy !== null
+  })
+  // The sheet has gone after a close: the copy goes with it, so that no later sheet can show it.
+  const sheetGone = useCallback(() => {
+    if (!sheetWanted.current) setSnapshot(null)
+  }, [])
   const first = stream.rows[0]?.id ?? ''
   const last = stream.rows.at(-1)?.id ?? ''
   const { fresh, toEnd, hold } = useReaderPlace({
@@ -143,9 +186,9 @@ export function Stream({
       keeper.toggle(key)
     }
   }
-  const showAll = (from: HTMLElement, held: Snapshot) => {
+  const showAll = (from: HTMLElement, words: Held) => {
     opener.current = from
-    setSnapshot(held)
+    setSnapshot({ ...words, opening: standing })
     setSheetOpen(true)
   }
   return (
@@ -213,9 +256,9 @@ export function Stream({
         </div>
       ) : null}
       <Sheet
-        open={sheetOpen}
-        title={snapshot?.title ?? 'Message'}
-        closeLabel={`Close ${(snapshot?.title ?? 'message').toLowerCase()}`}
+        open={sheetOpen && copy !== null}
+        title={copy?.title ?? 'Message'}
+        closeLabel={`Close ${(copy?.title ?? 'message').toLowerCase()}`}
         onClose={() => {
           setSheetOpen(false)
         }}
@@ -223,17 +266,25 @@ export function Stream({
         returnWithin={scroller}
         focusWhenGone={() => scroller.current}
       >
-        <div className="m-sheet-text" data-testid="stream-sheet">
-          {snapshot === null ? null : snapshot.markdown ? (
-            renderMarkdown(snapshot.text, contextOf(openLink, images))
-          ) : (
-            <p className="m-pre">{snapshot.text}</p>
-          )}
-          <Omitted bytes={snapshot?.omitted ?? 0} />
-        </div>
+        <SheetWords gone={sheetGone}>
+          <div className="m-sheet-text" data-testid="stream-sheet">
+            {copy === null ? null : copy.markdown ? (
+              renderMarkdown(copy.text, contextOf(openLink, images))
+            ) : (
+              <p className="m-pre">{copy.text}</p>
+            )}
+            <Omitted bytes={copy?.omitted ?? 0} />
+          </div>
+        </SheetWords>
       </Sheet>
     </>
   )
+}
+
+/** The words inside the sheet: the sheet draws them only while it is on the screen, so their going is its going. */
+function SheetWords({ gone, children }: { readonly gone: () => void; readonly children: ReactNode }): ReactNode {
+  useEffect(() => gone, [gone])
+  return children
 }
 
 function RowView({
@@ -249,7 +300,7 @@ function RowView({
   readonly keeper: Keeper
   readonly openLink: (url: string) => void
   readonly images: Images
-  readonly showAll: (from: HTMLElement, held: Snapshot) => void
+  readonly showAll: (from: HTMLElement, words: Held) => void
   /** Whether the row is the person's own and first stands here, so that it fades in. */
   readonly fading: boolean
   readonly faded: () => void
@@ -271,7 +322,7 @@ function OwnRowView({
 }: {
   readonly row: OwnRow
   readonly keeper: Keeper
-  readonly showAll: (from: HTMLElement, held: Snapshot) => void
+  readonly showAll: (from: HTMLElement, words: Held) => void
   readonly fading: boolean
   readonly faded: () => void
 }): ReactNode {
@@ -288,7 +339,7 @@ function OwnRowView({
             keeper={keeper}
             signature={row.text.length}
             onAll={(from) => {
-              showAll(from, { title: 'Your message', text: row.text, markdown: false, omitted: 0 })
+              showAll(from, { id: row.id, title: 'Your message', text: row.text, markdown: false, omitted: 0 })
             }}
           >
             <p className="m-pre">{row.text}</p>
@@ -318,7 +369,7 @@ function HostRowView({
   readonly keeper: Keeper
   readonly openLink: (url: string) => void
   readonly images: Images
-  readonly showAll: (from: HTMLElement, held: Snapshot) => void
+  readonly showAll: (from: HTMLElement, words: Held) => void
 }): ReactNode {
   switch (row.kind) {
     case 'message':
@@ -330,7 +381,7 @@ function HostRowView({
             keeper={keeper}
             signature={row.text.length}
             onAll={(from) => {
-              showAll(from, { title: 'Message', text: row.text, markdown: true, omitted: row.omitted })
+              showAll(from, { id: row.id, title: 'Message', text: row.text, markdown: true, omitted: row.omitted })
             }}
           >
             <div className="m-text">
@@ -380,7 +431,7 @@ function HostRowView({
                 keeper={keeper}
                 signature={row.text.length}
                 onAll={(from) => {
-                  showAll(from, { title: row.label, text: row.text, markdown: false, omitted: row.omitted })
+                  showAll(from, { id: row.id, title: row.label, text: row.text, markdown: false, omitted: row.omitted })
                 }}
               >
                 <p className="m-pre">{row.text}</p>
@@ -401,7 +452,7 @@ function HostRowView({
               keeper={keeper}
               signature={row.text.length}
               onAll={(from) => {
-                showAll(from, { title: row.label, text: row.text, markdown: false, omitted: row.omitted })
+                showAll(from, { id: row.id, title: row.label, text: row.text, markdown: false, omitted: row.omitted })
               }}
             >
               <p className="m-pre m-quiet-text">{row.text}</p>

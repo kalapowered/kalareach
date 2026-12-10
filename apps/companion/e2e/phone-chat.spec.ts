@@ -783,6 +783,22 @@ test('imports an image only when its control is pressed, says why a refused impo
   expect(await importedImages(page), 'the sheet asks for nothing that was imported').toEqual([image])
 })
 
+test('takes the words out of an open sheet when the host withdraws the authority under it', async ({ page }) => {
+  await open(page)
+  await say(page, [['message', longMessage('The last paragraph of the message.')]])
+  await expect(page.getByText('The last paragraph of the message.')).toHaveCount(1, { timeout: READ })
+  await openSheet(page)
+  const sheet = page.getByTestId('stream-sheet')
+  await expect(sheet.getByText('The last paragraph of the message.')).toBeVisible()
+  await page.evaluate((session) => {
+    window.krTestHost?.standings.say(session, { state: 'ended', reason: 'revoked' })
+  }, SESSION)
+  await expect(sheet.getByText('The last paragraph of the message.')).toHaveCount(0)
+  await expect(sheet.getByText('Paragraph 1 of the message.')).toHaveCount(0)
+  // The sheet goes with its words, and the row it was opened from stays as the page drew it.
+  await expect(sheet).toHaveCount(0)
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {
