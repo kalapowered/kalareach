@@ -1653,7 +1653,7 @@ export function Sheet({
     onClose()
   }, [onClose, held])
 
-  useSheetBackEntry(open && backEntry, close)
+  useSheetBackEntry(open && backEntry, close, held)
 
   // Back to where it sits from wherever it is on the screen now, with the velocity it has.
   const returnToRest = useCallback(
