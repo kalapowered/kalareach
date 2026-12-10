@@ -185,17 +185,22 @@ async function stackOf(page: Page) {
       if (at.width === 0 || at.height === 0) continue
       outside = Math.max(outside, box.top - at.top, at.bottom - box.bottom)
     }
+    const style = getComputedStyle(node)
     return {
       height: box.height,
       pane: pane?.height ?? 0,
       natural: node.scrollHeight,
       outside,
+      above: node.hasAttribute('data-above'),
+      below: node.hasAttribute('data-below'),
+      // The soft edge as it is drawn: the stack's mask, which is 'none' where no edge is drawn.
+      mask: style.getPropertyValue('mask-image') || style.getPropertyValue('-webkit-mask-image'),
       top: node.scrollTop,
       more: node.scrollHeight - node.clientHeight,
       role: node.getAttribute('role'),
       name: node.getAttribute('aria-label'),
       tabindex: node.getAttribute('tabindex'),
-      overscroll: getComputedStyle(node).overscrollBehaviorY,
+      overscroll: style.overscrollBehaviorY,
       title: title?.textContent ?? null,
       // How far the first line of the title lies inside the stack's box: its top and its first line's end.
       titleStarts: head === null ? null : head.top - box.top,
@@ -242,6 +247,47 @@ for (const phone of PHONES) {
     expect(Math.abs(rest.height - rest.pane / 2), "the stack's height against half of the session").toBeLessThanOrEqual(1)
     expect(rest.top, 'the stack rests at its top').toBe(0)
     expect(rest.titleLineEnds ?? 99, "where the title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
+  })
+}
+
+// A soft edge shows where more stands beyond the stack: at the lower edge while more stands below, at the
+// upper edge while something stands above, at both in between, never at an end, and not at all while
+// nothing scrolls.
+test('at the largest text on 320 by 568 a soft edge shows where more stands beyond the stack, and not at an end', async ({
+  page
+}) => {
+  await openWithNotices(page, SMALL, '312%')
+  const edgesOf = async () => {
+    const read = await stackOf(page)
+    return `${read.above ? 'above' : 'no above'}, ${read.below ? 'below' : 'no below'}`
+  }
+  const rest = await stackOf(page)
+  expect(rest.top, 'the stack rests at its top').toBe(0)
+  expect(await edgesOf(), 'the edges at rest').toBe('no above, below')
+  expect(rest.mask, 'the mask at rest').not.toBe('none')
+
+  const stack = page.locator('.ms-banners')
+  await stack.evaluate((node) => {
+    node.scrollTop = (node.scrollHeight - node.clientHeight) / 2
+  })
+  await expect.poll(edgesOf, { message: 'the edges in the middle of the stack' }).toBe('above, below')
+  expect((await stackOf(page)).mask, 'the mask in the middle').not.toBe('none')
+
+  await stack.evaluate((node) => {
+    node.scrollTop = node.scrollHeight
+  })
+  await expect.poll(edgesOf, { message: 'the edges at the end of the stack' }).toBe('above, no below')
+  expect((await stackOf(page)).mask, 'the mask at the end, at its upper edge').not.toBe('none')
+})
+
+for (const phone of PHONES) {
+  test(`no soft edge is drawn while nothing scrolls, on ${phone.label} at the ordinary text size`, async ({ page }) => {
+    await openWithNotices(page, phone, '100%')
+    const read = await stackOf(page)
+    expect(read.more, 'the scroll range of the stack').toBeLessThanOrEqual(1)
+    expect(read.above, 'a mark of more above').toBe(false)
+    expect(read.below, 'a mark of more below').toBe(false)
+    expect(read.mask, 'the mask').toBe('none')
   })
 }
 

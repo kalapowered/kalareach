@@ -49,6 +49,51 @@
   border-radius: var(--radius-control, 12px);
 }
 
+/*
+ * A soft edge shows where more stands beyond the stack: the stack's own content fades to nothing over
+ * one line of the caption (the stack writes the height as `--ms-fade`) at the lower edge while more
+ * stands below and at the upper edge while something stands above. There is no fade at an end and none
+ * while nothing scrolls, and the closed form is not under it: the bound leaves it the room. The mask
+ * follows the scroll position and does not move by itself, so reduced motion has nothing to take away.
+ * Where the person asked for forced colours or more contrast it is not drawn, so that no word is dimmed
+ * and the cut stands as a plain edge.
+ */
+.ms-banners[data-below] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--ms-fade, 1.3rem)), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--ms-fade, 1.3rem)), transparent);
+}
+
+.ms-banners[data-above] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--ms-fade, 1.3rem));
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--ms-fade, 1.3rem));
+}
+
+.ms-banners[data-above][data-below] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--ms-fade, 1.3rem),
+    #000 calc(100% - var(--ms-fade, 1.3rem)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--ms-fade, 1.3rem),
+    #000 calc(100% - var(--ms-fade, 1.3rem)),
+    transparent
+  );
+}
+
+@media (forced-colors: active), (prefers-contrast: more) {
+  .ms-banners[data-above],
+  .ms-banners[data-below],
+  .ms-banners[data-above][data-below] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
 .ms-banners-lead {
   flex: 1 1 100%;
   min-inline-size: 0;
