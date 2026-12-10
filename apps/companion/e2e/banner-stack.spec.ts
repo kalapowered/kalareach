@@ -178,9 +178,18 @@ async function stackOf(page: Page) {
     const title = node.querySelector<HTMLElement>('.ms-banners-lead strong')
     const head = title?.getBoundingClientRect() ?? null
     const pane = document.querySelector('.m-session')?.getBoundingClientRect()
+    // How far a control that is drawn lies outside the stack's box.
+    let outside = 0
+    for (const control of Array.from(node.querySelectorAll('button'))) {
+      const at = control.getBoundingClientRect()
+      if (at.width === 0 || at.height === 0) continue
+      outside = Math.max(outside, box.top - at.top, at.bottom - box.bottom)
+    }
     return {
       height: box.height,
       pane: pane?.height ?? 0,
+      natural: node.scrollHeight,
+      outside,
       top: node.scrollTop,
       more: node.scrollHeight - node.clientHeight,
       role: node.getAttribute('role'),
@@ -195,16 +204,57 @@ async function stackOf(page: Page) {
   })
 }
 
+// The closed form (the first notice and the first one of the list) stands whole at rest, with no scroll
+// range and every control inside the stack, wherever the session can give it the room: at the ordinary
+// size on both phones always, and at 150 per cent where it fits in half of the session. Where it does
+// not (a limit, named in the output under BANNER-STACK-LIMIT) the stack is half of the session and the
+// first line of the first title is in view.
+for (const phone of PHONES) {
+  for (const [sizeName, size] of SIZES.slice(0, 2)) {
+    test(`the closed stack stands whole at rest on ${phone.label} at ${sizeName}`, async ({ page }) => {
+      await openWithNotices(page, phone, size)
+      const read = await stackOf(page)
+      const whole = read.natural <= read.pane / 2 + 1
+      console.log(
+        `BANNER-STACK-LIMIT ${phone.label} at ${sizeName}: the closed form is ${String(read.natural)} px, half of the session is ${String(read.pane / 2)} px, ${whole ? 'whole' : 'cut'}`
+      )
+      if (size === '100%') expect(whole, 'the closed form fits in half of the session at the ordinary size').toBe(true)
+      if (whole) {
+        expect(read.more, 'the scroll range of the stack').toBeLessThanOrEqual(1)
+        expect(read.outside, 'how far a control lies outside the stack').toBeLessThanOrEqual(1)
+      } else {
+        expect(Math.abs(read.height - read.pane / 2), "the stack's height against half of the session").toBeLessThanOrEqual(1)
+        expect(read.titleLineEnds ?? 99, "where the title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
+      }
+    })
+  }
+}
+
+// At the largest text the first notice alone passes half of the session: the stack is half of the session
+// and the first line of the first title is in view at rest.
+for (const phone of PHONES) {
+  test(`at the largest text the stack is half of the session, with the first title line in view, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openWithNotices(page, phone, '312%')
+    const rest = await stackOf(page)
+    expect(rest.natural, 'the closed form against half of the session').toBeGreaterThan(rest.pane / 2)
+    expect(Math.abs(rest.height - rest.pane / 2), "the stack's height against half of the session").toBeLessThanOrEqual(1)
+    expect(rest.top, 'the stack rests at its top').toBe(0)
+    expect(rest.titleLineEnds ?? 99, "where the title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
+  })
+}
+
 // At the largest text on the smallest phone the first notice fills the pane unless the stack is bound:
-// the stack keeps to a third of the pane, its text scrolls to the end under a finger and a control at
+// the stack keeps to half of the pane, its text scrolls to the end under a finger and a control at
 // the end takes a tap, and the composer's field is reached and takes a tap.
-test('at the largest text on 320 by 568 the stack keeps to a third of the pane, scrolls to its end, and leaves the composer to the person', async ({
+test('at the largest text on 320 by 568 the stack keeps to half of the pane, scrolls to its end, and leaves the composer to the person', async ({
   page
 }) => {
   await openWithNotices(page, SMALL, '312%')
   const rest = await stackOf(page)
   expect(rest.height, 'the height of the stack').toBeGreaterThan(0)
-  expect(rest.height, "the stack's height against a third of the pane").toBeLessThanOrEqual(rest.pane / 3 + 1)
+  expect(rest.height, "the stack's height against half of the pane").toBeLessThanOrEqual(rest.pane / 2 + 1)
   expect(rest.more, 'the text that the stack holds beyond its box').toBeGreaterThan(1)
   expect(rest.overscroll, 'a scroll that reaches its end stays in the stack').toBe('contain')
 
