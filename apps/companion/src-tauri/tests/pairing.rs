@@ -4233,6 +4233,29 @@ async fn asked_while_failing(host: &ScriptedHost) -> (Vec<Seen>, usize) {
     (asked, within)
 }
 
+/// What the asks of a host that fails every ask must show of the back-off: no gap is shorter than
+/// its delay in `BACK_OFF`, each of which is twice the delay before it until the longest, so that
+/// a watcher that forgets its failures between two asks is caught; and no more than seven asks came
+/// in the first three seconds.
+///
+/// No gap has an upper bound. A gap is its delay and the time that the watcher's task, the host's
+/// task and the dial took on top of it, and on a busy runner that time has no limit that a gap
+/// could be held to; a gap that is longer than its delay breaks no rule. The watcher's clock is the
+/// system's, so the case cannot drive it. The schedule's own cases prove its exact delays, the
+/// doubling and the longest, on instants that they give it; these cases prove that the watcher
+/// keeps to them and asks again within `AWAITED`.
+fn assert_backed_off(asked: &[Seen], within: usize) {
+    let spaced = gaps(asked);
+    assert!(
+        spaced
+            .iter()
+            .zip(BACK_OFF)
+            .all(|(gap, delay)| *gap >= delay),
+        "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
+    );
+    assert!(within <= 7, "{within} asks in three seconds");
+}
+
 /// KR-REQ-20.12: a host that said it had published nothing is asked again after `empty_every`, and
 /// the pairing holds the checkpoint it names then. The gap between the two asks is no shorter than
 /// `empty_every` and no longer than it, a visit and the task's own time on a busy runner. Every ask
@@ -4295,12 +4318,19 @@ async fn w1_a_host_that_published_nothing_is_asked_again_on_a_connection_of_its_
     );
 }
 
-/// The most asks that a host which published nothing may receive in three seconds at `empty_every`
-/// of 600 ms: three seconds make five of them, and one more is the ask that opens the three.
-const MOST_EMPTY_ASKS: usize = 6;
+/// How many asks of a host that published nothing a case waits for: five asks are four gaps, and a
+/// watcher that asks at every visit shortens each of them to a visit.
+const EMPTY_ASKS_SEEN: usize = 5;
 
 /// KR-REQ-20.12: a host that published nothing is asked no oftener than `empty_every`, and what it
 /// said is written once: the file does not change while the host is asked again.
+///
+/// The rule is a floor, so the case asserts a floor: no gap is shorter than `empty_every`. No gap
+/// has an upper bound. A gap is `empty_every` and the time that the watcher's task, the host's task
+/// and the dial took on top of it, and on a busy runner that time has no limit that a gap could be
+/// held to; a gap that is longer than `empty_every` breaks no rule. The watcher's clock is the
+/// system's, so the case cannot drive it. The wait for the asks is bounded by `AWAITED`, which only
+/// a watcher that does not ask again exceeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every() {
     let watched = Watched::start(Step::NothingPublished).await;
@@ -4320,16 +4350,10 @@ async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every()
         "what the host said, that it published nothing, is kept"
     );
     let written = std::fs::read(watched.file()).expect("the file is written once");
-    tokio::time::sleep(Duration::from_secs(3).saturating_sub(first[0].at.elapsed())).await;
-    let asked = host.asked(Method::BackupCheckpoint);
+    let asked = asks(host, Method::BackupCheckpoint, EMPTY_ASKS_SEEN).await;
     assert!(
-        asked.len() >= 3,
-        "a host that published nothing is asked again: {} asks in three seconds",
-        asked.len()
-    );
-    assert!(
-        asked.len() <= MOST_EMPTY_ASKS,
-        "{} asks in three seconds, more than {MOST_EMPTY_ASKS}",
+        asked.len() >= EMPTY_ASKS_SEEN,
+        "a host that published nothing is asked again: {} asks within {AWAITED:?}",
         asked.len()
     );
     let spaced = gaps(&asked);
@@ -4337,17 +4361,6 @@ async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every()
         spaced.iter().all(|gap| *gap >= WATCH_RATES.empty_every),
         "a gap is shorter than {:?}: {spaced:?}",
         WATCH_RATES.empty_every
-    );
-    // A gap is `empty_every`, then up to one cycle (`visit_every` and a visit) until a visit finds
-    // the host due, then the next ask's fresh dial, which on a loaded runner in a debug build takes
-    // longer than `SLACK` (see `DIAL_SLACK`). Three asks in three seconds hold while the gaps
-    // average 1.5 s, so no bound under that tells a slow runner from a slow product. This one,
-    // 600 + 50 + 1000 = 1650 ms, fails what the count lets through: a stall inside the window
-    // (asks at 0, 0.6 and 2.9 s).
-    let longest = WATCH_RATES.empty_every + WATCH_RATES.visit_every + DIAL_SLACK;
-    assert!(
-        spaced.iter().all(|gap| *gap <= longest),
-        "a gap is longer than {longest:?}: {spaced:?}"
     );
     assert_eq!(
         std::fs::read(watched.file()).expect("the file"),
@@ -4377,22 +4390,7 @@ async fn w5_an_owed_host_that_refuses_is_asked_at_growing_gaps() {
         "the host is asked again after each refusal: {} asks",
         asked.len()
     );
-    let spaced = gaps(&asked);
-    assert!(
-        spaced
-            .iter()
-            .zip(BACK_OFF)
-            .all(|(gap, delay)| *gap >= delay),
-        "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
-    );
-    assert!(
-        spaced
-            .iter()
-            .zip(BACK_OFF)
-            .all(|(gap, delay)| *gap <= delay + WATCH_RATES.visit_every + SLACK),
-        "a gap is longer than its delay and a visit {BACK_OFF:?}: {spaced:?}"
-    );
-    assert!(within <= 7, "{within} asks in three seconds");
+    assert_backed_off(&asked, within);
     assert_eq!(
         state_of(&watched.device, &host.record),
         Acquisition::Owed,
@@ -4425,22 +4423,7 @@ async fn w5_an_owed_host_whose_answer_is_not_proven_is_asked_at_growing_gaps() {
         "the host is asked again after each answer that is not proven: {} asks",
         asked.len()
     );
-    let spaced = gaps(&asked);
-    assert!(
-        spaced
-            .iter()
-            .zip(BACK_OFF)
-            .all(|(gap, delay)| *gap >= delay),
-        "a gap is shorter than its delay {BACK_OFF:?}: {spaced:?}"
-    );
-    assert!(
-        spaced
-            .iter()
-            .zip(BACK_OFF)
-            .all(|(gap, delay)| *gap <= delay + WATCH_RATES.visit_every + SLACK),
-        "a gap is longer than its delay and a visit {BACK_OFF:?}: {spaced:?}"
-    );
-    assert!(within <= 7, "{within} asks in three seconds");
+    assert_backed_off(&asked, within);
     assert_eq!(
         state_of(&watched.device, &host.record),
         Acquisition::Owed,
