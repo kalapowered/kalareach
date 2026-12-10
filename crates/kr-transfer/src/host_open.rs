@@ -285,6 +285,18 @@ mod tests {
         open(path).await.err()
     }
 
+    /// The refusal of an open of a path given as text through `gate`, or nothing when the file
+    /// opened.
+    async fn refused_text(gate: &Gate, path: &str) -> Option<OpenRefusal> {
+        tokio::time::timeout(
+            CASE_BOUND,
+            open_within(gate, environment(), path, ANSWERS_WITHIN, || {}),
+        )
+        .await
+        .expect("an answer within the case's bound")
+        .err()
+    }
+
     /// A hold for the job's thread: it waits until the case lets it go or its bound passes.
     fn hold() -> (mpsc::Sender<()>, impl FnOnce() + Send + 'static) {
         let (release, held) = mpsc::channel::<()>();
@@ -513,20 +525,48 @@ mod tests {
             &format!("{}/../file.txt", base.display()),
             &format!("{}/file\0.txt", base.display()),
         ] {
-            let answer = tokio::time::timeout(
-                CASE_BOUND,
-                open_within(&gate, environment(), path, ANSWERS_WITHIN, || {}),
-            )
-            .await
-            .expect("an answer within the case's bound");
             assert_eq!(
-                answer.err(),
+                refused_text(&gate, path).await,
                 Some(OpenRefusal::NotFullPath),
                 "{path:?} should be refused as not a full path"
             );
         }
         // Each job that refused a path has ended and given its permit back.
         until("the refusing jobs' end", || gate.standing() == 0).await;
+    }
+
+    // The forms of a Windows path that cannot be held to one name or to a local drive. This case
+    // runs on the hosted Windows job alone: no job of the build host can run it.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_path_with_a_separator_in_a_name_a_stream_or_a_foreign_prefix_is_refused() {
+        let (_held, base) = folder();
+        std::fs::write(base.join("file.txt"), b"x").expect("a file");
+        let base = base.display().to_string();
+        let gate = Gate::default();
+        for path in [
+            // The real path of a folder is verbatim, which splits at a backslash alone: each of
+            // these has a `/` inside a name, and the first also a `..` that no part shows.
+            format!("{base}/../file.txt"),
+            format!("{base}/file.txt"),
+            // A stream of a file that is there, and its main stream by name.
+            format!("{base}\\file.txt:hidden"),
+            format!("{base}\\file.txt::$DATA"),
+            // A share, a device and two other verbatim forms.
+            r"\\server\share\file.txt".to_owned(),
+            r"\\.\pipe\offered".to_owned(),
+            r"\\?\UNC\server\share\file.txt".to_owned(),
+            r"\\?\GLOBALROOT\Device\file.txt".to_owned(),
+        ] {
+            assert_eq!(
+                refused_text(&gate, &path).await,
+                Some(OpenRefusal::NotFullPath),
+                "{path:?} should be refused as not a full path"
+            );
+        }
+        // The same file by its plain name opens.
+        let plain = format!("{base}\\file.txt");
+        assert_eq!(refused_text(&gate, &plain).await, None);
     }
 
     #[cfg(unix)]
