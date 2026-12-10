@@ -159,9 +159,12 @@ function takes(controls: FakeHostControls): number {
   return controls.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
 }
 
-/** Whether any terminal view of the session holds control now. */
+/**
+ * Whether any terminal view that is still open holds control now. A view the page has closed holds
+ * nothing, as the host ends a lease with its view; the stand-in keeps the state it had when it closed.
+ */
 function someoneControls(controls: FakeHostControls): boolean {
-  return controls.terminalViews.some((view) => view.control.state === 'controlling')
+  return controls.terminalViews.some((view) => !view.closed && view.control.state === 'controlling')
 }
 
 /** Lets what the screen would do by itself happen. */
