@@ -241,9 +241,9 @@ impl Ending {
     ///
     /// The stored attempt is marked as stopped first, so that from then on no launch takes it up
     /// and the store refuses two writes of the aborted task: the first write of its pairing and
-    /// its update of the attempt. Its own clears still remove the file; a pairing recorded before
-    /// the mark stays, and the naming of a pairing and the settling of a checkpoint keep their own
-    /// rules. The mark waits for the records' writer lock, with no bound, as the task's own writes
+    /// its update of the attempt. Its own clears leave the file, and this owner's clear removes it
+    /// once the pairing is seen; a pairing recorded before the mark stays, and the naming of a
+    /// pairing and the settling of a checkpoint keep their own rules. The mark waits for the records' writer lock, with no bound, as the task's own writes
     /// do. An attempt that ended before this mark, by a process end or a mark the store refused,
     /// is not protected: a launch takes it up.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {

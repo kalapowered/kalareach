@@ -768,8 +768,9 @@ impl PairedHosts {
 
     /// Marks the kept attempt as stopped, and says which attempt it was, so that no launch takes it
     /// up again and the attempt's first write of its pairing and its update are refused. The
-    /// attempt's own clear still removes the file, a pairing recorded before the mark stays, and
-    /// the naming of a pairing and the settling of a checkpoint keep their own rules. It rewrites
+    /// attempt's own clear leaves the file and only the stop's owner clears it, a pairing recorded
+    /// before the mark stays, and the naming of a pairing and the settling of a checkpoint keep
+    /// their own rules. It rewrites
     /// the file whole with the mark, which is durable once that write, the flush of the folder
     /// included, has succeeded: a removal that is lost afterwards brings back a marked file. A
     /// file that is absent or cannot be read is not marked and says no attempt. A file that is
