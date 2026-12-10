@@ -283,9 +283,16 @@
 }
 
 .m-session[data-pane='terminal'] .ms-compose {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
   gap: var(--gap-2);
+  min-block-size: 0;
+}
+
+/* Of the composer's rows only the reasons box gives way where the foot has less room than they hold. */
+.m-session[data-pane='terminal'] .ms-compose > :not(.ms-compose-above) {
+  flex: none;
 }
 
 .m-session[data-pane='terminal']:not([data-composer='line']) .ms-compose {
@@ -317,6 +324,9 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   max-block-size: calc(var(--target) * 1.75);
+  /* Where the foot has less room than its rows hold, this box is the part that gives way: it takes what is left. */
+  flex: 0 1 auto;
+  min-block-size: 0;
   overflow: hidden auto;
   overscroll-behavior-y: contain;
 }
