@@ -3230,6 +3230,62 @@ async fn kr_req_19_08_an_ambient_command_whose_connection_the_host_refuses_at_ad
     adopted.stop().await;
 }
 
+/// A prompt whose connection the host refuses at admission never reaches a frame: the page is told
+/// that nothing was sent, and not that the computer refused the prompt, so it may be sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_prompt_whose_connection_the_host_refuses_at_admission_is_told_as_not_sent() {
+    use kr_protocol::error::ErrorCode;
+
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    let upstream = Arc::new(net_support::worker::HeldUpstream::default());
+    let instance = worker.register_agent_on(Arc::clone(&upstream) as _);
+    let session = worker.session_id;
+    let (phone, control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::AgentPrompt]),
+    )
+    .await;
+
+    control.refuse_the_connection(Some(ErrorCode::PermissionDenied));
+    let told = phone
+        .companion
+        .call(
+            "agent_prompt_submit",
+            json!({ "params": prompt(session, instance, "never sent") }),
+        )
+        .expect_err("the host refused the connection the prompt needed");
+    assert_eq!(told["outcome"], "not_sent", "{told}");
+    assert!(
+        upstream.prompts().is_empty(),
+        "nothing of the prompt reached the agent"
+    );
+
+    control.refuse_the_connection(None);
+    upstream.release();
+    adopted.stop().await;
+}
+
+/// A press on a view that was never opened is handed to nothing: the page is told that nothing was
+/// sent, and the launch is not offered as one the computer refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_press_on_a_view_that_was_never_opened_is_told_as_not_sent() {
+    let adopted = Adopted::start(1).await;
+    let phone = phone_under(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::TerminalInput]),
+    )
+    .await;
+
+    let told = start_press(&phone, "4242", &["claude"], PROMPT, BUFFER)
+        .await
+        .expect("ran")
+        .expect_err("no view of that number is open");
+    assert_eq!(code(&told), "LEASE_LOST", "{told}");
+    assert_eq!(told["outcome"], "not_sent", "{told}");
+    adopted.stop().await;
+}
+
 /// KR-REQ-19.08: a device that the host revokes between its handshake and its admission is refused
 /// at admission once, and then answered as an unpaired peer, which ends each later connection as a
 /// connection lost. The opening stands, as it does when the host's refusal is not read, and the
@@ -6056,6 +6112,9 @@ async fn kr_req_13_11_a_viewer_share_is_refused_the_press_and_nothing_reaches_th
         .expect("ran")
         .expect_err("a viewer holds no terminal input");
     assert_eq!(code(&refused), "PERMISSION_DENIED", "{refused}");
+    // The daemon answered and refused the press: that is the computer's word, and the only state in
+    // which the page is told so.
+    assert_eq!(refused["outcome"], "refused", "{refused}");
     assert_eq!(
         worker.launches_received(),
         0,
@@ -6110,6 +6169,9 @@ async fn kr_req_13_11_a_phone_whose_link_is_lost_after_the_reader_has_the_reques
         .expect("ran")
         .expect_err("the view was lost before the reader answered");
     assert_eq!(code(&told), "OUTCOME_UNKNOWN", "{told}");
+    // The view held the press when it ended: what became of it is not known, and the page is told
+    // that, not that nothing was sent.
+    assert_eq!(told["outcome"], "unknown", "{told}");
 
     // The reader answers late. Nothing sends the press again.
     worker
