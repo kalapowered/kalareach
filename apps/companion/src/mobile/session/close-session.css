@@ -1,17 +1,24 @@
 /*
  * The session screen's pane row and the sheet that closes a session. The control for the session's
  * actions stands at the trailing end of the row that holds the view switch, so that it costs the
- * screen no line of its own.
+ * screen no line of its own while both fit one line.
  */
 
+/*
+ * Where the view switch with its whole width and the control do not fit one line (a larger text size
+ * on a narrow screen), the control gives way, not the tabs: it wraps to a line of its own at the
+ * row's end, and the switch keeps the full width that lays each tab's label out whole.
+ */
 .ms-pane-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--gap-2, 8px);
+  column-gap: var(--gap-2, 8px);
+  row-gap: var(--gap-1, 4px);
   min-inline-size: 0;
 }
 
-/* The view switch takes what the control leaves. */
+/* The view switch takes what the control leaves, and the whole line where the control wraps. */
 .ms-pane-bar > :first-child {
   flex: 1 1 auto;
   min-inline-size: 0;
@@ -19,6 +26,7 @@
 
 .ms-pane-bar > .icon-btn {
   flex: 0 0 auto;
+  margin-inline-start: auto;
 }
 
 /*
