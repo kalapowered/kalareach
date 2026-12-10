@@ -14,6 +14,7 @@ import { useState, type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
 import { useAccount } from '../../components/AccountPanel'
+import { BACK_LAYER } from '../../components/back-stack'
 import { Button, Sheet, ThemeChooser } from '../../components/ui'
 import type { Surface } from '../platform'
 import { minimumTarget } from '../platform'
@@ -67,6 +68,7 @@ export function MobileSettings({
       open={open}
       title={page === null ? 'Settings' : PAGE_TITLES[page]}
       closeLabel="Close settings"
+      layer={BACK_LAYER.settings}
       onClose={onClose}
     >
       {page === null ? (

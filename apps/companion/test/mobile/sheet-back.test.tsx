@@ -15,7 +15,7 @@ import { createRef, useEffect, useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider, useApp } from '../../src/app/state'
-import { takeSheetPop } from '../../src/components/sheet-back'
+import { BackStackProvider, type BackSource } from '../../src/components/back-stack'
 import { Sheet } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
@@ -23,33 +23,10 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { ANSWER_BOUND_MS, NewSessionSheet } from '../../src/mobile/places/new-session'
 import type { Connection } from '../../src/mobile/places/reach'
 
-/** The entry the history stands on before any sheet pushes one. */
-const HISTORY_AT_REST: unknown = window.history.state
-
-/**
- * Lets every pop that a sheet asks for as it leaves arrive, before the next case begins. The history
- * drops a pop that is still on its way when an entry is pushed, and the sheets count the pops they
- * asked for: a case that opened a sheet straight after the one before it left one pop counted that
- * never arrived. A case can leave more than one pop on its way (a sheet that left in the case, and the
- * one that the unmount takes away), so the wait is for the history to stand on its entry again, and not
- * for the first `popstate`. A pop that never comes fails the case that lost it, at its own end.
- */
-async function historySettled(): Promise<void> {
-  await act(async () => {
-    await vi.waitFor(
-      () => {
-        expect(window.history.state, 'a pop that a sheet asked for did not arrive').toBe(HISTORY_AT_REST)
-      },
-      { timeout: 1000, interval: 5 }
-    )
-  })
-}
-
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers()
   cleanup()
   localStorage.clear()
-  await historySettled()
 })
 
 /** The records that are taken now: each call of `say` is added to every one of them, as it is made. */
@@ -99,9 +76,14 @@ function startApp(answer?: 'held' | 'unknown', told: string[] = []) {
   controls.withDefaultShell('managed', 'default')
   if (answer !== undefined) controls.withCreateAnswer(answer)
   const person = userEvent.setup()
+  press = () => {
+    controls.pressBack()
+  }
   render(
     <AppProvider port={port}>
-      <MobileApp surface="android" storage={null} />
+      <BackStackProvider source={port}>
+        <MobileApp surface="android" storage={null} />
+      </BackStackProvider>
       <Told into={told} />
     </AppProvider>
   )
@@ -117,11 +99,34 @@ async function openNewSession(person: ReturnType<typeof userEvent.setup>): Promi
   return sheet
 }
 
+/** Delivers the platform's Back to whatever the case stands: the application's stand-in host, or `heard`. */
+let press: () => void = () => undefined
+
 /** Presses the platform's Back. */
 function pressBack(): void {
   act(() => {
-    window.history.back()
+    press()
   })
+}
+
+/** The Backs of a case that renders sheets with no application around them. */
+const heard = new Set<() => void>()
+const standIn: BackSource = {
+  onBack: (listener) => {
+    heard.add(listener)
+    return () => {
+      heard.delete(listener)
+    }
+  },
+  leaveApp: () => Promise.resolve()
+}
+
+/** `children` under the phone's stack of open surfaces, with `pressBack` sending to it. */
+function backed(children: ReactNode): ReactNode {
+  press = () => {
+    for (const listener of [...heard]) listener()
+  }
+  return <BackStackProvider source={standIn}>{children}</BackStackProvider>
 }
 
 describe('a sheet that may not be dismissed now', () => {
@@ -316,27 +321,31 @@ describe('the sheet that starts a session, while the host is asked', () => {
   })
 })
 
-describe('the history entry of a sheet', () => {
-  it('is held only by a sheet that asks for it, and a Back asks that sheet to close', async () => {
-    const before: unknown = window.history.state
+describe('the Back of a sheet', () => {
+  it('asks every sheet of the phone to close with no opt-in, and a desktop sheet stands in no stack', async () => {
     const plain = vi.fn()
-    const first = render(
+    const desktop = render(
       <Sheet open title="Plain" closeLabel="Close plain" onClose={plain}>
         <p>Body</p>
       </Sheet>
     )
     await screen.findByRole('dialog', { name: 'Plain' })
-    expect(window.history.state).toEqual(before)
-    first.unmount()
+    press = () => {
+      for (const listener of [...heard]) listener()
+    }
+    pressBack()
+    expect(plain).not.toHaveBeenCalled()
+    desktop.unmount()
 
     const onClose = vi.fn()
     render(
-      <Sheet open backEntry title="Entry" closeLabel="Close entry" onClose={onClose}>
-        <p>Body</p>
-      </Sheet>
+      backed(
+        <Sheet open title="Entry" closeLabel="Close entry" onClose={onClose}>
+          <p>Body</p>
+        </Sheet>
+      )
     )
     await screen.findByRole('dialog', { name: 'Entry' })
-    expect(window.history.state).toEqual({ kr: 'sheet' })
     pressBack()
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledTimes(1)
@@ -347,14 +356,16 @@ describe('the history entry of a sheet', () => {
     const lower = vi.fn()
     const upper = vi.fn()
     render(
-      <>
-        <Sheet open backEntry title="Lower" closeLabel="Close lower" onClose={lower}>
-          <p>One</p>
-        </Sheet>
-        <Sheet open backEntry title="Upper" closeLabel="Close upper" onClose={upper}>
-          <p>Two</p>
-        </Sheet>
-      </>
+      backed(
+        <>
+          <Sheet open title="Lower" closeLabel="Close lower" onClose={lower}>
+            <p>One</p>
+          </Sheet>
+          <Sheet open title="Upper" closeLabel="Close upper" onClose={upper}>
+            <p>Two</p>
+          </Sheet>
+        </>
+      )
     )
     await screen.findByRole('dialog', { name: 'Upper' })
     pressBack()
@@ -380,18 +391,15 @@ describe('the history entry of a sheet', () => {
     expect(screen.getByTestId('new-session-control')).toBeInTheDocument()
   })
 
-  it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
-    const before: unknown = window.history.state
-    const { person } = startApp()
+  it('leaves the stack when its cross closes it, so that the next Back is the place’s own', async () => {
+    const { person, controls } = startApp()
     const sheet = await openNewSession(person)
-    expect(window.history.state).toEqual({ kr: 'sheet' })
     await person.click(within(sheet).getByRole('button', { name: 'Close new session' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'New session' })).toBeNull()
     })
-    await waitFor(() => {
-      expect(window.history.state).toEqual(before)
-    })
+    pressBack()
+    expect(controls.appLeft.count).toBe(1)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
   })
 })
@@ -728,26 +736,20 @@ describe('the sheet that starts a session, where the person leaves by Back befor
 })
 
 describe('the platform’s Back while a sheet holds its own controls', () => {
-  it('closes a held sheet, and pushes no entry back where it takes the one it holds', async () => {
-    const before: unknown = window.history.state
+  it('closes a held sheet, once', async () => {
     const onClose = vi.fn()
     render(
-      <Sheet open held backEntry title="Held" closeLabel="Close held" onClose={onClose}>
-        <p>Body</p>
-      </Sheet>
+      backed(
+        <Sheet open held title="Held" closeLabel="Close held" onClose={onClose}>
+          <p>Body</p>
+        </Sheet>
+      )
     )
     await screen.findByRole('dialog', { name: 'Held' })
-    expect(window.history.state).toEqual({ kr: 'sheet' })
     pressBack()
     await waitFor(() => {
       expect(onClose).toHaveBeenCalledTimes(1)
     })
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30))
-    })
-    // The entry went with the Back and none came in its place: the Back after it is the place's own.
-    expect(window.history.state).toEqual(before)
-    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('closes the sheet that starts a session while the host is asked, says the outcome once in passing, and sends nothing again', async () => {

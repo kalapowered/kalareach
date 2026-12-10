@@ -541,7 +541,6 @@ export function NewSessionSheet({
       // While the host is being asked, the sheet's own controls hold. The platform's Back still closes it,
       // and the outcome is then said in passing.
       held={starting}
-      backEntry
       onClose={shut}
       footer={
         <div className="ns-footer">
