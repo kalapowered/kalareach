@@ -439,6 +439,20 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 40)
+          // A link in the words that a cut hides lies below the box that cuts: a person does not see it, and reaches it through
+          // the row's 'Show more', which is on this list. The link is passed over only where the row has that control.
+          const hidden = await control.evaluate((node) => {
+            const clip = node.closest('.m-clip')
+            if (clip === null) return null
+            const own = node.getBoundingClientRect()
+            if ((own.top + own.bottom) / 2 < clip.getBoundingClientRect().bottom) return null
+            return (node.closest('.m-node')?.querySelector('.m-clip-controls .m-more') ?? null) !== null
+          })
+          if (hidden === true) continue
+          if (hidden === false) {
+            unreachable.push(`${label || 'a control with no name'}: hidden by a cut that the row offers no way to open`)
+            continue
+          }
           try {
             await control.click({ trial: true, timeout: PRESENTATION_DEADLINE })
           } catch (failure) {
