@@ -2819,11 +2819,12 @@ test.describe("the phone's room for its terminal", () => {
       const seen =
         Math.min(top + surface.clientHeight, window.innerHeight - covered, ...clips.map((box) => box.bottom)) -
         Math.max(top, ...clips.map((box) => box.top))
-      const rows = Math.floor((seen - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / pitch)
+      const room = seen - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+      const rows = Math.floor(room / pitch)
       const columns = Math.floor(
         (surface.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / cell
       )
-      return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [] }
+      return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [], room, pitch }
     })
   }
 
@@ -2840,8 +2841,10 @@ test.describe("the phone's room for its terminal", () => {
       .toMatch(/^shown (\d+)×(\d+), told \1×\2$/)
     const seen = await shownAndTold(page)
     const sized = page.viewportSize()
+    // The margin: how many pixels the rows that are shown hold beyond the rows that were asked (negative where short).
+    const margin = seen === null ? 'none' : `${(seen.room - rows * seen.pitch).toFixed(1)} px`
     console.log(
-      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}`
+      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}, margin ${margin}`
     )
     // With a keyboard up the host's statement keeps its one line, and the terminal gives that line up:
     // one row fewer where the statement stands.
@@ -3075,6 +3078,83 @@ test.describe("the phone's room for its terminal", () => {
         await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         await expectRoom(page, FLOOR, `sending held back, text at ${scale}`)
         await still(page, `blocked-13.19-${surface}-${phone.width}x${phone.height}-${scale.replace('%', '')}`)
+        // The reasons stand in a box of a bound of its own, which scrolls inside itself: the way past them is reached
+        // by scrolling the box, and is whole in view once it is.
+        const box = await page.locator('.ms-compose-above').evaluate((node) => ({
+          shown: node.clientHeight,
+          held: node.scrollHeight,
+          bound: getComputedStyle(node).maxBlockSize
+        }))
+        console.log(
+          `REASONS-BOX ${test.info().project.name}, ${surface}, ${String(phone.width)}x${String(phone.height)}, text at ${scale}: shows ${String(box.shown)} px of ${String(box.held)} px, bound ${box.bound}`
+        )
+        const release = page.getByRole('button', { name: 'I checked; send anyway' })
+        await release.scrollIntoViewIfNeeded()
+        expect(await hiddenPart(release), 'the way past the reason is whole in view once the box is scrolled to it').toBeLessThanOrEqual(1)
+      })
+    }
+  }
+
+  // The parts of the foot give way in an order: the reasons box first, then the terminal's rows, down to one row. The
+  // field's line, the key row and the state line keep the height of their content and never overlap, and each lies inside
+  // the foot and the window. Both without an action held back and with one (the state line and the reasons then stand).
+  for (const surface of ['ios', 'android'] as const) {
+    for (const held of [false, true]) {
+      test(`keeps the field's line, the key row and the state line whole and apart at 320×568 with the largest text on ${surface}${held ? ', sending held back' : ''}`, async ({
+        page
+      }) => {
+        if (held) await withUnconfirmedAction(page, SESSION_MAIN)
+        await withTextSize(page, '312%')
+        await page.setViewportSize({ width: 320, height: 568 })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+        await takeControl(page)
+        const parts = await page.evaluate(() => {
+          const foot = document.querySelector('.m-composer')?.getBoundingClientRect()
+          const named = [
+            ['the status line', '.ms-thin'],
+            ['the field line', '.ms-composer-line'],
+            ['the state line', '.ms-state'],
+            ['the key row', '.ms-keyrow']
+          ] as const
+          const drawn = named.flatMap(([name, selector]) => {
+            const node = document.querySelector<HTMLElement>(selector)
+            if (node === null || getComputedStyle(node).display === 'none') return []
+            const box = node.getBoundingClientRect()
+            return [{ name, box, height: box.height, content: node.scrollHeight }]
+          })
+          const problems: string[] = []
+          if (foot === undefined) problems.push('there is no foot')
+          for (const [at, one] of drawn.entries()) {
+            if (foot !== undefined && (one.box.top < foot.top - 1 || one.box.bottom > foot.bottom + 1)) {
+              problems.push(`${one.name} lies outside the foot`)
+            }
+            if (one.box.bottom > window.innerHeight + 1) problems.push(`${one.name} lies below the window`)
+            if (one.height + 1 < one.content) problems.push(`${one.name} is ${String(one.height)} px tall for content of ${String(one.content)} px`)
+            for (const other of drawn.slice(at + 1)) {
+              const across = Math.min(one.box.right, other.box.right) - Math.max(one.box.left, other.box.left)
+              const down = Math.min(one.box.bottom, other.box.bottom) - Math.max(one.box.top, other.box.top)
+              if (across > 1 && down > 1) problems.push(`${one.name} lies over ${other.name}`)
+            }
+          }
+          return { seen: drawn.map((each) => each.name), problems }
+        })
+        expect(parts.seen, 'the parts of the foot that are drawn').toEqual(
+          expect.arrayContaining(['the field line', 'the key row'])
+        )
+        expect(parts.problems, 'where a part of the foot lies over another, out of the foot or short of its content').toEqual([])
+        // The terminal shows one row or more where nothing is held back; with an action held back the rows it keeps are
+        // printed with the margin.
+        if (held) {
+          const seen = await shownAndTold(page)
+          console.log(
+            `SHOWN-TOLD ${test.info().project.name}, 320x568, ${surface}, sending held back, text at 312%: shown ${JSON.stringify(seen?.shown)}`
+          )
+        } else {
+          await expectRoom(page, 1, `text at 312% at 320×568 on ${surface}`)
+        }
+        await still(page, `foot-13.19-${surface}-320x568-312${held ? '-held' : ''}`)
       })
     }
   }

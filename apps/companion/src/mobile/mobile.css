@@ -758,28 +758,20 @@
 }
 
 /*
- * While the terminal shows, it is the content and the composer is its bar. The terminal never has
- * less than four rows at its type's own size, whatever the keyboard covers: four lines, the grid's
- * padding, the surface's border and a pixel over, so rounding never takes the fourth. The composer
- * takes what it needs of the rest, and the terminal all that is left. Where the screen cannot hold
- * the floor and the whole composer, the composer gives: its group of rows has its own scroll area
- * (session.css), and the field's line keeps its height.
+ * While the terminal shows, it is the content and the composer is its bar. The terminal's own floor is
+ * four rows at its type's own size: four lines, the grid's padding, the surface's border and a pixel
+ * over, so rounding never takes the fourth. The composer takes what it needs of the rest, and the
+ * terminal all that is left. Where the screen cannot hold both, the parts give way in an order: the
+ * reasons box above the field first (it has a bound and scrolls inside itself, see session.css), then
+ * the terminal's rows, which the body shows from its end; the field's line, the key row and the state
+ * line keep their height and never overlap.
  */
 .m-session[data-pane='terminal'] {
   --terminal-floor: calc(
     4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
   );
   --view-floor: var(--terminal-floor);
-  /*
-   * The foot is fixed under the body, which takes what is left and never less than the floor; the body is the one
-   * thing that scrolls. The foot takes its own height where the body's floor leaves it that, and less where it does not.
-   * While a keyboard covers the screen there is no floor: the foot rests on the keyboard by its own padding and is
-   * laid out whole (the rule below), as the platform's pan of the page expects it.
-   */
-  grid-template-rows: minmax(max(0px, calc(var(--view-floor) - var(--keyboard, 0px) * 1000)), 1fr) minmax(0, auto);
-}
-
-.m-session[data-pane='terminal'][data-keyboard] {
+  /* The foot is fixed under the body, which takes what is left and is the one thing that scrolls. */
   grid-template-rows: minmax(0, 1fr) auto;
 }
 
@@ -1090,9 +1082,9 @@
 /*
  * Under the terminal the foot is fixed: it takes what its rows need and never scrolls, so a press on
  * one of its controls ends on that control. The padding that carries the home indicator's inset, or
- * lifts the foot over a keyboard, is the rule above and the same as in the conversation. Where the
- * screen is too short for the terminal's floor and the whole foot, the foot as a whole still does not
- * scroll: the composer's group of rows gives room, within its own scroll area (session.css).
+ * lifts the foot over a keyboard, is the rule above and the same as in the conversation. The foot as a
+ * whole never scrolls: the one part of it that does is the reasons box above the field's line, which
+ * has a bound of its own (session.css).
  */
 .m-session[data-pane='terminal'] > .m-composer {
   box-sizing: content-box;

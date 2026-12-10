@@ -80,33 +80,16 @@
 
 /*
  * Under the terminal the composer is the dock, which is as tall as it is and never scrolls: the
- * terminal has all the rest, down to its floor. The floor is the room the foot never takes: where
- * the screen cannot hold the floor and the whole foot, the composer's group (the field and what
- * stands with it) is the part that gives, and the status line, the keys and the dock keep their
- * height. The tray opens over the terminal's foot, so it must not be clipped.
+ * terminal has all the rest. The parts give way in an order. The reasons box, which has a bound and
+ * scrolls inside itself, gives way first; then the terminal's rows do; the field's line, the key row
+ * and the state line never shrink below their content and never overlap. The tray opens over the
+ * terminal's foot, so it must not be clipped.
  */
 .m-session[data-pane='terminal'] > .m-composer.ms-composer {
-  display: flex;
-  flex-direction: column;
+  display: block;
   overflow: visible;
   scroll-snap-type: none;
-  min-block-size: 0;
-}
-
-.m-session[data-pane='terminal'] .m-composer-body {
-  display: flex;
-  flex-direction: column;
-  flex: 0 1 auto;
-  min-block-size: 0;
-}
-
-.m-session[data-pane='terminal'] .m-composer-body > * {
-  flex: none;
-}
-
-.m-session[data-pane='terminal'] .m-composer-body > .ms-compose {
-  flex: 0 1 auto;
-  min-block-size: 0;
+  min-block-size: auto;
 }
 
 /* While a keyboard covers the session the dock lies against the terminal. */
@@ -323,27 +306,17 @@
 }
 
 /*
- * In the terminal view's short form the line and the state of the newest send keep their height, and the group above
- * them takes the room that is left: its own box, which scrolls. The words are whole at every text size and are reached by
- * scrolling, never cut; the field is never under them. A scroll that reaches the box's end does not carry on into the
- * screen, and the ring of a control in the box is drawn inside the control, which the box's scrolling would cut at its
- * edges.
+ * In the terminal view's short form the group above the field's line is its own box, with a bound of a figure of
+ * the touch target's size, which scrolls inside itself. The words are whole at every text size and are reached by
+ * scrolling, never cut; the field's line and the state of the newest send stand under the box at their own height. A
+ * scroll that reaches the box's end does not carry on into the screen, and the ring of a control in the box is drawn
+ * inside the control, which the box's scrolling would cut at its edges.
  */
-.m-session[data-pane='terminal'][data-composer='line']:not([data-typing='program']) .ms-compose:not(:empty) {
-  display: flex;
-  flex-direction: column;
-}
-
-.m-session[data-pane='terminal'][data-composer='line'] .ms-compose > * {
-  flex: none;
-}
-
 .m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
-  flex: 0 1 auto;
-  min-block-size: 0;
+  max-block-size: calc(var(--target) * 1.75);
   overflow: hidden auto;
   overscroll-behavior-y: contain;
 }
