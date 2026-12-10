@@ -12,6 +12,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
     AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt,
@@ -419,4 +420,218 @@ fn kr_req_13_12_a_clear_removes_an_unreadable_attempt_file_and_an_absent_file_is
     let cut = records.clear_attempt_of(&key);
     assert!(cut.is_ok(), "a cut file is removed: {cut:?}");
     assert!(!attempt_file(&records).exists(), "the cut file is removed");
+}
+
+/// What `hosts.json` holds now, as a reader of the file sees it.
+fn hosts_file(records: &PairedHosts) -> serde_json::Value {
+    let bytes = std::fs::read(records.directory().join("hosts.json")).expect("the hosts file");
+    serde_json::from_slice(&bytes).expect("the hosts file is JSON")
+}
+
+/// The marks that `hosts.json` holds: the identities of the computers forgotten while their attempt
+/// could not be read or proved removed. A file with no mark has no member, byte for byte.
+fn marks(records: &PairedHosts) -> Vec<serde_json::Value> {
+    hosts_file(records)
+        .get("forgotten")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The identity of `paired` as the marks hold it.
+fn id_of(paired: &PairedHost) -> serde_json::Value {
+    serde_json::to_value(paired.host_device_id).expect("an identity")
+}
+
+/// A forget of a listed computer whose attempt file cannot be read writes the computer's identity
+/// as a mark in the same write that removes the record, and leaves the file that cannot be read.
+#[test]
+fn a_forget_that_cannot_read_the_attempt_writes_the_mark_with_the_removal() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+
+    let outcome = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                attempt_ended: None,
+                write_error: None
+            }
+        ),
+        "the forget is done: {outcome:?}"
+    );
+    assert!(listed(&records).is_empty(), "the record is removed");
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&paired)],
+        "the same write holds the mark"
+    );
+    assert!(
+        attempt_file(&records).exists(),
+        "a file that cannot be read stays"
+    );
+}
+
+/// A forget of a computer that is not listed writes the mark too, where the attempt file cannot be
+/// read, and leaves the computers that are listed.
+#[test]
+fn a_forget_of_a_computer_that_is_not_listed_writes_the_mark_where_the_attempt_cannot_be_read() {
+    let (_directory, records) = store();
+    let kept = host(5);
+    let not_listed = host(1);
+    records.record(kept.clone()).expect("the host is recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+
+    let outcome = records
+        .forget_if(not_listed.host_device_id, not_listed.device_id)
+        .expect("the forget answers");
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                write_error: None,
+                ..
+            }
+        ),
+        "the forget is done: {outcome:?}"
+    );
+    assert_eq!(
+        listed(&records),
+        vec![kept.host_device_id],
+        "the listed computer stays"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&not_listed)],
+        "the computer that was not listed is marked"
+    );
+}
+
+/// An attempt that reads and names the host is ended and leaves no mark, so the file holds what it
+/// held before the member existed; one that names another host stays, and no mark is written.
+#[test]
+fn a_forget_of_a_readable_attempt_writes_no_mark_and_leaves_another_hosts_attempt() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded");
+    let pending = waiting(&paired, 1, AttemptMode::Direct);
+    records.keep_attempt(&pending).expect("the attempt is kept");
+
+    let outcome = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    match outcome {
+        ForgetOutcome::Gone {
+            attempt_ended: Some(key),
+            write_error: None,
+        } => assert_eq!(key, pending.key(), "the attempt of the host is ended"),
+        _ => panic!("the forget ends the attempt of the host: {outcome:?}"),
+    }
+    assert!(!attempt_file(&records).exists(), "the attempt is removed");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "a file with no mark has no member"
+    );
+
+    let other = host(5);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded again");
+    let another = waiting(&other, 2, AttemptMode::Direct);
+    records.keep_attempt(&another).expect("the attempt is kept");
+    records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    assert_eq!(
+        records
+            .waiting_attempt()
+            .expect("readable")
+            .map(|held| held.key()),
+        Some(another.key()),
+        "the attempt of another host stays"
+    );
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "no mark is written for an attempt that is another host's"
+    );
+}
+
+/// An attempt of the host that is removed but whose folder flush fails is not proved removed, so the
+/// computer is marked in the write that removes the record.
+#[test]
+fn a_forget_whose_attempt_removal_cannot_be_flushed_writes_the_mark() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records
+        .record(paired.clone())
+        .expect("the host is recorded");
+    let pending = waiting(&paired, 1, AttemptMode::Direct);
+    records.keep_attempt(&pending).expect("the attempt is kept");
+
+    let flush = records.fail_folder_flush();
+    let outcome = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    drop(flush);
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                attempt_ended: Some(_),
+                write_error: None
+            }
+        ),
+        "the forget is done: {outcome:?}"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&paired)],
+        "a removal that is not proved durable is marked"
+    );
+}
+
+/// A file that holds a mark and another computer keeps the mark through every write of the records
+/// that is not the one that drops it: a revision raised, a name set and a record made.
+#[test]
+fn a_mark_survives_a_revision_a_name_and_a_record_of_another_computer() {
+    let (_directory, records) = store();
+    let forgotten = host(1);
+    let kept = host(5);
+    records.record(forgotten.clone()).expect("recorded");
+    records.record(kept.clone()).expect("recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+    records
+        .forget_if(forgotten.host_device_id, forgotten.device_id)
+        .expect("the forget answers");
+    let marked = vec![id_of(&forgotten)];
+    assert_eq!(marks(&records), marked, "the computer is marked");
+
+    records
+        .raise_revision(
+            kept.host_device_id,
+            kept.device_id,
+            DeviceKeyRevision::new(2),
+        )
+        .expect("the revision is raised");
+    assert_eq!(marks(&records), marked, "a raised revision keeps the mark");
+
+    records
+        .name_pairing(PairingId::of(&kept), Some("renamed".to_owned()))
+        .expect("the name is set");
+    assert_eq!(marks(&records), marked, "a name keeps the mark");
+
+    records
+        .record(host(9))
+        .expect("another computer is recorded");
+    assert_eq!(marks(&records), marked, "a record keeps the mark");
+    assert_eq!(listed(&records).len(), 2, "both writes took effect");
 }
