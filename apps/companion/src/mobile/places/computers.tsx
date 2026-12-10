@@ -18,6 +18,7 @@ import type { EnvironmentListResult } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
 import { failureMessage, type HostRow } from '../../host/port'
+import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { Banner, Button } from '../../components/ui'
 import { HostMark } from '../../components/HostMark'
 import { PairingFlow } from '../../pairing/PairingFlow'
@@ -77,6 +78,12 @@ export function MobileHosts({
   const fresh = useFresh(listed.readAt)
 
   const [pairing, setPairing] = useState(false)
+  // The flow has a way back only where a computer is paired to go back to: that way is the platform's
+  // Back as well. With none paired the flow is the place, and a Back is the place's own.
+  const hasComputers = computers !== null && computers !== 'unavailable' && computers.length > 0
+  useBackItem(BACK_LAYER.page, pairing && hasComputers, () => {
+    setPairing(false)
+  })
   const [open, setOpen] = useState<string | null>(null)
   const [using, setUsing] = useState<string | null>(null)
   const [useFailure, setUseFailure] = useState<string | null>(null)

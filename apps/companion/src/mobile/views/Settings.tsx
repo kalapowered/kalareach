@@ -14,7 +14,7 @@ import { useState, type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
 import { useAccount } from '../../components/AccountPanel'
-import { BACK_LAYER } from '../../components/back-stack'
+import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { Button, Sheet, ThemeChooser } from '../../components/ui'
 import type { Surface } from '../platform'
 import { minimumTarget } from '../platform'
@@ -57,6 +57,12 @@ export function MobileSettings({
       setAdvancedOpen(false)
     }
   }
+
+  // A page inside the settings is above the sheet: a Back returns to the settings' first page, as the
+  // page's own `Settings` control does, and the next one closes the sheet.
+  useBackItem(BACK_LAYER.settingsPage, open && page !== null, () => {
+    setPage(null)
+  })
 
   const view = account.view
   const signedIn = view?.state === 'signed_in' ? view : null

@@ -14,8 +14,9 @@
  * not resize the terminal and tell the host a new size.
  */
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 
+import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { AccessoryRow } from '../components/keys'
 import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch } from '../model/accessory'
 import type { Surface } from '../platform'
@@ -113,19 +114,24 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
-  // Escape closes the tray and gives the focus back to the control that opened it.
+  // Closing the tray gives the focus back to the control that opened it.
+  const closeTray = useCallback(() => {
+    onTray(false)
+    more.current?.focus()
+  }, [onTray])
+
+  // Escape closes the tray, and so does the platform's Back.
+  useBackItem(BACK_LAYER.page, trayOpen, closeTray)
   useEffect(() => {
     if (!trayOpen) return undefined
     const close = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      onTray(false)
-      more.current?.focus()
+      if (event.key === 'Escape') closeTray()
     }
     document.addEventListener('keydown', close)
     return () => {
       document.removeEventListener('keydown', close)
     }
-  }, [trayOpen, onTray])
+  }, [trayOpen, closeTray])
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>
