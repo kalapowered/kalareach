@@ -63,37 +63,6 @@ impl Agent {
     }
 }
 
-/// The identifier of a terminal program, as `kr host terminal-profile status` names it, after a
-/// check of its characters.
-#[derive(Clone, PartialEq, Eq)]
-pub struct TerminalId(String);
-
-kr_client::debug_as_name!(TerminalId);
-
-impl TerminalId {
-    /// The identifier, where it is one to 32 lower case letters, digits, dashes and underscores
-    /// that start with a letter or a digit.
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        let mut characters = text.chars();
-        let first = characters.next()?;
-        let fits = (first.is_ascii_lowercase() || first.is_ascii_digit())
-            && text.len() <= 32
-            && characters.all(|character| {
-                character.is_ascii_lowercase()
-                    || character.is_ascii_digit()
-                    || matches!(character, '-' | '_')
-            });
-        fits.then(|| Self(text.to_owned()))
-    }
-
-    /// The identifier.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
 /// One command of this program that a step runs. Each step runs the fixed argument list of its
 /// own call, and no argument comes from anywhere that was not checked.
 #[derive(Clone, PartialEq, Eq)]
@@ -114,10 +83,6 @@ pub enum Call {
     SkillStatus(Agent),
     /// `kr skill install` for an agent, at user scope.
     SkillInstall(Agent),
-    /// `kr host terminal-profile status --json`.
-    ProfileStatus,
-    /// `kr host terminal-profile install` for one terminal program.
-    ProfileInstall(TerminalId),
     /// `kr pair` with no word: the guided pairing, which the person answers at the keyboard.
     Pair,
     /// `kr account show --json`.
@@ -130,8 +95,6 @@ pub enum Call {
     PowerShow,
     /// `kr host power --set mains_only`.
     PowerMains,
-    /// `kr host power --set battery_too`.
-    PowerBattery,
     /// `kr host login-item status --json`.
     LoginItemStatus,
     /// `kr host login-item install`.
@@ -171,17 +134,12 @@ impl Call {
             Self::SkillInstall(agent) => {
                 vec!["skill", "install", "--agent", agent.id(), "--scope", "user"]
             }
-            Self::ProfileStatus => vec!["host", "terminal-profile", "status", "--json"],
-            Self::ProfileInstall(terminal) => {
-                vec!["host", "terminal-profile", "install", terminal.as_str()]
-            }
             Self::Pair => vec!["pair"],
             Self::AccountShow => vec!["account", "show", "--json"],
             Self::AccountSignIn => vec!["account", "sign-in"],
             Self::Restart => vec!["host", "restart"],
             Self::PowerShow => vec!["host", "power", "--json"],
             Self::PowerMains => vec!["host", "power", "--set", "mains_only"],
-            Self::PowerBattery => vec!["host", "power", "--set", "battery_too"],
             Self::LoginItemStatus => vec!["host", "login-item", "status", "--json"],
             Self::LoginItemInstall => vec!["host", "login-item", "install"],
             Self::StartupBoot => vec!["host", "startup", "--set", "service", "--boot"],
@@ -204,14 +162,11 @@ impl Call {
             Self::SkillStatus(Agent::Codex) | Self::SkillInstall(Agent::Codex) => {
                 "kr skill install --agent codex --scope user"
             }
-            Self::ProfileStatus => "kr host terminal-profile status",
-            Self::ProfileInstall(_) => "kr host terminal-profile install <terminal>",
             Self::Pair => "kr pair",
             Self::AccountShow | Self::AccountSignIn => "kr account sign-in",
             Self::Restart => "kr host restart",
             Self::PowerShow => "kr host power",
             Self::PowerMains => "kr host power --set mains_only",
-            Self::PowerBattery => "kr host power --set battery_too",
             Self::LoginItemStatus | Self::LoginItemInstall => "kr host login-item install",
             Self::StartupBoot => "kr host startup --set service --boot",
             Self::LingerStatus | Self::LingerEnable => "kr host linger --enable",
@@ -448,19 +403,6 @@ impl SkillOne {
     }
 }
 
-/// The `terminal-profile status` answer.
-#[derive(Deserialize)]
-struct ProfileDocument {
-    terminals: Vec<ProfileOne>,
-}
-
-#[derive(Deserialize)]
-struct ProfileOne {
-    terminal: String,
-    installed: bool,
-    profile: String,
-}
-
 /// What a status command said, where it ended with success and said a document of the form that
 /// was asked for. Nothing else is an answer.
 fn read<T: DeserializeOwned>(ran: &Ran) -> Option<T> {
@@ -479,16 +421,6 @@ fn unread(call: &Call) -> Outcome {
     ))
 }
 
-/// The terminal programs that are installed and have no profile yet.
-fn terminals_without_profile(document: ProfileDocument) -> Vec<TerminalId> {
-    document
-        .terminals
-        .iter()
-        .filter(|one| one.installed && one.profile == "none")
-        .filter_map(|one| TerminalId::parse(&one.terminal))
-        .collect()
-}
-
 /// The words that close a step: its outcome, and what it adds.
 fn closing(outcome: &Outcome) -> Shown {
     match outcome.detail() {
@@ -497,14 +429,10 @@ fn closing(outcome: &Outcome) -> Shown {
     }
 }
 
-/// Whether the step goes ahead: its question has the answer yes. Under `--yes` the answer is the
-/// default of the step's question and nobody is asked.
-pub(super) fn goes_ahead(step: Step, plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
-    if plan.yes() {
-        step.default_yes()
-    } else {
-        surface.confirm(question, step.default_yes())
-    }
+/// Whether the step goes ahead: its question has the answer yes, which a bare return gives. Under
+/// `--yes` the answer is yes and nobody is asked.
+pub(super) fn goes_ahead(plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
+    plan.yes() || surface.confirm(question, true)
 }
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
@@ -608,7 +536,6 @@ fn run_step(
         Step::Startup => choose_start(host, plan, surface),
         Step::Network => join_network(plan, surface, record),
         Step::Agents => connect_agents(host, plan, surface),
-        Step::Terminal => add_profile(host, plan, surface),
         Step::Account => account(host, plan, surface, results, sign_in_started),
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, plan, surface),
@@ -758,7 +685,7 @@ fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Rec
         named(&missing),
         this_terminal(host)
     );
-    if !goes_ahead(Step::Path, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     for profile in missing {
@@ -800,7 +727,7 @@ fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
         return Outcome::AlreadyDone;
     }
     let question = Shown::said("   Add the shell entry?");
-    if !goes_ahead(Step::Shell, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     act(surface, &Call::ShellInstall)
@@ -846,7 +773,7 @@ fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         None => {}
     }
     let question = Shown::said("   Have `kr new` start the host's daemon itself?");
-    if !goes_ahead(Step::Startup, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     act(surface, &Call::StartupStandalone)
@@ -860,7 +787,7 @@ fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome 
         return Outcome::AlreadyDone;
     }
     let question = Shown::said("   Join the network now?");
-    if !goes_ahead(Step::Network, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     if surface.act(&Call::NetworkJoin) {
@@ -927,7 +854,7 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             Connected::No => {}
         }
         let question = shown!("   Connect {} to KalaReach?", agent.label());
-        if !goes_ahead(Step::Agents, plan, surface, &question) {
+        if !goes_ahead(plan, surface, &question) {
             declined += 1;
             continue;
         }
@@ -954,71 +881,6 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     } else {
         Outcome::AlreadyDone
     }
-}
-
-/// Reads which terminal programs need the profile. The outcome comes back where there is nothing
-/// to do or the status could not be read.
-fn terminals_to_do(surface: &dyn Surface) -> Result<Vec<TerminalId>, Outcome> {
-    let Some(document) = read::<ProfileDocument>(&surface.invoke(&Call::ProfileStatus)) else {
-        return Err(unread(&Call::ProfileStatus));
-    };
-    let terminals = terminals_without_profile(document);
-    if terminals.is_empty() {
-        surface.say(&Shown::said(
-            "   no supported terminal program needs the profile",
-        ));
-        return Err(Outcome::NotNeeded);
-    }
-    Ok(terminals)
-}
-
-fn add_profile(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    // The status command finds this installation's environment, and makes it where it is not
-    // there: with no identity recorded it is not run before the person says yes.
-    let terminals = match &host.environment {
-        Environment::Unreadable(reason) => {
-            return Outcome::Pending(shown!(
-                "could not tell which terminal programs need the profile ({}); nothing was changed. Run `{}` when you can",
-                reason.clone(),
-                Call::ProfileStatus.retry()
-            ));
-        }
-        Environment::Absent => {
-            surface.say(&Shown::said(
-                "   no host has started on this account yet, so setup has not looked at your terminal programs",
-            ));
-            let question = Shown::said(
-                "   Make each new window or tab of your supported terminal programs a session of its own?",
-            );
-            if !goes_ahead(Step::Terminal, plan, surface, &question) {
-                return Outcome::Declined;
-            }
-            match terminals_to_do(surface) {
-                Ok(terminals) => terminals,
-                Err(outcome) => return outcome,
-            }
-        }
-        Environment::Recorded => {
-            let terminals = match terminals_to_do(surface) {
-                Ok(terminals) => terminals,
-                Err(outcome) => return outcome,
-            };
-            let question = shown!(
-                "   Make each new window or tab of {} terminal program(s) a session of its own?",
-                terminals.len()
-            );
-            if !goes_ahead(Step::Terminal, plan, surface, &question) {
-                return Outcome::Declined;
-            }
-            terminals
-        }
-    };
-    for terminal in terminals {
-        if let Outcome::Failed(reason) = act(surface, &Call::ProfileInstall(terminal)) {
-            return Outcome::Failed(reason);
-        }
-    }
-    Outcome::Done
 }
 
 /// The page that says how to get the phone app.
@@ -1425,7 +1287,7 @@ fn account(
         surface.say(&shown!("   {}", no_display_sentence()));
     }
     let question = Shown::said("   Sign this computer in to a KalaReach account now?");
-    if !goes_ahead(Step::Account, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     surface.say(&Shown::said(if plan.skips(Step::Pair) {
@@ -1489,9 +1351,8 @@ mod tests {
     use kr_shell_integration::contract::qualification::ShellKind;
 
     use super::{
-        ACCOUNT_ORIGIN, PathBuf, ProfileDocument, Ran, Relay, ShellDocument, SkillDocument,
-        Standing, StartupDocument, entries_in_place, read, relay_of, standing,
-        terminals_without_profile,
+        ACCOUNT_ORIGIN, PathBuf, Ran, Relay, ShellDocument, SkillDocument, Standing,
+        StartupDocument, entries_in_place, read, relay_of, standing,
     };
     use crate::output::Document;
     use crate::shell::{EntryReport, ShellReport, document};
@@ -1632,38 +1493,6 @@ mod tests {
                     .as_deref()
                     .and_then(ControllerStartup::from_wire),
                 Some(chosen)
-            );
-        }
-    }
-
-    /// The document of `kr host terminal-profile status --json`. The command's builder of one
-    /// terminal's entry is private to its file, so the case writes the entry in the same form: the
-    /// terminal's id, its name, whether it is installed and the state word of its profile.
-    #[test]
-    fn the_reader_takes_the_terminals_the_command_writes() {
-        let entry = |installed: bool, profile: &'static str| {
-            Document::new()
-                .with("terminal", "terminal")
-                .with("name", "Terminal")
-                .with("installed", installed)
-                .with("profile", profile)
-        };
-        // Only an installed terminal with no profile needs one.
-        for (installed, profile, needs) in [
-            (true, "none", true),
-            (true, "matches", false),
-            (true, "foreign", false),
-            (false, "none", false),
-        ] {
-            let written = Document::new()
-                .with("ok", true)
-                .with("terminals", vec![entry(installed, profile)])
-                .with("no_profile_to_add_to", Vec::<Document>::new());
-            let read = read::<ProfileDocument>(&said(&written)).expect("a document");
-            assert_eq!(
-                terminals_without_profile(read).len(),
-                usize::from(needs),
-                "{installed} {profile}"
             );
         }
     }

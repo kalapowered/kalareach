@@ -1812,15 +1812,15 @@ pub enum HostCommand {
 #[derive(Args)]
 pub struct SetupArguments {
     /// Skip one step: `check`, `path`, `shell`, `startup`, `network`, `login`, `start`, `boot`,
-    /// `linger`, `power`, `agents`, `terminal`, `account` or `pair`. May be given more than once.
+    /// `linger`, `power`, `agents`, `account` or `pair`. May be given more than once.
     #[arg(long = "skip", value_name = "STEP")]
     pub skip: Vec<String>,
     /// Ask nothing: take the default answer to every question, and stop before the step that needs
     /// a person at the keyboard. A yes covers the path, the shell, the standalone start, the
-    /// network, the start of the daemon now and the agents. It never covers the login item, the
-    /// boot start, lingering, the stay-awake setting or the terminal profiles: each of those needs
-    /// its own yes. The global `--json` needs it: `--json` alone is refused, and `--json --yes`
-    /// does the steps and prints one document.
+    /// network, the start of the daemon now, the login item, the boot start, lingering, the
+    /// stay-awake setting on mains power only and the agents. The terminal profile is no step of
+    /// setup: `kr host terminal-profile install` adds it. The global `--json` needs it: `--json`
+    /// alone is refused, and `--json --yes` does the steps and prints one document.
     #[arg(long)]
     pub yes: bool,
 }
