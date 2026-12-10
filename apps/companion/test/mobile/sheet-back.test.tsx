@@ -501,39 +501,46 @@ describe('the sheet that starts a session, where the connection changes under it
   })
 })
 
-describe('the platform’s Back while a sheet may not close', () => {
-  it('keeps a held sheet and puts its entry back, so that the Back after it is refused again', async () => {
+describe('the platform’s Back while a sheet holds its own controls', () => {
+  it('closes a held sheet, and pushes no entry back where it takes the one it holds', async () => {
+    const before: unknown = window.history.state
     const onClose = vi.fn()
     render(
       <Sheet open held backEntry title="Held" closeLabel="Close held" onClose={onClose}>
         <p>Body</p>
       </Sheet>
     )
-    const sheet = await screen.findByRole('dialog', { name: 'Held' })
-    for (const press of [1, 2]) {
-      pressBack()
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 30))
-      })
-      expect(onClose, `press ${String(press)}`).not.toHaveBeenCalled()
-      expect(sheet).toHaveAttribute('data-open', 'true')
-      expect(window.history.state, `press ${String(press)}`).toEqual({ kr: 'sheet' })
-    }
+    await screen.findByRole('dialog', { name: 'Held' })
+    expect(window.history.state).toEqual({ kr: 'sheet' })
+    pressBack()
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    // The entry went with the Back and none came in its place: the Back after it is the place's own.
+    expect(window.history.state).toEqual(before)
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the sheet that starts a session, and the sessions place, while the host is asked', async () => {
+  it('closes the sheet that starts a session while the host is asked, says the outcome once in passing, and sends nothing again', async () => {
     const { person, controls } = startApp('held')
     const sheet = await openNewSession(person)
     await person.click(within(sheet).getByRole('button', { name: 'Start' }))
     await within(sheet).findByRole('button', { name: 'Starting…' })
     pressBack()
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'New session' })).toBeNull()
     })
-    expect(sheet).toHaveAttribute('data-open', 'true')
-    expect(screen.getByRole('dialog', { name: 'New session' })).toBe(sheet)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
-    expect(window.history.state).toEqual({ kr: 'sheet' })
+    expect(controls.sessionCreates).toHaveLength(1)
+    // The host answers after the person left the sheet: one message says it, and nothing moves.
+    act(() => {
+      controls.answerHeldCreates()
+    })
+    expect((await screen.findAllByText(/^Session \d+ started\.$/)).length).toBeGreaterThan(0)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
     expect(controls.sessionCreates).toHaveLength(1)
   })
 })

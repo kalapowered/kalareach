@@ -13,8 +13,19 @@
  * `takeSheetPop` before it decides anything about the place, and leaves the place as it is when the
  * answer is yes.
  *
+ * A Back always closes the sheet on top, whether it holds its own controls (a request is out) or not:
+ * the entry is never pushed again to refuse a Back. A web view can mark an entry that was pushed with
+ * no touch of the person as one to skip, so that a later Back would leave the place or the
+ * application. The owner of a held sheet says the outcome of what is out in a message in passing.
+ *
  * Two sheets are not open at once on the phone. If they ever were, the entries stack in the order the
  * sheets opened and a Back closes the one opened last.
+ *
+ * Known limit: the count of pops above and the shell's own count for its settings entry each take
+ * "the next `popstate`" without knowing which entry went. Two traversals at once (the settings
+ * closing beside a sheet; a reload with a sheet's entry in the history) can be told apart by neither.
+ * One owner of the history for places, settings and sheets is a part of its own, which needs a design
+ * first, and has to land before the application is released for Android. Nothing of it is here.
  */
 import { useEffect, useRef } from 'react'
 
@@ -73,26 +84,19 @@ function listen(): void {
 
 /**
  * Holds one history entry for as long as `active` is true. `close` is what a Back that takes it asks
- * of the sheet. While `held` is true the sheet may not close, so the Back is refused: the entry it
- * took is put back, the sheet stays, and nothing navigates. A sheet that refuses a close for any other
- * reason has to say so through `held` as well, or a Back would take its entry and leave it open.
+ * of the sheet: it closes the sheet, whatever else the sheet holds.
  */
-export function useSheetBackEntry(active: boolean, close: () => void, held: boolean): void {
-  const latest = useRef({ close, held })
+export function useSheetBackEntry(active: boolean, close: () => void): void {
+  const latest = useRef(close)
   useEffect(() => {
-    latest.current = { close, held }
+    latest.current = close
   })
   useEffect(() => {
     if (!active) return
     listen()
     const entry: SheetEntry = {
       back: () => {
-        if (latest.current.held) {
-          window.history.pushState(ENTRY_STATE, '')
-          standing.push(entry)
-          return
-        }
-        latest.current.close()
+        latest.current()
       }
     }
     window.history.pushState(ENTRY_STATE, '')

@@ -683,6 +683,71 @@ describe('the platform’s back, with the sheet of actions open', () => {
     expect(screen.getByRole('button', { name: 'Session actions' })).toBeInTheDocument()
   })
 
+  it('closes the sheet on a Back while a close is on its way, and says that it was closed once, in passing', async () => {
+    const { host, hold, closes, onClosed } = draw()
+    const read = await host.port.sessionRead({ session_id: SESSION })
+    await ask()
+    const sheet = screen.getByTestId('sheet')
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-presentation', 'here')
+    })
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    act(() => {
+      window.history.back()
+    })
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-open', 'false')
+    })
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
+    })
+    expect(spoken).toEqual([`Session ${read.session.display_number} closed.`])
+    expect(closes).toHaveLength(1)
+    expect(onClosed).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a refusal once, in passing and with the reason alone, where a Back closed the sheet while the close was out', async () => {
+    const { hold, closes, onClosed } = draw({
+      answer: (done) =>
+        ({
+          ...done,
+          receipt: {
+            ...done.receipt,
+            state: 'refused',
+            error: { code: 'PERMISSION_DENIED', message: 'a share holds this session' }
+          }
+        }) as unknown as Closed
+    })
+    await ask()
+    const sheet = screen.getByTestId('sheet')
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-presentation', 'here')
+    })
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    act(() => {
+      window.history.back()
+    })
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-open', 'false')
+    })
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
+    })
+    expect(spoken).toEqual(['A share holds this session.'])
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
   it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
     const before: unknown = window.history.state
     draw()
