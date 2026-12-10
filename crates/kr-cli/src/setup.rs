@@ -32,6 +32,7 @@ use crate::cli::SetupArguments;
 use crate::error::{CliError, Result};
 use crate::output::{self, Document};
 use crate::report::Completion;
+use crate::terminal::ControllingTerminal;
 
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
@@ -78,6 +79,12 @@ pub fn refuse_root() -> Result<()> {
     }
 }
 
+/// Whether a run that asks the person can do so: it needs the person's keys and the person's
+/// screen, so its input and its output are both a terminal.
+const fn can_ask(input_is_terminal: bool, output_is_terminal: bool) -> bool {
+    input_is_terminal && output_is_terminal
+}
+
 /// Refuses `--json` without `--yes`, from the arguments alone: a script cannot press Enter.
 /// The entry calls it before a package manager's release is admitted to a store, and the run calls
 /// it again, so that the words stay in one place.
@@ -108,7 +115,7 @@ pub async fn first_run(
 ) -> Result<Completion> {
     let plan = Plan::new(&arguments.skip, arguments.yes).map_err(CliError::Usage)?;
     refuse_json_without_yes(arguments, json)?;
-    if !arguments.yes && !std::io::stdin().is_terminal() {
+    if !arguments.yes && !can_ask(std::io::stdin().is_terminal(), output::is_terminal()) {
         return Err(CliError::Usage(Shown::said(
             "setup waits for your Enter before it starts, so it needs a terminal: run it in one, or add --yes",
         )));
@@ -432,8 +439,14 @@ impl Surface for Console {
         .ok
     }
 
-    fn pause(&self, prompt: &Shown) -> bool {
-        paused(&mut std::io::stdin().lock(), prompt)
+    fn ask(&self, prompt: &Shown) -> Option<String> {
+        // The line comes from the controlling terminal, and what was typed before the prompt, such
+        // as keys pressed while the installer ran, is thrown away first. The terminal's modes stay
+        // as they are, so an interrupt ends the run as it ends any command.
+        let terminal = ControllingTerminal::open().ok()?;
+        terminal.discard_input().ok()?;
+        output::say(prompt);
+        whole_line(&mut std::io::BufReader::new(terminal.handle()))
     }
 
     fn attach(&self, call: &Call) -> Option<i32> {
@@ -448,21 +461,21 @@ impl Surface for Console {
     }
 }
 
-/// The next line of `input`, only where it is a whole line: one that ends with a line feed. Text
-/// that is followed by the end of the input, with no line feed, and a read error are no line, so
-/// they are no answer and no Enter.
+/// The next line of `input` without its line ending, only where it is a whole line: one that ends
+/// with a line feed. Text that is followed by the end of the input, with no line feed, and a read
+/// error are no line, so they are no answer.
 fn whole_line(input: &mut impl std::io::BufRead) -> Option<String> {
     let mut line = String::new();
     match input.read_line(&mut line) {
-        Ok(count) if count > 0 && line.ends_with('\n') => Some(line),
+        Ok(count) if count > 0 && line.ends_with('\n') => {
+            line.pop();
+            if line.ends_with('\r') {
+                line.pop();
+            }
+            Some(line)
+        }
         _ => None,
     }
-}
-
-/// Says a prompt and waits for an Enter: a whole line from `input`, whatever it says.
-fn paused(input: &mut impl std::io::BufRead, prompt: &Shown) -> bool {
-    output::say(prompt);
-    whole_line(input).is_some()
 }
 
 /// How the streams of a child are set.
@@ -660,18 +673,28 @@ fn signalled_number(id: u32) -> Option<i32> {
 /// The answers that the real reader takes, read from byte slices.
 #[cfg(test)]
 mod reading {
-    use kr_client::shown::Shown;
+    use super::{can_ask, whole_line};
 
-    use super::{paused, whole_line};
-
-    fn pauses(input: &str) -> bool {
-        paused(&mut input.as_bytes(), &Shown::said("Press Enter."))
+    #[test]
+    fn a_run_that_asks_needs_a_terminal_for_its_input_and_for_its_output() {
+        assert!(can_ask(true, true));
+        assert!(
+            !can_ask(true, false),
+            "output that goes to a file or a pipe"
+        );
+        assert!(
+            !can_ask(false, true),
+            "input that comes from a file or a pipe"
+        );
+        assert!(!can_ask(false, false));
     }
 
     #[test]
     fn only_a_whole_line_is_a_line() {
-        assert_eq!(whole_line(&mut "y\n".as_bytes()).as_deref(), Some("y\n"));
-        assert_eq!(whole_line(&mut "\n".as_bytes()).as_deref(), Some("\n"));
+        assert_eq!(whole_line(&mut "y\n".as_bytes()).as_deref(), Some("y"));
+        assert_eq!(whole_line(&mut "\n".as_bytes()).as_deref(), Some(""));
+        assert_eq!(whole_line(&mut "y\r\n".as_bytes()).as_deref(), Some("y"));
+        assert_eq!(whole_line(&mut "\r\n".as_bytes()).as_deref(), Some(""));
         assert_eq!(whole_line(&mut "y".as_bytes()), None);
         assert_eq!(whole_line(&mut " ".as_bytes()), None);
         assert_eq!(whole_line(&mut "".as_bytes()), None);
@@ -695,15 +718,6 @@ mod reading {
             yes: true,
         };
         assert!(super::refuse_json_without_yes(&yes, true).is_ok());
-    }
-
-    #[test]
-    fn only_a_whole_line_is_an_enter() {
-        assert!(!pauses(""));
-        assert!(!pauses("go"));
-        assert!(!pauses(" "));
-        assert!(pauses("\n"));
-        assert!(pauses("go\n"));
     }
 }
 
