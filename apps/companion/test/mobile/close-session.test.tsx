@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { AppProvider, useApp } from '../../src/app/state'
-import { takeSheetPop } from '../../src/components/sheet-back'
+import { BackStackProvider } from '../../src/components/back-stack'
 import { FakeHostError, fakeHost } from '../../src/host/fake'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 
@@ -24,33 +24,9 @@ const UNANSWERED_MS = 20_000
 /** What is said where nobody knows whether a close was done. */
 const UNKNOWN = 'Not known whether the session closed. The list shows it.'
 
-/** The entry the history stands on before any sheet pushes one. */
-const HISTORY_AT_REST: unknown = window.history.state
-
-/**
- * Lets every pop that a sheet asks for as it leaves arrive, before the next case begins. The history
- * drops a pop that is still on its way when an entry is pushed, and the sheets count the pops they
- * asked for: a case that opened a sheet straight after the one before it left one pop counted that
- * never arrived, and a later Back that the person makes was then taken for it and closed nothing. A
- * case can leave more than one pop on its way (a sheet that left in the case, and the one that the
- * unmount takes away), so the wait is for the history to stand on its entry again, and not for the
- * first `popstate`. A pop that never comes fails the case that lost it, at its own end.
- */
-async function historySettled(): Promise<void> {
-  await act(async () => {
-    await vi.waitFor(
-      () => {
-        expect(window.history.state, 'a pop that a sheet asked for did not arrive').toBe(HISTORY_AT_REST)
-      },
-      { timeout: 1000, interval: 5 }
-    )
-  })
-}
-
-afterEach(async () => {
+afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
-  await historySettled()
 })
 
 type Host = ReturnType<typeof fakeHost>
@@ -196,15 +172,17 @@ function draw(
   }
   render(
     <AppProvider port={port}>
-      <Opened host={host} session={session} token={OPENING} grantId={given.grantId ?? null} />
-      <CloseSession
-        sessionId={session}
-        holdsClose={given.holdsClose ?? true}
-        target={44}
-        onClosed={onClosed}
-      />
-      <Moves session={session} />
-      <Said />
+      <BackStackProvider source={port}>
+        <Opened host={host} session={session} token={OPENING} grantId={given.grantId ?? null} />
+        <CloseSession
+          sessionId={session}
+          holdsClose={given.holdsClose ?? true}
+          target={44}
+          onClosed={onClosed}
+        />
+        <Moves session={session} />
+        <Said />
+      </BackStackProvider>
     </AppProvider>
   )
   const hold = (which: 'read' | 'close'): (() => void) => {
@@ -546,7 +524,7 @@ describe('a close that is on its way', () => {
   })
 
   it('sends nothing, says so once and leads nowhere where a Back closes the sheet while the session is read', async () => {
-    const { hold, closes, onClosed } = draw()
+    const { host, hold, closes, onClosed } = draw()
     await ask()
     const sheet = screen.getByTestId('sheet')
     await waitFor(() => {
@@ -554,7 +532,7 @@ describe('a close that is on its way', () => {
     })
     const release = hold('read')
     fireEvent.click(screen.getByTestId('close-session-confirm'))
-    pressBack()
+    pressBack(host)
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
@@ -565,7 +543,7 @@ describe('a close that is on its way', () => {
   })
 
   it('sends nothing, says so once and leads nowhere where the sheet is opened again before the session is read', async () => {
-    const { hold, closes, onClosed } = draw()
+    const { host, hold, closes, onClosed } = draw()
     await ask()
     const first = screen.getByTestId('sheet')
     await waitFor(() => {
@@ -573,7 +551,7 @@ describe('a close that is on its way', () => {
     })
     const release = hold('read')
     fireEvent.click(screen.getByTestId('close-session-confirm'))
-    pressBack()
+    pressBack(host)
     await waitFor(() => {
       expect(first).toHaveAttribute('data-open', 'false')
     })
@@ -737,21 +715,27 @@ describe('the sheet while a close is on its way', () => {
   })
 })
 
+/** Presses the platform's Back, as the host delivers it to the page. */
+function pressBack(host: Host): void {
+  act(() => {
+    host.controls.pressBack()
+  })
+}
+
 describe('the platform’s back, with the sheet of actions open', () => {
   it('closes the sheet, and the session and its control stay', async () => {
-    const { onClosed } = draw()
+    const { host, onClosed } = draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
     const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-presentation', 'here')
     })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(host)
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull()
     })
     expect(onClosed).not.toHaveBeenCalled()
+    expect(host.controls.appLeft.count).toBe(0)
     expect(screen.getByRole('button', { name: 'Session actions' })).toBeInTheDocument()
   })
 
@@ -768,9 +752,7 @@ describe('the platform’s back, with the sheet of actions open', () => {
     await waitFor(() => {
       expect(closes).toHaveLength(1)
     })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(host)
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
@@ -782,7 +764,7 @@ describe('the platform’s back, with the sheet of actions open', () => {
   })
 
   it('says a refusal once, in passing and with the reason alone, where a Back closed the sheet while the close was out', async () => {
-    const { hold, closes, onClosed } = draw({
+    const { host, hold, closes, onClosed } = draw({
       answer: (done) =>
         ({
           ...done,
@@ -803,43 +785,35 @@ describe('the platform’s back, with the sheet of actions open', () => {
     await waitFor(() => {
       expect(closes).toHaveLength(1)
     })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(host)
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
     release()
     await saidOnce('A share holds this session.')
+    // Nothing is written into the closed sheet: it shows no refusal where it is opened again.
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
   })
 
-  it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
-    const before: unknown = window.history.state
-    draw()
+  it('takes no item from the stack once its cross has closed it: the next Back leaves the application', async () => {
+    const { host } = draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
     const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-presentation', 'here')
     })
-    expect(window.history.state).toEqual({ kr: 'sheet' })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Dismiss the actions' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull()
     })
+    pressBack(host)
     await waitFor(() => {
-      expect(window.history.state).toEqual(before)
+      expect(host.controls.appLeft.count).toBe(1)
     })
   })
 })
-
-/** Presses the platform's Back, as the host delivers it to the page. */
-function pressBack(): void {
-  act(() => {
-    window.history.back()
-  })
-}
 
 /** Opens the sheet of actions again, after a Back closed it, and waits until it is at rest. */
 async function reopen(): Promise<HTMLElement> {
@@ -911,7 +885,7 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     await waitFor(() => {
       expect(drawn.closes).toHaveLength(1)
     })
-    pressBack()
+    pressBack(drawn.host)
     await waitFor(() => {
       expect(first).toHaveAttribute('data-open', 'false')
     })
@@ -944,6 +918,8 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     release()
     await saidOnce('A share holds this session.')
     expect(sheet).toHaveAttribute('data-open', 'true')
+    // The question that stands in the sheet starts clean: the old answer wrote nothing for it to show.
+    expect(screen.getByTestId('close-session-words')).toBeInTheDocument()
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
@@ -1013,10 +989,11 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
       expect(closes).toHaveLength(1)
     })
     // Nothing is drawn inside one act scope until it ends, so the sheet's own cleanup has not run when the
-    // answer arrives: only the Back itself can have ended the sitting. The Back is given to the sheets as
-    // the application gives it, by the event; the entry it takes is then put away by a Back of the history.
+    // answer arrives: only the Back itself can have ended the sitting. The Back is given to the page as
+    // the host gives it, and the stack asks the sheet to close at once.
     await act(async () => {
-      expect(takeSheetPop(new PopStateEvent('popstate')), 'the Back took the sheet’s entry').toBe(true)
+      host.controls.pressBack()
+      expect(host.controls.appLeft.count, 'the sheet took the Back, and the application did not leave').toBe(0)
       release()
       await vi.waitFor(() => {
         expect(answered, 'the host answered').toBe(true)
@@ -1029,7 +1006,6 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     expect(sheet).toHaveAttribute('data-open', 'false')
     expect(onClosed).not.toHaveBeenCalled()
     expect(closes).toHaveLength(1)
-    pressBack()
   })
 })
 
