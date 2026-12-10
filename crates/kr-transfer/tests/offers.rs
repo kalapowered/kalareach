@@ -1042,13 +1042,18 @@ fn a_failed_removal_keeps_its_charge_and_the_pass_retries_it() {
         "the charge stays while the payload does"
     );
 
+    // The payload is put back at its name, so the retry meets a file that it has to remove, and
+    // not a name that is absent.
     std::fs::remove_dir(&payload).expect("takes the directory away");
+    std::fs::rename(&held_aside, &payload).expect("puts the file back");
+    assert_eq!(payloads_on_disk(&harness), 1);
     harness
         .service
         .release_ended_offer_snapshots()
         .expect("runs the pass again");
+    assert!(!payload.exists(), "the retry removed the payload");
+    assert_eq!(payloads_on_disk(&harness), 0);
     let cleared = facts(&harness, begun.transfer_id);
     assert_eq!(cleared.cleanup_pending, 0);
     assert_eq!(cleared.reserved, 0);
-    std::fs::remove_file(&held_aside).expect("removes the file set aside");
 }
