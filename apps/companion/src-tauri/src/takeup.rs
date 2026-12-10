@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use kr_client::pairing::checkpoint::PairingId;
+use kr_client::pairing::owner::shown_host;
 use kr_client::pairing::paired::{PairedHost, PendingAttempt};
 use kr_client::reconnect::ReconnectLoop;
 use tauri::{AppHandle, Manager as _, Runtime};
@@ -53,6 +54,9 @@ const KEEPER_STANDS: Duration = Duration::from_secs(30);
 
 /// How long a failure that goes on is left unsaid in the log.
 const SAID_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+/// The longest a host's name is in a sentence, as in the other texts that name a host.
+const NAME_CHARS: usize = 40;
 
 /// What asks for a decision, and how many have been made.
 #[derive(Debug)]
@@ -148,8 +152,94 @@ enum Answer {
     Done,
     /// A keeper was started.
     Started,
-    /// A read or a write failed, or the list kept changing; the words say why.
-    Failed(String),
+    /// A read or a write failed, or the list kept changing.
+    Failed(Failure),
+}
+
+/// Why a decision could not be made: the store's own words, which go to the log, and what the
+/// person is told, which names no path and no number of the system.
+struct Failure {
+    words: String,
+    told: Option<Told>,
+}
+
+/// What the person is told while the decision cannot be made, one sentence for each cause. The
+/// sentence says the true state and the next step in plain words: a status line is read tens of
+/// times a day, so it blames nothing and moves nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Told {
+    /// The file that keeps the choice could not be brought to its shape, or a choice could not be
+    /// written where no pairing is to be named.
+    NotSaved,
+    /// The list of paired computers could not be read.
+    ListUnread,
+    /// The file that keeps which computer is used could not be read.
+    ChoiceUnread,
+    /// The file that keeps which computer is used holds what no build wrote: a choice by hand
+    /// mends it, so the sentence names no retry.
+    ChoiceDamaged,
+    /// The attempt that may still wait could not be read.
+    LastPairingUnread,
+    /// A pairing stands, and the file that keeps the choice could not be written.
+    ChoiceNotKept { name: String },
+}
+
+impl Told {
+    /// The sentence, for a phone or for a computer that says `subject`. The clause that says a
+    /// retry follows is in each sentence that a retry follows, and in none that waits for the
+    /// person.
+    fn sentence(&self, subject: &str) -> String {
+        match self {
+            Self::NotSaved => {
+                format!("{subject} could not save its settings and will try again by itself.")
+            }
+            Self::ListUnread => format!(
+                "{subject} could not read its list of computers and will try again by itself."
+            ),
+            Self::ChoiceUnread => format!(
+                "{subject} could not read which computer it uses and will try again by itself."
+            ),
+            Self::ChoiceDamaged => format!(
+                "{subject}'s saved choice of computer is damaged: pick the computer in your list to use it."
+            ),
+            Self::LastPairingUnread => {
+                format!("{subject} could not read its last pairing and will try again by itself.")
+            }
+            Self::ChoiceNotKept { name } => format!(
+                "{subject} is paired with {name} but could not save its choice of computer, and will try again by itself."
+            ),
+        }
+    }
+}
+
+/// What a phone calls itself in these sentences, and what a computer does.
+const fn subject() -> &'static str {
+    if cfg!(mobile) {
+        "This phone"
+    } else {
+        "This device"
+    }
+}
+
+/// A paired host's name as a sentence shows it: cleaned and bounded as every other text that names
+/// a host cleans and bounds it, and the unnamed host's where nothing is left to show.
+fn name_of(name: Option<&str>) -> String {
+    shown_host(name.unwrap_or(""), NAME_CHARS)
+}
+
+/// Puts what a decision came to in the words of the connection's state: why it could not be made,
+/// or nothing when it could. A failure that has no sentence leaves the words as they are.
+fn tell<R: Runtime>(app: &AppHandle<R>, answer: &Answer) {
+    let words = match answer {
+        Answer::Failed(Failure {
+            told: Some(told), ..
+        }) => Some(told.sentence(subject())),
+        Answer::Failed(_) => return,
+        Answer::Done | Answer::Started => None,
+    };
+    app.state::<AppState>()
+        .contact_owner()
+        .say_takeup(words.as_deref());
 }
 
 /// What the log says about a failure that goes on: the first once, a count at most once an hour,
@@ -194,6 +284,9 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
         loop {
             let number = slot.begun.fetch_add(1, Ordering::AcqRel) + 1;
             let answer = decide(&app).await;
+            // The words are in the connection's state before an asker hears that the decision
+            // ended.
+            tell(&app, &answer);
             slot.ended.send_replace(number);
             match answer {
                 Answer::Done => {
@@ -214,8 +307,8 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
                     }
                     break;
                 }
-                Answer::Failed(words) => {
-                    failing.failed(&words);
+                Answer::Failed(failure) => {
+                    failing.failed(&failure.words);
                     slot.pace(ladder.disconnected()).await;
                 }
             }
@@ -230,9 +323,10 @@ async fn decide<R: Runtime>(app: &AppHandle<R>) -> Answer {
         Ok(answer) => answer,
         Err(error) => {
             tracing::error!(%error, "the decision of which computer to use stopped part of the way");
-            Answer::Failed(
-                "the decision of which computer to use stopped part of the way".to_owned(),
-            )
+            Answer::Failed(Failure {
+                words: "the decision of which computer to use stopped part of the way".to_owned(),
+                told: None,
+            })
         }
     }
 }
@@ -244,7 +338,7 @@ enum Step {
     /// The records changed while they were read: read them again.
     Changed,
     /// A read or a write failed.
-    Failed(String),
+    Failed(Failure),
 }
 
 fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> Answer {
@@ -258,11 +352,16 @@ fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> Answer {
         match step {
             Step::Settled if chosen.is_ok() => return Answer::Started,
             Step::Settled => return Answer::Done,
-            Step::Failed(words) => return Answer::Failed(words),
+            Step::Failed(failure) => return Answer::Failed(failure),
             Step::Changed => {}
         }
     }
-    Answer::Failed("the list of computers changed while it was read".to_owned())
+    // A list that changes for a moment is no state to tell: the decision is made again at the
+    // ladder's pace, and the log counts it.
+    Answer::Failed(Failure {
+        words: "the list of computers changed while it was read".to_owned(),
+        told: None,
+    })
 }
 
 /// The refusal that a decision gives when it starts no keeper: `choose_host_with` treats it as
@@ -271,9 +370,13 @@ fn nothing_to_start() -> CommandError {
     CommandError::refused("no computer is to be taken up")
 }
 
-/// Records why a decision failed and gives the refusal that starts no keeper.
-fn failed(step: &mut Step, words: String) -> CommandError {
-    *step = Step::Failed(words);
+/// Records why a decision failed, and what the person is told of it, and gives the refusal that
+/// starts no keeper.
+fn failed(step: &mut Step, words: String, told: Told) -> CommandError {
+    *step = Step::Failed(Failure {
+        words,
+        told: Some(told),
+    });
     nothing_to_start()
 }
 
@@ -308,13 +411,15 @@ fn started<R: Runtime>(app: &AppHandle<R>, host: PairedHost) -> (Started, String
     )
 }
 
-/// Writes `next` as the file, and turns what that came to into a step: written, or why not.
+/// Writes `next` as the file, and turns what that came to into a step: written, or why not, and
+/// what the person is told when it was not.
 fn write(
     device: &Device,
     listed: &[PairedHost],
     next: &UseState,
     in_use: Option<PairingId>,
     step: &mut Step,
+    told: Told,
 ) -> bool {
     match device.write_use_if(listed, next, in_use) {
         Ok(true) => true,
@@ -323,7 +428,10 @@ fn write(
             false
         }
         Err(error) => {
-            *step = Step::Failed(error.message);
+            *step = Step::Failed(Failure {
+                words: error.message,
+                told: Some(told),
+            });
             false
         }
     }
@@ -338,28 +446,32 @@ fn read_and_decide<R: Runtime>(
     step: &mut Step,
 ) -> Result<(Started, String)> {
     if let Err(error) = device.migrate() {
-        return Err(failed(step, error.message));
+        return Err(failed(step, error.message, Told::NotSaved));
     }
     let listed = match device.pairing().hosts.list() {
         Ok(listed) => listed,
-        Err(failure) => return Err(failed(step, failure.to_string())),
+        Err(failure) => return Err(failed(step, failure.to_string(), Told::ListUnread)),
     };
     let ids: Vec<PairingId> = listed.iter().map(PairingId::of).collect();
     let marks: BTreeSet<Mark> = ids.iter().map(Mark::of).collect();
     let file = match device.use_read() {
         UseRead::State(file) => file,
         UseRead::Absent => absent(&marks),
-        UseRead::Unreadable(words) | UseRead::Invalid(words) => return Err(failed(step, words)),
+        UseRead::Unreadable(words) => return Err(failed(step, words, Told::ChoiceUnread)),
+        UseRead::Invalid(words) => return Err(failed(step, words, Told::ChoiceDamaged)),
         UseRead::Old(_) => {
             return Err(failed(
                 step,
                 "the file that keeps the choice of computer is of an older shape".to_owned(),
+                Told::ChoiceDamaged,
             ));
         }
     };
     let attempt = match device.pairing().hosts.waiting_attempt() {
         Ok(attempt) => attempt,
-        Err(failure) => return Err(failed(step, failure.to_string())),
+        Err(failure) => {
+            return Err(failed(step, failure.to_string(), Told::LastPairingUnread));
+        }
     };
 
     // A pairing that no record names is cut from what was seen before anything is decided, whatever
@@ -390,7 +502,11 @@ fn read_and_decide<R: Runtime>(
                 in_use: file.in_use,
                 seen: seen_with_owed,
             };
-            if !write(device, &listed, &next, Some(id), step) && matches!(step, Step::Changed) {
+            let told = Told::ChoiceNotKept {
+                name: name_of(listed[at].name.as_deref()),
+            };
+            if !write(device, &listed, &next, Some(id), step, told) && matches!(step, Step::Changed)
+            {
                 return Err(nothing_to_start());
             }
         }
@@ -409,7 +525,7 @@ fn read_and_decide<R: Runtime>(
                 in_use: None,
                 seen: seen_with_owed,
             };
-            write(device, &listed, &next, None, step);
+            write(device, &listed, &next, None, step, Told::NotSaved);
         }
         return Err(nothing_to_start());
     }
@@ -419,7 +535,10 @@ fn read_and_decide<R: Runtime>(
             in_use: Some(Mark::of(&ids[at])),
             seen: seen.union(&marks).copied().collect(),
         };
-        return if write(device, &listed, &next, Some(ids[at]), step) {
+        let told = Told::ChoiceNotKept {
+            name: name_of(listed[at].name.as_deref()),
+        };
+        return if write(device, &listed, &next, Some(ids[at]), step, told) {
             Ok(started(app, listed[at].clone()))
         } else {
             Err(nothing_to_start())
@@ -427,7 +546,200 @@ fn read_and_decide<R: Runtime>(
     }
     if cut {
         let next = UseState { in_use: None, seen };
-        write(device, &listed, &next, None, step);
+        write(device, &listed, &next, None, step, Told::NotSaved);
     }
     Err(nothing_to_start())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use kr_client::pairing::owner::UNNAMED_HOST;
+
+    use super::*;
+
+    /// The log's lines, one for each event: its level and its fields.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<String>>>);
+
+    struct FieldText(String);
+
+    impl tracing::field::Visit for FieldText {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write;
+            let _ = write!(self.0, "{}={value:?} ", field.name());
+        }
+    }
+
+    impl tracing::Subscriber for Logged {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = FieldText(String::new());
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(format!("{} {}", event.metadata().level(), fields.0));
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    fn said(logged: &Logged) -> Vec<String> {
+        logged
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A read that fails pass after pass is one error line, then a count at most once an hour by
+    /// the clock that the case moves, and one line when it works again.
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_that_goes_on_is_one_error_line_and_then_a_count_each_hour() {
+        let logged = Logged::default();
+        let dispatch = tracing::Dispatch::new(logged.clone());
+        // With one registered dispatcher the log calls' interest is read from the default of the
+        // thread that rebuilds it, which drops this thread's events: a second one ends that.
+        let _second = tracing::Dispatch::new(Logged::default());
+        let _guard = tracing::dispatcher::set_default(&dispatch);
+        let mut failing = Failing::default();
+
+        for _ in 0..5 {
+            failing.failed("the list could not be read");
+        }
+        let lines = said(&logged);
+        assert_eq!(
+            lines.len(),
+            1,
+            "one line for a failure that goes on: {lines:?}"
+        );
+        assert!(
+            lines[0].starts_with("ERROR ") && lines[0].contains("failures=1"),
+            "{lines:?}"
+        );
+
+        tokio::time::advance(SAID_AGAIN - Duration::from_secs(1)).await;
+        failing.failed("the list could not be read");
+        assert_eq!(
+            said(&logged).len(),
+            1,
+            "nothing is said again within the hour"
+        );
+
+        tokio::time::advance(Duration::from_secs(1)).await;
+        failing.failed("the list could not be read");
+        let lines = said(&logged);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[1].starts_with("ERROR ") && lines[1].contains("failures=7"),
+            "the count is said once the hour is out: {lines:?}"
+        );
+
+        failing.recovered();
+        let lines = said(&logged);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(
+            lines[2].starts_with("INFO ") && lines[2].contains("failures=7"),
+            "one line at the recovery: {lines:?}"
+        );
+        failing.recovered();
+        assert_eq!(said(&logged).len(), 3, "a recovery is said once");
+
+        failing.failed("the list could not be read");
+        let lines = said(&logged);
+        assert_eq!(
+            lines.len(),
+            4,
+            "a new run of failures is said again: {lines:?}"
+        );
+        assert!(lines[3].contains("failures=1"), "{lines:?}");
+    }
+
+    /// Each cause has one sentence that says the true state and the next step in plain words. A
+    /// retry is named where a retry follows, and not where the person's choice mends the state.
+    #[test]
+    fn each_cause_has_one_plain_sentence() {
+        let named = Told::ChoiceNotKept {
+            name: "Studio".to_owned(),
+        };
+        let sentences = [
+            (
+                Told::NotSaved,
+                "This phone could not save its settings and will try again by itself.",
+            ),
+            (
+                Told::ListUnread,
+                "This phone could not read its list of computers and will try again by itself.",
+            ),
+            (
+                Told::ChoiceUnread,
+                "This phone could not read which computer it uses and will try again by itself.",
+            ),
+            (
+                Told::ChoiceDamaged,
+                "This phone's saved choice of computer is damaged: pick the computer in your list to use it.",
+            ),
+            (
+                Told::LastPairingUnread,
+                "This phone could not read its last pairing and will try again by itself.",
+            ),
+            (
+                named,
+                "This phone is paired with Studio but could not save its choice of computer, and will try again by itself.",
+            ),
+        ];
+        for (told, words) in sentences {
+            assert_eq!(told.sentence("This phone"), words, "{told:?}");
+            assert!(
+                !words.contains(['/', '\\']) && !words.chars().any(|each| each.is_ascii_digit()),
+                "no path and no number of the system: {words}"
+            );
+            assert_eq!(
+                told.sentence("This device"),
+                words.replacen("This phone", "This device", 1),
+                "a computer says its own subject"
+            );
+        }
+        assert!(
+            !Told::ChoiceDamaged.sentence("This phone").contains("again"),
+            "the person's choice mends a damaged file, so no retry is named"
+        );
+    }
+
+    /// A host's name is text that the host or a person chose: a sentence shows it as the dialogs and
+    /// the page show it.
+    #[test]
+    fn a_host_name_in_a_sentence_is_cleaned_and_bounded_as_other_texts_show_it() {
+        let long = "n".repeat(60);
+        let cases = [
+            (Some("studio"), "studio".to_owned()),
+            (
+                Some("stu\u{202e}dio\n\u{ad}box\u{200b}"),
+                "studio box".to_owned(),
+            ),
+            (Some("  build   box  "), "build box".to_owned()),
+            (Some(long.as_str()), format!("{}\u{2026}", "n".repeat(39))),
+            (Some("\u{202e}\u{200b}\n"), UNNAMED_HOST.to_owned()),
+            (Some(""), UNNAMED_HOST.to_owned()),
+            (None, UNNAMED_HOST.to_owned()),
+        ];
+        for (raw, shown) in cases {
+            assert_eq!(name_of(raw), shown, "{raw:?}");
+        }
+    }
 }

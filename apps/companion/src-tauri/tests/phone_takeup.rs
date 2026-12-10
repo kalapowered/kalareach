@@ -708,7 +708,7 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
     assert!(
         refused["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not save its choice")),
+            .is_some_and(|words| words.contains("could not keep its choice of host")),
         "the refusal says why: {refused}"
     );
     assert_eq!(
@@ -1069,7 +1069,7 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
     assert!(
         refused["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not save its choice")),
+            .is_some_and(|words| words.contains("could not keep its choice of host")),
         "the refusal says why: {refused}"
     );
     assert!(
@@ -1134,4 +1134,358 @@ async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "the decision takes nothing");
     host.stop().await;
+}
+
+/// The words of the connection's state that say why no connection is held, or none.
+fn reason_of(companion: &Companion) -> String {
+    companion
+        .call("connection_state", json!({}))
+        .expect("the connection's state")["reason"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Waits until the connection's words hold `needle`, for at most `within`, and answers them.
+async fn until_told(companion: &Companion, needle: &str, within: Duration) -> Option<String> {
+    tokio::time::timeout(within, async {
+        loop {
+            let words = reason_of(companion);
+            if words.contains(needle) {
+                return words;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .ok()
+}
+
+/// The words that stand while no host is in use and none was tried.
+const NOT_REACHED_YET: &str = "this application has not reached a host yet";
+
+/// A list of hosts that cannot be read is told in the connection's state with a retry, and the
+/// words go once the list can be read and the pairing is taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is_taken() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    list_without_an_application(data.path(), &host, "Studio");
+    let file = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let aside = file.with_file_name("hosts.aside");
+    std::fs::rename(&file, &aside).expect("the list is put aside");
+    std::fs::create_dir(&file).expect("a directory stands in its place");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let words = until_told(companion, "could not read its list of computers", QUIET)
+        .await
+        .expect("the connection's state says that the list cannot be read");
+    assert!(
+        words.ends_with(" and will try again by itself."),
+        "a retry is named: {words}"
+    );
+
+    std::fs::remove_dir(&file).expect("the place is free");
+    std::fs::rename(&aside, &file).expect("the list is back");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken up once the list can be read"
+    );
+    assert!(
+        !reason_of(companion).contains("will try again"),
+        "a choice takes the words away"
+    );
+    host.stop().await;
+}
+
+/// A file that keeps the choice and holds what no build wrote is told, with the next step and no
+/// retry, and a choice by hand takes the words away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_choice_file_is_told_with_the_next_step_and_a_choice_by_hand_takes_it_away() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(data.path().join("command-host"), "not a host").expect("the file is written");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let words = until_told(companion, "saved choice of computer is damaged", QUIET)
+        .await
+        .expect("the connection's state says that the file is damaged");
+    assert!(
+        words.ends_with("pick the computer in your list to use it.") && !words.contains("again"),
+        "the next step is named and no retry: {words}"
+    );
+
+    let reference = reference_for(companion, &host);
+    companion
+        .call("hosts_use", json!({ "reference": reference }))
+        .expect("a choice by hand is kept");
+    assert!(
+        !reason_of(companion).contains("pick the computer in your list"),
+        "a choice takes the words away"
+    );
+    host.stop().await;
+}
+
+/// A file that keeps the choice and cannot be read is told with a retry, and once the pass finds
+/// that nothing is owed the words that stood before come back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    let file = data.path().join("command-host");
+    std::fs::create_dir(&file).expect("a directory stands where the file is kept");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let words = until_told(companion, "could not read which computer it uses", QUIET)
+        .await
+        .expect("the connection's state says that the file cannot be read");
+    assert!(
+        words.ends_with(" and will try again by itself."),
+        "a retry is named: {words}"
+    );
+
+    std::fs::remove_dir(&file).expect("the place is free");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        reason_of(companion),
+        NOT_REACHED_YET,
+        "an absent file where a host is listed owes nothing, and the words that stood come back"
+    );
+    assert_eq!(in_use(companion), None);
+    host.stop().await;
+}
+
+/// A pairing that is owed, whose choice could not be written, is told by the host's name, and the
+/// words go once the choice is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_whose_choice_could_not_be_saved_is_told_by_its_host_name() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    list_without_an_application(data.path(), &host, "Studio");
+    let blocked = data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_told(
+        companion,
+        " is paired with Studio but could not save its choice of computer, and will try again by itself.",
+        QUIET,
+    )
+    .await
+    .expect("the connection's state names the host and says that the choice was not kept");
+    assert_eq!(in_use(companion), None);
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken up once the choice can be kept"
+    );
+    assert!(
+        !reason_of(companion).contains("could not save its choice"),
+        "a choice takes the words away"
+    );
+    host.stop().await;
+}
+
+/// Settings that could not be written are told with a retry, and the words go once they are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn settings_that_could_not_be_saved_are_told_and_the_words_go_once_they_are() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let blocked = data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let words = until_told(companion, "could not save its settings", QUIET)
+        .await
+        .expect("the connection's state says that the settings were not saved");
+    assert!(
+        words.ends_with(" and will try again by itself."),
+        "a retry is named: {words}"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(reason_of(companion), NOT_REACHED_YET);
+    host.stop().await;
+}
+
+/// An attempt that cannot be read is told with a retry, and the pairing is taken up once it can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    list_without_an_application(data.path(), &host, "Studio");
+    let attempt = data.path().join(HOSTS_DIRECTORY).join("attempt.json");
+    std::fs::write(&attempt, "not an attempt").expect("the file is written");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let words = until_told(companion, "could not read its last pairing", QUIET)
+        .await
+        .expect("the connection's state says that the attempt cannot be read");
+    assert!(
+        words.ends_with(" and will try again by itself."),
+        "a retry is named: {words}"
+    );
+    assert_eq!(in_use(companion), None);
+
+    std::fs::remove_file(&attempt).expect("the file is gone");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken up once the attempt can be read"
+    );
+    assert!(
+        !reason_of(companion).contains("last pairing"),
+        "a choice takes the words away"
+    );
+    host.stop().await;
+}
+
+/// A write that changes nothing calls no callback: the pairing that is remembered again is told to
+/// nobody, and a change is told once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remembering_what_is_already_remembered_tells_nobody() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let id = PairingId::of(&record);
+    let file = UseState {
+        in_use: Some(Mark::of(&id)),
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let capture = Arc::new(support::Capture::default());
+    let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+    let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
+    let device = support::device(data.path(), secrets, room, &capture);
+    tokio::time::sleep(QUIET).await;
+    let before = capture.len();
+
+    device.remember_in_use(Some(id));
+    device.remember_in_use(Some(id));
+    assert_eq!(
+        capture.len(),
+        before,
+        "the pairing that is remembered already is told to nobody"
+    );
+    device.remember_in_use(None);
+    assert_eq!(capture.len(), before + 1, "a change is told once");
+    device.remember_in_use(None);
+    assert_eq!(capture.len(), before + 1, "and not again");
+    host.stop().await;
+}
+
+/// A list of hosts that cannot be read says nothing about the host in use: no command goes to a host
+/// then, the read is an error and not none, and the host in use comes back with the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_cannot_be_read_gives_no_host_to_a_command_and_the_host_returns_with_it() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let dead = Host::start(&owner).await;
+    let live = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &dead, "Studio");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record))),
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    dead.stop().await;
+    let phone = phone_on(data, &live);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    assert!(
+        state.paired_context().is_some(),
+        "the host in use is the host that a command goes to"
+    );
+
+    let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::rename(&list, &aside).expect("the list is put aside");
+    std::fs::create_dir(&list).expect("a directory stands in its place");
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "a list that cannot be read is an error, not none"
+    );
+    assert!(
+        state.paired_context().is_none(),
+        "no command goes to a host while the list cannot be read"
+    );
+
+    std::fs::remove_dir(&list).expect("the place is free");
+    std::fs::rename(&aside, &list).expect("the list is back");
+    assert!(
+        state.paired_context().is_some(),
+        "the host in use comes back with the list"
+    );
+    live.stop().await;
+}
+
+/// A failed decision never says what a keeper that tries has not: a host in use that is not reached
+/// keeps the words of its own try, and the decision chooses nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let dead = Host::start(&owner).await;
+    let live = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &dead, "Studio");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record))),
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    dead.stop().await;
+    let phone = phone_on(data, &live);
+    let companion = &phone.companion;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let chosen = state.contact_owner().stand().choice;
+    std::fs::write(phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+
+    assert!(
+        !reason_of(companion).contains("pick the computer in your list"),
+        "the keeper's own words stand: {}",
+        reason_of(companion)
+    );
+    assert_eq!(
+        state.contact_owner().stand().choice,
+        chosen,
+        "the decision chose nothing"
+    );
+    live.stop().await;
 }

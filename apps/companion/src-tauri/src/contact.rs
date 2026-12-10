@@ -526,6 +526,10 @@ struct State {
     reason: Option<String>,
     /// What the words of `reason` are the words of.
     cause: Cause,
+    /// Why the decision that takes a pairing up cannot be made, in plain words, while it cannot.
+    /// They are shown in place of `reason` only where no choice stands over them: see
+    /// [`State::shown_reason`]. A choice, and a decision that can be made, take them away.
+    takeup: Option<String>,
     /// Whether the try that runs for the choice has run past the slow mark, and nothing has ended it
     /// or moved the words since.
     slow: bool,
@@ -557,6 +561,7 @@ impl State {
             adoption: None,
             reason: None,
             cause: Cause::Own,
+            takeup: None,
             slow: false,
             replaced: 0,
             hosts: BTreeMap::new(),
@@ -597,6 +602,27 @@ impl State {
         self.reason = reason;
         self.cause = cause;
         self.unmark();
+    }
+
+    /// The words a person reads while no connection is held. Those of a decision that takes a
+    /// pairing up and cannot be made are read where the standing words are the application's own,
+    /// with no try behind them, and no keeper runs: while no host is in use, and while a host that is
+    /// in use has no keeper that tries. Over a choice's try, and over a keeper that ended with its
+    /// own words, the standing words are read, so a decision's failure never says what a choice or a
+    /// keeper did not.
+    fn shown_reason(&self) -> Option<String> {
+        let keeper_runs = self
+            .task
+            .as_ref()
+            .is_some_and(|task| !task.get().inner().is_finished());
+        let free = match self.in_use {
+            None => true,
+            Some(_) => self.cause == Cause::Own && !keeper_runs,
+        };
+        match &self.takeup {
+            Some(words) if free => Some(words.clone()),
+            _ => self.reason.clone(),
+        }
     }
 
     /// The try that runs has run past the slow mark.
@@ -651,7 +677,7 @@ impl State {
             None => ConnectionState {
                 connected: false,
                 environment_id: None,
-                reason: self.reason.clone(),
+                reason: self.shown_reason(),
                 rights: None,
                 paired: false,
                 organisation: false,
@@ -1143,6 +1169,7 @@ impl ContactOwner {
     pub fn choose(&self, target: &Target, reason: &str) -> Applied<u64> {
         self.commit(|state, disposal| {
             state.end_choice(disposal);
+            state.takeup = None;
             state.set_reason(Some(reason.to_owned()), Cause::Own);
             let left = state.in_use.replace(target.key());
             let key = target.key();
@@ -1179,6 +1206,18 @@ impl ContactOwner {
             }
             state.choice
         })
+    }
+
+    /// Says why the decision that takes a pairing up cannot be made, or, with `None`, that it can.
+    /// Where the words are read, and what takes them away besides this, is
+    /// [`State::shown_reason`]. Words that are already the ones said change nothing, so nothing is
+    /// published and nobody is woken.
+    pub fn say_takeup(&self, words: Option<&str>) {
+        drop(self.commit(|state, _| {
+            if state.takeup.as_deref() != words {
+                state.takeup = words.map(str::to_owned);
+            }
+        }));
     }
 
     /// Keeps the task of `choice`, unless another choice has been made: then the handle is given
@@ -2638,6 +2677,64 @@ pub mod tests {
         assert_eq!(revisions(&owner.since(0)), [1, 2]);
         assert_eq!(owner.snapshot().revision, 2);
         assert!(owner.snapshot().connected);
+    }
+
+    /// The words of a decision that cannot take a pairing up are read where no choice stands over
+    /// them: while no host is in use, and over a host in use only when its keeper has ended and left
+    /// no words of its own. The same words again change nothing the page sees, and a choice takes
+    /// them away.
+    #[tokio::test]
+    async fn the_words_of_a_decision_that_cannot_be_made_never_stand_over_a_choice() {
+        const SAID: &str = "this phone could not read its list of computers";
+        let owner = ContactOwner::new();
+        let standing = owner.snapshot().reason.clone();
+        owner.say_takeup(Some(SAID));
+        assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
+        let said = owner.revision();
+        owner.say_takeup(Some(SAID));
+        assert_eq!(
+            owner.revision(),
+            said,
+            "the same words change nothing the page sees"
+        );
+        owner.say_takeup(None);
+        assert_eq!(
+            owner.snapshot().reason,
+            standing,
+            "the words that stood come back"
+        );
+
+        owner.say_takeup(Some(SAID));
+        let choice = owner.choose(&paired(1, 2), "reaching").value;
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some("reaching"),
+            "a choice takes the words away"
+        );
+        let keeper = tauri::async_runtime::spawn(std::future::pending::<()>());
+        drop(owner.set_task(choice, keeper));
+        owner.say_takeup(Some(SAID));
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some("reaching"),
+            "a keeper that runs keeps its words"
+        );
+
+        let choice = owner.choose(&paired(1, 2), "reaching again").value;
+        drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        owner.say_takeup(Some(SAID));
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some(SAID),
+            "over the words of a choice whose keeper has ended, the decision's words are read"
+        );
+        drop(owner.failed(choice, None, Outcome::Lost, Cause::Unreached, "no answer"));
+        assert_eq!(
+            owner.snapshot().reason.as_deref(),
+            Some("no answer"),
+            "a keeper that ended keeps its own words"
+        );
     }
 
     #[tokio::test]

@@ -433,7 +433,9 @@ fn cleared(result: std::result::Result<(), PairingFailure>) -> Ended {
 
 /// What an attempt is refused with while the file that keeps the host in use is not on disk.
 fn unsaved(words: &str) -> CommandError {
-    CommandError::local_failure(format!("this device could not save its settings: {words}"))
+    CommandError::local_failure(format!(
+        "this computer could not save its settings: {words}"
+    ))
 }
 
 /// What the reader of the release matrix tells at the end of each read.
@@ -927,7 +929,7 @@ impl Device {
         match written {
             None => Ok(false),
             Some(Err(error)) => Err(CommandError::local_failure(format!(
-                "this device could not save its choice of computer: {error}"
+                "this computer could not keep its choice of host: {error}"
             ))),
             Some(Ok(())) => {
                 self.remember_in_use(in_use);
@@ -1004,7 +1006,7 @@ impl Device {
                 UseRead::Invalid(_) | UseRead::Old(_) => usefile::UseState::default(),
                 UseRead::Unreadable(words) => {
                     return Err(CommandError::local_failure(format!(
-                        "this device could not read its saved choice of computer: {words}"
+                        "this computer could not read its saved choice of host: {words}"
                     )));
                 }
             };
@@ -1167,7 +1169,7 @@ impl Device {
             UseRead::Invalid(_) | UseRead::Old(_) => (usefile::UseState::default(), false),
             UseRead::Unreadable(words) => {
                 return Err(CommandError::local_failure(format!(
-                    "this device could not read its saved choice of computer: {words}"
+                    "this computer could not read its saved choice of host: {words}"
                 )));
             }
         };
