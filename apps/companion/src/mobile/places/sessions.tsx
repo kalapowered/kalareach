@@ -107,7 +107,8 @@ function rowOf(session: SessionListResult['sessions'][number]): Row {
 
 /**
  * What an empty list says: that there are none, and how to start one. Where this phone may start a
- * session (`onStart`) the way is its own button, and the terminal is the quiet second way.
+ * session (`onStart`) the way is its own button; where it may not, the one way is a terminal on the
+ * computer.
  */
 function NoSessions({
   surface,
@@ -141,9 +142,6 @@ function NoSessions({
           New session
         </Button>
       </div>
-      <p>
-        Or type <code>kr</code> in a terminal on your computer.
-      </p>
     </div>
   )
 }
