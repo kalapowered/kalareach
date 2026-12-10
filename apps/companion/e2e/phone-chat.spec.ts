@@ -900,4 +900,44 @@ test.describe('the window and the place of the conversation', () => {
     await expect(control).toHaveCount(0)
     expect((await reading(page)).fromEnd, 'the control took the reader to the newest row').toBeLessThanOrEqual(8)
   })
+
+  test('does not follow the end while a finger that dragged to it is still down, and follows when it lifts', async ({ page }) => {
+    await open(page)
+    await sayMany(page, 120)
+    await expect(page.getByText('Entry 120 said.')).toBeVisible({ timeout: READ })
+    const pane = page.locator('.m-pane')
+    // The reader is above the end, with a finger down, and drags to the end.
+    await pane.evaluate((box) => {
+      box.scrollTop = box.scrollHeight / 2
+    })
+    await frames(page)
+    const touch = { pointerType: 'touch', pointerId: 9, isPrimary: true, button: 0 }
+    await pane.dispatchEvent('pointerdown', touch)
+    await pane.evaluate((box) => {
+      box.scrollTop = box.scrollHeight
+    })
+    await frames(page)
+    const held = await reading(page)
+    expect(held.fromEnd, 'the finger is at the end').toBeLessThanOrEqual(8)
+    // Rows arrive under the finger: the row the reader holds does not move.
+    await sayMany(page, 6, 121)
+    const control = page.getByRole('button', { name: 'New messages' })
+    await expect(control, 'the stream does not follow while the finger is down').toBeVisible({ timeout: READ })
+    const during = await reading(page)
+    expect(during.first, 'the same row is first in view').toBe(held.first)
+    expect(Math.abs(during.offset - held.offset), `and lies where it did, within one pixel (${JSON.stringify([held, during])})`).toBeLessThanOrEqual(1)
+    // The finger goes on to the new end and is still down: nothing follows yet.
+    await pane.evaluate((box) => {
+      box.scrollTop = box.scrollHeight
+    })
+    await frames(page)
+    await expect(control, 'the stream does not follow at the end while the finger is down').toBeVisible()
+    // At its release the rule for the end decides: the reader is at the end, so the stream follows.
+    await pane.dispatchEvent('pointerup', touch)
+    await expect(control).toHaveCount(0)
+    await sayMany(page, 1, 127)
+    await expect(page.getByText('Entry 127 said.')).toBeVisible({ timeout: READ })
+    expect((await reading(page)).fromEnd, 'the stream follows after the release').toBeLessThanOrEqual(8)
+    await expect(control).toHaveCount(0)
+  })
 })

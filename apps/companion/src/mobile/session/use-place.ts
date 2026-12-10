@@ -122,12 +122,17 @@ export function useReaderPlace({
     const pane = paneOf(element)
     if (element === null || pane === null) return
     let frame = 0
+    // The fingers that are down on the pane. A touch that the browser takes up as a pan ends its pointer with a cancel
+    // while the finger stays down, so the touches themselves are counted too.
+    const down = new Set<number>()
+    let touching = 0
+    const fingerDown = () => down.size > 0 || touching > 0
     const onScroll = () => {
       const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
       put.current = null
       if (ours) return
       const end = atTheEnd(pane)
-      if (end && !latest.current.following) {
+      if (end && !latest.current.following && !fingerDown()) {
         setView((current) => unpin(current))
       } else if (!end && latest.current.following) {
         // Where the reader is, before the window stops: the row they hold stays where it is.
@@ -143,23 +148,42 @@ export function useReaderPlace({
       }
     }
     const onDown = (event: PointerEvent) => {
-      if (event.pointerType === 'mouse' || !latest.current.following) return
+      if (event.pointerType === 'mouse') return
+      // The first finger of a touch has no other finger down: a pointer whose end was never heard is forgotten here.
+      if (event.isPrimary) down.clear()
+      down.add(event.pointerId)
+      if (!latest.current.following) return
       setAnchor(anchorOf(placed(element), topOf(pane)))
       setKnown(latest.current.ids.length)
       setView((current) => pin(latest.current.ids, current))
     }
-    const onUp = () => {
-      if (!latest.current.following && atTheEnd(pane)) setView((current) => unpin(current))
+    // At the release of the last finger the rule for the end decides: at the end, the stream follows again.
+    const release = () => {
+      if (!fingerDown() && !latest.current.following && atTheEnd(pane)) setView((current) => unpin(current))
+    }
+    const onUp = (event: PointerEvent) => {
+      down.delete(event.pointerId)
+      release()
+    }
+    const onTouch = (event: TouchEvent) => {
+      touching = event.touches.length
+      release()
     }
     pane.addEventListener('scroll', onScroll, { passive: true })
     pane.addEventListener('pointerdown', onDown, { passive: true })
     pane.addEventListener('pointerup', onUp, { passive: true })
     pane.addEventListener('pointercancel', onUp, { passive: true })
+    pane.addEventListener('touchstart', onTouch, { passive: true })
+    pane.addEventListener('touchend', onTouch, { passive: true })
+    pane.addEventListener('touchcancel', onTouch, { passive: true })
     return () => {
       pane.removeEventListener('scroll', onScroll)
       pane.removeEventListener('pointerdown', onDown)
       pane.removeEventListener('pointerup', onUp)
       pane.removeEventListener('pointercancel', onUp)
+      pane.removeEventListener('touchstart', onTouch)
+      pane.removeEventListener('touchend', onTouch)
+      pane.removeEventListener('touchcancel', onTouch)
       if (frame !== 0) cancelAnimationFrame(frame)
     }
   }, [root, setAnchor, setKnown, setView])
