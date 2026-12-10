@@ -335,7 +335,8 @@ export function NewSessionSheet({
   const selected = chosen !== null && folders.includes(chosen) ? chosen : null
 
   const start = (): void => {
-    if (pressed.current) return
+    // A sheet that was told to close stands while it leaves, and a press on it is not a request.
+    if (!open || pressed.current) return
     // Compared once more at the press: a request goes only to the computer the sheet was opened for.
     const under = opened
     const stands = (): boolean => under !== null && now.current.mayStart && sameConnection(under, now.current)
