@@ -207,9 +207,13 @@ pub trait Surface {
     /// dropped.
     fn invoke(&self, call: &Call) -> Ran;
     /// Runs one command of this program that changes something, and waits for it, within a bound.
-    /// Its own summary lines go to the terminal as the command writes them. Says whether it ended
-    /// with success.
-    fn act(&self, call: &Call) -> bool;
+    /// In a run at a terminal what the command prints, its output and its errors together, is held
+    /// back and given in `output`; [`run_action`] shows it only where the command did not end with
+    /// success. A run under `--yes` lets the command write its own summary lines to the terminal
+    /// as it goes, and gives none back.
+    fn act(&self, call: &Call) -> Ran;
+    /// Shows what a command printed, line by line, as the command wrote it.
+    fn show(&self, printed: &[u8]);
     /// Throws away what the person typed before now and has not been read, says a prompt, and reads
     /// one line from the person's own terminal, never from standard input. Gives the line without
     /// its line ending, or nothing where the input ended, the read failed or no terminal could be
@@ -471,9 +475,19 @@ fn say_the_end_of(
     }
 }
 
+/// Runs one command that changes something. What it printed is shown only where it did not end with
+/// success, so that the person sees why; where it did, setup's own short line says what was done.
+pub(super) fn run_action(surface: &dyn Surface, call: &Call) -> Ran {
+    let ran = surface.act(call);
+    if !ran.ok {
+        surface.show(&ran.output);
+    }
+    ran
+}
+
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
 pub(super) fn act(surface: &dyn Surface, call: &Call) -> Outcome {
-    if surface.act(call) {
+    if run_action(surface, call).ok {
         Outcome::Done
     } else {
         Outcome::Failed(shown!(
@@ -763,7 +777,7 @@ fn join_network(surface: &dyn Surface, record: &Record) -> Outcome {
     if record.holds(Step::Network) {
         return Outcome::AlreadyDone;
     }
-    if surface.act(&Call::NetworkJoin) {
+    if run_action(surface, &Call::NetworkJoin).ok {
         Outcome::Done
     } else {
         Outcome::Pending(shown!(
@@ -1296,7 +1310,7 @@ fn account(
     // something does: its input closed, its lines on the terminal, and the bound of a command. The
     // daemon holds the sign-in open: where the command did not finish, a sign-in may be open
     // anyway, so the state is read either way.
-    let started = surface.act(&Call::AccountSignIn);
+    let started = run_action(surface, &Call::AccountSignIn).ok;
     wait_for_the_sign_in(surface, results, started)
 }
 

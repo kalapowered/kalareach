@@ -98,6 +98,21 @@ fn account_document(name: &str) -> Ran {
     }
 }
 
+/// What the real command of `call` prints for the person: its own summary lines and, for the skill
+/// install, its change lines and the step that is the person's. A run at a terminal holds these
+/// back, so a case that sees one on the screen has found a summary that shows.
+fn summary_of(call: &Call) -> String {
+    match call {
+        Call::SkillInstall(agent) => {
+            let name = agent.id();
+            format!(
+                "Installed the contact skill for {name}.\nThe tool server is set up for {name}.\nOne step is yours: open {name} once and trust its hooks.\n"
+            )
+        }
+        other => format!("{} finished; nothing more to do.\n", other.retry()),
+    }
+}
+
 impl Stand {
     fn new() -> Self {
         Self {
@@ -482,16 +497,29 @@ impl Surface for Stand {
         }
     }
 
-    fn act(&self, call: &Call) -> bool {
+    fn act(&self, call: &Call) -> Ran {
         let ran = self.invoke(call);
-        // The command's own lines reach the terminal as it writes them.
+        // The sign-in's own lines reach the terminal as the command writes them.
         if *call == Call::AccountSignIn {
             let mut events = self.events.borrow_mut();
             for line in &self.sign_in_prints {
                 events.push(Event::Printed((*line).to_owned()));
             }
+            return ran;
         }
-        ran.ok
+        // Any other command prints what the real one prints, and a run at a terminal holds it back:
+        // it is given as the command's output, and shown only if the product shows it.
+        Ran {
+            output: summary_of(call).into_bytes(),
+            ..ran
+        }
+    }
+
+    fn show(&self, printed: &[u8]) {
+        let mut events = self.events.borrow_mut();
+        for line in String::from_utf8_lossy(printed).lines() {
+            events.push(Event::Said(line.to_owned()));
+        }
     }
 
     fn ask(&self, prompt: &Shown) -> Option<String> {
@@ -4252,6 +4280,34 @@ fn each_step_that_changes_something_says_one_short_line() {
             "Sign in on the browser page that opened. Setup goes on when you are signed in.",
             "This computer is signed in.",
         ]
+    );
+}
+
+#[test]
+fn what_a_command_printed_is_shown_only_where_it_did_not_finish() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().failing("kr host network --join");
+    execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
+    let lines = stand.said();
+    // The failed command's own lines are shown, so that the person sees why ...
+    let printed = summary_of(&Call::NetworkJoin);
+    assert!(
+        lines.iter().any(|line| line.as_str() == printed.trim_end()),
+        "{lines:?}"
+    );
+    // ... and no other command's lines are.
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.contains("finished; nothing more to do"))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.contains("One step is yours")),
+        "{lines:?}"
     );
 }
 
