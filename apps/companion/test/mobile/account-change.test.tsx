@@ -631,7 +631,7 @@ describe('a submission whose commands wait while the account changes', () => {
     })
     await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'read the file')
     const signedInNow = { mark: 'aa' }
-    const refusal = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN }
+    const refusal = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN, outcome: 'refused' }
     const setText = port.draftSetText.bind(port)
     const submit = port.composerSubmit.bind(port)
     const marks = { setText: [] as (string | undefined)[], submit: [] as (string | undefined)[] }

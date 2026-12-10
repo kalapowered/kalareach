@@ -541,7 +541,8 @@ describe('the sheet that starts a session from the phone', () => {
     const { port } = fakeHost()
     const lost = Object.assign(new Error('The host did not say what became of it.'), {
       code: 'OUTCOME_UNKNOWN',
-      retry: 'outcome_unknown'
+      retry: 'outcome_unknown',
+      outcome: 'unknown'
     })
     const failures: Error[] = [lost, new TypeError('Failed to fetch')]
     for (const failure of failures) {
