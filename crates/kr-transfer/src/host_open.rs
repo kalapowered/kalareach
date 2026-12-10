@@ -41,7 +41,12 @@ pub const MAX_OPENS_IN_FLIGHT: usize = 4;
 /// path, the names on it and the platform's own words are never kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OpenRefusal {
-    /// The path is not a full path: it is relative, has a `..` part, has a NUL or is not text.
+    /// The path is not the full path of a file. It is relative, has a `..` part, has a NUL, is not
+    /// text, or has a name that holds a path separator; or it ends in a separator or a `.` part,
+    /// which is how a folder's path is written. On Windows it also covers a name with a colon, a
+    /// name that ends in a dot or a space, and a prefix that is not a local drive (a share or a
+    /// device). A text that was refused this way was not looked at, so it says nothing about what
+    /// the entry is.
     NotFullPath,
     /// Nothing is there, or a name on the way is under a file.
     NotFound,
@@ -49,7 +54,7 @@ pub enum OpenRefusal {
     LinkAtName,
     /// A name on the way is a link.
     LinkOnWay,
-    /// The path names a directory.
+    /// The path is a root, or the entry that the open found at it is a directory.
     Directory,
     /// The path names a pipe.
     Pipe,
@@ -154,9 +159,11 @@ impl OpenedHostFile {
 /// The descent starts at the root of the path and takes one name at a time without following a
 /// link, so a link on the way and a link at the last name are each refused. A directory, a pipe, a
 /// device and any other object that is not a regular file are refused too, and a pipe is refused at
-/// once: the open does not wait for a writer. A real name with a colon, a backslash, a space or a
-/// trailing dot opens as it stands. The returned file carries its identity, its size and its
-/// modification time, and a file with no modification time is refused.
+/// once: the open does not wait for a writer. On Unix a device is refused by its name before it is
+/// opened. On Linux and macOS a real name with a colon, a backslash, a space or a trailing dot opens
+/// as it stands. On Windows a colon, a final dot and a final space are refused as
+/// [`OpenRefusal::NotFullPath`], and a backslash separates names. The returned file carries its
+/// identity, its size and its modification time, and a file with no modification time is refused.
 ///
 /// The open runs as a job of its own with `deadline` for the caller to wait. The wait does not block
 /// a thread of the caller's runtime. Past the deadline the answer is [`OpenRefusal::TooSlow`], and
