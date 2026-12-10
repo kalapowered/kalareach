@@ -869,3 +869,35 @@ for (const screen of SCREENS) {
     })
   }
 }
+
+test.describe('the window and the place of the conversation', () => {
+  test('draws at most 400 rows from the row a reader above the end holds, however many arrive, and the control reaches the newest', async ({ page }) => {
+    await open(page)
+    await sayMany(page, 450)
+    await expect(page.getByText('Entry 450 said.')).toBeVisible({ timeout: READ })
+    await page.locator('.m-pane').evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight / 2
+    })
+    await frames(page)
+    const held = await reading(page)
+    const nodes = page.locator('.m-stream .m-node')
+    await expect(nodes).toHaveCount(80)
+    let total = 450
+    for (let round = 0; round < 5; round += 1) {
+      await sayMany(page, 100, total + 1)
+      total += 100
+      // The window grows with the arrivals until it holds 400 rows, and no further.
+      await expect.poll(() => nodes.count(), { timeout: READ, message: `round ${String(round + 1)}: the rows drawn` }).toBe(Math.min(80 + 100 * (round + 1), 400))
+      expect(await nodes.count(), `round ${String(round + 1)}: no more than 400 rows are drawn`).toBeLessThanOrEqual(400)
+      const now = await offsetOf(page, held.first)
+      expect(now, `round ${String(round + 1)}: the row that was first is drawn (${JSON.stringify(held)})`).not.toBeNull()
+      expect(Math.abs((now ?? Number.POSITIVE_INFINITY) - held.offset), `round ${String(round + 1)}: it lies where it did, within one pixel (${JSON.stringify(held)})`).toBeLessThanOrEqual(1)
+    }
+    const control = page.getByRole('button', { name: 'New messages' })
+    await expect(control).toBeVisible()
+    await control.click()
+    await expect(page.getByText(`Entry ${String(total)} said.`)).toBeVisible({ timeout: READ })
+    await expect(control).toHaveCount(0)
+    expect((await reading(page)).fromEnd, 'the control took the reader to the newest row').toBeLessThanOrEqual(8)
+  })
+})

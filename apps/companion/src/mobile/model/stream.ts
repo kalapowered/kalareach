@@ -228,7 +228,9 @@ export function wentEarlier(sentTo: Aim | undefined, now: Aim | null): boolean {
  *
  * The window is the last `pages` pages of host rows while the reader is at the end. While they read
  * above it, it is pinned at the first row they had when they left the end, so no row above them
- * leaves and no row that arrives moves them. Own rows count toward neither number.
+ * leaves and no row that arrives moves them. A pinned window draws at most `MOST_PAGES` pages from
+ * its first row: rows that arrive after that stand behind 'New messages'. Own rows count toward
+ * neither number.
  */
 export interface View {
   readonly pages: number
@@ -244,6 +246,12 @@ export function startOf(ids: readonly string[], view: View): number {
   if (view.pinned === null) return following
   const at = ids.indexOf(view.pinned)
   return at === -1 ? following : at
+}
+
+/** The index in the log after the last row drawn: the end of the log, or for a pinned window the most it draws. */
+export function endOf(ids: readonly string[], view: View): number {
+  if (view.pinned === null) return ids.length
+  return Math.min(ids.length, startOf(ids, view) + MOST_PAGES * PAGE)
 }
 
 /** The window of a reader who has left the end: it keeps the first row it draws now. */
@@ -309,7 +317,8 @@ export function buildStream(
   })
   const ids = hosts.map((row) => row.id)
   const start = startOf(ids, view)
-  const inWindow = new Set(ids.slice(start))
+  const end = endOf(ids, view)
+  const inWindow = new Set(ids.slice(start, end))
 
   const atStart: OwnRow[] = []
   const atEnd: OwnRow[] = []
@@ -334,13 +343,13 @@ export function buildStream(
   }
 
   const rows: Row[] = [...atStart]
-  for (const host of hosts.slice(start)) {
+  for (const host of hosts.slice(start, end)) {
     rows.push(host)
     const own = after.get(host.id)
     if (own !== undefined) rows.push(...own)
   }
   rows.push(...atEnd)
-  return { rows, ids, earlier: earlierOf(ids, view), shown: ids.length - start }
+  return { rows, ids, earlier: earlierOf(ids, view), shown: end - start }
 }
 
 /** The row a send is, or null where it is none: an interrupt, which carries no text and no display data. */

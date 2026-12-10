@@ -292,13 +292,46 @@ describe('the window of the host’s rows', () => {
     expect(startOf(moreIds, unpin(reading))).toBe(more.length - PAGE)
   })
 
-  it('draws every row that arrives while the reader is above, so that none above them leaves', () => {
+  it('draws the rows that arrive while the reader is above, so that none above them leaves', () => {
     const small = log(100)
     const reading = pin(small.map((item) => item.id), FIRST_VIEW)
     const more = [...small, ...Array.from({ length: 50 }, (_, index) => entry(1000 + index))]
     const stream = buildStream(more, [], reading, null)
     expect(stream.shown).toBe(more.length - 20)
     expect(stream.rows[0]?.id).toBe(small[20]?.id)
+  })
+
+  it('stops drawing arrivals above the reader at 400 rows, and keeps the first row they had', () => {
+    const full: View = { pages: MOST_PAGES, pinned: null }
+    const start = log(450)
+    const reading = pin(start.map((item) => item.id), full)
+    const held = start[50]?.id
+    expect(buildStream(start, [], reading, null).shown).toBe(MOST_PAGES * PAGE)
+    const counts: number[] = []
+    let grown = start
+    for (let round = 0; round < 3; round += 1) {
+      grown = [...grown, ...Array.from({ length: 40 }, (_, index) => entry(1000 + round * 40 + index))]
+      const stream = buildStream(grown, [], reading, null)
+      counts.push(stream.shown)
+      expect(stream.rows.filter((row) => row.kind !== 'own')).toHaveLength(MOST_PAGES * PAGE)
+      expect(stream.rows[0]?.id).toBe(held)
+      expect(stream.rows.at(-1)?.id).toBe(start[449]?.id)
+    }
+    expect(counts).toEqual([400, 400, 400])
+    // The press of New messages unpins the window, and the newest row is then the last one drawn.
+    const following = buildStream(grown, [], unpin(reading), null)
+    expect(following.rows.at(-1)?.id).toBe(grown.at(-1)?.id)
+    expect(following.shown).toBe(MOST_PAGES * PAGE)
+  })
+
+  it('lets a pinned window below 400 rows grow with arrivals until it reaches 400', () => {
+    const small = log(100)
+    const reading = pin(small.map((item) => item.id), FIRST_VIEW)
+    const more = [...small, ...Array.from({ length: 500 }, (_, index) => entry(1000 + index))]
+    const stream = buildStream(more, [], reading, null)
+    expect(stream.shown).toBe(MOST_PAGES * PAGE)
+    expect(stream.rows[0]?.id).toBe(small[20]?.id)
+    expect(stream.rows.at(-1)?.id).toBe(more[20 + MOST_PAGES * PAGE - 1]?.id)
   })
 
   it('adds a page above a reader who is above the end, and keeps the first row they had below it', () => {
