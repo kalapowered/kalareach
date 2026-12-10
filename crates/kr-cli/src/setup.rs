@@ -10,6 +10,7 @@
 //! did is kept in `setup.json` in the state directory, and only where there is something new to
 //! keep.
 
+pub mod course;
 mod login;
 mod opening;
 pub mod path;
@@ -34,6 +35,7 @@ use crate::report::Completion;
 use crate::stdout_line;
 use crate::terminal::ControllingTerminal;
 
+use self::course::Course;
 use self::opening::Opened;
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
@@ -157,9 +159,12 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
     // A run in a terminal lists what it will do and asks once; a run that is refused says why in
     // `execute`, and `--yes` and `--json` take no prompt at all.
     let mut record = Record::start_from(&read);
+    // The computer is read once, here: the opening lists the steps of this course and the run takes
+    // exactly those steps.
+    let course = Course::read(host, plan, &record, surface);
     let mut told = false;
     if !json && !plan.yes() && host.refusal().is_none() {
-        match opening::opening(host, plan, &record, surface) {
+        match opening::opening(host, surface, &course) {
             Opened::Stopped => {
                 surface.say(&Shown::said(opening::STOPPED));
                 return Completion::Done;
@@ -173,6 +178,7 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
     let results = steps::execute(
         host,
         plan,
+        &course,
         surface,
         &mut record,
         told,

@@ -1,22 +1,25 @@
 //! The opening of a run in a terminal: the list of what this run will do, and the one question.
 //!
-//! The list reads what is already done through commands that only read, and changes nothing. A
-//! line shows only where this system has that work and it is not done already, and the lines keep
-//! the order in which the steps run. Where no host has started on this account, the reads that
-//! would make its identity are not made: the work that they would find is taken as left to do.
+//! The list prints the steps of the run's course, which read what is already done once, through
+//! commands that only read, and changed nothing. A line shows only where this system has that work
+//! and it is not done already, every step that changes something has one, and the lines keep the
+//! order in which the steps run. Where no host has started on this account, the reads that would
+//! make its identity are not made: the work that they would find is taken as left to do.
 
 use kr_client::shown;
 use kr_client::shown::Shown;
 
-use super::plan::{Plan, Record, Step};
-use super::steps::{
-    Agent, Host, Surface, agents_to_connect, pairing_has_work, path_has_work, shell_has_work,
-    sign_in_has_work, tell_of_the_daily_read, turned_off,
-};
-use super::{login, start};
+use super::course::Course;
+use super::plan::Step;
+use super::steps::{Agent, Host, Surface, tell_of_the_daily_read};
 
 /// The line that heads the list.
 const HEADING: &str = "KalaReach setup will:";
+
+/// What the opening says where it could not read which devices are paired: this run starts no
+/// pairing, whatever a later read would say.
+const UNREAD_DEVICES: &str =
+    "Setup could not read which devices are paired, so it starts no pairing.";
 
 /// The question: the one that a run in a terminal asks.
 const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
@@ -74,35 +77,63 @@ fn account_line(signs_in: bool, pairs: bool) -> Option<&'static str> {
     }
 }
 
-/// What this run will do, one line for each piece of work that is left, in the order of the steps.
-fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Vec<&'static str> {
-    // A step that an earlier run did and the person turned off has no line: the run leaves it off.
-    let runs = |step: Step| !plan.skips(step) && !turned_off(host, record, step, surface);
+/// What the course takes, one line for each step that changes something, in the order of the steps.
+/// The match over the steps names every step, so a step added to the run cannot be taken without a
+/// line here: the run takes exactly the steps that this list names.
+fn lines(course: &Course) -> Vec<&'static str> {
+    let mut said = Said::default();
+    for step in Step::ALL.into_iter().filter(|step| course.takes(*step)) {
+        match step {
+            // The check reads and changes nothing, and is never taken.
+            Step::Check => {}
+            Step::Path | Step::Shell => said.path = true,
+            Step::Startup => said.startup = true,
+            Step::Network => said.network = true,
+            Step::Start => said.now = true,
+            Step::Login => said.at_sign_in = true,
+            // The host starts at boot only with both of its steps: the boot start itself, and
+            // lingering, which lets the user services run before anyone signs in.
+            Step::Boot | Step::Linger => said.at_boot = true,
+            Step::Power => said.power = true,
+            Step::Agents => said.agents = true,
+            Step::Account => said.signs_in = true,
+            Step::Pair => said.pairs = true,
+        }
+    }
     let mut lines = Vec::new();
-    if (runs(Step::Path) && path_has_work(host)) || (runs(Step::Shell) && shell_has_work(surface)) {
+    if said.path {
         lines.push("put kr on your search path and into your shell");
     }
-    let daemon = start::daemon_answers(host, surface);
-    let now = runs(Step::Start) && !daemon;
-    let at_sign_in = runs(Step::Login) && login::login_item_has_work(host, surface);
-    // The host starts at boot only with both of its steps: the boot start itself, and lingering,
-    // which lets the user services run before anyone signs in.
-    let at_boot = runs(Step::Boot) && runs(Step::Linger) && login::boot_has_work(host, surface);
-    lines.extend(start_line(now, at_sign_in, at_boot));
-    if runs(Step::Power) && login::keep_awake_has_work(host, surface) {
+    if said.startup {
+        lines.push("choose how KalaReach starts (on its own, not as a system service)");
+    }
+    if said.network {
+        lines.push("join the network, so that your phone can reach this computer");
+    }
+    lines.extend(start_line(said.now, said.at_sign_in, said.at_boot));
+    if said.power {
         lines.push("keep this computer awake while an agent works (mains power only)");
     }
-    if runs(Step::Agents) {
-        lines.extend(agents_line(&agents_to_connect(host, surface)));
+    if said.agents {
+        lines.extend(agents_line(course.agents()));
     }
-    // The sign-in and the pairing are in the list only where the run does them: each step's own
-    // conditions decide, and the account is read once, here, where the daemon answers. Nothing is
-    // read of the devices where no daemon answers: a host that is not running has no list to read.
-    let starting = runs(Step::Start);
-    let signs_in = runs(Step::Account) && sign_in_has_work(host, surface, daemon, starting);
-    let pairs = runs(Step::Pair) && pairing_has_work(host, surface, daemon, starting);
-    lines.extend(account_line(signs_in, pairs));
+    lines.extend(account_line(said.signs_in, said.pairs));
     lines
+}
+
+/// Which of the lines of the opening the steps of the course call for.
+#[derive(Default)]
+struct Said {
+    path: bool,
+    startup: bool,
+    network: bool,
+    now: bool,
+    at_sign_in: bool,
+    at_boot: bool,
+    power: bool,
+    agents: bool,
+    signs_in: bool,
+    pairs: bool,
 }
 
 /// How the opening ended.
@@ -117,15 +148,19 @@ pub(super) enum Opened {
 /// once, so that the prompt is the last line. The run goes on where the person sent an empty line:
 /// what was typed before the prompt is thrown away, and any other line shows the prompt again. The
 /// end of the input and a read error are no answer: nothing has been changed, and the run stops. A
-/// run with nothing to do asks nothing, and tells nothing here.
-pub(super) fn opening(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Opened {
-    let lines = lines(host, plan, record, surface);
+/// run whose course takes no step changes nothing, asks nothing, and tells nothing here. A list of
+/// devices that could not be read is said under the list: this run then starts no pairing.
+pub(super) fn opening(host: &Host, surface: &dyn Surface, course: &Course) -> Opened {
+    let lines = lines(course);
     if lines.is_empty() {
         return Opened::Go { told: false };
     }
     surface.say(&Shown::said(HEADING));
     for line in lines {
         surface.say(&shown!("  - {}", line));
+    }
+    if course.devices_unread() {
+        surface.say(&Shown::said(UNREAD_DEVICES));
     }
     let told = tell_of_the_daily_read(host, surface);
     loop {

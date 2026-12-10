@@ -18,6 +18,7 @@ use clap::Parser as _;
 use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
 use kr_cli::report::Completion;
+use kr_cli::setup::course::Course;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
@@ -79,6 +80,9 @@ struct Stand {
     /// What the setup record held when the sign-in command started: nothing where the stand-in did
     /// not see a sign-in start, and `Some(None)` where no record stood.
     record_at_sign_in: RefCell<Option<Option<String>>>,
+    /// Whether the next read of the device list ends with a failure: the one after it is the
+    /// stand-in's own answer.
+    first_device_read_fails: Cell<bool>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -152,7 +156,14 @@ impl Stand {
             bounded_reads: RefCell::new(Vec::new()),
             watched: None,
             record_at_sign_in: RefCell::new(None),
+            first_device_read_fails: Cell::new(false),
         }
+    }
+
+    /// A stand-in whose first read of the device list fails, and whose later reads answer.
+    fn failing_the_first_device_read(self) -> Self {
+        self.first_device_read_fails.set(true);
+        self
     }
 
     /// A stand-in that reads the setup record in `state` at the moment the sign-in command starts.
@@ -298,6 +309,23 @@ impl Stand {
             .count()
     }
 
+    /// What the stand-in has seen so far: the events, the reads that had a bound of their own, and
+    /// the reads of the account.
+    fn mark(&self) -> (usize, usize, usize) {
+        (
+            self.events.borrow().len(),
+            self.bounded_reads.borrow().len(),
+            self.account_reads.get(),
+        )
+    }
+
+    /// Forgets everything that the stand-in saw after `mark`.
+    fn rewind(&self, mark: (usize, usize, usize)) {
+        self.events.borrow_mut().truncate(mark.0);
+        self.bounded_reads.borrow_mut().truncate(mark.1);
+        self.account_reads.set(mark.2);
+    }
+
     fn calls(&self) -> Vec<Call> {
         self.events
             .borrow()
@@ -376,6 +404,9 @@ impl Surface for Stand {
 
     fn invoke(&self, call: &Call) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
+        if matches!(call, Call::DeviceList) && self.first_device_read_fails.replace(false) {
+            return Ran::default();
+        }
         let status = matches!(
             call,
             Call::ShellStatus
@@ -637,14 +668,15 @@ fn typed(calls: &[Call]) -> Vec<String> {
 }
 
 /// Runs the steps of `plan` as a run does after its opening, with the notice of the daily read not
-/// shown yet, and with nothing that keeps the record before the sign-in.
-fn execute(
-    host: &Host,
-    plan: &Plan,
-    surface: &dyn Surface,
-    record: &mut Record,
-) -> Vec<(Step, Outcome)> {
-    kr_cli::setup::steps::execute(host, plan, surface, record, false, &mut |_, _| {})
+/// shown yet, and with nothing that keeps the record before the sign-in. The course of the run is
+/// read first, as a run reads it; the stand-in forgets what that read saw, so that a case that counts
+/// the commands of the steps counts only what the steps ran. The cases of the course itself go
+/// through [`run_steps`].
+fn execute(host: &Host, plan: &Plan, stand: &Stand, record: &mut Record) -> Vec<(Step, Outcome)> {
+    let mark = stand.mark();
+    let course = Course::read(host, plan, record, stand);
+    stand.rewind(mark);
+    kr_cli::setup::steps::execute(host, plan, &course, stand, record, false, &mut |_, _| {})
 }
 
 /// A temporary home folder, with the programs a person's search path holds.
@@ -1514,7 +1546,7 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
         let stand = fact.map_or_else(Stand::new, |fact| Stand::new().holding(fact));
         let results = execute(
             &host,
-            &only(&[Step::Boot], false),
+            &only(&[Step::Boot, Step::Linger], false),
             &stand,
             &mut Record::default(),
         );
@@ -1534,7 +1566,7 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
     let stand = Stand::new().holding("keys-directory");
     let results = execute(
         &mac,
-        &only(&[Step::Boot], false),
+        &only(&[Step::Boot, Step::Linger], false),
         &stand,
         &mut Record::default(),
     );
@@ -1634,7 +1666,7 @@ fn lingering_is_turned_on_only_where_the_boot_start_is_chosen() {
             .fold(Stand::new(), |stand, fact| stand.holding(fact));
         let results = execute(
             &host,
-            &only(&[Step::Linger], false),
+            &only(&[Step::Boot, Step::Linger], false),
             &stand,
             &mut Record::default(),
         );
@@ -1828,7 +1860,7 @@ fn setup_says_one_sentence_for_each_end_that_the_command_itself_reports() {
         let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
-            &only(&[Step::Linger], false),
+            &only(&[Step::Boot, Step::Linger], false),
             &stand,
             &mut Record::default(),
         );
@@ -1861,7 +1893,7 @@ fn a_failed_enable_is_told_apart_from_a_refusal_by_the_end_the_command_names() {
         let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
-            &only(&[Step::Linger], false),
+            &only(&[Step::Boot, Step::Linger], false),
             &stand,
             &mut Record::default(),
         );
@@ -1910,7 +1942,7 @@ fn a_document_that_setup_cannot_read_is_an_end_of_its_own() {
         let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
-            &only(&[Step::Linger], false),
+            &only(&[Step::Boot, Step::Linger], false),
             &stand,
             &mut Record::default(),
         );
@@ -1934,7 +1966,7 @@ fn a_refusal_by_the_system_names_the_administrators_command() {
     let stand = Stand::new().holding("boot").enabling(refused);
     let results = execute(
         &host,
-        &only(&[Step::Linger], false),
+        &only(&[Step::Boot, Step::Linger], false),
         &stand,
         &mut Record::default(),
     );
@@ -1976,7 +2008,7 @@ fn a_failed_enable_is_said_by_the_end_the_command_names_and_setup_asks_the_syste
         let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
-            &only(&[Step::Linger], false),
+            &only(&[Step::Boot, Step::Linger], false),
             &stand,
             &mut Record::default(),
         );
@@ -2006,7 +2038,7 @@ fn an_enable_that_fails_and_prints_no_document_is_neither_a_refusal_nor_a_succes
         .failing("kr host linger --enable");
     let results = execute(
         &host,
-        &only(&[Step::Linger], false),
+        &only(&[Step::Boot, Step::Linger], false),
         &stand,
         &mut Record::default(),
     );
@@ -2030,7 +2062,7 @@ fn where_no_user_manager_answers_the_boot_step_says_nothing_to_do_and_asks_nothi
     let stand = Stand::new().holding("keys-directory").holding("no-manager");
     let results = execute(
         &host,
-        &only(&[Step::Boot], false),
+        &only(&[Step::Boot, Step::Linger], false),
         &stand,
         &mut Record::default(),
     );
@@ -4228,6 +4260,12 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
 /// The prompt that the opening ends with.
 const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
 
+/// The lines of the opening for the step that chooses how the host starts and for the step that
+/// joins the network.
+const START_CHOICE_LINE: &str =
+    "  - choose how KalaReach starts (on its own, not as a system service)";
+const NETWORK_LINE: &str = "  - join the network, so that your phone can reach this computer";
+
 /// Runs the whole of `plan` on `host` against `stand`, and gives the lines that the run said before
 /// its first prompt, where the first prompt is the opening's.
 fn said_before_the_first_prompt(host: &Host, plan: &Plan, stand: &Stand) -> Vec<String> {
@@ -4268,6 +4306,8 @@ fn the_opening_of_a_mac_with_a_battery_and_both_agents() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
+            START_CHOICE_LINE,
+            NETWORK_LINE,
             "  - start KalaReach now, and each time you sign in",
             "  - keep this computer awake while an agent works (mains power only)",
             "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
@@ -4288,6 +4328,8 @@ fn the_opening_of_a_linux_desktop_with_no_battery_and_one_agent() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
+            START_CHOICE_LINE,
+            NETWORK_LINE,
             "  - start KalaReach now, and each time you sign in",
             "  - connect Codex (adds KalaReach's hooks to its settings)",
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
@@ -4306,6 +4348,8 @@ fn the_opening_of_a_linux_server_where_the_boot_start_applies() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
+            START_CHOICE_LINE,
+            NETWORK_LINE,
             "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
             "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
@@ -4319,6 +4363,7 @@ fn the_opening_of_a_run_with_nothing_left_but_the_sign_in_and_the_pairing_shows_
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
     path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
     let stand = Stand::new().already(&["shell", "startup", "claude-code", "codex", "daemon"]);
     let said = said_before_the_first_prompt(&host, &asking(), &stand);
     assert_eq!(
@@ -4340,6 +4385,8 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
         said,
         [
             "KalaReach setup will:",
+            START_CHOICE_LINE,
+            NETWORK_LINE,
             "  - start KalaReach now",
             "  - pair your phone (it can then control this computer's terminals)",
         ]
@@ -4369,6 +4416,7 @@ fn a_later_run_with_nothing_to_do_shows_no_list_and_asks_for_no_enter() {
     let host = world.with_everything();
     let profile = zshrc_profile(&world);
     path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
     let stand = Stand::new()
         .already(&[
             "shell",
@@ -4388,6 +4436,13 @@ fn a_later_run_with_nothing_to_do_shows_no_list_and_asks_for_no_enter() {
             .all(|line| !line.contains("KalaReach setup will")),
         "{:?}",
         stand.said()
+    );
+    // A plan that lists nothing changes nothing: no command that changes something runs.
+    assert!(
+        stand.actions().is_empty() && stand.attached().is_empty(),
+        "{:?} {:?}",
+        stand.actions(),
+        stand.attached()
     );
 }
 
@@ -4469,6 +4524,151 @@ fn the_opening_names_the_start_at_sign_in_and_the_start_at_boot_where_the_run_do
         ),
         "{said:?}"
     );
+}
+
+#[test]
+fn the_run_takes_exactly_the_steps_that_the_opening_lists_under_each_skip() {
+    let mut skips: Vec<Option<&str>> = vec![None];
+    skips.extend(
+        Step::ALL
+            .iter()
+            .filter(|step| **step != Step::Check)
+            .map(|step| Some(step.id())),
+    );
+    for skipped in skips {
+        let world = World::new();
+        for name in ["git", "claude", "codex"] {
+            world.program(name);
+        }
+        let host = linux(&world, true, true);
+        let stand = Stand::new().holding("keys-directory");
+        let names: Vec<&str> = skipped.into_iter().collect();
+        let _completion = run_steps(&host, &skipping(&names), &stand, false);
+        let said = stand.said();
+        let listed = |words: &str| {
+            said.iter()
+                .any(|line| line.starts_with("  - ") && line.contains(words))
+        };
+        let calls = stand.calls();
+        let attached = stand.attached();
+        let work = [
+            (
+                "search path",
+                calls.contains(&Call::ShellInstall) || world.zshrc().exists(),
+            ),
+            (
+                "choose how KalaReach starts",
+                calls.contains(&Call::StartupStandalone),
+            ),
+            ("join the network", calls.contains(&Call::NetworkJoin)),
+            ("start KalaReach now", calls.contains(&Call::Restart)),
+            (
+                "each time you sign in",
+                calls.contains(&Call::LoginItemInstall),
+            ),
+            (
+                "each time this computer starts",
+                calls.contains(&Call::StartupBoot),
+            ),
+            (
+                "keep this computer awake",
+                calls.contains(&Call::PowerMains),
+            ),
+            (
+                "connect",
+                calls
+                    .iter()
+                    .any(|call| matches!(call, Call::SkillInstall(_))),
+            ),
+            (
+                "sign this computer in",
+                calls.contains(&Call::AccountSignIn),
+            ),
+            ("pair your phone", attached.contains(&Call::Pair)),
+        ];
+        for (words, ran) in work {
+            assert_eq!(
+                listed(words),
+                ran,
+                "skipping {skipped:?}: `{words}`; said {said:?}; ran {calls:?}; attached {attached:?}"
+            );
+        }
+        // Lingering is the other half of the boot start: it runs with the boot start or not at all.
+        if !listed("each time this computer starts") {
+            assert!(
+                !calls.contains(&Call::LingerEnable),
+                "skipping {skipped:?}: lingering ran with no boot start in the list: {calls:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_device_list_that_fails_for_the_opening_starts_no_pairing_when_a_later_read_would_answer() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new()
+        .holding("daemon")
+        .failing_the_first_device_read();
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    let said = stand.said();
+    assert!(
+        said.iter().any(|line| line
+            == "Setup could not read which devices are paired, so it starts no pairing."),
+        "the opening says that the list was not read: {said:?}"
+    );
+    assert!(
+        said.iter()
+            .all(|line| !(line.starts_with("  - ") && line.contains("pair your phone"))),
+        "{said:?}"
+    );
+    assert!(
+        stand.attached().is_empty(),
+        "no pairing starts: {:?}",
+        stand.attached()
+    );
+    let reads = stand
+        .calls()
+        .iter()
+        .filter(|call| **call == Call::DeviceList)
+        .count();
+    assert_eq!(reads, 1, "the list is read once, for the whole run");
+}
+
+#[test]
+fn the_join_of_the_network_has_a_line_and_waits_for_the_enter() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let done = [
+        "shell",
+        "startup",
+        "claude-code",
+        "codex",
+        "daemon",
+        "signed-in",
+    ];
+    let stand = Stand::new().already(&done).holding("paired");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert_eq!(said, ["KalaReach setup will:", NETWORK_LINE]);
+    let prompt = index_of(&stand, "the prompt", |event| {
+        matches!(event, Event::Asked(_))
+    });
+    let join = index_of(&stand, "the join", |event| {
+        *event == Event::Ran(Call::NetworkJoin)
+    });
+    assert!(prompt < join, "the join stands after the Enter");
+    // The record of an earlier run that joined has no line and no command.
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
+    let stand = Stand::new().already(&done).holding("paired");
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    assert_eq!(stand.asks(), 0);
+    assert!(stand.actions().is_empty() && stand.attached().is_empty());
 }
 
 #[test]
