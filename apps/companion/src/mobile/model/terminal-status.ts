@@ -3,12 +3,11 @@
  * line says the first that holds, in a fixed order, so a person reads the most important one and the
  * rest wait in the tray. While the program's field has the focus, input that did not reach the
  * program stands above how the view is presented: the person who types needs to know that first.
+ * What a person is composing is not a fact of this line: it stands beside it and changes nothing in it.
  */
 
 /** What each fact says, in words, or null where it does not hold now. */
 export interface StatusFacts {
-  /** What a person is composing in the program's field, which stands in the line while they do. */
-  readonly composing: string | null
   /** The host is out of contact, with when this phone first saw it (see `lostWords`). */
   readonly lost: string | null
   /** The session's connection limit, in its own words. */
@@ -27,7 +26,7 @@ export interface StatusFacts {
   readonly typing: boolean
 }
 
-export type StatusTier = 'composing' | 'lost' | 'limit' | 'cannot-type' | 'ended' | 'unsent' | 'presentation' | 'waiting'
+export type StatusTier = 'lost' | 'limit' | 'cannot-type' | 'ended' | 'unsent' | 'presentation' | 'waiting'
 
 export interface StatusLine {
   readonly tier: StatusTier
@@ -37,25 +36,13 @@ export interface StatusLine {
 /**
  * The tiers in the order they are read, and the order while the program's field has the focus. A held
  * message comes before how the view is presented, which only advises: a person who types to the
- * program needs to know where an earlier message stands first. What a person is composing comes first of all: it
- * is theirs, and it stands where they look while they type.
+ * program needs to know where an earlier message stands first.
  */
-const ORDER: readonly StatusTier[] = ['composing', 'lost', 'limit', 'cannot-type', 'ended', 'waiting', 'presentation', 'unsent']
-const TYPING_ORDER: readonly StatusTier[] = [
-  'composing',
-  'lost',
-  'limit',
-  'cannot-type',
-  'ended',
-  'unsent',
-  'waiting',
-  'presentation'
-]
+const ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'waiting', 'presentation', 'unsent']
+const TYPING_ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'unsent', 'waiting', 'presentation']
 
 function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
   switch (tier) {
-    case 'composing':
-      return facts.composing
     case 'lost':
       return facts.lost
     case 'limit':

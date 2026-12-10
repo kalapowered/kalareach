@@ -2511,8 +2511,8 @@ test.describe('how the host presents a raw view', () => {
         window.krTestHost?.setConnected(false)
       })
       if (view === 'Terminal') {
-        // In the terminal the banner stack leaves the loss to the status line above the keys, which says it whole
-        // with the time of this phone's own clock; the tray holds the banner's whole text.
+        // In the terminal the banner stack leaves the loss to the status line above the keys, which says it on one
+        // line with the time of this phone's own clock; the tray holds the banner's whole text.
         const line = page.locator('.ms-thin[data-tier="lost"] [data-testid="terminal-status"]')
         await expect(line).toBeVisible()
         await expect(page.locator('.ms-banners-lead')).toHaveCount(0)
@@ -2522,7 +2522,6 @@ test.describe('how the host presents a raw view', () => {
           return {
             text: node.textContent ?? '',
             cutDown: node.scrollHeight - node.clientHeight,
-            cutAcross: node.scrollWidth - node.clientWidth,
             left: box.left,
             right: box.right,
             hit: hit !== null && node.contains(hit)
@@ -2531,7 +2530,6 @@ test.describe('how the host presents a raw view', () => {
         expect(said.text).toContain('out of contact since')
         expect(said.text).toContain("on this phone's clock")
         expect(said.cutDown, 'no line of it is cut down').toBeLessThanOrEqual(1)
-        expect(said.cutAcross, 'no word of it is cut across').toBeLessThanOrEqual(1)
         expect(said.left, 'it lies inside the window').toBeGreaterThanOrEqual(0)
         expect(said.right, 'it lies inside the window').toBeLessThanOrEqual(320)
         expect(said.hit, 'a hit test at its middle finds it').toBe(true)
@@ -3058,7 +3056,7 @@ test.describe("the phone's room for its terminal", () => {
           const taken = await page.evaluate(() => {
             const thin = document.querySelector('.ms-thin')
             if (thin === null || thin.querySelector('.ms-thin-statement') === null) return 0
-            const gap = parseFloat(getComputedStyle(thin.parentElement as Element).rowGap) || 0
+            const gap = parseFloat(getComputedStyle((thin.closest('.ms-thin-row') as Element).parentElement as Element).rowGap) || 0
             return thin.getBoundingClientRect().height + gap
           })
           expect(await hiddenPart(lowest)).toBeLessThanOrEqual(1 + taken)

@@ -18,6 +18,7 @@ import { receivedFailure } from '../../src/host/tauri'
 import { DraftBook } from '../../src/model/draft-book'
 import capacityRefusals from '../fixtures/capacity-refusals.json'
 import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
+import { watched } from '../live-regions'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
@@ -2186,6 +2187,49 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(screen.getByTestId('terminal-unsent')).toHaveTextContent(refused)
       expect(liveRegionsHolding(refused), 'the words are in one live region, the line, and not in the tray').toBe(1)
     })
+  })
+
+  it('shows three compositions beside the status line and changes nothing in its live region', async () => {
+    const { port, controls } = fakeHost()
+    controls.presentTerminal('viewport', 'size_mismatch')
+    const person = await onTerminal(port)
+    await takeControl(person, controls)
+    await waitFor(() => {
+      expect(document.querySelector('.ms-thin [data-testid="terminal-presentation"]')).not.toBeNull()
+    })
+    const keyboard = programKeyboard()
+    if (keyboard === null) throw new Error('no program keyboard')
+    act(() => {
+      keyboard.focus()
+    })
+    const line = document.querySelector<HTMLElement>('.ms-thin')
+    if (line === null) throw new Error('no status line')
+    const reading = () =>
+      JSON.stringify({ words: line.textContent, tier: line.getAttribute('data-tier'), parts: line.children.length })
+    const before = reading()
+    const seen = watched(line)
+    try {
+      for (const words of ['mornin', 'good evenin', 'hello again']) {
+        act(() => {
+          fireEvent.compositionStart(keyboard, { data: '' })
+          fireEvent.compositionUpdate(keyboard, { data: words })
+        })
+        const composing = await screen.findByTestId('terminal-composing')
+        expect(composing).toHaveTextContent(words)
+        expect(line.contains(composing), 'a composition stands outside the live line').toBe(false)
+        expect(line.closest('.ms-thin-row')?.contains(composing), 'it stands in the row, beside the line').toBe(true)
+        act(() => {
+          fireEvent.compositionEnd(keyboard, { data: words })
+        })
+        await waitFor(() => {
+          expect(screen.queryByTestId('terminal-composing')).toBeNull()
+        })
+      }
+      expect(seen.records(), 'what the live line was changed by').toEqual([])
+      expect(reading()).toBe(before)
+    } finally {
+      seen.stop()
+    }
   })
 
   it('moves the focus to Attach again when the view ends with it in the program keyboard or on a terminal key', async () => {

@@ -516,7 +516,7 @@ for (const phone of PHONES) {
       // its own measured height and the dock's gap beside it.
       const thin = await page.locator('.ms-thin').evaluate((node) => {
         const standing = node.querySelector('.ms-thin-statement') !== null
-        const gap = parseFloat(getComputedStyle(node.parentElement as Element).rowGap) || 0
+        const gap = parseFloat(getComputedStyle((node.closest('.ms-thin-row') as Element).parentElement as Element).rowGap) || 0
         return standing ? node.getBoundingClientRect().height + gap : 0
       })
       expect(

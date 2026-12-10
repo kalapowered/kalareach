@@ -7,7 +7,7 @@
 
 import { expect, test, type Page } from './page-errors'
 
-import { keyboard, expectKeyboardDown } from './keyboard'
+import { bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
 import { LARGEST, SCREENS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -571,6 +571,129 @@ test.describe("the host's statement", () => {
     expect(read.whiteSpace, `the words wrap: ${said}`).toBe('normal')
     expect(read.shown, `the lines of words that stand: ${said}`).toBe(1)
     expect(read.beyond, `the words run past their edge by: ${said}`).toBeLessThanOrEqual(1)
+  })
+})
+
+// The status row is one line high whatever it says or a person composes: what is composed stands over the row, outside the
+// live line, and a long reason ends in an ellipsis where the tray holds it whole. The foot's top edge is read on every
+// frame, because two readings miss a foot that moves and comes back.
+test.describe('the status row', () => {
+  const PROGRAM_FIELD = 'textarea[data-program-keyboard]'
+
+  /** Runs one composition in the program's field as an input method does: it begins, shows `text`, and ends with it. */
+  async function compose(page: Page, text: string, whileShown: () => Promise<void>): Promise<void> {
+    await page.evaluate(
+      ({ selector, words }) => {
+        const field = document.querySelector(selector)
+        field?.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+        field?.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: words }))
+      },
+      { selector: PROGRAM_FIELD, words: text }
+    )
+    await whileShown()
+    await page.evaluate(
+      ({ selector, words }) => {
+        document.querySelector(selector)?.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: words }))
+      },
+      { selector: PROGRAM_FIELD, words: text }
+    )
+  }
+
+  /** A paste that is longer than one input can carry, which the program's field refuses. */
+  async function pasteTooLong(page: Page): Promise<void> {
+    await page.evaluate((selector) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', 'x'.repeat(64 * 1024))
+      document.querySelector(selector)?.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }, PROGRAM_FIELD)
+  }
+
+  test('keeps the foot’s top edge and its own height on every frame through three compositions, outside the live line', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 336)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    const line = page.locator('.ms-thin')
+    const reading = (node: Element) =>
+      JSON.stringify({ words: node.textContent, tier: node.getAttribute('data-tier'), parts: node.children.length })
+    const before = await line.evaluate(reading)
+    await page.evaluate(() => {
+      const watch = window as unknown as { rows: string[]; watching: boolean }
+      watch.rows = []
+      watch.watching = true
+      const read = () => {
+        const foot = document.querySelector('.m-session > .m-composer')
+        const row = document.querySelector('.ms-thin-row')
+        if (foot !== null && row !== null) {
+          watch.rows.push(`${String(Math.round(foot.getBoundingClientRect().top * 10) / 10)} ${String(Math.round(row.getBoundingClientRect().height * 10) / 10)}`)
+        }
+        if (watch.watching) requestAnimationFrame(read)
+      }
+      requestAnimationFrame(read)
+    })
+    const words = [
+      'good morning to everybody who is reading this long line',
+      'x'.repeat(240),
+      'a composition of many words that runs well past the edge of a small phone and wraps if it is let to'
+    ]
+    for (const text of words) {
+      await compose(page, text, async () => {
+        const composing = page.getByTestId('terminal-composing')
+        await expect(composing).toHaveText(text)
+        await expect(composing).toBeVisible()
+        await expect(page.locator('.ms-thin [data-testid="terminal-composing"]'), 'it is not in the live line').toHaveCount(0)
+        const oneLine = await composing.evaluate(
+          (node) => node.getBoundingClientRect().height < Number.parseFloat(getComputedStyle(node).fontSize) * 2
+        )
+        expect(oneLine, 'what is composed stands on one line').toBe(true)
+        await nextFrames(page, 2)
+      })
+      await expect(page.getByTestId('terminal-composing')).toHaveCount(0)
+      await nextFrames(page, 2)
+    }
+    const rows = await page.evaluate(() => {
+      const watch = window as unknown as { rows: string[]; watching: boolean }
+      watch.watching = false
+      return watch.rows
+    })
+    expect(rows.length, 'frames read').toBeGreaterThan(6)
+    expect(Array.from(new Set(rows)), 'the foot’s top edge and the row’s height on each frame').toHaveLength(1)
+    expect(await line.evaluate(reading), 'the live line is as it was before the compositions').toBe(before)
+  })
+
+  test('reaches every required control at 320 by 568 at the largest text with a keyboard up, through a long composition and a long refusal', async ({
+    page
+  }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openTerminal(page, 320, 568)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 260)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    await pasteTooLong(page)
+    const refusal = page.locator('.ms-thin[data-tier="unsent"] [data-testid="terminal-status"]')
+    await expect(refusal).toHaveText('That paste did not reach the program: it is longer than one input can carry.')
+    const controls = [
+      page.getByRole('switch', { name: 'Take control' }),
+      page.getByRole('button', { name: 'Escape' }),
+      page.getByRole('button', { name: 'More keys and options' })
+    ]
+    await compose(page, 'a composition of many words that runs well past the edge of a small phone and wraps if it is let to', async () => {
+      await expect(page.getByTestId('terminal-composing')).toBeVisible()
+      for (const control of controls) {
+        const seen = await bringAboveKeyboard(control, 260)
+        expect(seen.lacking, 'the part of the control that no finger reaches').toBeLessThanOrEqual(1)
+        expect(seen.found, 'a hit test at the control finds it').toBe(true)
+      }
+    })
+    // The reason stands whole in the tray.
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await expect(page.getByTestId('terminal-unsent')).toHaveText(
+      'That paste did not reach the program: it is longer than one input can carry.'
+    )
   })
 })
 

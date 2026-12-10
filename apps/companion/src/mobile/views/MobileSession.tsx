@@ -1646,7 +1646,6 @@ export function MobileSession({
     pane !== 'terminal'
       ? null
       : statusLineOf({
-          composing: typingToProgram ? composing : null,
           lost: contactInLine && connected === false ? lostWords(lostSince) : null,
           limit: contactInLine && connected === true ? (contact?.title ?? null) : null,
           cannotType: cannotControl ? 'This session does not let you type into the terminal.' : null,
@@ -1672,69 +1671,74 @@ export function MobileSession({
   // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
   // the change waits for the pointer's release.
   const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
-  // The line is always in the page, so a screen reader that watches it hears the words when they come.
+  // What a person is composing in the program's field stands over the row while they compose, on one line. It is
+  // drawn beside the live line and not in it: the line says what the view says, and a composition that comes and
+  // goes must not make a screen reader say the line again after each word.
+  const composition = typingToProgram && composing !== null && composing !== '' ? composing : null
+  // The row is always in the page, so a screen reader that watches its live line hears the words when they come.
   const thinLine = (
-    <p
-      className="ms-thin"
-      role="status"
-      data-tier={statusLine?.tier}
+    <div
+      className="ms-thin-row"
       // While the program's field has the focus the row keeps the height of a line, so that a composition that
       // begins or ends moves nothing under a finger: the program is sized once, with the keyboard.
       data-reserved={inProgram ? '' : undefined}
+      data-composing={composition === null ? undefined : ''}
+      data-empty={statusLine === null && composition === null && !inProgram ? '' : undefined}
     >
-      {statusLine === null ? null : statusLine.tier === 'presentation' && presented !== null ? (
-        // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
-        <button
-          type="button"
-          className="ms-thin-line ms-thin-statement ms-thin-opener"
-          data-testid="terminal-presentation"
-          data-presentation={presented.state}
-          aria-label={`${presented.sentence} Show all of it.`}
-          aria-expanded={trayOpen}
-          aria-controls={trayOpen ? trayId : undefined}
-          // The press takes no focus, as the press on 'More keys and options' takes none: the program's field
-          // keeps it, and the keyboard stays up.
-          onMouseDown={(event) => {
-            event.preventDefault()
-          }}
-          onClick={() => {
-            if (trayOpen) {
-              showSentence()
-            } else {
-              sentenceAsked.current = true
-              setTrayOpen(true)
-            }
-          }}
-        >
-          <span className="ms-thin-opener-words">{presented.sentence}</span>
-        </button>
-      ) : statusLine.tier === 'waiting' ? (
-        <button
-          type="button"
-          className="ms-thin-line ms-thin-link"
-          data-testid="terminal-waiting"
-          data-outcome={unconfirmed ? 'unknown' : 'held'}
-          onClick={showConversation}
-        >
-          {statusLine.words}
-        </button>
-      ) : (
-        <span
-          className="ms-thin-words"
-          data-testid={
-            statusLine.tier === 'cannot-type'
-              ? 'no-terminal-input'
-              : statusLine.tier === 'composing'
-                ? 'terminal-composing'
-                : 'terminal-status'
-          }
-          // What is being composed is shown as it stands and is not announced as it changes.
-          aria-live={statusLine.tier === 'composing' ? 'off' : undefined}
-        >
-          {statusLine.words}
-        </span>
+      <p className="ms-thin" role="status" data-tier={statusLine?.tier}>
+        {statusLine === null ? null : statusLine.tier === 'presentation' && presented !== null ? (
+          // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
+          <button
+            type="button"
+            className="ms-thin-line ms-thin-statement ms-thin-opener"
+            data-testid="terminal-presentation"
+            data-presentation={presented.state}
+            aria-label={`${presented.sentence} Show all of it.`}
+            aria-expanded={trayOpen}
+            aria-controls={trayOpen ? trayId : undefined}
+            // The press takes no focus, as the press on 'More keys and options' takes none: the program's field
+            // keeps it, and the keyboard stays up.
+            onMouseDown={(event) => {
+              event.preventDefault()
+            }}
+            onClick={() => {
+              if (trayOpen) {
+                showSentence()
+              } else {
+                sentenceAsked.current = true
+                setTrayOpen(true)
+              }
+            }}
+          >
+            <span className="ms-thin-opener-words">{presented.sentence}</span>
+          </button>
+        ) : statusLine.tier === 'waiting' ? (
+          <button
+            type="button"
+            className="ms-thin-line ms-thin-link"
+            data-testid="terminal-waiting"
+            data-outcome={unconfirmed ? 'unknown' : 'held'}
+            onClick={showConversation}
+          >
+            {statusLine.words}
+          </button>
+        ) : (
+          <span
+            className="ms-thin-words"
+            data-testid={statusLine.tier === 'cannot-type' ? 'no-terminal-input' : 'terminal-status'}
+          >
+            {statusLine.words}
+          </span>
+        )}
+      </p>
+      {composition === null ? null : (
+        <p className="ms-thin-quiet">
+          <span className="ms-thin-words" data-testid="terminal-composing">
+            {composition}
+          </span>
+        </p>
       )}
-    </p>
+    </div>
   )
 
   // The field grows with its text, to the style file's most lines while a keyboard is up (one line

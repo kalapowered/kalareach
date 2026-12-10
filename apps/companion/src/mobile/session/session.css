@@ -629,6 +629,21 @@
   padding-block-start: var(--gap-2);
 }
 
+/*
+ * The status row: the one status line and, over it while a person composes, what they compose. Both lie in the one cell,
+ * so the row is as high as the line alone and a composition changes nothing in the foot, which the host sizes the
+ * terminal for.
+ */
+.ms-thin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.ms-thin-row > * {
+  grid-area: 1 / 1;
+}
+
 /* The one status line: whichever of the facts it says, it stands in the same place whether or not a keyboard is up. */
 .ms-thin {
   display: grid;
@@ -640,22 +655,45 @@
   color: var(--muted);
 }
 
-/* Where no dock stands the line is the last thing in the body, under the view. */
-.ms-body > .ms-thin {
+/* What is composed hides the line's words from the eye and the finger; a screen reader still has them, unchanged. */
+.ms-thin-row[data-composing] > .ms-thin {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* It takes no height of its own: the row is as high as its line and its reserve, whatever is composed. */
+.ms-thin-quiet {
+  align-self: start;
+  block-size: 0;
+  min-inline-size: 0;
+  margin: 0;
+  font-size: var(--text-caption, 0.8125rem);
+}
+
+/* Where no dock stands the row is the last thing in the body, under the view. */
+.ms-body > .ms-thin-row {
   margin-block-start: var(--gap-2);
 }
 
-/* The words of a fact wrap whole, so the time of a lost contact is read whole at the width of a small phone. */
+/* The words of a fact stand on one line, and a longer fact ends in an ellipsis: the tray holds the reason whole. */
 .ms-thin-words {
   display: block;
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* The host's own reason for the end of a control can be long: it takes two lines, and the switch's description holds it all. */
-.ms-thin[data-tier='ended'] .ms-thin-words {
+/*
+ * The host's own reason for the end of a control can be long, and the sentence that this session does not let a person
+ * type has no other place to be read whole: each takes two lines, and the switch's description holds the reason.
+ */
+.ms-thin[data-tier='ended'] .ms-thin-words,
+.ms-thin[data-tier='cannot-type'] .ms-thin-words {
   display: -webkit-box;
   overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
@@ -746,12 +784,12 @@
 }
 
 /* While the program's field has the focus the row keeps the height of a line, empty or not. */
-.ms-thin[data-reserved] {
-  min-block-size: 1.4em;
+.ms-thin-row[data-reserved] {
+  min-block-size: calc(var(--text-caption, 0.8125rem) * 1.4);
 }
 
-/* Empty, the line takes no room and stays in the accessibility tree, so its words are announced when they come. */
-.ms-thin:empty:not([data-reserved]) {
+/* Empty, the row takes no room and its line stays in the accessibility tree, so its words are announced when they come. */
+.ms-thin-row[data-empty] {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
