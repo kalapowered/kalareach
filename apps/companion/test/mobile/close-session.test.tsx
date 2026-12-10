@@ -463,8 +463,9 @@ describe('a close that is on its way', () => {
     })
     fireEvent.click(screen.getByTestId('leave'))
     release()
+    // A message in passing holds the reason alone: the question's own controls are not there to point at.
     await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe('A share holds this session. Cancel keeps the session.')
+      expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
     })
     expect(onClosed).not.toHaveBeenCalled()
   })

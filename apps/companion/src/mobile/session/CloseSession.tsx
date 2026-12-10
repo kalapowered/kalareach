@@ -31,10 +31,11 @@ const NOT_CLOSED_WORDS = 'Not closed. Try again.'
 const UNKNOWN_WORDS = 'Not known whether the session closed. The list shows it.'
 
 /**
- * What the sheet says of a close the host did not apply: the host's own reason where its receipt
- * gives one, and the one way on that suits what became of it.
+ * What is said of a close the host did not apply: the host's own reason where its receipt gives one,
+ * and the one way on that suits what became of it. The way on points at the controls of the question,
+ * so it is said inside the question only, and a message in passing holds the reason alone.
  */
-function notApplied(result: Answer): string {
+function notApplied(result: Answer): { readonly reason: string; readonly way: string } {
   const given = result.receipt?.error?.message.trim() ?? ''
   const reason =
     given === ''
@@ -43,13 +44,13 @@ function notApplied(result: Answer): string {
   switch (answeredState(result)) {
     case 'refused':
     case 'rejected':
-      return `${reason} Cancel keeps the session.`
+      return { reason, way: ' Cancel keeps the session.' }
     case 'not_taken':
-      return `${reason} Try again.`
+      return { reason, way: ' Try again.' }
     case 'unknown':
-      return `${reason} The list shows it.`
+      return { reason, way: ' The list shows it.' }
     default:
-      return reason
+      return { reason, way: '' }
   }
 }
 
@@ -176,10 +177,10 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       return
     }
     const stillHere = (): boolean => openings.isCurrent(sessionId, opening)
-    // What a close that was not done says, in the sheet while the person is in it, and as a message
-    // in passing where they are not.
-    const notClosed = (words: string): void => {
-      if (stillHere()) setRefusal(words)
+    // What a close that was not done says, in the sheet while the person is in it, with the way on,
+    // and as a message in passing where they are not, with the reason alone.
+    const notClosed = (words: string, way = ''): void => {
+      if (stillHere()) setRefusal(`${words}${way}`)
       else say(words, 'danger')
     }
     // The press is one attempt. Its answer or the time it may take ends it, whichever comes first,
@@ -231,7 +232,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           if (answered === undefined || !end()) return
           const { result, number } = answered
           if (answeredState(result) !== 'applied') {
-            notClosed(notApplied(result))
+            const { reason, way } = notApplied(result)
+            notClosed(reason, way)
             return
           }
           if (stillHere()) {
