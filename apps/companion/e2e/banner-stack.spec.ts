@@ -370,7 +370,8 @@ for (const surface of ['ios', 'android'] as const) {
     await page.getByLabel('Type to the program').focus()
     await keyboard(page, 260)
 
-    const control = page.getByRole('button', { name: 'Show the conversation' })
+    // By its test id: the link to a send that is held names the conversation too, and a name would match both.
+    const control = page.getByTestId('show-conversation')
     const seen = await bringAboveKeyboard(control, 260)
     expect(seen.centre, 'the control lies above the keyboard').toBeLessThan(720 - 260)
     expect(seen.lacking, `what of the control a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
