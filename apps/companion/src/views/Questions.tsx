@@ -232,8 +232,10 @@ export function QuestionRequests({
     const current = reads.current?.read() ?? null
     if (current === null) return Promise.resolve()
     return ask(() => port.questionRead({ session_id: sessionId, question_id: null, include_resolved: false }))
-      .then((result) => {
+      .then((read) => {
         if (!current()) return
+        // A quiet item that asks to open a link is not a question: it has its own sheet.
+        const result = { ...read, questions: read.questions.filter((each) => each.kind !== 'item') }
         const before = listed.current
         listed.current = result.questions
         setWaiting({ visit, questions: result.questions, atMs: Date.now() })

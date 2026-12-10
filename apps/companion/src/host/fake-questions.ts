@@ -64,6 +64,13 @@ export interface FakeQuestions {
   /** The session ends, and its questions with it. */
   endSession(sessionId: string): void
   /**
+   * A program in the session asks to open a link: the quiet item is raised, as the page reads it,
+   * with no address. Returns its question id. What the item shows is scripted on `linkItems`.
+   */
+  raiseItem(sessionId: string): string
+  /** The item ends on the computer, as a dismissal on another phone or the end of its life would. */
+  endItem(questionId: string): void
+  /**
    * What the program that asked says it is called: a label it supplied, which nothing verified, and
    * which the worker carries beside the identity it did verify.
    */
@@ -98,6 +105,7 @@ export class ScriptedQuestions implements FakeQuestions {
   #kept: KeptAnswer[] = []
   #ended = new Set<string>()
   #reachable = true
+  #items = 0
   readonly #earlier = new Map<string, { readonly id: string; readonly state: EarlierState }>()
   /** The older uncertain sends of a question, oldest first; the newest is in `#earlier`. */
   readonly #older = new Map<string, string[]>()
@@ -246,6 +254,30 @@ export class ScriptedQuestions implements FakeQuestions {
   endSession(sessionId: string): void {
     this.#ended.add(sessionId)
     this.#questions = this.#questions.filter((each) => each.session_id !== sessionId)
+  }
+
+  raiseItem(sessionId: string): string {
+    this.#items += 1
+    const questionId = `b2000000-0000-4000-8000-${String(this.#items).padStart(12, '0')}`
+    const asked = this.#question(sessionId, questionId, 'item')
+    this.#questions = [
+      ...this.#questions,
+      {
+        ...asked,
+        question: 'A program opened a link.',
+        context: '',
+        choices: [],
+        // What native code returns to the page for an item: the address is set to nothing.
+        item: { address: null, form: 'link' },
+        // The item comes from the session's own helper, which any program of the session can run.
+        source: { ...asked.source, agent_label: null }
+      }
+    ]
+    return questionId
+  }
+
+  endItem(questionId: string): void {
+    this.#resolve(questionId, 'cancelled')
   }
 
   /* ---- The commands ------------------------------------------------------------------------- */
