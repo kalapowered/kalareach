@@ -2147,7 +2147,19 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       await waitFor(() => {
         expect(thinLine()).toContain(refused)
       })
-      expect(screen.getAllByText(refused)).toHaveLength(1)
+      // Where each element that holds the words stands, from itself up, so that a second one is found by its place.
+      const placesOf = () =>
+        screen
+          .queryAllByText(refused)
+          .map((node) => {
+            const chain: string[] = []
+            for (let at: Element | null = node; at !== null && chain.length < 6; at = at.parentElement) {
+              chain.push(`${at.tagName.toLowerCase()}${at.className === '' ? '' : `.${String(at.className).split(' ')[0]}`}`)
+            }
+            return chain.join(' < ')
+          })
+          .join(' | ')
+      expect(screen.getAllByText(refused), `the words stand once; they stand at: ${placesOf()}`).toHaveLength(1)
       // The release of the refused press is taken and writes nothing: the words stay.
       fireEvent.keyUp(keyboard, { key: 'q', code: 'KeyQ' })
       await act(async () => {
@@ -2214,7 +2226,19 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         expect(document.querySelector('.ms-thin')).toHaveAttribute('data-tier', 'unsent')
       })
       expect(document.querySelector('.ms-thin')).toHaveTextContent(refused)
-      expect(screen.getAllByText(refused)).toHaveLength(1)
+      // Where each element that holds the words stands, from itself up, so that a second one is found by its place.
+      const placesOf = () =>
+        screen
+          .queryAllByText(refused)
+          .map((node) => {
+            const chain: string[] = []
+            for (let at: Element | null = node; at !== null && chain.length < 6; at = at.parentElement) {
+              chain.push(`${at.tagName.toLowerCase()}${at.className === '' ? '' : `.${String(at.className).split(' ')[0]}`}`)
+            }
+            return chain.join(' < ')
+          })
+          .join(' | ')
+      expect(screen.getAllByText(refused), `the words stand once; they stand at: ${placesOf()}`).toHaveLength(1)
       await person.click(screen.getByRole('button', { name: 'More keys and options' }))
       expect(screen.getByTestId('terminal-unsent')).toHaveTextContent(refused)
       expect(liveRegionsHolding(refused), 'the words are in one live region, the line, and not in the tray').toBe(1)
