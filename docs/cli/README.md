@@ -3600,7 +3600,9 @@ inhibition line.
 `kr host power --json` returns `{ "ok": true, "environment_id": "...", "setting_declared": false,
 "power": { ... } }`. `setting_declared` is true where the host's configuration declares a power
 setting, `off` included, and false where the setting is the default: `power.setting` reads `off`
-for both. The power object holds the setting, whether an assertion is held, its reason, the facility holding it,
+for both. It is `null` where the configuration cannot be read (a file this user cannot use, a
+document that is not valid, or a version this build does not know): the setting may then be any
+value, and `kr setup` leaves it as it is. The power object holds the setting, whether an assertion is held, its reason, the facility holding it,
 the power source, the counts behind the decision, and either the holder or the reason nothing is
 held, each as its class and its length.
 

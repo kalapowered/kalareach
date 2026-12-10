@@ -558,10 +558,16 @@ impl Surface for Stand {
                         "off"
                     };
                     // The configuration declares a value where the person chose one, `off` too;
-                    // the setting reads `off` for the default and for a chosen `off` alike.
-                    let declared = ["power", "power-battery", "power-off"]
-                        .iter()
-                        .any(|fact| done(fact));
+                    // the setting reads `off` for the default and for a chosen `off` alike. The
+                    // member is `null` where the configuration cannot be read.
+                    let declared = if done("power-unread") {
+                        "null".to_owned()
+                    } else {
+                        ["power", "power-battery", "power-off"]
+                            .iter()
+                            .any(|fact| done(fact))
+                            .to_string()
+                    };
                     self.answer(format!(
                         r#"{{"ok":true,"setting_declared":{declared},"power":{{"setting":"{setting}"}}}}"#
                     ))
@@ -5537,6 +5543,30 @@ fn the_power_step_does_not_act_where_the_person_set_any_value() {
         );
         assert!(!stand.calls().contains(&Call::PowerMains), "{fact}");
     }
+}
+
+#[test]
+fn the_power_step_leaves_a_setting_that_it_could_not_read_as_it_is_and_says_so() {
+    // The member `setting_declared` is `null` where the host's configuration cannot be read: the
+    // person may have chosen any value, so none is written over it.
+    let world = World::new();
+    let host = linux(&world, true, true);
+    let stand = Stand::new().holding("daemon").holding("power-unread");
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
+    let Outcome::Pending(words) = outcome(&results, Step::Power) else {
+        panic!("{:?}", outcome(&results, Step::Power));
+    };
+    let words = words.to_string();
+    assert!(
+        words.contains("could not read the power setting"),
+        "{words}"
+    );
+    assert!(words.contains("kr host power"), "{words}");
+    assert!(
+        !stand.calls().contains(&Call::PowerMains),
+        "{:?}",
+        stand.calls()
+    );
 }
 
 #[test]

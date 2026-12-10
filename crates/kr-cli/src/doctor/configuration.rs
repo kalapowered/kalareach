@@ -52,6 +52,19 @@ pub fn load_at(path: &std::path::Path) -> configuration::Loaded {
     }
 }
 
+/// Whether the configuration declares a power setting, a declared `off` included.
+///
+/// `Some(false)` is the ordinary first run, where no document exists and the setting is the
+/// default. `None` is a document that could not be read, one at a version this build does not know
+/// or one that is not valid: it says nothing of the setting, and is not the default.
+#[must_use]
+pub fn sleep_inhibition_declared(loaded: &configuration::Loaded) -> Option<bool> {
+    match &loaded.document {
+        Some(document) => Some(document.preferences.sleep_inhibition.is_present()),
+        None => (loaded.status.state == configuration::DocumentState::Absent).then_some(false),
+    }
+}
+
 /// Refuses a change this environment's configuration document would refuse, with nothing written.
 ///
 /// For a command that has something to do before the edit and must not do it for an edit that

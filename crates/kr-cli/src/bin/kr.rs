@@ -1180,17 +1180,16 @@ async fn run(cli: Cli) -> Result<Completion> {
                     host_read(&mut client, &environment.paths, Method::HostInfo, &()).await?;
                 if cli.json {
                     // The setting reads `off` for the default and for a chosen `off` alike:
-                    // whether the configuration declares a value is what tells them apart.
-                    let declared = kr_cli::doctor::configuration::load(&environment.paths)
-                        .document
-                        .is_some_and(|document| document.preferences.sleep_inhibition.is_present());
-                    output::document(
-                        &Document::new()
-                            .with("ok", true)
-                            .with("environment_id", output::said(&environment.environment_id))
-                            .with("setting_declared", declared)
-                            .with("power", report::power(&info.power)),
+                    // whether the configuration declares a value is what tells them apart, and a
+                    // configuration that cannot be read is neither.
+                    let declared = kr_cli::doctor::configuration::sleep_inhibition_declared(
+                        &kr_cli::doctor::configuration::load(&environment.paths),
                     );
+                    output::document(&report::power_report(
+                        output::said(&environment.environment_id),
+                        declared,
+                        report::power(&info.power),
+                    ));
                 } else {
                     output::say(&report::power_line(&info.power));
                     if info.power.setting == SleepInhibitionSetting::Off {
