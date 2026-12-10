@@ -138,6 +138,12 @@ impl TransferService {
             self.release_snapshot(&row, SnapshotState::Failed, Some(&reason), now)?;
             return Err(TransferError::integrity(reason));
         }
+        if row.offer.is_some() {
+            // Only a chunk that was read and matches its digest gives an offered file's snapshot
+            // more life, and the row's state and life are tested again: an end that came while the
+            // chunk was read wins, and no byte is delivered.
+            self.renew_offer_row(params.transfer_id, &reading)?;
+        }
         Ok(DownloadChunkResult {
             transfer_id: row.transfer_id,
             chunk: recorded,
@@ -231,7 +237,11 @@ impl TransferService {
         transfer_id: TransferId,
     ) -> Result<DownloadBeginResult> {
         let reading = self.clock.reading();
-        let row = self.open_snapshot(actor, transfer_id, &reading)?;
+        let mut row = self.open_snapshot(actor, transfer_id, &reading)?;
+        if row.offer.is_some() {
+            // A resumed begin is the one request other than a chunk that renews the idle life.
+            row = self.renew_offer_row(transfer_id, &reading)?;
+        }
         Ok(DownloadBeginResult {
             transfer_id: row.transfer_id,
             environment_id: row.environment_id,
@@ -247,9 +257,10 @@ impl TransferService {
 
     /// Returns an open snapshot whose read authority still reaches its source.
     ///
-    /// A snapshot of an offered file is read on both clocks in one transaction that also renews its
-    /// idle life where it renews, and it rechecks nothing at a source: the staged copy is what is
-    /// served. Any other snapshot is read as it always was, by its wall expiry.
+    /// A snapshot of an offered file is read on both clocks and its idle life is left as it was: a
+    /// request that may still fail does not lengthen it ([`Self::renew_offer_row`] does, for a
+    /// chunk that was read). It rechecks nothing at a source: the staged copy is what is served.
+    /// Any other snapshot is read as it always was, by its wall expiry.
     fn open_snapshot(
         &self,
         actor: &ActorId,
@@ -263,7 +274,8 @@ impl TransferService {
         };
         self.check_environment(row.environment_id)?;
         if row.offer.is_some() {
-            return self.open_offer_snapshot(transfer_id, reading);
+            let read = self.locked()?.read_offer_snapshot(transfer_id, reading)?;
+            return self.live_offer_row(read, transfer_id, reading);
         }
         match row.state {
             SnapshotState::Open => {}
@@ -1285,15 +1297,22 @@ impl TransferService {
         Ok(closed)
     }
 
-    /// Reads a snapshot of an offered file on both clocks, renewing its idle life, for a chunk or a
-    /// resumed begin.
-    fn open_offer_snapshot(
+    /// Reads a snapshot of an offered file on both clocks, renewing its idle life where it renews,
+    /// for a chunk that was read or a resumed begin. The row's state and life are tested again.
+    fn renew_offer_row(&self, transfer_id: TransferId, reading: &Reading) -> Result<SnapshotRow> {
+        let renewal = self.locked()?.renew_offer_snapshot(transfer_id, reading)?;
+        self.live_offer_row(renewal, transfer_id, reading)
+    }
+
+    /// The row of a snapshot of an offered file that a read found live, or the refusal for one that
+    /// is gone, closed or past its end; a row past its end is closed here.
+    fn live_offer_row(
         &self,
+        found: Renewal,
         transfer_id: TransferId,
         reading: &Reading,
     ) -> Result<SnapshotRow> {
-        let renewal = self.locked()?.renew_offer_snapshot(transfer_id, reading)?;
-        match renewal {
+        match found {
             Renewal::Live(row) => Ok(row),
             Renewal::Ended(row) => {
                 self.release_if_ended(&row, reading)?;

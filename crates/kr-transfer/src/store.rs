@@ -428,7 +428,9 @@ pub enum Renewal {
     NotOpen(SnapshotRow),
     /// The snapshot is open and its life has ended on one of its clocks.
     Ended(SnapshotRow),
-    /// The snapshot is open and live, with its idle life renewed where it renews.
+    /// The snapshot is open and live. Its idle life is renewed where it renews when the answer is
+    /// that of [`Store::renew_offer_snapshot`], and is the one it had when the answer is that of
+    /// [`Store::read_offer_snapshot`].
     Live(SnapshotRow),
 }
 
@@ -652,9 +654,31 @@ impl Store {
         Ok(Cancelled { released, staging })
     }
 
+    /// Reads an offered file's snapshot at `now`, on both clocks, and changes nothing: the idle life
+    /// is the one it had. A request that may still fail reads the row through this, and a chunk
+    /// that was read renews it through [`Self::renew_offer_snapshot`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the read fails.
+    pub fn read_offer_snapshot(&self, transfer_id: TransferId, now: &Reading) -> Result<Renewal> {
+        let Some(row) = self.snapshot(transfer_id)? else {
+            return Ok(Renewal::Missing);
+        };
+        if row.state != SnapshotState::Open {
+            return Ok(Renewal::NotOpen(row));
+        }
+        if row.life_ended(now) {
+            return Ok(Renewal::Ended(row));
+        }
+        Ok(Renewal::Live(row))
+    }
+
     /// Reads an offered file's snapshot at `now`, on both clocks, and renews its idle life in the
     /// same transaction where it renews: a row that has not ended gets fifteen minutes more on
     /// each clock and never passes its ceiling, and a row of another boot is read and not renewed.
+    /// The state and the life are tested again here, so a row that an end or the clock closed since
+    /// an earlier read is not renewed.
     ///
     /// # Errors
     ///

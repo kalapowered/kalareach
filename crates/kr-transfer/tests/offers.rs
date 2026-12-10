@@ -697,6 +697,71 @@ fn a_snapshot_with_no_chunk_ends_after_fifteen_minutes_and_not_before() {
     );
 }
 
+/// The end of a snapshot's idle life on the boot's counter, as the journal holds it.
+fn boot_expiry(harness: &Harness, transfer_id: TransferId) -> i64 {
+    journal(harness)
+        .query_row(
+            "SELECT expires_boot_ms FROM snapshots WHERE transfer_id = ?1",
+            [transfer_id.get().as_bytes().to_vec()],
+            |row| row.get(0),
+        )
+        .expect("the row is there")
+}
+
+/// A request that delivers no byte gives the copy no more life: a chunk the layout does not have
+/// and a chunk whose payload cannot be read leave both ends where they were, and a chunk that is
+/// delivered moves both.
+#[test]
+fn a_wrong_or_failing_chunk_request_does_not_move_the_expiry_and_a_delivered_chunk_does() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let begun = begun(&harness, &mut offer);
+    let wall_end = facts(&harness, begun.transfer_id).expires_at_ms;
+    let boot_end = boot_expiry(&harness, begun.transfer_id);
+    harness.clock.advance(10 * MINUTE);
+
+    let wrong = chunk(&harness, begun.transfer_id, 5).expect_err("the layout has no chunk 5");
+    assert!(
+        matches!(wrong, TransferError::InvalidArgument(_)),
+        "{wrong:?}"
+    );
+    assert_eq!(facts(&harness, begun.transfer_id).expires_at_ms, wall_end);
+    assert_eq!(boot_expiry(&harness, begun.transfer_id), boot_end);
+
+    // The payload is set aside, so the read of the chunk fails.
+    let area = harness
+        .service
+        .staging()
+        .snapshots()
+        .display_path()
+        .to_path_buf();
+    let names: Vec<PathBuf> = std::fs::read_dir(&area)
+        .expect("reads the snapshot area")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    assert_eq!(names.len(), 1);
+    let payload = names[0].clone();
+    let held_aside = area.join("held-aside");
+    std::fs::rename(&payload, &held_aside).expect("sets the file aside");
+    assert!(chunk(&harness, begun.transfer_id, 0).is_err());
+    assert_eq!(facts(&harness, begun.transfer_id).expires_at_ms, wall_end);
+    assert_eq!(boot_expiry(&harness, begun.transfer_id), boot_end);
+    assert_eq!(facts(&harness, begun.transfer_id).state, "open");
+
+    std::fs::rename(&held_aside, &payload).expect("puts the file back");
+    assert!(chunk(&harness, begun.transfer_id, 0).is_ok());
+    assert_eq!(
+        u64::try_from(facts(&harness, begun.transfer_id).expires_at_ms).expect("positive"),
+        START_MS + 25 * MINUTE,
+        "a delivered chunk gave fifteen minutes more on the wall clock"
+    );
+    assert_eq!(
+        u64::try_from(boot_expiry(&harness, begun.transfer_id)).expect("positive"),
+        25 * MINUTE,
+        "and on the boot's counter"
+    );
+}
+
 #[test]
 fn a_step_back_of_the_wall_clock_lengthens_nothing() {
     let harness = harness_with_a_small_cap();
