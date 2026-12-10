@@ -622,9 +622,13 @@ impl Controller {
     ///   goes back to its slot.
     /// - A time-out, or the future dropped part way, leaves the slot empty and the link closed, so
     ///   that an answer still on its way can never be taken for the next read's own.
-    /// - A transport error ends the link. Only when the link came from the slot, so that the worker
-    ///   or the path may have ended it since, one fresh link is opened and the read is sent again,
-    ///   inside the same deadline. A fresh link that fails is not tried again.
+    /// - A transport error (the peer closed, a frame cut short, a failed socket) ends the link.
+    ///   Only when the link came from the slot, so that the worker or the path may have ended it
+    ///   since, the old link is closed, one fresh link is opened and the read is sent again, inside
+    ///   the same deadline. A fresh link that fails is not tried again.
+    /// - Any other failure of the exchange (the refusal of a fenced link, an answer to another
+    ///   request, a frame that cannot be read) ends the link and is the read's failure, with no
+    ///   second link and no second write.
     /// - An answer that does not read as `R` ends the link.
     pub(crate) async fn forwarded_over_the_read_link<P, R>(
         self: &Arc<Self>,
@@ -651,7 +655,21 @@ impl Controller {
             };
             still_admitted()?;
             let mut answered = call.send_over(&mut link).await;
-            if from_slot && answered.is_err() {
+            // Only a failure of the transport says that the worker or the path ended the link since
+            // it was last used. A refusal of the link, an answer to another request and a frame
+            // that cannot be read are the worker's words, and the read is not sent again for them.
+            if from_slot
+                && answered.as_ref().is_err_and(|error| {
+                    matches!(
+                        error,
+                        kr_ipc::IpcError::PeerClosed
+                            | kr_ipc::IpcError::TruncatedFrame { .. }
+                            | kr_ipc::IpcError::Socket { .. }
+                    )
+                })
+            {
+                // The old link is closed before the new one is opened.
+                drop(link);
                 link = self.open_read_link(worker).await?;
                 still_admitted()?;
                 answered = call.send_over(&mut link).await;

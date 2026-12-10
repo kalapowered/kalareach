@@ -24,7 +24,7 @@ use kr_protocol::envelope::{ControlFrame, Outcome, ParamsValue, Response};
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::StreamKind;
 use kr_protocol::grant::HistoryScope;
-use kr_protocol::ids::{ConnectionId, SessionId};
+use kr_protocol::ids::{ConnectionId, RequestId, SessionId};
 use kr_protocol::local::ForwardedRequest;
 use kr_protocol::method::Method;
 use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, U64};
@@ -62,6 +62,12 @@ enum Behaviour {
     End,
     /// Answers it when the gate opens, or when its end is dropped.
     AnswerWhen(oneshot::Receiver<()>),
+    /// Refuses it as the refusal of a link that no longer holds the worker's authority.
+    Fence,
+    /// Answers another request than the one it was sent.
+    AnswerOther,
+    /// Writes a frame that is no message of the protocol.
+    Garbage,
 }
 
 /// What the worker has been sent and has done.
@@ -228,6 +234,25 @@ async fn serve(
                 )));
                 writer.write_message(&refusal).await
             }
+            Behaviour::Fence => {
+                let refusal = answering(Outcome::Error(
+                    ProtocolError::new(ErrorCode::PermissionDenied, "the link is fenced")
+                        .for_a_fenced_link(),
+                ));
+                writer.write_message(&refusal).await
+            }
+            Behaviour::AnswerOther => {
+                let other = ControlFrame::Response(Response {
+                    request_id: RequestId::new(999_999),
+                    outcome: Outcome::Ok(answer_of(session_id, arrival)),
+                });
+                writer.write_message(&other).await
+            }
+            Behaviour::Garbage => {
+                writer
+                    .write_message("a frame that is no message of this protocol")
+                    .await
+            }
             Behaviour::AnswerThenEnd => {
                 let answer = answering(Outcome::Ok(answer_of(session_id, arrival)));
                 let _ = writer.write_message(&answer).await;
@@ -360,11 +385,17 @@ async fn a_forwarded_read_carries_its_caller_and_leaves_its_link_in_the_slot() {
 }
 
 /// A worker's refusal, read to its end, is a whole exchange: the read fails with the worker's
-/// words, the link goes back to its slot, and the next read goes over the same connection.
+/// words, the link that came out of the slot goes back to it, no second write follows, and the
+/// next read goes over the same connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_the_worker_gives_leaves_its_link_in_the_slot() {
     tokio::time::timeout(CASE_DEADLINE, async {
-        let (silent, script) = worker_that(vec![Behaviour::Refuse]).await;
+        let (silent, script) = worker_that(vec![Behaviour::Answer, Behaviour::Refuse]).await;
+        // The first read puts a link into the slot, so that the refusal comes on a link from it.
+        let first = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        assert_eq!(which(&first), "read 1");
         let refused = read_within(&silent, LONG_PATIENCE, &always)
             .await
             .expect_err("the worker refuses");
@@ -373,6 +404,8 @@ async fn a_refusal_the_worker_gives_leaves_its_link_in_the_slot() {
                 if text.contains("refused by the worker")),
             "{refused}"
         );
+        assert_eq!(script.reads().len(), 2, "the refusal was not sent again");
+        assert_eq!(script.connections(), 1, "no second link was opened");
         assert!(
             slot_holds_a_link(&silent).await,
             "the link went back to its slot"
@@ -380,12 +413,35 @@ async fn a_refusal_the_worker_gives_leaves_its_link_in_the_slot() {
         let after = read_within(&silent, LONG_PATIENCE, &always)
             .await
             .expect("the worker answers the next read");
-        assert_eq!(which(&after), "read 2");
+        assert_eq!(which(&after), "read 3");
         assert_eq!(script.connections(), 1, "over the same connection");
         end(silent).await;
     })
     .await
     .expect("the case ends in time");
+}
+
+/// A link out of the slot that fails for a reason other than the transport is not tried again: a
+/// worker that fences the link, an answer to another request and a frame that does not decode each
+/// end the read and the link, with no second link and no second write.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_that_fails_but_not_in_transport_is_not_tried_again() {
+    for failing in [Behaviour::Fence, Behaviour::AnswerOther, Behaviour::Garbage] {
+        tokio::time::timeout(CASE_DEADLINE, async {
+            let (silent, script) = worker_that(vec![Behaviour::Answer, failing]).await;
+            read_within(&silent, LONG_PATIENCE, &always)
+                .await
+                .expect("the worker answers");
+            let failed = read_within(&silent, LONG_PATIENCE, &always).await;
+            assert!(failed.is_err(), "the read fails: {failed:?}");
+            assert_eq!(script.reads().len(), 2, "no second write");
+            assert_eq!(script.connections(), 1, "no second link");
+            assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+            end(silent).await;
+        })
+        .await
+        .expect("the case ends in time");
+    }
 }
 
 /// A read that runs out of patience closes its link and leaves the slot empty. The answer that
