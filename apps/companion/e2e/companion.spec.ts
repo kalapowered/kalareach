@@ -3035,6 +3035,44 @@ test.describe("the phone's room for its terminal", () => {
     expect(await pastTheEdge(page, '.launch-chips-row'), 'the row moved past the edge').toEqual(['Start an agent'])
   })
 
+  // Where the row of agent controls holds more than it shows, its edge cuts one control part way, so
+  // that a part of the next one is in sight and a part is out of it: never a clean cut at a control's end.
+  for (const [width, height, scale] of [
+    [320, 720, '100%'],
+    [390, 844, '100%'],
+    [320, 720, '200%']
+  ] as const) {
+    test(`the row of agent controls shows that more follow at ${width}×${height} with text at ${scale}`, async ({
+      page
+    }) => {
+      await withTextSize(page, scale)
+      await page.setViewportSize({ width, height })
+      await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      await takeControl(page)
+      const row = page.getByRole('group', { name: 'Start an agent' })
+      await expect(row).toBeVisible()
+      const read = await row.evaluate((node) => ({
+        scrolls: node.scrollWidth > node.clientWidth + 1,
+        scrolled: node.scrollLeft,
+        edge: node.getBoundingClientRect().right,
+        controls: Array.from(node.children).map((child) => {
+          const box = child.getBoundingClientRect()
+          return { left: Math.round(box.left), right: Math.round(box.right) }
+        })
+      }))
+      console.log(
+        `AGENT-ROW ${test.info().project.name}, ${width}x${height}, text ${scale}: edge ${Math.round(read.edge)}, controls ${JSON.stringify(read.controls)}`
+      )
+      expect(read.scrolls, 'the controls are wider than the row').toBe(true)
+      expect(read.scrolled, 'the row is at its start').toBe(0)
+      // At least 12 px of the control in sight and 12 px of it out of sight, either side of the edge.
+      const cut = read.controls.filter((box) => box.left <= read.edge - 12 && box.right >= read.edge + 12)
+      expect(cut, 'the controls the row’s edge cuts part way').toHaveLength(1)
+    })
+  }
+
   // A person's own larger text size: every size given in rem grows with it. The field still shows
   // its whole line at no less than the platform's target, it and its focus ring are whole in view,
   // nothing runs past the screen's edge, and the terminal keeps its four rows of its own, larger,

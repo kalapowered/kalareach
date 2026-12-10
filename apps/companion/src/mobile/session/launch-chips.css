@@ -11,8 +11,13 @@
   padding-block-end: var(--gap-2, 8px);
 }
 
-/* One line of controls that scrolls sideways where they are wider than the screen. */
+/*
+ * One line of controls that scrolls sideways where they are wider than the screen. Where more
+ * controls follow than the row shows, its edge cuts one of them part way, which the component keeps
+ * true at every width by measuring the controls' places from the row.
+ */
 .launch-chips-row {
+  position: relative;
   display: flex;
   flex-wrap: nowrap;
   gap: var(--gap-2, 8px);
