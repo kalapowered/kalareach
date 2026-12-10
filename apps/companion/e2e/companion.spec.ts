@@ -3417,9 +3417,15 @@ test.describe("the phone's room for its terminal", () => {
         expect(await hiddenPart(send), 'Send is whole in view').toBeLessThanOrEqual(1)
         const reasonBox = await reason.boundingBox()
         const fieldBox = await field.boundingBox()
+        // Where the window is short the reasons stand in a box above the field's line with a bound of its own, which
+        // scrolls inside itself: the reason's own box then runs on past the box's lower edge, out of sight, and what a
+        // person sees of it ends where the box ends. The box has no box of its own where the composer is whole.
+        const reasonsBox = await page.locator('.m-composer .ms-compose-above').boundingBox()
+        const reasonEnd = (reasonBox?.y ?? Infinity) + (reasonBox?.height ?? 0)
+        const reasonSeenEnd = Math.min(reasonEnd, reasonsBox === null ? Infinity : reasonsBox.y + reasonsBox.height)
         expect(
-          (reasonBox?.y ?? Infinity) + (reasonBox?.height ?? 0),
-          'the reason ends above the field'
+          reasonSeenEnd,
+          `the reason, as the box that holds it shows it, ends above the field (its own box ends at ${reasonEnd.toFixed(1)}, the reasons box at ${reasonsBox === null ? 'no box' : (reasonsBox.y + reasonsBox.height).toFixed(1)})`
         ).toBeLessThanOrEqual((fieldBox?.y ?? -Infinity) + 0.5)
         await field.focus()
         expect(await ringHidden(field), 'the focus ring is whole in view').toBeLessThanOrEqual(1)
