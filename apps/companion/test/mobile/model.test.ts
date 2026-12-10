@@ -160,7 +160,7 @@ describe('reading the whole inbox (KR-REQ-13.09)', () => {
     const whole = await readWholeInbox((after) => {
       reads += 1
       if (after !== null && reads === 2) {
-        return Promise.reject({ code: 'DRAFT_CONFLICT', message: 'gone', user_action: 'retry' })
+        return Promise.reject({ code: 'DRAFT_CONFLICT', message: 'gone', user_action: 'retry', outcome: 'refused' })
       }
       return Promise.resolve({
         key: KEY,

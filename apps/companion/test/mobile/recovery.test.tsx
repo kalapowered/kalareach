@@ -63,7 +63,12 @@ function unreachableAtFirst(port: HostPort, times: number): { port: HostPort; as
         asked.push((params as { session_id?: string }).session_id ?? '')
         if (failures < times) {
           failures += 1
-          return Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+          return Promise.reject({
+            code: 'UNAVAILABLE',
+            message: 'The host did not answer.',
+            user_action: 'retry',
+            outcome: 'unknown'
+          })
         }
         return port.sessionRead(params)
       }
@@ -85,7 +90,12 @@ function unreachableUntilReached(port: HostPort): { port: HostPort; asked: strin
       sessionRead: (params) => {
         asked.push((params as { session_id?: string }).session_id ?? '')
         if (!reached) {
-          return Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+          return Promise.reject({
+            code: 'UNAVAILABLE',
+            message: 'The host did not answer.',
+            user_action: 'retry',
+            outcome: 'unknown'
+          })
         }
         return port.sessionRead(params)
       }
@@ -271,7 +281,12 @@ describe('a draft that came back is bound again when the host has said where it 
     const gone: HostPort = {
       ...second.port,
       sessionRead: () =>
-        Promise.reject({ code: 'UNKNOWN_SESSION', message: 'That session is not on this host.', user_action: 'none' })
+        Promise.reject({
+          code: 'UNKNOWN_SESSION',
+          message: 'That session is not on this host.',
+          user_action: 'none',
+          outcome: 'refused'
+        })
     }
     render(shell(gone, storage))
     await openMainSession(person)
@@ -570,7 +585,12 @@ describe('a draft that came back is bound again when the host has said where it 
         return { ...read, session: { ...read.session, state: 'closed' } }
       },
       sessionAgents: () =>
-        Promise.reject({ code: 'UNKNOWN_SESSION', message: 'No worker holds that session.', user_action: 'none' })
+        Promise.reject({
+          code: 'UNKNOWN_SESSION',
+          message: 'No worker holds that session.',
+          user_action: 'none',
+          outcome: 'refused'
+        })
     }
     render(shell(closed, storage))
     await openMainSession(person)

@@ -103,7 +103,12 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
         return { ...read, session: { ...read.session, state: 'closed' } }
       },
       sessionAgents: () =>
-        Promise.reject({ code: 'UNKNOWN_SESSION', message: 'No worker holds that session.', user_action: 'none' })
+        Promise.reject({
+          code: 'UNKNOWN_SESSION',
+          message: 'No worker holds that session.',
+          user_action: 'none',
+          outcome: 'refused'
+        })
     }
     const seen = await offered(closed, [detached('d-1', SESSION_MAIN, 'app-1', '4')], SESSION_MAIN)
     expect(seen?.[0]).toMatchObject({ draftId: 'd-1', target: null })
@@ -111,7 +116,12 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
 
   it('says nothing about a session when its agents cannot be read, or their binding', async () => {
     const { port } = fakeHost()
-    const refused = { code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' }
+    const refused = {
+      code: 'UNAVAILABLE',
+      message: 'The host did not answer.',
+      user_action: 'retry',
+      outcome: 'unknown'
+    }
     const noAgents: HostPort = { ...port, sessionAgents: () => Promise.reject(refused) }
     const noBinding: HostPort = { ...port, agentCapabilities: () => Promise.reject(refused) }
     expect(await observeSession(noAgents, SESSION_MAIN, WANTED)).toBeUndefined()
@@ -148,7 +158,7 @@ describe('reading where each detached draft now stands (KR-ACC-012)', () => {
       sessionRead: (params) => {
         const asked = (params as { session_id?: string }).session_id
         return asked === SESSION_BUILD
-          ? Promise.reject({ code: 'UNAVAILABLE', message: 'unreachable', user_action: 'retry' })
+          ? Promise.reject({ code: 'UNAVAILABLE', message: 'unreachable', user_action: 'retry', outcome: 'unknown' })
           : port.sessionRead(params)
       }
     }
@@ -231,7 +241,12 @@ describe('an observation that is no longer wanted (KR-ACC-012)', () => {
     const unknown: HostPort = {
       ...port,
       sessionRead: () =>
-        Promise.reject({ code: 'UNKNOWN_SESSION', message: 'That session is not on this host.', user_action: 'none' })
+        Promise.reject({
+          code: 'UNKNOWN_SESSION',
+          message: 'That session is not on this host.',
+          user_action: 'none',
+          outcome: 'refused'
+        })
     }
     expect(await observeSession(unknown, SESSION_MAIN, () => false)).toBeNull()
   })
