@@ -77,8 +77,8 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 }
 
 /// Whether the failure `error` of the flush of `directory`, a directory on the way to a store's
-/// directory, may be passed over: the system keeps this process out of `directory`, so the flush
-/// cannot be had and the walk has nothing to make durable there.
+/// directory, may be passed over: one of the two grounds below is met, and the walk goes on to the
+/// next name.
 ///
 /// A walk from the root of a path to a store makes each name on it durable with
 /// [`flush_directory`], and some of the directories on the way belong to the system: this process
@@ -114,15 +114,16 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///    answers do not matter to it. It rests on an assumption: the system sets `HOME` to the
 ///    container that it made for the application, and the application makes no name above it, so no
 ///    name in a directory above the home is this process's, and a flush of one that the system
-///    refused has nothing to make durable. Nothing in this product sets `HOME`. A `HOME` below a
+///    refused has nothing to make durable. Nothing in the phone's application sets `HOME`. A `HOME` below a
 ///    folder that this product made, or in which it makes a folder for a store, is outside the
 ///    assumption. The ground never reaches the home or a folder in it.
 ///
-/// Off a device there is no second ground. The product ships with no sandbox there, so the refusal
-/// of a directory by one is a state that only a test makes; and the refusal of a directory by a
-/// sandbox does not show that this process cannot add a name to it (measured below), so a process
-/// that made its own home in a refused directory would lose the flush of a name it made. A refusal
-/// by a sandbox is reported there, as it was before this part.
+/// Off a device there is no second ground. No build off an iOS device runs in a sandbox that
+/// refuses with EPERM: macOS and Linux ship with none, and Android's policy answers EACCES, which
+/// ground 1 decides. The refusal of a directory by a sandbox does not show that this process cannot
+/// add a name to it (measured below), so a process that made its own home in a refused directory
+/// would lose the flush of a name it made. A refusal by a sandbox is reported there, unless ground 1
+/// applies, as it was before this part.
 ///
 /// The two grounds as a table:
 ///
@@ -133,8 +134,9 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// | every other case | | | | no |
 ///
 /// Every other flush failure is reported. The flush's one error does not say which step failed, the
-/// open or the sync, so no rule here speaks of a directory that opened. That includes a flush
-/// refused with EPERM off a device, whatever the write test says and wherever the directory lies;
+/// open or the sync, so no rule here speaks of a directory that opened. Where ground 1 does not
+/// apply, that includes a flush refused with EPERM off a device, whatever the write test says and
+/// wherever the directory lies;
 /// on a device, a directory that is not above this process's home, the home itself and a folder in
 /// it, and a flush that failed another way than with EPERM; and a directory of this account's own
 /// that the permissions refuse, where ground 2 does not cover it (its owner can change the mode,
@@ -142,7 +144,8 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// Darwin, but also from a file flag that locks a directory (the immutable flag on Linux, the
 /// user's lock flag on macOS) and from a filter of system calls, where a plain permission check
 /// answers EACCES. A directory so locked still opens, this process may have made names in it before
-/// it was locked, and a flush of it that fails by an input or output error is reported.
+/// it was locked, and a flush of it that fails by an input or output error is reported, unless
+/// ground 1 applies.
 ///
 /// What the device showed: on an iPhone, with a build of this product, the flush of `/private`
 /// failed with EPERM. The report also shows that the walk got past `/`, whose flush succeeded or
@@ -186,9 +189,11 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///    cause; no report here tells it from another.
 /// 4. `flush <a folder above the container>: Operation not permitted` on a device: ground 2 did not
 ///    cover the folder, because the home could not be made real or the folder is not above it. It
-///    has the same words as the report before this part, so the build's number tells them apart. A
-///    refused look at a folder down to the home also shows as this report: the path resolver fails
-///    with EPERM where the metadata is refused (measured above), and there is then no home.
+///    has the same words as the report before this part, and as report 2: the step word with the
+///    path tells it from report 2, and the build's number tells it from the report before this
+///    part. Where the metadata of a folder down to the home is refused, the path resolver fails with
+///    EPERM (measured above); if that happens before any success was kept there is no home, and
+///    this report shows. A home kept earlier is not taken away by a later refused look.
 ///
 /// The directory a store works in is not on the way: a failure there is always reported.
 #[cfg(unix)]
