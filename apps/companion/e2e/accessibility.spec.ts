@@ -727,8 +727,11 @@ test.describe('the links and the controls of a message in the pane', () => {
         const start = await page.evaluate(() => document.querySelector('.m-node p')?.getBoundingClientRect().left ?? 0)
         if (!first) throw new Error('the control has no box')
         // The short links lie over and under the control's own width, with no gap between the paragraphs: their boxes reach the control's.
+        // Where the address beside the control is taller than the control, the control stands a few px inside the line's frame, and a link's box
+        // (half of what its line lacks of the least size) ends short of it by about as much: the paragraph of the control is drawn 6 px into
+        // those of the links, so that their boxes reach the control with room to spare.
         await page.addStyleTag({
-          content: `.m-node p { margin-block: 0; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - start + 6))}px; }`
+          content: `.m-node p { margin-block: 0; } .m-node p:has(.md-image-placeholder) { margin-block: -6px; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - start + 6))}px; }`
         })
         const short = ['https://example.org/short-above', 'https://example.org/short-below']
         try {
