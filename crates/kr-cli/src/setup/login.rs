@@ -371,7 +371,7 @@ mod tests {
             ),
             (
                 "not valid",
-                configuration::load(Some(b"{\"version\":1,\"preferences\":[]}")),
+                configuration::load(Some(b"this is not a document")),
                 None,
             ),
             (
@@ -409,7 +409,7 @@ mod tests {
             ),
             (
                 "not valid",
-                configuration::load(Some(b"{\"version\":1,\"preferences\":[]}")),
+                configuration::load(Some(b"this is not a document")),
                 false,
             ),
         ];
