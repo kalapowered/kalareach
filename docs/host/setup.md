@@ -280,7 +280,7 @@ With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or `KR_AT
 setup stops before the step and prints `kr pair` as the command to run.
 
 A command that outlasts its limit gets a request to end, by its own process number, then one
-second, then an end by force. A command's limit is two minutes, and the pairing's is thirty. The
+second, then an end by force. A command's limit is two minutes, and the pairing's is thirty minutes. The
 time-limit is a deadline: setup will ensure that it has waited for the command to terminate and read
 all its output within two seconds of the time limit. Where waiting for a command fails, the command
 may be collected already and its number may belong to another process, so setup treats it as ended,
