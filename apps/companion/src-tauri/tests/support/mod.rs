@@ -1053,6 +1053,7 @@ impl Companion {
                 companion_tauri::commands::pairing_stop,
                 companion_tauri::commands::camera_access,
                 companion_tauri::commands::app_open_settings,
+                companion_tauri::commands::app_leave,
                 companion_tauri::commands::owner_confirmations,
                 companion_tauri::commands::owner_confirmation_review,
                 companion_tauri::commands::revocation_view,

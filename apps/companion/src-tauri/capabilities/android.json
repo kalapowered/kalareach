@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "android",
+  "description": "What the bundled interface may reach on Android alone: the framework's Back key, which it listens for once, as an event. Nothing here lets the page tell the framework anything, and iOS has no such key.",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["core:app:allow-register-listener"]
+}

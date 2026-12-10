@@ -35,6 +35,7 @@ import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import app.tauri.plugin.PluginManager
 import java.io.File
 import org.json.JSONObject
 import java.util.concurrent.Executors
@@ -230,6 +231,25 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
             } else {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
+            invoke.resolve(done())
+        }
+    }
+
+    /**
+     * Moves the application's task to the background and leaves it running: what a Back does that no
+     * open surface takes. The activity that moves is the current one, which the framework keeps, and
+     * not the one this plugin was made for. The framework's own `exit` is not used: it ends the task
+     * and its activity, and with them what the process holds, a call for example.
+     */
+    @Command
+    fun leave(invoke: Invoke) {
+        val current = PluginManager.activity
+        if (current == null) {
+            invoke.reject("the application has no screen to leave")
+            return
+        }
+        current.runOnUiThread {
+            current.moveTaskToBack(true)
             invoke.resolve(done())
         }
     }
