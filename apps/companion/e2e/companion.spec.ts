@@ -2556,6 +2556,38 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  /**
+   * Checks that the Chat tab of the terminal view stands in the window above `above` px from its top,
+   * is a touch target, is what a hit test at its centre finds, and changes the view when that point is
+   * tapped. Nothing scrolls the page first, as a finger cannot scroll the terminal view's body; the tap
+   * goes to the point, so that no scroll to bring the tab into view stands in for the layout's own.
+   */
+  async function expectChatInReach(page: Page, target: number, above: number): Promise<void> {
+    const control = page.getByRole('tab', { name: 'Chat' })
+    const box = await control.boundingBox()
+    expect(box, 'the control is drawn').not.toBeNull()
+    expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+    expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+    expect(y, 'its centre lies above the keyboard').toBeLessThan(above)
+    expect(y, 'its centre lies inside the window').toBeGreaterThan(0)
+    const found = await page.evaluate(
+      ([px, py]) => {
+        const hit = document.elementFromPoint(px, py)
+        return {
+          control: (hit?.closest('[role="tab"]')?.textContent ?? '').trim() === 'Chat',
+          at: hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
+        }
+      },
+      [x, y] as const
+    )
+    expect(found.control, `what a hit test at its centre finds: ${found.at}, the centre at ${String(Math.round(y))}`).toBe(true)
+    await page.mouse.click(x, y)
+    await expect(control).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  }
+
   // KR-REQ-13.12: in every state of the terminal view one control that changes the view is in view and
   // takes a finger: with the keyboard up, and on a window 320 by 480 with no keyboard, at the ordinary
   // size, at 150 per cent and at the largest text, a hit test at the Chat tab's centre finds it, and a
@@ -2579,34 +2611,40 @@ test.describe('how the host presents a raw view', () => {
           await page.getByLabel('Type to the program').focus()
           await keyboard(page, where.covered)
         }
-        const control = page.getByRole('tab', { name: 'Chat' })
-        // A person scrolls the session to bring the control above the keyboard: the page's own scroll
-        // only brings it into the window, which a keyboard covers the foot of.
-        await control.evaluate((node) => {
-          node.scrollIntoView({ block: 'center' })
-        })
-        const box = await control.boundingBox()
-        expect(box, 'the control is drawn').not.toBeNull()
-        expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
-        expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
-        const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-        const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-        expect(y, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
-        const found = await page.evaluate(
-          ([px, py]) => {
-            const hit = document.elementFromPoint(px, py)
-            return {
-              control: (hit?.closest('[role="tab"]')?.textContent ?? '').trim() === 'Chat',
-              at: hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
-            }
-          },
-          [x, y] as const
-        )
-        expect(found.control, `what a hit test at its centre finds: ${found.at}, the centre at ${String(Math.round(y))}`).toBe(true)
-        await control.click()
-        await expect(control).toHaveAttribute('aria-selected', 'true')
-        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+        await expectChatInReach(page, target, where.height - where.covered)
       })
+    }
+  }
+
+  // KR-REQ-13.12: where the foot leaves little room (a window 320 by 568 or 320 by 720 at the largest
+  // text, with the keyboard up, with sending held back, and with both) the Chat tab still stands in the
+  // window above the keyboard with no scroll at all: a finger cannot scroll the terminal view's body,
+  // so a hit test at the tab's centre finds it and a tap at that point changes the view.
+  for (const surface of ['ios', 'android'] as const) {
+    for (const height of [568, 720]) {
+      for (const state of [
+        { name: 'with the keyboard up', held: false, covered: 260 },
+        { name: 'with sending held back', held: true, covered: 0 },
+        { name: 'with sending held back and the keyboard up', held: true, covered: 260 }
+      ]) {
+        test(`the Chat tab is in reach with no scroll on 320 by ${String(height)} ${state.name} on ${surface} at the largest text`, async ({
+          page
+        }) => {
+          if (state.held) await withUnconfirmedAction(page, SESSION_MAIN)
+          await withTextSize(page, '312%')
+          await page.setViewportSize({ width: 320, height })
+          await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+          await page.getByRole('tab', { name: 'Terminal' }).click()
+          await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+          await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+          if (state.covered > 0) {
+            await takeControl(page)
+            await page.getByLabel('Type to the program').focus()
+            await keyboard(page, state.covered)
+          }
+          await expectChatInReach(page, surface === 'ios' ? 44 : 48, height - state.covered)
+        })
+      }
     }
   }
 

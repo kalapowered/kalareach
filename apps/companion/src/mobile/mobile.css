@@ -761,16 +761,16 @@
 
 /*
  * While the terminal shows, it is the content and the composer is its bar. The terminal's own floor is
- * four rows at its type's own size: four lines, the grid's padding, the surface's border and a pixel
- * over, so rounding never takes the fourth. The composer takes what it needs of the rest, and the
- * terminal all that is left. Where the screen cannot hold both, the parts give way in an order: the
- * reasons box above the field first (it has a bound and scrolls inside itself, see session.css), then
- * the terminal's rows, which the body shows from its end; the field's line, the key row and the state
- * line keep their height and never overlap.
+ * one row at its type's own size: a line, the grid's padding, the surface's border and a pixel over,
+ * so rounding never takes it. The composer takes what it needs of the rest, and the terminal all that
+ * is left. Where the screen cannot hold both, the parts give way in an order: the reasons box above
+ * the field first (it has a bound and scrolls inside itself, see session.css), then the terminal's
+ * rows, which the body shows from its end, down to that one; the field's line, the key row and the
+ * state line keep their height and never overlap, and the switch row stays at the top of the body.
  */
 .m-session[data-pane='terminal'] {
   --terminal-floor: calc(
-    4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
+    1 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
   );
   --view-floor: var(--terminal-floor);
   /* The foot is fixed under the body, which takes what is left and is the one thing that scrolls. */
@@ -799,6 +799,23 @@
 
 .m-session[data-pane='terminal'] > .ms-body::-webkit-scrollbar {
   display: none;
+}
+
+/*
+ * The switch between the chat and the terminal stays at the top of the body, whatever the body's
+ * scroll. The body is kept at its end and a finger cannot scroll it back, so a row that scrolled out
+ * of view where the foot leaves little room would stay out of reach. The row has the page's own
+ * ground, so that the notices and the terminal pass under it, and it carries the space under it as its
+ * own padding, so that nothing shows through that gap. Where the body does not scroll, the row stands
+ * where it stood.
+ */
+.m-session[data-pane='terminal'] > .ms-body > .ms-switch {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  margin-block-end: 0;
+  padding-block-end: var(--gap-2);
+  background: var(--bg);
 }
 
 /*
