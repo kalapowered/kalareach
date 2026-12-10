@@ -378,6 +378,20 @@ export function atEnd(scrollTop: number, clientHeight: number, scrollHeight: num
   return scrollHeight - (scrollTop + clientHeight) <= FOLLOWS_WITHIN
 }
 
+/** How many rows of the log stand behind the window: they have arrived and are not drawn until the reader asks. */
+export function rowsBehind(ids: readonly string[], view: View): number {
+  return ids.length - endOf(ids, view)
+}
+
+/**
+ * Whether the reader is at the end of the log: at the bottom of what is drawn, with no row behind the window. The bottom
+ * of a pinned window that stands at its cap is not the end, so a reader who reads down is never moved past rows they
+ * have not seen.
+ */
+export function atLogEnd(ids: readonly string[], view: View, scrollTop: number, clientHeight: number, scrollHeight: number): boolean {
+  return rowsBehind(ids, view) === 0 && atEnd(scrollTop, clientHeight, scrollHeight)
+}
+
 /** A row the reader holds in place: its identity and how far its top lies from the pane's top. */
 export interface Anchor {
   readonly id: string

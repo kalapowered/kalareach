@@ -12,7 +12,7 @@
 
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 
-import { anchorOf, atEnd, pin, scrollFor, unpin, type Placed } from '../model/stream'
+import { anchorOf, atLogEnd, pin, scrollFor, unpin, type Placed, type View } from '../model/stream'
 import type { Keeper } from './stream-keeper'
 
 /** The pane that scrolls the stream. */
@@ -33,9 +33,9 @@ function topOf(pane: HTMLElement): number {
   return pane.getBoundingClientRect().top + pane.clientTop
 }
 
-/** Whether the pane shows the end of what is drawn. */
-function atTheEnd(pane: HTMLElement): boolean {
-  return atEnd(pane.scrollTop, pane.clientHeight, pane.scrollHeight)
+/** Whether the pane shows the end of the log: the bottom of what is drawn, with no row behind the window. */
+function atTheEnd(pane: HTMLElement, ids: readonly string[], view: View): boolean {
+  return atLogEnd(ids, view, pane.scrollTop, pane.clientHeight, pane.scrollHeight)
 }
 
 export function useReaderPlace({
@@ -63,9 +63,9 @@ export function useReaderPlace({
 } {
   const { view, setView, setKnown, setAnchor, known } = keeper
   const following = view.pinned === null
-  const latest = useRef({ ids, following })
+  const latest = useRef({ ids, view, following })
   useLayoutEffect(() => {
-    latest.current = { ids, following }
+    latest.current = { ids, view, following }
   })
   // Where the page itself last put the pane. The scroll event that follows is the page's own: it tells nothing of the
   // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
@@ -131,7 +131,7 @@ export function useReaderPlace({
       const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
       put.current = null
       if (ours) return
-      const end = atTheEnd(pane)
+      const end = atTheEnd(pane, latest.current.ids, latest.current.view)
       if (end && !latest.current.following && !fingerDown()) {
         setView((current) => unpin(current))
       } else if (!end && latest.current.following) {
@@ -159,7 +159,8 @@ export function useReaderPlace({
     }
     // At the release of the last finger the rule for the end decides: at the end, the stream follows again.
     const release = () => {
-      if (!fingerDown() && !latest.current.following && atTheEnd(pane)) setView((current) => unpin(current))
+      if (fingerDown() || latest.current.following) return
+      if (atTheEnd(pane, latest.current.ids, latest.current.view)) setView((current) => unpin(current))
     }
     const onUp = (event: PointerEvent) => {
       down.delete(event.pointerId)

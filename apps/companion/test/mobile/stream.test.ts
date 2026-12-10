@@ -14,6 +14,7 @@ import {
   PAGE,
   anchorOf,
   atEnd,
+  atLogEnd,
   buildStream,
   earlierOf,
   hostRowOf,
@@ -23,6 +24,7 @@ import {
   phaseWords,
   pin,
   readsAsDone,
+  rowsBehind,
   scrollFor,
   showEarlier,
   startOf,
@@ -322,6 +324,33 @@ describe('the window of the host’s rows', () => {
     const following = buildStream(grown, [], unpin(reading), null)
     expect(following.rows.at(-1)?.id).toBe(grown.at(-1)?.id)
     expect(following.shown).toBe(MOST_PAGES * PAGE)
+  })
+
+  it('is not at the end at the bottom of a pinned window that stands at its cap with rows behind it', () => {
+    const start = log(450)
+    const reading = pin(start.map((item) => item.id), { pages: MOST_PAGES, pinned: null })
+    const grown = [...start, ...Array.from({ length: 40 }, (_, index) => entry(1000 + index))]
+    const grownIds = grown.map((item) => item.id)
+    expect(rowsBehind(grownIds, reading)).toBe(40)
+    // The pane's bottom: its scroll offset and its height reach the height of what is drawn.
+    expect(atEnd(900, 400, 1300)).toBe(true)
+    expect(atLogEnd(grownIds, reading, 900, 400, 1300)).toBe(false)
+    // The press of New messages unpins the window, and its bottom is then the end of the log.
+    expect(rowsBehind(grownIds, unpin(reading))).toBe(0)
+    expect(atLogEnd(grownIds, unpin(reading), 900, 400, 1300)).toBe(true)
+  })
+
+  it('is at the end at the bottom of a pinned window that draws the last row of the log', () => {
+    const small = log(100)
+    const reading = pin(small.map((item) => item.id), FIRST_VIEW)
+    const grown = [...small, ...Array.from({ length: 50 }, (_, index) => entry(1000 + index))]
+    const grownIds = grown.map((item) => item.id)
+    expect(rowsBehind(grownIds, reading)).toBe(0)
+    expect(atLogEnd(grownIds, reading, 900, 400, 1300)).toBe(true)
+    expect(atLogEnd(grownIds, reading, 100, 400, 1300), 'a reader above the bottom is not at the end').toBe(false)
+    // A window that grew exactly to its cap holds the last row too: nothing stands behind it.
+    const atCap = [...small, ...Array.from({ length: 320 }, (_, index) => entry(2000 + index))]
+    expect(rowsBehind(atCap.map((item) => item.id), reading)).toBe(0)
   })
 
   it('lets a pinned window below 400 rows grow with arrivals until it reaches 400', () => {

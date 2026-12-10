@@ -895,6 +895,17 @@ test.describe('the window and the place of the conversation', () => {
     }
     const control = page.getByRole('button', { name: 'New messages' })
     await expect(control).toBeVisible()
+    // The bottom of a window that stands at its cap is not the end of the log: a scroll to it moves no row and the control stays.
+    const placeOf = async (): Promise<number> => ((await offsetOf(page, held.first)) ?? Number.NaN) + (await reading(page)).top
+    const placed = await placeOf()
+    await page.locator('.m-pane').evaluate((box) => {
+      box.scrollTop = box.scrollHeight
+    })
+    await frames(page)
+    await frames(page)
+    await expect(control, 'the control stays at the bottom of the window').toBeVisible()
+    await expect(nodes, 'the window stays pinned at its cap').toHaveCount(400)
+    expect(Math.abs((await placeOf()) - placed), 'the rows lie where they did on the page, within one pixel').toBeLessThanOrEqual(1)
     await control.click()
     await expect(page.getByText(`Entry ${String(total)} said.`)).toBeVisible({ timeout: READ })
     await expect(control).toHaveCount(0)
