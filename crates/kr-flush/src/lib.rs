@@ -253,6 +253,10 @@ const THIS_BUILD: System = if BUILT_FOR_AN_IOS_DEVICE {
     System::Other
 };
 
+/// A build for an iOS device chooses [`System::IosDevice`], so that the phone keeps ground 2.
+#[cfg(all(target_os = "ios", not(target_abi = "sim"), not(target_abi = "macabi")))]
+const _: () = assert!(matches!(THIS_BUILD, System::IosDevice));
+
 /// What the system says of a directory's owner, for [`keeps_this_process_out`].
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
