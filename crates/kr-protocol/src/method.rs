@@ -1575,7 +1575,8 @@ methods! {
     doc: "The stream kinds this host takes from a paired device. A device asks it before it begins an upload, because a host that takes no attachment-chunk stream could never receive the upload's chunks.";
 
     OfferBegin = "offer.begin", DraftsAndMedia,
-    effect: Read, ingress: [PairedDevice], rights: [req(SessionView), req(FilesRead)],
+    effect: Read, ingress: [PairedDevice],
+    rights: [req(SessionView), req(FilesRead), req(HostManage)],
     selectors: [Environment, Session],
     history: NotApplicable, capability: NO_CAPABILITY, freshness: CurrentAuthority,
     confirmation: None, idempotency: keyed("offer_id"),
@@ -1583,7 +1584,7 @@ methods! {
 
     OfferAcknowledge = "offer.acknowledge", DraftsAndMedia,
     effect: Write, ingress: [PairedDevice],
-    rights: [req(SessionView), req(FilesRead), basis(ResourceOwner)],
+    rights: [req(SessionView), req(FilesRead), req(HostManage), basis(ResourceOwner)],
     selectors: [Environment, Session, Transfer],
     history: NotApplicable, capability: NO_CAPABILITY, freshness: ActionWindow,
     confirmation: None, idempotency: keyed("transfer_id"),
@@ -2555,6 +2556,24 @@ mod tests {
         ("description.setup", &[ActionRight::HostManage]),
         ("description.configure", &[ActionRight::HostManage]),
         ("description.download", &[ActionRight::HostManage]),
+        // File offers: the owner's phone alone, so the owner's right beside the two a guest of a
+        // shared session can hold.
+        (
+            "offer.begin",
+            &[
+                ActionRight::SessionView,
+                ActionRight::FilesRead,
+                ActionRight::HostManage,
+            ],
+        ),
+        (
+            "offer.acknowledge",
+            &[
+                ActionRight::SessionView,
+                ActionRight::FilesRead,
+                ActionRight::HostManage,
+            ],
+        ),
         // Sharing.
         ("grant.create", &[ActionRight::SessionShare]),
         ("grant.revoke", &[ActionRight::SessionShare]),

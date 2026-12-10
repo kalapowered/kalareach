@@ -1959,6 +1959,56 @@ fn a_composite_method_needs_every_right_its_entry_lists() {
     .expect("a grant holding every listed right");
 }
 
+/// A guest of a shared session holds the rights to view and to read files, and the table refuses it
+/// both file-offer methods for the owner's right; a grant that also holds the owner's right is
+/// permitted both.
+#[test]
+fn a_guest_with_the_view_and_file_rights_is_refused_both_offer_methods_by_the_table() {
+    let mut policy = HostPolicy::personal(AuthorityRevision::new(1));
+    let guest = grant(
+        1,
+        None,
+        &[ActionRight::SessionView, ActionRight::FilesRead],
+        GrantExpiry::Never,
+    );
+    let owner = grant(
+        1,
+        None,
+        &[
+            ActionRight::SessionView,
+            ActionRight::FilesRead,
+            ActionRight::HostManage,
+        ],
+        GrantExpiry::Never,
+    );
+    for method in [Method::OfferBegin, Method::OfferAcknowledge] {
+        let required = unconditional_rights_for(method);
+        assert!(
+            required.contains(&ActionRight::HostManage),
+            "the entry of {method} lists the owner's right: {required:?}"
+        );
+        assert_eq!(
+            decide(
+                &guest,
+                &record(guest.clone()),
+                &mut policy,
+                request(method, 5_000)
+            ),
+            Err(Refusal::MissingRight {
+                right: ActionRight::HostManage
+            }),
+            "{method} for a guest"
+        );
+        decide(
+            &owner,
+            &record(owner.clone()),
+            &mut policy,
+            request(method, 5_000),
+        )
+        .expect("a grant that holds the owner's right");
+    }
+}
+
 /// KR-REQ-23.32: reading a question needs `session.view`; answering or cancelling one needs
 /// `question.respond`, which viewing does not carry, and the respond right alone reads nothing.
 #[test]
