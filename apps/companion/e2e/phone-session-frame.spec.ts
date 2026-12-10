@@ -204,6 +204,38 @@ test('a slot with nothing in it takes no room: the view starts where the body st
   expect(view[1] - body[1], 'the view starts at the top of the body').toBeCloseTo(0, 0)
 })
 
+/** Resolves once the page has drawn `count` frames. */
+function framesDrawn(page: Page, count: number): Promise<void> {
+  return page.evaluate(
+    (wanted) =>
+      new Promise<void>((resolve) => {
+        const next = (left: number): void => {
+          if (left === 0) resolve()
+          else
+            requestAnimationFrame(() => {
+              next(left - 1)
+            })
+        }
+        next(wanted)
+      }),
+    count
+  )
+}
+
+/** The terminal's top edge, and the grid that the host was last told with how many grids it has been told. */
+function terminalSeen(page: Page): Promise<{ top: number | null; grid: { columns: number; rows: number } | null; told: number }> {
+  return page.evaluate(() => {
+    const surface = document.querySelector('[data-testid="mobile-terminal"]')
+    const grids = window.krTestHost?.terminalViews.at(-1)?.grids ?? []
+    const last = grids.at(-1)
+    return {
+      top: surface === null ? null : surface.getBoundingClientRect().top,
+      grid: last === undefined ? null : { columns: last.columns, rows: last.rows },
+      told: grids.length
+    }
+  })
+}
+
 test('the switch row is added late with no motion and the view that the route named stays', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/harness.html?surface=ios&tab=attention')
@@ -219,12 +251,62 @@ test('the switch row is added late with no motion and the view that the route na
         true
       )
     }
+    // The host's answer to the read of the conversation is held until the case lets it go, as a slow host holds it.
+    ;(window as unknown as { krHeld?: { readonly count: number; release(): void } }).krHeld = window.krTestHost?.hold('sessionConversation')
   })
+  const row = page.getByRole('tablist', { name: 'Session view' })
+  const foot = [
+    ['the switch to take control', page.getByRole('switch', { name: 'Take control' })],
+    ['the Escape key', page.getByRole('button', { name: 'Escape' })],
+    ['the button of more keys and options', page.getByRole('button', { name: 'More keys and options' })]
+  ] as const
   await page.getByRole('button', { name: /^Open terminal/ }).first().click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.getByTestId('mobile-terminal')).toBeVisible()
+  // The read was made and the host has not answered it: the row's absence is that silence, not a read that has not begun.
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { krHeld?: { readonly count: number } }).krHeld?.count ?? 0), {
+      message: 'reads of the conversation that the host holds'
+    })
+    .toBeGreaterThan(0)
+  await expect.poll(async () => (await terminalSeen(page)).grid, { message: 'the grid told to the host before its answer' }).not.toBeNull()
+  await framesDrawn(page, 2)
+  await expect(row, 'the switch row is absent before the host answers').toHaveCount(0)
+  await expect(page.locator('.ms-switch > *'), 'the switch slot holds nothing before the host answers').toHaveCount(0)
+  for (const [name, control] of foot) await expect(control, `${name} stands before the host answers`).toBeVisible()
+  // The terminal is at rest before the row comes: two reads, two frames apart, are the same.
+  await expect
+    .poll(
+      async () => {
+        const first = await terminalSeen(page)
+        await framesDrawn(page, 2)
+        return JSON.stringify(first) === JSON.stringify(await terminalSeen(page))
+      },
+      { message: 'the terminal and the grid told to the host are at rest before the host answers' }
+    )
+    .toBe(true)
+  const before = await terminalSeen(page)
+
   // The host's answer arrives after the route decided: the row is added and the terminal stays chosen.
+  await page.evaluate(() => {
+    ;(window as unknown as { krHeld?: { release(): void } }).krHeld?.release()
+  })
+  await expect(row, 'the switch row is present after the host answers').toHaveCount(1)
   await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  // A settled interval: two frames after the row stands, and two more, with the grid read at the end of each.
+  await framesDrawn(page, 2)
+  const after = await terminalSeen(page)
+  await framesDrawn(page, 2)
+  const settled = await terminalSeen(page)
+  expect(after.top, 'the terminal has a top edge').not.toBeNull()
+  expect(after.top ?? 0, 'the terminal’s top edge is where it was before the row').toBeCloseTo(before.top ?? 0, 1)
+  expect(after.grid, 'the grid told to the host is the grid it was told before the row').toEqual(before.grid)
+  expect(after.told, 'the host was told no further grid when the row was added').toBe(before.told)
+  expect(settled, 'the terminal and the told grid stay as they are after the interval').toEqual(after)
+  for (const [name, control] of foot) await expect(control, `${name} stands after the row is added`).toBeVisible()
   const motion = await page.evaluate(() => (window as unknown as { krSwitchMotion?: string[] }).krSwitchMotion ?? [])
   expect(motion, 'no transition or animation starts on the switch row').toEqual([])
+  const running = await page.evaluate(() => document.querySelector('.ms-switch')?.getAnimations({ subtree: true }).length ?? 0)
+  expect(running, 'no animation or transition runs on the switch row after it settled').toBe(0)
 })
