@@ -519,6 +519,10 @@ struct Record {
 struct State {
     choice: u64,
     task: Option<Held<tauri::async_runtime::JoinHandle<()>>>,
+    /// The newest choice whose keeper has recorded that it ended. A task reads as finished only
+    /// after its future is dropped, which is after anything the drop wakes, so what looks for a
+    /// keeper reads this and not the task's state.
+    ended: u64,
     in_use: Option<HostKey>,
     slot: Option<Held<Connection>>,
     link: u64,
@@ -555,6 +559,7 @@ impl State {
         let mut state = Self {
             choice: 0,
             task: None,
+            ended: 0,
             in_use: None,
             slot: None,
             link: 0,
@@ -611,10 +616,7 @@ impl State {
     /// own words, the standing words are read, so a decision's failure never says what a choice or a
     /// keeper did not.
     fn shown_reason(&self) -> Option<String> {
-        let keeper_runs = self
-            .task
-            .as_ref()
-            .is_some_and(|task| !task.get().inner().is_finished());
+        let keeper_runs = self.keeper_runs();
         let free = match self.in_use {
             None => true,
             Some(_) => self.cause == Cause::Own && !keeper_runs,
@@ -623,6 +625,16 @@ impl State {
             Some(words) if free => Some(words.clone()),
             _ => self.reason.clone(),
         }
+    }
+
+    /// Whether the keeper of the choice in force has not ended: its task is held and neither its
+    /// record of the end nor the task's state says it is over.
+    fn keeper_runs(&self) -> bool {
+        self.ended < self.choice
+            && self
+                .task
+                .as_ref()
+                .is_some_and(|task| !task.get().inner().is_finished())
     }
 
     /// The try that runs has run past the slow mark.
@@ -1095,6 +1107,32 @@ pub struct Stand {
     pub choice: u64,
     /// The connection held, when one is.
     pub held: Option<Connection>,
+}
+
+/// Records that the keeper of a choice ended, when it is dropped. A keeper's task holds it after the
+/// guard that wakes the decision, so it is dropped first: the decision that the drop wakes reads an
+/// end that is recorded, and not a task that does not read as finished yet.
+#[derive(Debug)]
+pub struct KeeperEnded {
+    owner: Arc<ContactOwner>,
+    choice: u64,
+}
+
+impl KeeperEnded {
+    /// A guard for the keeper of `choice` of `owner`.
+    #[must_use]
+    pub fn of(owner: &Arc<ContactOwner>, choice: u64) -> Self {
+        Self {
+            owner: Arc::clone(owner),
+            choice,
+        }
+    }
+}
+
+impl Drop for KeeperEnded {
+    fn drop(&mut self) {
+        self.owner.keeper_ended(self.choice);
+    }
 }
 
 /// The owner. See the module's description.
@@ -1809,10 +1847,15 @@ impl ContactOwner {
                 .hosts
                 .get(&key)
                 .is_some_and(|record| record.pairing.as_ref() == Some(id))
-            && state
-                .task
-                .as_ref()
-                .is_some_and(|task| !task.get().inner().is_finished())
+            && state.keeper_runs()
+    }
+
+    /// Records that the keeper of `choice` has ended. It is told before anything is woken to look for
+    /// the keeper, so that what looks reads an end that is recorded: see [`KeeperEnded`].
+    pub fn keeper_ended(&self, choice: u64) {
+        drop(self.commit(|state, _| {
+            state.ended = state.ended.max(choice);
+        }));
     }
 
     /// Whether the choice in force is the host on this machine.

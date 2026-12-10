@@ -194,6 +194,8 @@ pub(crate) async fn keep<R: Runtime>(
     first: Option<tokio::sync::oneshot::Sender<()>>,
 ) {
     let _wakes = crate::takeup::WakeOnDrop::of(&app.state::<AppState>());
+    // Declared after the guard that wakes, so it drops first: the end is recorded before the wake.
+    let _ended = crate::contact::KeeperEnded::of(app.state::<AppState>().contact_owner(), choice);
     let kept = app.clone();
     connection::keep(app, choice, first, move || {
         let kept = kept.clone();

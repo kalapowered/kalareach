@@ -1961,6 +1961,52 @@ async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new
     host.stop().await;
 }
 
+/// A keeper that has recorded its end is not a keeper that runs, though its task does not read as
+/// finished yet: a decision that runs in between starts the keeper again, and the restart is not
+/// lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_that_runs_after_a_keeper_recorded_its_end_starts_the_keeper_again() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    until_no_choice_is_under_way(companion).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let owner_of_the_choice = Arc::clone(state.contact_owner());
+    let id = PairingId::of(&record);
+    assert!(
+        owner_of_the_choice.keeps_pairing(&id),
+        "a keeper runs for the pairing"
+    );
+    let chosen = owner_of_the_choice.stand().choice;
+
+    owner_of_the_choice.keeper_ended(chosen);
+    assert!(
+        !owner_of_the_choice.keeps_pairing(&id),
+        "the recorded end says that no keeper runs, whatever its task reads as"
+    );
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        owner_of_the_choice.stand().choice,
+        chosen + 1,
+        "the decision started the keeper again"
+    );
+    assert!(
+        owner_of_the_choice.keeps_pairing(&id),
+        "a keeper runs for the pairing again"
+    );
+    host.stop().await;
+}
+
 /// A host that is paired with again while its connection stands stays in use: the new pairing
 /// replaces the old in the saved choice, and the next start takes it up. The first pairing is made
 /// by the pairing flow and the connection is up when the second record replaces it; the host keeps
