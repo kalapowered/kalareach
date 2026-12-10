@@ -495,6 +495,13 @@ fn an_abbreviation_never_changes_a_quoted_word_of_a_launch() {
     shellpkg::an_abbreviation_never_changes_a_quoted_word_of_a_launch(FISH);
 }
 
+/// KR-REQ-23.54
+#[test]
+#[ignore = "drives this tree's built Fish package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word() {
+    shellpkg::a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word(FISH);
+}
+
 /// KR-REQ-13.11
 #[test]
 #[ignore = "drives this tree's built Fish package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]

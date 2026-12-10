@@ -135,6 +135,8 @@ typedef enum {
     KR_WORD_ALIAS,
     /* A global alias of the word as the line writes it would be replaced. */
     KR_WORD_GLOBAL_ALIAS,
+    /* An abbreviation of the word as the line writes it would be replaced. */
+    KR_WORD_ABBREVIATION,
     /* The shell could not be asked, so nothing is known about the word. */
     KR_WORD_UNASKED
 } kr_word_table;

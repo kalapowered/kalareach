@@ -1858,6 +1858,8 @@ static const char *const kr_table_reasons[] = {
     "alias_shadows_launch_word",
     /* KR_WORD_GLOBAL_ALIAS */
     "global_alias_shadows_launch_word",
+    /* KR_WORD_ABBREVIATION */
+    "abbreviation_shadows_launch_word",
 };
 
 /*

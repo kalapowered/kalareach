@@ -752,3 +752,63 @@ pub fn an_abbreviation_never_changes_a_quoted_word_of_a_launch(kind: ShellKind) 
         },
     );
 }
+
+/// KR-REQ-23.54: in Fish a launch of `command` is refused where an abbreviation holds a word of the
+/// line as the line writes it, quotes included, and installs nothing.
+///
+/// The editor's own execute expands the abbreviation that matches the word at the cursor, which is
+/// the last word of the line, and it matches the text of the word with its quotes on. A name that
+/// holds the quotes, a pattern that accepts them and an abbreviation that expands in any place each
+/// reach a quoted word, and when no argument follows the program the word is the program's own.
+pub fn a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word",
+        || {
+            let package = Package::built(kind);
+            let mut session = a_session_holding(
+                kind,
+                &package,
+                r#"abbr -a "'kr-quoted'" "printf '%s%s\n' 'abbr-' 'quoted'" && abbr -a kr-quote-pattern --regex "'kr-rx-[0-9]+'" "kr-replaced" && abbr -a --position anywhere "'kr-anywhere'" "kr-replaced""#,
+            );
+
+            let scenarios: [(&[&str], u8, u8); 3] = [
+                // A name that holds the quotes, and nothing after the program.
+                (&["command", "kr-quoted"], 78, 0xbb),
+                // A pattern that accepts the quotes, on the last word.
+                (&["command", "printf", "%s|", "kr-rx-1"], 79, 0xbd),
+                // An abbreviation that expands in any place, on the last word.
+                (&["command", "printf", "%s|", "kr-anywhere"], 80, 0xbf),
+            ];
+            for (words, prompt_seed, transaction_seed) in scenarios {
+                let (enter, fence) = session.fenced_prompt(prompt_seed);
+                let decision = launch_vector_at(
+                    &mut session,
+                    &enter,
+                    &fence,
+                    words.iter().map(|word| (*word).to_owned()).collect(),
+                    transaction_seed,
+                );
+                assert_eq!(
+                    decision.rejection(),
+                    Some(LaunchRejectionReason::AbbreviationShadowsLaunchWord),
+                    "an abbreviation holds a word of {words:?} and the editor would replace it, so \
+                     nothing should have been installed: {decision:?}"
+                );
+                the_refusal_left_the_reader_as_it_was(
+                    &mut session,
+                    &enter,
+                    &fence,
+                    &decision,
+                    transaction_seed + 1,
+                );
+            }
+            assert!(
+                !session.terminal_output().contains("abbr-quoted")
+                    && !session.terminal_output().contains("kr-replaced|"),
+                "an abbreviation was expanded into a launch:\n{}",
+                session.terminal_output()
+            );
+        },
+    );
+}

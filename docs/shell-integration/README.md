@@ -531,7 +531,7 @@ named. The reason decides what the caller is told:
 | `buffer_not_empty`, `buffer_revision_mismatch`, `prompt_generation_mismatch`, `cwd_revision_mismatch` | `DRAFT_CONFLICT` |
 | `confirmation_lost` | `OUTCOME_UNKNOWN` |
 | `session_closing` | `SESSION_CLOSED` |
-| `function_shadows_launch_word`, `alias_shadows_launch_word`, `global_alias_shadows_launch_word` | `SHELL_INTEGRATION_UNSUPPORTED` |
+| `function_shadows_launch_word`, `alias_shadows_launch_word`, `global_alias_shadows_launch_word`, `abbreviation_shadows_launch_word` | `SHELL_INTEGRATION_UNSUPPORTED` |
 
 A launch whose first word is `command` is the caller's way to say "run the program of this name",
 and the Bash, Zsh and Fish readers ask the shell's own tables before they install it. Bash and Zsh
@@ -544,9 +544,15 @@ up for the first word alone, and `command` holds no dot. The check runs after th
 above and before anything is built, so a refused launch installs nothing, types nothing and leaves the
 buffer and the prompt as they were. The shell's own configuration decides it, and the same launch is
 refused again until the function or the alias is gone, so the caller is told `SHELL_INTEGRATION_UNSUPPORTED`
-(stop, and fix the configuration). Fish takes no function named `command`, and an abbreviation expands a
-word as typed, so the Fish reader asks nothing. A launch whose first word is any other word is installed
-as it always was, whatever the shell's tables hold, and so is a command the caller quoted itself.
+(stop, and fix the configuration). Fish takes no function named `command`, and it takes the quotes off a
+word before it looks for a keyword, so the quoted `command` that opens the line starts the program after
+it, past every function and builtin. Its one table that can still reach a quoted word is the abbreviations:
+the editor's own execute expands the abbreviation that matches the word at the cursor, which is the last
+word of the line, by the text of the word with its quotes. The Fish reader asks each word in the form the
+line writes it, and refuses the launch where an abbreviation holds that form as its name or in its pattern
+(`abbreviation_shadows_launch_word`), whatever the abbreviation's position and commands. A launch whose
+first word is any other word is installed as it always was, whatever the shell's tables hold, and so is a
+command the caller quoted itself.
 
 A package states that its reader has this check by declaring integration version 2 or later in its
 handshake, and the worker's `shell.launch.surface` answer carries that as one fact,

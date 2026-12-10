@@ -4587,6 +4587,7 @@ fn driven_here(kind: ShellKind, reason: LaunchRejectionReason) -> bool {
             | LaunchRejectionReason::FunctionShadowsLaunchWord
             | LaunchRejectionReason::AliasShadowsLaunchWord
             | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
+            | LaunchRejectionReason::AbbreviationShadowsLaunchWord
     )
 }
 
@@ -4617,6 +4618,10 @@ fn not_reachable_here(kind: ShellKind, reason: LaunchRejectionReason) -> Option<
             if kind != ShellKind::Zsh =>
         {
             Some("this shell holds no alias for a quoted word")
+        }
+        // Only fish expands an abbreviation at the editor's own execute, so only its reader asks.
+        LaunchRejectionReason::AbbreviationShadowsLaunchWord if kind != ShellKind::Fish => {
+            Some("this shell holds no abbreviation")
         }
         _ => None,
     }

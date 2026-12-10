@@ -29,6 +29,7 @@ use super::reader::{
     Reader, ReaderData, fish_is_unwinding_for_exit, kr_terminal_eof, read_generation_count,
     reader_exit_signal,
 };
+use crate::abbrs::{Abbreviation, with_abbrs};
 use crate::env::{EnvMode, EnvSetMode, EnvStack, Environment as _, Statuses};
 use crate::input::{
     CharEvent, DEFAULT_BIND_MODE, InputEventQueuer as _, KeyNameStyle, ReadlineCmd, bindings,
@@ -633,15 +634,7 @@ pub unsafe extern "C" fn kr_shell_cancel_key_wait(out: *mut KrCancellation) {
 pub unsafe extern "C" fn kr_shell_quote_argument(argument: *const c_char) -> *mut c_char {
     // Safety: the core passes one of its own null-terminated strings.
     let argument = unsafe { CStr::from_ptr(argument) };
-    let mut quoted = Vec::with_capacity(argument.to_bytes().len() + 3);
-    quoted.push(b'\'');
-    for byte in argument.to_bytes() {
-        if *byte == b'\\' || *byte == b'\'' {
-            quoted.push(b'\\');
-        }
-        quoted.push(*byte);
-    }
-    quoted.push(b'\'');
+    let mut quoted = quote_word(argument.to_bytes());
     quoted.push(0);
 
     // Safety: the core frees this with `free`, so it comes from `malloc`.
@@ -654,19 +647,66 @@ pub unsafe extern "C" fn kr_shell_quote_argument(argument: *const c_char) -> *mu
     destination.cast::<c_char>()
 }
 
-/// Says that no table of this shell changes a word of a launch line: the core's `KR_WORD_FREE`.
+/// Returns `argument` in this shell's single quotes.
+fn quote_word(argument: &[u8]) -> Vec<u8> {
+    let mut quoted = Vec::with_capacity(argument.len() + 2);
+    quoted.push(b'\'');
+    for byte in argument {
+        if *byte == b'\\' || *byte == b'\'' {
+            quoted.push(b'\\');
+        }
+        quoted.push(*byte);
+    }
+    quoted.push(b'\'');
+    quoted
+}
+
+/// Whether `abbreviation` recognises `token`, whatever its position and its commands.
+///
+/// The literal key is compared as it is, and a pattern, which fish anchors to the whole token, is
+/// run on the token. A pattern that cannot be run holds the token, which refuses the launch.
+fn abbreviation_holds(abbreviation: &Abbreviation, token: &wstr) -> bool {
+    match &abbreviation.regex {
+        Some(regex) => regex.is_match(token.as_char_slice()).unwrap_or(true),
+        None => abbreviation.key == token,
+    }
+}
+
+/// The core's `KR_WORD_FREE`, the first member of its enumeration.
+const KR_WORD_FREE: c_int = 0;
+/// The core's `KR_WORD_ABBREVIATION`, the fifth member of its enumeration.
+const KR_WORD_ABBREVIATION: c_int = 4;
+
+/// Says which table of this shell would change a word of a launch line: the core's
+/// `KR_WORD_ABBREVIATION`, or `KR_WORD_FREE` when none does.
 ///
 /// No function can take the name `command`, which the manual lists among the reserved words, and
-/// the reader writes every word quoted. A quoted word is no keyword, and an abbreviation is read
-/// from the word as typed, so none changes a quoted word in the first place or in a later one.
+/// fish takes the quotes off a word before it looks for a keyword, so the quoted `command` that
+/// opens a launch is the keyword and starts the program after it, past every function and builtin.
+/// An abbreviation is the one table that can still reach a quoted word: the editor's own execute
+/// expands the abbreviation that matches the word at the cursor, which is the last word of the
+/// line, and it matches the text of the word with its quotes. Each word is asked in the form the
+/// line writes it, and an abbreviation whose key or pattern holds that form refuses the launch,
+/// wherever it would expand.
 ///
 /// # Safety
 ///
 /// `word` is a null-terminated string the core owns for the whole of this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kr_shell_word_table(_word: *const c_char, _first: c_int) -> c_int {
-    // `KR_WORD_FREE` is the first member of the core's enumeration.
-    0
+pub unsafe extern "C" fn kr_shell_word_table(word: *const c_char, _first: c_int) -> c_int {
+    // Safety: the core passes one of its own null-terminated strings.
+    let word = unsafe { CStr::from_ptr(word) };
+    let written = bytes2wcstring(&quote_word(word.to_bytes()));
+    let held = with_abbrs(|set| {
+        set.list()
+            .iter()
+            .any(|abbreviation| abbreviation_holds(abbreviation, &written))
+    });
+    if held {
+        KR_WORD_ABBREVIATION
+    } else {
+        KR_WORD_FREE
+    }
 }
 
 /// Prints one line above the prompt and redraws it.

@@ -172,6 +172,12 @@ pub enum LaunchRejectionReason {
     /// The shell's own state refuses the launch, and the same launch is refused again until the
     /// alias is gone.
     GlobalAliasShadowsLaunchWord,
+    /// An abbreviation of the shell holds a word of the line as the line writes it, so the editor
+    /// could replace that word when it takes the line.
+    ///
+    /// The shell's own state refuses the launch, and the same launch is refused again until the
+    /// abbreviation is gone.
+    AbbreviationShadowsLaunchWord,
 }
 
 impl LaunchRejectionReason {
@@ -194,6 +200,7 @@ impl LaunchRejectionReason {
         Self::FunctionShadowsLaunchWord,
         Self::AliasShadowsLaunchWord,
         Self::GlobalAliasShadowsLaunchWord,
+        Self::AbbreviationShadowsLaunchWord,
     ];
 
     /// Returns the stable wire string.
@@ -216,6 +223,7 @@ impl LaunchRejectionReason {
             Self::FunctionShadowsLaunchWord => "function_shadows_launch_word",
             Self::AliasShadowsLaunchWord => "alias_shadows_launch_word",
             Self::GlobalAliasShadowsLaunchWord => "global_alias_shadows_launch_word",
+            Self::AbbreviationShadowsLaunchWord => "abbreviation_shadows_launch_word",
         }
     }
 
@@ -248,7 +256,8 @@ impl LaunchRejectionReason {
             // operation: stop, and the configuration is what changes.
             Self::FunctionShadowsLaunchWord
             | Self::AliasShadowsLaunchWord
-            | Self::GlobalAliasShadowsLaunchWord => ErrorCode::ShellIntegrationUnsupported,
+            | Self::GlobalAliasShadowsLaunchWord
+            | Self::AbbreviationShadowsLaunchWord => ErrorCode::ShellIntegrationUnsupported,
         }
     }
 }
@@ -469,6 +478,7 @@ mod tests {
             LaunchRejectionReason::FunctionShadowsLaunchWord,
             LaunchRejectionReason::AliasShadowsLaunchWord,
             LaunchRejectionReason::GlobalAliasShadowsLaunchWord,
+            LaunchRejectionReason::AbbreviationShadowsLaunchWord,
         ] {
             assert_eq!(
                 reason.code(),
