@@ -117,8 +117,10 @@ test.describe('the cursor', () => {
       await keyboard(page, 0)
       await expectKeyboardDown(page, 'the keyboard goes')
 
-      // The phone on its side.
+      // The phone on its side: the room under the switch row and above the foot can be the terminal's floor of one
+      // row, whose window holds line 0 only, and the host draws a cursor only where its window holds the line.
       await page.setViewportSize({ width: screen.height, height: screen.width })
+      await placeCursor(page, { column: 2, line: 0, visible: true, style: 1 })
       await expect.poll(() => seeCursor(page).then((seen) => seen?.inSurface), { message: 'the cursor lies in the surface on its side' }).toBe(true)
     })
   }
