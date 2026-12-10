@@ -17,7 +17,7 @@ import userEvent from '@testing-library/user-event'
 
 import { App } from '../src/App'
 import { AppProvider, useApp, type Place } from '../src/app/state'
-import { fakeHost } from '../src/host/fake'
+import { FakeHostError, fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { UNVERIFIED_WORDS } from '../src/model/launch'
 
@@ -306,6 +306,42 @@ describe('the buttons that start something', () => {
     expect(screen.queryByText('Submitted the command for "Claude Code" at the prompt.')).toBeNull()
     const line = screen.getByTestId('launch-stale')
     expect(line).toHaveTextContent('could not confirm the last launch')
+    expect(line.textContent).not.toMatch(/refused/)
+  })
+
+  // A launch that never left this device is neither refused nor unknown: the failure's own words are
+  // said, and the line says that it did not leave.
+  it('say the failure’s own words, and that the launch did not leave, where it never left this device', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const unsent: HostPort = {
+      ...port,
+      openTerminalView: async (sessionId, grid, listener, opening, anchor) => {
+        const view = await port.openTerminalView(sessionId, grid, listener, opening, anchor)
+        return {
+          ...view,
+          launch: () =>
+            Promise.reject(
+              new FakeHostError('NOT_REACHABLE', 'This phone cannot reach the computer.', 'not_sent').toPayload()
+            )
+        }
+      }
+    }
+    open(unsent, 'terminal')
+    await takeControl(person)
+    const surface = await screen.findByTestId('launch-surface')
+    await waitFor(() => {
+      expect(within(surface).getByRole('button', { name: 'Claude Code' })).toBeEnabled()
+    })
+
+    // The surface's own line is read before the read the press asked for lands.
+    controls.hold('launchSurface')
+    await person.click(within(surface).getByRole('button', { name: 'Claude Code' }))
+    expect(await screen.findByText(/This phone cannot reach the computer\./)).toBeInTheDocument()
+    expect(screen.queryByText('Submitted the command for "Claude Code" at the prompt.')).toBeNull()
+    expect(screen.queryByText(/could not confirm whether the launch was installed/)).toBeNull()
+    const line = screen.getByTestId('launch-stale')
+    expect(line).toHaveTextContent('did not leave this device')
     expect(line.textContent).not.toMatch(/refused/)
   })
 

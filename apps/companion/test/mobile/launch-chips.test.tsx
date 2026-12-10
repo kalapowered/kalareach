@@ -13,7 +13,7 @@ import type { ShellLaunchResult } from '@kalareach/protocol'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
 import { AppProvider, useApp } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing } from '../../src/mobile/session/launch-chips'
 import { LaunchChips } from '../../src/mobile/session/LaunchChips'
@@ -274,7 +274,7 @@ describe('the row of agent controls', () => {
     })
     expect(screen.getByTestId('said').textContent).toBe('')
     await act(async () => {
-      host.refuse({ code: 'DRAFT_CONFLICT', message: 'The prompt moved.' })
+      host.refuse(new FakeHostError('DRAFT_CONFLICT', 'The prompt moved.', 'refused').toPayload())
       await Promise.resolve()
     })
     await waitFor(() => {
@@ -282,6 +282,44 @@ describe('the row of agent controls', () => {
         'The prompt changed before the launch was installed. Nothing was typed.'
       )
     })
+  })
+
+  // What is known of the launch decides the words: the computer's refusal is told by its code, a
+  // launch that never left says its own words, and one of which nothing is known says that the
+  // terminal could not confirm it, and never that nothing was typed.
+  it('says the failure’s own words in a message in passing where the launch never left', async () => {
+    const host = scripted()
+    draw(host.link)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    await act(async () => {
+      host.refuse(new FakeHostError('NOT_REACHABLE', 'This phone cannot reach the computer.', 'not_sent').toPayload())
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('This phone cannot reach the computer.')
+    })
+  })
+
+  it('says that the terminal could not confirm the launch where nothing is known of it', async () => {
+    const host = scripted()
+    draw(host.link)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    await act(async () => {
+      host.refuse(new FakeHostError('DRAFT_CONFLICT', 'The prompt moved.', 'unknown').toPayload())
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(
+        'The terminal could not confirm whether the launch was installed. Look at the prompt.'
+      )
+    })
+    expect(screen.getByTestId('said').textContent).not.toMatch(/Nothing was typed/)
   })
 
   it('says why the read of the agents failed, once, where no row stands to say it', async () => {

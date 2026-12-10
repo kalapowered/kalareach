@@ -260,6 +260,12 @@ function refuseUnsent(code: string, message: string): never {
   throw new FakeHostError(code, message, 'not_sent').toPayload()
 }
 
+/** A failure after which nothing is known of the request (`unknown`), as `refuse` throws it. */
+function refuseUnknown(code: string, message: string): never {
+  // eslint-disable-next-line @typescript-eslint/only-throw-error -- as `refuse`
+  throw new FakeHostError(code, message, 'unknown').toPayload()
+}
+
 /**
  * What native code says to a request for a run of the checks that would take the file held while a
  * run is going (`refuse_a_file_for_a_run_going`).
@@ -1370,7 +1376,11 @@ export function fakeHost(
   let connected = true
   /** Native code's words for the loss of the connection, while it is lost. */
   let lostBecause = UNREACHABLE
-  const launching = new ScriptedLaunching(refuse)
+  // The reader's own answer that it could not say what became of a launch is a failure of which
+  // nothing is known, as native code turns it; its other answers are the computer's refusals.
+  const launching = new ScriptedLaunching((code, message) =>
+    code === 'OUTCOME_UNKNOWN' ? refuseUnknown(code, message) : refuse(code, message)
+  )
   const savedCommands = new ScriptedLaunchCommands(refuse)
   let pairing: PairingView = {
     origin: { origin: 'https://reach.kala.to', host: 'reach.kala.to', is_default: true },
