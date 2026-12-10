@@ -1,6 +1,6 @@
 //! The companion's native platform services, shared by every feature that needs them.
 //!
-//! Ten services, each a mechanism with no feature's policy in it:
+//! Eleven services, each a mechanism with no feature's policy in it:
 //!
 //! * [`secrets`]: the one secure store the companion keeps secrets in. The Keychain on macOS and
 //!   iOS, the Credential Manager on Windows, the Secret Service on Linux, and on Android files
@@ -8,6 +8,9 @@
 //!   here, and nothing writes a second store.
 //! * [`backup`]: marking a directory as not to be backed up, on the systems whose backup would carry
 //!   a record without the key it was made beside.
+//! * [`device_name`]: the name this device offers a host when it pairs: a computer's host name, and
+//!   on a phone the name the person gave the device where the system lets an application read it,
+//!   else the model's name, never the host name every phone's system gives an application.
 //! * [`protection`]: whether the device's protected data can be read yet, and the system's word
 //!   when it can. iOS holds an application's files and keychain items back from a restart until the
 //!   first unlock.
@@ -39,6 +42,7 @@ use tauri::{Manager as _, Runtime};
 pub mod backup;
 pub mod browser;
 pub mod call;
+pub mod device_name;
 pub mod notify;
 pub mod presence;
 pub mod protection;
@@ -96,9 +100,9 @@ impl<R: Runtime> Platform<R> {
     }
 
     /// Calls one of the native methods from a thread that may wait for it. The thread the platform
-    /// starts the application on is one: the plugin answers on a queue of its own. Only the iOS
-    /// store opens this way; Android's store calls its native half through the handle it keeps.
-    #[cfg(target_os = "ios")]
+    /// starts the application on is one: the plugin answers on a queue of its own. The iOS store
+    /// opens this way, and so does the question of this device's name on either phone; Android's
+    /// store calls its native half through the handle it keeps.
     fn call_blocking<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
