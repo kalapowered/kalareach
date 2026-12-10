@@ -7,7 +7,7 @@
 //! still be waiting. Each read can fail, and a failed read is never taken for an answer.
 //!
 //! A pairing is OWED when it is listed, the file has not seen it and no attempt stands for it: the
-//! pairing's end, the application's start and a return each ask whether one is. Only the last owed
+//! pairing's end and the application's start each ask whether one is. Only the last owed
 //! pairing is taken; the older ones are seen by the same write, so a pairing that the person left
 //! is never taken later.
 //!
@@ -19,8 +19,8 @@
 //!
 //! A computer that reaches a host of its own is not a phone: it takes a pairing only while none is
 //! in use and nothing is reached, and otherwise marks what is owed as seen, so a computer whose own
-//! host goes down later never takes a pairing that it refused. A phone's start and a return run the
-//! decision; the pairing's end and the end of a keeper wake it, on a phone and on a computer alike.
+//! host goes down later never takes a pairing that it refused. A phone's start runs the decision;
+//! the pairing's end and the end of a keeper wake it, on a phone and on a computer alike.
 //! A decision runs at a pairing's end and at the application's start. [`Slot::take_up_now`] asks
 //! for one at a return, and nothing calls it for a return yet.
 //!

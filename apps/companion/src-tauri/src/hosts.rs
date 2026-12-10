@@ -174,7 +174,7 @@ pub fn pairing_known<R: Runtime>(
 
 /// Decides from the device's records which host this application's commands go to, takes up a
 /// pairing that is owed, and answers once a decision that began after this call has ended, not when
-/// the retries of a failed one end. A return to the application, and the phone's start, ask for it.
+/// the retries of a failed one end. The phone's start asks for it.
 ///
 /// A host in use whose connection ended is reached again by the keeper that the decision starts;
 /// a failed decision is tried again by itself, at the pace of the keeper's own ladder, which this
