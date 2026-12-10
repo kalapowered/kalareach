@@ -939,6 +939,51 @@ fn the_creation_of_an_attempt_fails_where_the_paired_hosts_cannot_be_read() {
         .expect("an absent file is no failure");
 }
 
+/// The writer keeps the reader's limit of 4 MiB: a file of exactly that size is written and reads,
+/// and one byte more is refused, with the records as they were.
+#[test]
+fn the_records_are_written_up_to_the_limit_of_a_read_and_no_further() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let named = |letters: usize| {
+        let mut paired = host(1);
+        paired.name = Some("x".repeat(letters));
+        paired
+    };
+    let (_directory, records) = store();
+    let file = records.directory().join("hosts.json");
+    records
+        .record(named(0))
+        .expect("a record with an empty name");
+    let base = usize::try_from(std::fs::metadata(&file).expect("the file").len())
+        .expect("a length that fits");
+
+    records
+        .record(named(LIMIT - base))
+        .expect("a file of exactly the limit is written");
+    assert_eq!(
+        std::fs::metadata(&file).expect("the file").len(),
+        u64::try_from(LIMIT).expect("a limit that fits"),
+        "the file is as large as a read accepts"
+    );
+    assert_eq!(
+        listed(&records),
+        vec![host(1).host_device_id],
+        "a file of that size reads"
+    );
+
+    let before = std::fs::read(&file).expect("the file");
+    let refused = records.record(named(LIMIT - base + 1));
+    assert!(
+        refused.is_err(),
+        "one byte more than a read accepts is refused"
+    );
+    assert_eq!(
+        std::fs::read(&file).ok(),
+        Some(before),
+        "the records that stand are as they were"
+    );
+}
+
 /// A launch ends the attempt of a computer that the file holds a mark for, as it ends a stopped one,
 /// and takes up the attempt of another computer. Where the paired-host file cannot be read, the
 /// attempt is taken up as before.

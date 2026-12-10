@@ -1206,6 +1206,15 @@ impl PairedHosts {
                 Shown::json(&error)
             ))
         })?;
+        // The writer keeps the reader's limit: a file that a read refuses as too large is not
+        // published, so the records that stand stay readable.
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) {
+            return Err(store_failed(crate::shown!(
+                "{}: the paired hosts would be larger than the {} bytes that a read accepts",
+                Shown::within(&self.directory, HOSTS_FILE),
+                MAX_FILE_BYTES
+            )));
+        }
         self.write(HOSTS_FILE, &bytes)?;
         // The new file stands. Its folder is flushed inside the write, and a case makes that flush
         // fail here, after the rename, where the file cannot be proved durable.
