@@ -341,7 +341,8 @@ describe('forgetting a computer from its card', () => {
   const failure = {
     code: 'RESOURCE_UNAVAILABLE',
     message: 'This computer could not change its records of hosts.',
-    user_action: 'nothing'
+    user_action: 'nothing',
+    outcome: 'not_sent'
   }
 
   /** The cards of two computers with the details of one open. */

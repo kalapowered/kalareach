@@ -38,8 +38,18 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const session = (number: number): string =>
   `8a7b6c50-22bb-4c3d-8e4f-${String(900 + number).padStart(12, '0')}`
 
-const UNAVAILABLE = { code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' }
-const UNKNOWN = { code: 'UNKNOWN_SESSION', message: 'That session is not on this host.', user_action: 'none' }
+const UNAVAILABLE = {
+  code: 'UNAVAILABLE',
+  message: 'The host did not answer.',
+  user_action: 'retry',
+  outcome: 'unknown'
+}
+const UNKNOWN = {
+  code: 'UNKNOWN_SESSION',
+  message: 'That session is not on this host.',
+  user_action: 'none',
+  outcome: 'refused'
+}
 
 type Method = 'sessionRead' | 'sessionAgents' | 'agentCapabilities'
 const METHODS: readonly Method[] = ['sessionRead', 'sessionAgents', 'agentCapabilities']

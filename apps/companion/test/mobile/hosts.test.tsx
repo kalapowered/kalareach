@@ -159,7 +159,8 @@ describe('the Computers place of a phone', () => {
     const refused = {
       code: 'INVALID_ARGUMENT',
       message: 'This computer is not paired with that host.',
-      user_action: 'nothing'
+      user_action: 'nothing',
+      outcome: 'refused'
     }
     render(
       <AppProvider port={{ ...port, hostsUse: () => Promise.reject(refused) }}>
@@ -249,7 +250,8 @@ describe('forgetting a host on a phone', () => {
     const refused = {
       code: 'RESOURCE_UNAVAILABLE',
       message: 'This computer could not change its records of hosts.',
-      user_action: 'nothing'
+      user_action: 'nothing',
+      outcome: 'not_sent'
     }
     render(
       <AppProvider port={{ ...port, hostsForget: () => Promise.reject(refused) }}>
