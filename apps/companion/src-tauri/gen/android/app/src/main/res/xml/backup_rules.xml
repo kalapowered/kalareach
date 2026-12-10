@@ -1,11 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  What Android 11 and earlier back up. The same exclusions as `data_extraction_rules.xml`: the photos
-  the camera path leaves in this application's Pictures folder under its external files, and the
-  copy of the signed release matrix, which is read again and which a restored backup must not bring
-  back. The application's data directory is the `root` domain.
+  What Android 11 and earlier back up: nothing. The same exclusions as `data_extraction_rules.xml`,
+  which Android 12 and later read in place of this file.
+
+  The application keeps two kinds of data. What it holds of the person's pairings is bound to this
+  phone's keys, which never leave the phone. A backup restored onto another phone would hold records
+  that phone cannot use, with an attempt budget that would refuse every code, so the person pairs
+  again there. The rest is the person's own text, and it is copied only when the person chooses it,
+  which is a separate decision.
+
+  So every domain is excluded whole, one rule for each: the platform reads each domain from its own
+  directory, and a rule for the data directory does not reach the others (see
+  https://developer.android.com/guide/topics/data/autobackup). The Pictures folder of the external
+  files, where the camera path leaves its photos, is inside the external domain; the application
+  still removes those photos when it starts with no saved state.
 -->
 <full-backup-content>
-    <exclude domain="external" path="Pictures" />
-    <exclude domain="root" path="release-matrix" />
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+    <exclude domain="device_root" path="." />
+    <exclude domain="device_file" path="." />
+    <exclude domain="device_database" path="." />
+    <exclude domain="device_sharedpref" path="." />
 </full-backup-content>

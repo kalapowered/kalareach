@@ -42,12 +42,17 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <!--
-      The camera path leaves each photo in this application's own Pictures folder on external
-      storage, and Auto Backup and a device transfer copy that folder unless told not to. Both rules
-      files leave it out (the first is read from Android 12, the second before it), and MainActivity
-      empties the folder when it starts with no saved state.
+      The application takes no backup, and nothing of what it keeps goes onto another phone. What it
+      holds of the person's pairings is bound to this phone's keys, which never leave the phone, so a
+      restored copy would hold records that phone cannot use, and the person pairs again instead. The
+      rest is the person's own text, and a copy of it is a separate decision. On some makers' phones
+      this statement does not stop a transfer between phones, so both rules files also exclude every
+      domain whole (the first is read from Android 12, the second before it). The camera path leaves
+      each photo in this application's own Pictures folder on external storage, which those rules
+      cover too, and MainActivity empties the folder when it starts with no saved state.
     -->
     <application
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
