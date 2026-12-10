@@ -672,13 +672,14 @@ pub fn a_launch_of_command_with_nothing_in_its_way_is_installed_as_written(kind:
 /// something ran. `BIN` is the folder that holds the programs the abbreviations are named after.
 const FISH_ABBREVIATIONS: &str = r#"set -gx PATH 'BIN' $PATH; function kr_abbr_first; echo "printf '%s%s\n' 'abbr-' 'function'"; end; function kr_abbr_later; echo "(printf '%s%s' 'abbr-' 'function-later')"; end; abbr -a kr-plain "printf '%s%s\n' 'abbr-' 'plain'"; abbr -a kr-regex --regex '^kr-regex$' "printf '%s%s\n' 'abbr-' 'regex'"; abbr -a kr-function-first --regex '^kr-function$' --function kr_abbr_first; abbr -a --position anywhere kr-later "(printf '%s%s' 'abbr-' 'later')"; abbr -a kr-regex-later --position anywhere --regex '^kr-rx-[0-9]+$' "(printf '%s%s' 'abbr-' 'regex-later')"; abbr -a kr-function-later --position anywhere --regex '^kr-fn-[0-9]+$' --function kr_abbr_later"#;
 
-/// KR-REQ-23.54: in Fish an abbreviation never changes a word of a launch, whether it names the
-/// word plainly, by a pattern or by a function, and whether it expands in command position or in
-/// any place.
+/// KR-REQ-23.54: in Fish an abbreviation keyed on the unquoted word never changes a quoted word of
+/// a launch, whether it names the word plainly, by a pattern or by a function, and whether it
+/// expands in command position or in any place.
 ///
-/// The reader writes every word in single quotes, and an abbreviation expands the word as typed. The
-/// control is the same abbreviations typed at the prompt, which expand, so that a launch that shows
-/// the programs' own output has not been left alone for want of an abbreviation that works.
+/// The reader writes every word in single quotes, and an abbreviation sees the word as typed, quotes
+/// included, so one keyed on the word without them does not match. The control is the same
+/// abbreviations typed at the prompt, which expand, so that a launch that shows the programs' own
+/// output has not been left alone for want of an abbreviation that works.
 pub fn an_abbreviation_never_changes_a_quoted_word_of_a_launch(kind: ShellKind) {
     in_each_locale(
         kind,
@@ -769,13 +770,13 @@ pub fn a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word(
             let mut session = a_session_holding(
                 kind,
                 &package,
-                r#"abbr -a "'kr-quoted'" "printf '%s%s\n' 'abbr-' 'quoted'" && abbr -a kr-quote-pattern --regex "'kr-rx-[0-9]+'" "kr-replaced" && abbr -a --position anywhere "'kr-anywhere'" "kr-replaced""#,
+                r#"abbr -a "'kr-quoted'" "printf '%s%s\n' 'abbr-' 'quoted'" && abbr -a kr-quote-pattern --position anywhere --regex "'kr-rx-[0-9]+'" "kr-replaced" && abbr -a --position anywhere "'kr-anywhere'" "kr-replaced""#,
             );
 
             let scenarios: [(&[&str], u8, u8); 3] = [
                 // A name that holds the quotes, and nothing after the program.
                 (&["command", "kr-quoted"], 78, 0xbb),
-                // A pattern that accepts the quotes, on the last word.
+                // A pattern that accepts the quotes and expands in any place, on the last word.
                 (&["command", "printf", "%s|", "kr-rx-1"], 79, 0xbd),
                 // An abbreviation that expands in any place, on the last word.
                 (&["command", "printf", "%s|", "kr-anywhere"], 80, 0xbf),
