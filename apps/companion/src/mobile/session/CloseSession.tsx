@@ -272,6 +272,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         closeLabel={asking ? 'Dismiss the question' : 'Dismiss the actions'}
         returnTo={opener}
         held={closing}
+        backEntry
         onClose={shut}
         footer={
           asking ? (

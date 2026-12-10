@@ -26,6 +26,7 @@ import markLight from '../assets/kala-mark.svg'
 import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
 import { frameOfElement } from './resting'
+import { useSheetBackEntry } from './sheet-back'
 import { failureMessage, type HostPort } from '../host/port'
 import { currentToastDock, offerToastDock, toastDwell, useToastDock } from './toast'
 import { applyMode, modeApplications, shownMode, type ColourMode } from '../theme-init'
@@ -1574,7 +1575,8 @@ export function Sheet({
   messageAt = 'foot',
   focusWhenGone,
   returnTo,
-  held = false
+  held = false,
+  backEntry = false
 }: {
   readonly open: boolean
   readonly title: string
@@ -1604,6 +1606,11 @@ export function Sheet({
    * and the scrim and Escape ask nothing of `onClose`.
    */
   readonly held?: boolean
+  /**
+   * Whether the surface, while it is open, holds one entry of the history, so that the platform's
+   * Back closes it and nothing else. The phone's sheets set it; the desktop's do not.
+   */
+  readonly backEntry?: boolean
 }): ReactNode {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
@@ -1645,6 +1652,8 @@ export function Sheet({
     if (held) return
     onClose()
   }, [onClose, held])
+
+  useSheetBackEntry(open && backEntry, close)
 
   // Back to where it sits from wherever it is on the screen now, with the velocity it has.
   const returnToRest = useCallback(

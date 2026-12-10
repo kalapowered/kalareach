@@ -589,3 +589,49 @@ describe('the sheet while a close is on its way', () => {
     })
   })
 })
+
+/** Lets a pop that the sheet of an earlier case asked for arrive before this case begins. */
+async function historySettled(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
+}
+
+describe('the platform’s back, with the sheet of actions open', () => {
+  it('closes the sheet, and the session and its control stay', async () => {
+    await historySettled()
+    const { onClosed } = draw()
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-presentation', 'here')
+    })
+    act(() => {
+      window.history.back()
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull()
+    })
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Session actions' })).toBeInTheDocument()
+  })
+
+  it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
+    await historySettled()
+    const before: unknown = window.history.state
+    draw()
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-presentation', 'here')
+    })
+    expect(window.history.state).toEqual({ kr: 'sheet' })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Dismiss the actions' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull()
+    })
+    await waitFor(() => {
+      expect(window.history.state).toEqual(before)
+    })
+  })
+})

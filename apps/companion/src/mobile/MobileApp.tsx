@@ -17,6 +17,7 @@ import type { ActionRight } from '@kalareach/protocol'
 
 import { ShellConnection } from '../app/rights'
 import { useApp } from '../app/state'
+import { takeSheetPop } from '../components/sheet-back'
 import { Toast } from '../components/ui'
 import { failureMessage, type StillReaching } from '../host/port'
 import {
@@ -371,7 +372,11 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   }, [settingsOpen])
   const comeBackTo = place.from
   useEffect(() => {
-    const onPop = () => {
+    const onPop = (event: PopStateEvent) => {
+      // A sheet that is open holds an entry of its own over the place's, so a back that takes it
+      // closes the sheet and nothing else; and the entries that the sheets took away by themselves
+      // are answered by a `popstate` that is not the person's.
+      if (takeSheetPop(event)) return
       if (ownPops.current > 0) {
         ownPops.current -= 1
         return

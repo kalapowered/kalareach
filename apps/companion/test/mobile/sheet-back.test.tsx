@@ -1,7 +1,10 @@
 /**
- * The phone's sheets when they may not be dismissed: the shared sheet stays whole while its close is
- * refused, with no drag that moves it and a cross that is disabled, and the sheet that starts a
- * session holds while the host is being asked.
+ * The phone's sheets when they may not be dismissed, and when the platform's Back is pressed.
+ *
+ * The shared sheet stays whole while its close is refused, with no drag that moves it and a cross that
+ * is disabled. A sheet that asks for it holds one history entry while it is open, so that the
+ * platform's Back closes that sheet and nothing else, and a sheet that its own controls close takes
+ * the entry away. The sheet that starts a session holds while the host is being asked.
  *
  * The scripted host stands in for native code and answers what the page asks of it.
  */
@@ -15,9 +18,14 @@ import { Sheet } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
   localStorage.clear()
+  // A sheet that was open as the case ended takes its entry away by a pop that arrives a moment
+  // later: it is let arrive, so that it is not met by the next case.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  })
 })
 
 /** Where a sheet sits at rest. */
@@ -34,6 +42,36 @@ function gesture(type: string, clientY: number, timeStamp: number): PointerEvent
 async function arrived(sheet: HTMLElement): Promise<void> {
   await waitFor(() => {
     expect(sheet).toHaveAttribute('data-presentation', 'here')
+  })
+}
+
+/** The phone application on Android, with a person ready to drive it. */
+function startApp(answer?: 'held') {
+  const { port, controls } = fakeHost()
+  controls.withDefaultShell('managed', 'default')
+  if (answer !== undefined) controls.withCreateAnswer(answer)
+  const person = userEvent.setup()
+  render(
+    <AppProvider port={port}>
+      <MobileApp surface="android" storage={null} />
+    </AppProvider>
+  )
+  return { person, controls }
+}
+
+/** Opens the sheet that starts a session from the sessions place, and waits until it is at rest. */
+async function openNewSession(person: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
+  await person.click(await screen.findByTestId('new-session-control'))
+  const sheet = await screen.findByRole('dialog', { name: 'New session' })
+  await arrived(sheet)
+  return sheet
+}
+
+/** Presses the platform's Back. */
+function pressBack(): void {
+  act(() => {
+    window.history.back()
   })
 }
 
@@ -151,19 +189,8 @@ describe('a sheet that may not be dismissed now', () => {
 
 describe('the sheet that starts a session, while the host is asked', () => {
   it('has a disabled cross and no drag that moves it', async () => {
-    const { port, controls } = fakeHost()
-    controls.withDefaultShell('managed', 'default')
-    controls.withCreateAnswer('held')
-    const person = userEvent.setup()
-    render(
-      <AppProvider port={port}>
-        <MobileApp surface="android" storage={null} />
-      </AppProvider>
-    )
-    await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
-    await person.click(await screen.findByTestId('new-session-control'))
-    const sheet = await screen.findByRole('dialog', { name: 'New session' })
-    await arrived(sheet)
+    const { person, controls } = startApp('held')
+    const sheet = await openNewSession(person)
     await person.click(within(sheet).getByRole('button', { name: 'Start' }))
     await within(sheet).findByRole('button', { name: 'Starting…' })
     expect(within(sheet).getByRole('button', { name: 'Close new session' })).toBeDisabled()
@@ -182,5 +209,85 @@ describe('the sheet that starts a session, while the host is asked', () => {
     expect(sheet).toHaveAttribute('data-open', 'true')
     expect(sheet.style.transform).toBe(AT_REST)
     expect(controls.sessionCreates).toHaveLength(1)
+  })
+})
+
+describe('the history entry of a sheet', () => {
+  it('is held only by a sheet that asks for it, and a Back asks that sheet to close', async () => {
+    const before: unknown = window.history.state
+    const plain = vi.fn()
+    const first = render(
+      <Sheet open title="Plain" closeLabel="Close plain" onClose={plain}>
+        <p>Body</p>
+      </Sheet>
+    )
+    await screen.findByRole('dialog', { name: 'Plain' })
+    expect(window.history.state).toEqual(before)
+    first.unmount()
+
+    const onClose = vi.fn()
+    render(
+      <Sheet open backEntry title="Entry" closeLabel="Close entry" onClose={onClose}>
+        <p>Body</p>
+      </Sheet>
+    )
+    await screen.findByRole('dialog', { name: 'Entry' })
+    expect(window.history.state).toEqual({ kr: 'sheet' })
+    pressBack()
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('closes only the sheet that opened last where two are open, and the next Back the other', async () => {
+    const lower = vi.fn()
+    const upper = vi.fn()
+    render(
+      <>
+        <Sheet open backEntry title="Lower" closeLabel="Close lower" onClose={lower}>
+          <p>One</p>
+        </Sheet>
+        <Sheet open backEntry title="Upper" closeLabel="Close upper" onClose={upper}>
+          <p>Two</p>
+        </Sheet>
+      </>
+    )
+    await screen.findByRole('dialog', { name: 'Upper' })
+    pressBack()
+    await waitFor(() => {
+      expect(upper).toHaveBeenCalledTimes(1)
+    })
+    expect(lower).not.toHaveBeenCalled()
+    pressBack()
+    await waitFor(() => {
+      expect(lower).toHaveBeenCalledTimes(1)
+    })
+    expect(upper).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the sheet that starts a session on the platform’s Back, and the place stays', async () => {
+    const { person } = startApp()
+    await openNewSession(person)
+    pressBack()
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'New session' })).toBeNull()
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(screen.getByTestId('new-session-control')).toBeInTheDocument()
+  })
+
+  it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
+    const before: unknown = window.history.state
+    const { person } = startApp()
+    const sheet = await openNewSession(person)
+    expect(window.history.state).toEqual({ kr: 'sheet' })
+    await person.click(within(sheet).getByRole('button', { name: 'Close new session' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'New session' })).toBeNull()
+    })
+    await waitFor(() => {
+      expect(window.history.state).toEqual(before)
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
   })
 })
