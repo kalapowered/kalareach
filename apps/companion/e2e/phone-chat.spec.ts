@@ -128,6 +128,63 @@ test('cuts a long message at twelve lines, opens it in place and holds all of it
   await expect(clip).not.toHaveAttribute('data-more', '')
 })
 
+/** One animation or transition: what it is, what it is called, and the classes of the element that it runs on. */
+interface Motion {
+  kind: string
+  name: string
+  on: string[]
+}
+
+/**
+ * Keeps a record, from now on, of every animation and transition that starts on the stream, on the pane, on the control for
+ * new messages and in the words of a sheet. The sheet itself rises and fades, and is not part of what is recorded.
+ */
+function recordStarts(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const starts: Motion[] = []
+    Object.assign(window, { streamStarts: starts })
+    const note = (event: Event, kind: string) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const words = target.closest('[data-testid="stream-sheet"]') !== null
+      const around = target.matches('.m-pane') || (target.closest('.m-stream, .m-new') !== null && target.closest('[data-testid="sheet"]') === null)
+      if (!words && !around) return
+      starts.push({
+        kind,
+        name: (event as AnimationEvent).animationName || (event as TransitionEvent).propertyName,
+        on: Array.from(target.classList)
+      })
+    }
+    document.addEventListener('animationstart', (event) => { note(event, 'animation') }, true)
+    document.addEventListener('transitionrun', (event) => { note(event, 'transition') }, true)
+  })
+}
+
+/** Every animation and transition that has started since `recordStarts`, in order. */
+function startsSoFar(page: Page): Promise<Motion[]> {
+  return page.evaluate(() => (window as unknown as { streamStarts: Motion[] }).streamStarts.map((start) => ({ ...start })))
+}
+
+/** The animations and transitions that run now, of the same elements that `recordStarts` watches. */
+function runningNow(page: Page): Promise<Motion[]> {
+  return page.evaluate(() =>
+    document.getAnimations().flatMap((animation) => {
+      const target = animation.effect instanceof KeyframeEffect ? animation.effect.target : null
+      if (!(target instanceof Element)) return []
+      const words = target.closest('[data-testid="stream-sheet"]') !== null
+      const around = target.matches('.m-pane') || (target.closest('.m-stream, .m-new') !== null && target.closest('[data-testid="sheet"]') === null)
+      if (!words && !around) return []
+      const named = animation as Animation & { animationName?: string; transitionProperty?: string }
+      return [{ kind: named.animationName === undefined ? 'transition' : 'animation', name: named.animationName ?? named.transitionProperty ?? '', on: Array.from(target.classList) }]
+    })
+  )
+}
+
+/** What each of `motions` is, in order, in words. */
+function motionNames(motions: readonly Motion[]): string[] {
+  return motions.map((motion) => `${motion.kind} ${motion.name}`)
+}
+
 /** Where the pane is read once it has stopped moving: two readings, two frames apart, that agree within half a pixel. */
 async function restingReading(page: Page): Promise<Awaited<ReturnType<typeof reading>>> {
   let last = await reading(page)
@@ -389,29 +446,83 @@ async function sendWords(page: Page, words: string): Promise<void> {
 test('starts no animation or transition on or around a host row, and one fade on the person’s own message', async ({ page }) => {
   await open(page)
   // The record of every start, kept by the page from here on: a later read of what is running would miss one that has ended.
-  await page.evaluate(() => {
-    const starts: string[] = []
-    Object.assign(window, { streamStarts: starts })
-    const note = (event: Event, kind: string) => {
-      const target = event.target
-      if (!(target instanceof Element)) return
-      const inside = target.closest('.m-stream') !== null || target.matches('.m-pane')
-      if (inside) starts.push(`${kind} ${(event as AnimationEvent).animationName || (event as TransitionEvent).propertyName} on ${target.className}`)
-    }
-    document.addEventListener('animationstart', (event) => note(event, 'animation'), true)
-    document.addEventListener('transitionrun', (event) => note(event, 'transition'), true)
-  })
-  const starts = () => page.evaluate(() => (window as unknown as { streamStarts: string[] }).streamStarts)
+  await recordStarts(page)
+  // The two fades that are permitted, in the order they come: what has started, and what runs, is checked against them after each act.
+  const permitted: string[] = []
+  const settle = async (act: string): Promise<void> => {
+    await frames(page)
+    expect(motionNames(await startsSoFar(page)), `${act}: only the permitted fades have started`).toEqual(permitted)
+    expect(
+      motionNames(await runningNow(page)).filter((name) => !permitted.includes(name)),
+      `${act}: nothing else runs`
+    ).toEqual([])
+  }
   // Host rows arrive and one of them is opened: nothing starts.
   await say(page, [['message', 'First words.'], ['tool.finished', 'one line']])
   await expect(page.getByText('First words.')).toBeVisible({ timeout: READ })
   await page.getByRole('button', { name: /Tool finished.*one line/ }).click()
   await expect(page.locator('.m-body')).toHaveCount(1)
-  expect(await starts(), 'nothing of the host’s moves or fades').toEqual([])
-  // The person's own message fades in once.
-  await sendWords(page, 'Keep going.')
-  await expect(page.locator('.m-own', { hasText: 'Keep going.' })).toBeVisible()
-  await expect.poll(starts).toEqual(['animation m-own-in on m-own-bubble'])
+  await settle('host rows arrive and one is opened')
+  // The host revises a row that is drawn: the row says the new words and nothing moves or fades.
+  await reviseEntry(page, 'First words.', 'First words, put at more length.')
+  await expect(page.getByText('First words, put at more length.')).toBeVisible({ timeout: READ })
+  await settle('the host revises a row')
+  // A sheet opens on the words of a long message, and shuts: its words do not move or fade.
+  const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
+  await say(page, [['message', paragraphs.join('\n\n')]])
+  await expect(page.getByText('Line 70 of the long output.')).toHaveCount(1, { timeout: READ })
+  const long = page.locator('.m-node[data-row="message"]').last()
+  await long.getByRole('button', { name: 'Show more' }).click()
+  await long.getByRole('button', { name: 'Show all' }).click()
+  await expect(page.getByTestId('stream-sheet')).toBeVisible()
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: READ })
+  await settle('the sheet opens on its words')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
+  await settle('the sheet shuts')
+  // A send made by a key fades nothing.
+  await page.getByLabel('Message this session').fill('Sent by a key.')
+  await page.getByRole('button', { name: 'Send', exact: true }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.m-own', { hasText: 'Sent by a key.' })).toBeVisible()
+  await settle('a send made by a key')
+  // The same send made by a press: the person's own message fades in once, on its own bubble.
+  await sendWords(page, 'Sent by a press.')
+  await expect(page.locator('.m-own', { hasText: 'Sent by a press.' })).toBeVisible()
+  permitted.push('animation m-own-in')
+  await expect.poll(async () => motionNames(await startsSoFar(page))).toEqual(permitted)
+  expect((await startsSoFar(page))[0]?.on, 'the fade is on the bubble of the message').toContain('m-own-bubble')
+  await settle('a send made by a press')
+  // Rows arrive while the reader is at the end: nothing starts. Above the end the control for new messages fades in once, on itself.
+  await sayMany(page, 60)
+  await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
+  await settle('rows arrive at the end')
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await frames(page)
+  await sayMany(page, 1, 61)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toBeVisible({ timeout: READ })
+  permitted.push('animation m-new-in')
+  await expect.poll(async () => motionNames(await startsSoFar(page))).toEqual(permitted)
+  expect((await startsSoFar(page))[1]?.on, 'the fade is on the control').toContain('m-new')
+  await settle('a row arrives above the end')
+  await control.click()
+  await expect(control).toHaveCount(0)
+  await settle('the control takes the reader to the end')
+  // Under reduced motion neither fade starts: not the message's, and not the control's.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await sendWords(page, 'Sent under reduced motion.')
+  await expect(page.locator('.m-own', { hasText: 'Sent under reduced motion.' })).toBeVisible()
+  await settle('a send made by a press under reduced motion')
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await frames(page)
+  await sayMany(page, 1, 62)
+  await expect(control).toBeVisible({ timeout: READ })
+  await settle('a row arrives above the end under reduced motion')
 })
 
 test('shows a send that the host holds as sending, and says nothing of it once the host did it', async ({ page }) => {
