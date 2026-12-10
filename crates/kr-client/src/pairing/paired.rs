@@ -666,11 +666,16 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be written, and when the marks of
-    /// forgotten computers cannot be ended after it was: the attempt is then written, and the
-    /// marks stand.
+    /// Returns [`FailureKind::StoreFailed`] when the paired-host file cannot be read, and then
+    /// nothing is written: at this step nothing has gone to the host, and a pairing that began with
+    /// a file that no later write could use would fail at its record. Returns it too when the
+    /// attempt cannot be written, and when the marks of forgotten computers cannot be ended after
+    /// it was: the attempt is then written, and the marks stand.
     pub fn keep_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let _writing = self.lock();
+        // Before anything is written, so a file that cannot be read stops the keep with the earlier
+        // attempt's file untouched. An absent file is no failure: no computer is paired yet.
+        read_hosts_file(&self.directory)?;
         self.write_attempt(attempt)?;
         // That rename replaced the file that the marks guarded, and the write flushed the folder,
         // so every mark ends here, for every computer: this attempt began after them. A failed

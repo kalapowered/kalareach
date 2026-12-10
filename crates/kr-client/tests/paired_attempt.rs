@@ -906,6 +906,39 @@ fn a_forget_that_removed_its_attempt_durably_answers_gone_where_the_list_says_so
     );
 }
 
+/// The creation of an attempt reads the paired-host file first and fails where it cannot be read:
+/// nothing is written, and the file of an earlier attempt stands as it was. A file that is absent
+/// is no failure.
+#[test]
+fn the_creation_of_an_attempt_fails_where_the_paired_hosts_cannot_be_read() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    let earlier = waiting(&paired, 1, AttemptMode::Direct);
+    records.keep_attempt(&earlier).expect("an earlier attempt");
+    let before = std::fs::read(attempt_file(&records)).expect("the earlier attempt's file");
+
+    std::fs::write(
+        records.directory().join("hosts.json"),
+        b"this is not the paired hosts",
+    )
+    .expect("a file that cannot be read");
+    let refused = records.keep_attempt(&waiting(&paired, 2, AttemptMode::Direct));
+    assert!(
+        refused.is_err(),
+        "the keep fails where the paired hosts cannot be read"
+    );
+    assert_eq!(
+        std::fs::read(attempt_file(&records)).ok(),
+        Some(before),
+        "nothing was written: the earlier attempt's file stands"
+    );
+
+    std::fs::remove_file(records.directory().join("hosts.json")).expect("the file is removed");
+    records
+        .keep_attempt(&waiting(&paired, 3, AttemptMode::Direct))
+        .expect("an absent file is no failure");
+}
+
 /// A launch ends the attempt of a computer that the file holds a mark for, as it ends a stopped one,
 /// and takes up the attempt of another computer. Where the paired-host file cannot be read, the
 /// attempt is taken up as before.
