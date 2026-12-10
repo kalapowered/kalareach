@@ -243,6 +243,7 @@ describe('the names of the controls of a cut row', () => {
         text: 'my words',
         state: 'applied',
         error: null,
+        createdAtMs: 1,
         shown: { after: null, files: false, queued: false }
       }
       render(
@@ -287,6 +288,7 @@ describe('the fade of the person’s own message', () => {
       text: 'an old question',
       state: 'applied',
       error: null,
+      createdAtMs: 1,
       shown: { after: after(5), files: false, queued: false }
     }
     const made: OwnSend = {
@@ -294,6 +296,7 @@ describe('the fade of the person’s own message', () => {
       text: 'a new question',
       state: 'queued',
       error: null,
+      createdAtMs: 1,
       shown: { after: after(99), files: false, queued: false }
     }
     const view = render(
