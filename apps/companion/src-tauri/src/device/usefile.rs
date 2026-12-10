@@ -199,6 +199,9 @@ pub fn read(path: &Path) -> UseRead {
 /// the new one whole and never an empty one, which would read as damaged and stop every take-up. The
 /// folder is flushed after the rename, so the new name survives too.
 ///
+/// LIMIT: no case makes the flush of the staged file (`sync_all`) fail, because no seam of the test
+/// support reaches a file's own flush; the flush of the folder has a case.
+///
 /// # Errors
 ///
 /// Returns the failure of the write, of the flush of the staged file or of the rename, and then the

@@ -46,13 +46,13 @@ const SETTLE_ROUNDS: usize = 8;
 /// How long a take-up that is owed is given once nothing stands in its way.
 const TAKEN_WITHIN: Duration = Duration::from_secs(45);
 
-/// The host in use, by the identity the host declares.
+/// The host in use, by the identity the host declares. The choice must be known: a case that waits
+/// for an unknown choice reads `host_in_use` itself, so no `None` here passes for an unknown one.
 fn in_use(companion: &Companion) -> Option<DeviceId> {
     companion
         .device()
         .host_in_use()
-        .ok()
-        .flatten()
+        .expect("the choice of host is known")
         .map(|host| host.host_device_id)
 }
 
@@ -65,8 +65,9 @@ fn declared_by(host: &Host) -> DeviceId {
 async fn until_in_use(companion: &Companion, within: Duration) -> Option<DeviceId> {
     tokio::time::timeout(within, async {
         loop {
-            if let Some(id) = in_use(companion) {
-                return id;
+            // A choice that is unknown for now is no host in use yet.
+            if let Some(host) = companion.device().host_in_use().ok().flatten() {
+                return host.host_device_id;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -433,7 +434,10 @@ async fn a_use_file_that_cannot_be_understood_is_not_replaced_by_a_pairing() {
         "not a host",
         "a file that cannot be understood is an error, and no take-up writes over it"
     );
-    assert_eq!(in_use(companion), None, "nothing is in use");
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "the choice is unknown, so nothing is taken in its place"
+    );
 
     let reference = reference_for(companion, &host);
     companion
@@ -775,6 +779,29 @@ async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_l
         matches!(companion.device().use_read(), UseRead::State(_)),
         "the file is migrated to the shape this build reads"
     );
+    host.stop().await;
+}
+
+/// A choice that is unknown when the records open is decided once at the open, with no asking: on
+/// a computer no decision runs at the start otherwise, and the choice would stay unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_asked() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    let file = data.path().join("command-host");
+    std::fs::create_dir(&file).expect("a directory stands where the file is kept");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    until_told(
+        companion,
+        "could not read which computer it uses",
+        TAKEN_WITHIN,
+    )
+    .await
+    .expect("a decision ran at the open and told that the file cannot be read");
     host.stop().await;
 }
 
@@ -1733,6 +1760,14 @@ async fn a_stop_over_a_use_file_of_the_earlier_form_keeps_the_choice_and_owes_no
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: Some(Mark::of(&PairingId::of(kept))),
+            seen: marks_of(&listed),
+        }),
+        "no decision changes the file: the choice stands and every pairing stays seen"
+    );
+    assert_eq!(
         in_use(companion),
         Some(declared_by(&before.kept)),
         "no decision takes another host"
@@ -1766,6 +1801,14 @@ async fn a_stop_over_a_damaged_use_file_sees_every_pairing_and_no_decision_takes
     );
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed),
+        }),
+        "no decision changes the file: no host is in use and every pairing stays seen"
+    );
     assert_eq!(in_use(companion), None, "no decision takes a host");
     before.kept.stop().await;
     before.other.stop().await;

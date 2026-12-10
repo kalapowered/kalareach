@@ -664,11 +664,18 @@ fn tell_the_page_the_records_are_open(app: &tauri::AppHandle) {
 /// commands last went to, or a pairing that is owed, and recovery and settings sync, which need
 /// this computer's keys.
 fn start_with_records(app: &tauri::AppHandle) {
-    #[cfg(mobile)]
-    {
-        use tauri::Manager as _;
+    use tauri::Manager as _;
 
-        app.state::<AppState>().takeup().wake();
+    let state = app.state::<AppState>();
+    // A computer decides at no start, so a choice that the open could not read would stay unknown,
+    // and with no connection every local command would be refused: the decision is woken once where
+    // the choice is unknown, and a failed one is tried again by itself.
+    if cfg!(mobile)
+        || state
+            .device()
+            .is_ok_and(|device| device.host_in_use().is_err())
+    {
+        state.takeup().wake();
     }
     open_recovery(app);
     open_mailbox(app);
