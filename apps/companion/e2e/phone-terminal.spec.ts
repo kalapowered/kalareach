@@ -38,9 +38,18 @@ function seeCursor(page: Page) {
     const cursor = document.querySelector('[data-testid="terminal-cursor"]')
     const surface = document.querySelector('[data-testid="mobile-terminal"]')
     const grid = document.querySelector('.m-terminal-grid')
-    if (cursor === null || surface === null || grid === null) return null
+    const body = surface?.closest('.ms-body') ?? null
+    if (cursor === null || surface === null || grid === null || body === null) return null
     const box = cursor.getBoundingClientRect()
-    const frame = surface.getBoundingClientRect()
+    // What of the frame a person sees: the view's body clips the frame, so the frame's own box may reach past it.
+    const whole = surface.getBoundingClientRect()
+    const clip = body.getBoundingClientRect()
+    const frame = {
+      top: Math.max(whole.top, clip.top),
+      bottom: Math.min(whole.bottom, clip.bottom),
+      left: Math.max(whole.left, clip.left),
+      right: Math.min(whole.right, clip.right)
+    }
     const style = getComputedStyle(grid)
     const viewport = window.visualViewport
     const bottom = viewport === null ? window.innerHeight : viewport.offsetTop + viewport.height
