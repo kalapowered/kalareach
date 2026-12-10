@@ -91,6 +91,21 @@ async fn until_connected(companion: &Companion, within: Duration) -> bool {
     .is_ok()
 }
 
+/// Puts a file that no one can read as a list where the list of paired hosts is kept, and keeps the
+/// real list beside it. The place is never empty, so a decision never reads an absent list, which
+/// is an empty one and needs no retry.
+fn spoil_the_list(list: &Path) -> std::path::PathBuf {
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(list, &aside).expect("the list is kept aside");
+    std::fs::write(list, b"this is not a list").expect("the list is spoiled");
+    aside
+}
+
+/// Puts the real list back over the spoiled one in one step.
+fn mend_the_list(list: &Path, aside: &Path) {
+    std::fs::rename(aside, list).expect("the list is back");
+}
+
 /// Lets every choice that is under way end: each one that reaches the pause inside the gate is let
 /// go, until none has come for [`QUIET`], and then the gate is taken once.
 async fn until_no_choice_is_under_way(companion: &Companion) {
@@ -233,11 +248,9 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     let phone = phone_on(data, &host);
     let companion = &phone.companion;
 
-    // A directory stands where the list is kept, so reading it fails.
+    // A file that is no list stands where the list is kept, so reading it fails.
     let file = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
-    let aside = file.with_file_name("hosts.aside");
-    std::fs::rename(&file, &aside).expect("the list is put aside");
-    std::fs::create_dir(&file).expect("a directory stands in its place");
+    let aside = spoil_the_list(&file);
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
         in_use(companion),
@@ -245,8 +258,7 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
         "a list that cannot be read chooses nothing"
     );
 
-    std::fs::remove_dir(&file).expect("the place is free");
-    std::fs::rename(&aside, &file).expect("the list is back");
+    mend_the_list(&file, &aside);
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -434,15 +446,12 @@ async fn the_reads_of_the_records_keep_their_answers_apart() {
     assert!(matches!(device.use_read(), UseRead::State(_)));
 
     let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
-    let aside = list.with_file_name("hosts.aside");
-    std::fs::rename(&list, &aside).expect("the list is put aside");
-    std::fs::create_dir(&list).expect("a directory stands in its place");
+    let aside = spoil_the_list(&list);
     assert!(
         device.host_in_use().is_err(),
         "a host in use whose records cannot be read is an error, not none"
     );
-    std::fs::remove_dir(&list).expect("the place is free");
-    std::fs::rename(&aside, &list).expect("the list is back");
+    mend_the_list(&list, &aside);
     assert!(device.host_in_use().expect("the records read").is_some());
     host.stop().await;
 }
@@ -1232,9 +1241,7 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
     the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &host, "Studio");
     let file = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
-    let aside = file.with_file_name("hosts.aside");
-    std::fs::rename(&file, &aside).expect("the list is put aside");
-    std::fs::create_dir(&file).expect("a directory stands in its place");
+    let aside = spoil_the_list(&file);
     let phone = phone_on(data, &host);
     let companion = &phone.companion;
 
@@ -1250,8 +1257,7 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
         "a retry is named: {words}"
     );
 
-    std::fs::remove_dir(&file).expect("the place is free");
-    std::fs::rename(&aside, &file).expect("the list is back");
+    mend_the_list(&file, &aside);
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
@@ -1490,9 +1496,7 @@ async fn a_list_that_cannot_be_read_gives_no_host_to_a_command_and_the_host_retu
     );
 
     let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
-    let aside = list.with_file_name("hosts.aside");
-    std::fs::rename(&list, &aside).expect("the list is put aside");
-    std::fs::create_dir(&list).expect("a directory stands in its place");
+    let aside = spoil_the_list(&list);
     assert!(
         companion.device().host_in_use().is_err(),
         "a list that cannot be read is an error, not none"
@@ -1502,8 +1506,7 @@ async fn a_list_that_cannot_be_read_gives_no_host_to_a_command_and_the_host_retu
         "no command goes to a host while the list cannot be read"
     );
 
-    std::fs::remove_dir(&list).expect("the place is free");
-    std::fs::rename(&aside, &list).expect("the list is back");
+    mend_the_list(&list, &aside);
     assert!(
         state.paired_context().is_some(),
         "the host in use comes back with the list"
