@@ -136,6 +136,13 @@ fn a_mapping_that_goes_while_the_scan_reads_is_not_memory_left_unread() {
     shellpkg::a_mapping_that_goes_while_the_scan_reads_is_not_memory_left_unread();
 }
 
+/// KR-REQ-07.36
+#[test]
+#[ignore = "drives this tree's built Fish package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn the_reader_offers_the_protocol_of_its_kind() {
+    shellpkg::the_reader_offers_the_protocol_of_its_kind(FISH);
+}
+
 /// KR-REQ-07.36, KR-REQ-07.85, KR-REQ-20.03: the proof the package's own SHA-256 and HMAC-SHA-256
 /// compute is the worker's HMAC-SHA-256 of the same transcript.
 #[test]

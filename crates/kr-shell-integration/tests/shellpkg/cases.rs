@@ -319,21 +319,29 @@ impl Session {
     }
 }
 
+/// KR-REQ-07.34, KR-REQ-07.35, KR-REQ-07.36, KR-REQ-07.37: the protocol a reader offers in its hello
+/// is the one of its kind.
+///
+/// The readers that can refuse a launch for a table of their shell offer the protocol that a worker
+/// of the first protocol does not speak, so that worker refuses them at the start. The PowerShell
+/// reader has no such refusal and still offers the first.
+pub fn the_reader_offers_the_protocol_of_its_kind(kind: ShellKind) {
+    let package = Package::built(kind);
+    let session = Session::start(&package);
+    let protocol = if kind == ShellKind::PowerShell {
+        BRIDGE_PROTOCOL_FIRST
+    } else {
+        BRIDGE_PROTOCOL
+    };
+    assert_eq!(session.hello.protocol, protocol);
+}
+
 /// KR-REQ-07.34, KR-REQ-07.35, KR-REQ-07.85, and `handshake-accept`.
 pub fn the_handshake_declares_the_packaged_reader(kind: ShellKind) {
     let package = Package::built(kind);
     let mut session = Session::start(&package);
     let hello = session.hello.clone();
 
-    // The readers that can refuse a launch for a table of their shell offer the protocol that a
-    // worker of the first protocol does not speak, so that worker refuses them at the start. The
-    // PowerShell reader has no such refusal and still offers the first.
-    let protocol = if kind == ShellKind::PowerShell {
-        BRIDGE_PROTOCOL_FIRST
-    } else {
-        BRIDGE_PROTOCOL
-    };
-    assert_eq!(hello.protocol, protocol);
     assert_eq!(hello.session_id, session.session_id);
     assert_eq!(hello.shell.kind, kind);
     // The declaration is exactly this shell's own reader, which is what `qualify` admits.

@@ -238,6 +238,13 @@ fn an_answer_behind_one_that_was_cut_short_is_taken_out_before_the_editor_starts
     shellpkg::an_answer_behind_one_that_was_cut_short_is_taken_out_before_the_editor_starts(PWSH);
 }
 
+/// KR-REQ-07.37
+#[test]
+#[ignore = "drives this tree's qualified PSReadLine package; it runs with --include-ignored where the packages are built and qualified, as continuous integration's shell-packages job does"]
+fn the_reader_offers_the_protocol_of_its_kind() {
+    shellpkg::the_reader_offers_the_protocol_of_its_kind(PWSH);
+}
+
 /// KR-REQ-07.37, KR-REQ-07.85
 #[test]
 #[ignore = "drives this tree's qualified PSReadLine package; it runs with --include-ignored where the packages are built and qualified, as continuous integration's shell-packages job does"]
