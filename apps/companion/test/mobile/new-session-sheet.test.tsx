@@ -9,9 +9,10 @@
 import type { SessionCreateParams } from '@kalareach/protocol'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort, HostRow } from '../../src/host/port'
 import {
@@ -88,6 +89,12 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve }
 }
 
+/** The message in passing, as the application holds it: the phone shell draws it, a place by itself does not. */
+function Said(): ReactNode {
+  const { toast } = useApp()
+  return <p data-testid="said">{toast?.text ?? ''}</p>
+}
+
 function place(
   port: HostPort,
   on: {
@@ -105,6 +112,7 @@ function place(
         onOpenComputers={on.onOpenComputers ?? (() => undefined)}
         connected
       />
+      <Said />
     </AppProvider>
   )
 }
@@ -137,7 +145,7 @@ async function pass(milliseconds: number): Promise<void> {
   })
 }
 
-/** The passing messages that say `words`: a message is both drawn and announced, so there may be two. */
+/** The passing message, where it says `words`: the one the application holds, drawn by `Said`. */
 function said(words: string | RegExp): HTMLElement[] {
   return screen.queryAllByText(words)
 }
