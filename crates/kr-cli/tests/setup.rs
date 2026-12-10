@@ -3121,9 +3121,11 @@ fn the_wait_sentence_stands_after_the_sign_in_and_before_the_pairing_in_every_co
                 .iter()
                 .position(|event| *event == Event::Ran(Call::AccountSignIn))
                 .expect("the sign-in ran");
-            // The command's own lines are held back: the person sees setup's sentence and no
-            // address of the command's, because a page opened. The forward sentence is said once
-            // where there is no display or the shell is remote, and before the command runs.
+            // The command's own lines are held back: the person sees setup's sentence. The stand-in's
+            // launcher answers that a page opened in every state, and the address is said exactly
+            // where the person cannot see a page open (no display, or a remote shell). The forward
+            // sentence is said once there too, and before the command runs.
+            let seen = desktop && !remote;
             let forwards: Vec<usize> = events
                 .iter()
                 .enumerate()
@@ -3141,19 +3143,29 @@ fn the_wait_sentence_stands_after_the_sign_in_and_before_the_pairing_in_every_co
                 forwards.iter().all(|place| *place < started),
                 "desktop {desktop}, remote {remote}"
             );
-            assert!(
-                events.iter().all(|event| !matches!(
-                    event,
-                    Event::Said(line) if line.contains(SIGN_IN_ADDRESS)
-                )),
+            let addresses = events
+                .iter()
+                .filter(
+                    |event| matches!(event, Event::Said(line) if line.ends_with(SIGN_IN_ADDRESS)),
+                )
+                .count();
+            assert_eq!(
+                addresses,
+                usize::from(!seen),
                 "desktop {desktop}, remote {remote}"
             );
             // The wait sentence is said once, after the command ran, and no come-back line is said
-            // before the sign-in starts.
+            // before the sign-in starts. Where a page opened for the person it names the page; where
+            // the address was said it is the sentence that follows the address.
+            let wait = if seen {
+                SIGN_IN_SENTENCE
+            } else {
+                "Setup goes on when you are signed in."
+            };
             let sentences: Vec<usize> = events
                 .iter()
                 .enumerate()
-                .filter(|(_, event)| matches!(event, Event::Said(line) if line == SIGN_IN_SENTENCE))
+                .filter(|(_, event)| matches!(event, Event::Said(line) if line == wait))
                 .map(|(place, _)| place)
                 .collect();
             assert_eq!(sentences.len(), 1, "desktop {desktop}, remote {remote}");
@@ -3251,6 +3263,24 @@ fn the_sign_in_names_the_case_of_no_display_only_there_and_explains_nothing_befo
         assert_eq!(
             forward,
             !desktop || remote,
+            "desktop: {desktop}, remote: {remote}"
+        );
+        // The launcher answers that a page opened in every state. The sign-in line gives the
+        // address where the person cannot see a page open, and names the page where they can.
+        let address = events
+            .iter()
+            .any(|event| matches!(event, Event::Said(line) if line.ends_with(SIGN_IN_ADDRESS)));
+        let page = events
+            .iter()
+            .any(|event| matches!(event, Event::Said(line) if line == SIGN_IN_SENTENCE));
+        assert_eq!(
+            address,
+            !desktop || remote,
+            "desktop: {desktop}, remote: {remote}"
+        );
+        assert_eq!(
+            page,
+            desktop && !remote,
             "desktop: {desktop}, remote: {remote}"
         );
     }
@@ -5072,12 +5102,10 @@ fn the_sign_in_is_waited_for_and_the_pairing_starts_only_after_it_stands() {
         account_document("waiting_for_browser"),
         account_document("signed_in"),
     ]);
-    let results = execute(
-        &world.with_everything(),
-        &asking(),
-        &stand,
-        &mut Record::default(),
-    );
+    // A desktop where the person sits: the page that opened is named, and no address is given.
+    let mut host = world.with_everything();
+    host.machine.desktop = true;
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
     assert_eq!(
         stand.waited(),
