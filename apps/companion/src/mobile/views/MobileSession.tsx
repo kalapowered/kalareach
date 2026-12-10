@@ -735,6 +735,11 @@ export function MobileSession({
       ? { columns, rows }
       : FALLBACK_GRID
   }, [])
+  // The terminal's rows now and what one row takes in pixels, for the row of agent starts to weigh its place.
+  const terminalRoom = useCallback((): { rows: number; rowHeight: number } | null => {
+    const cell = cellOf(cellProbe.current)
+    return cell === null ? null : { rows: measure().rows, rowHeight: cell.height }
+  }, [measure])
 
   // The terminal's surface is drawn, and its view is open, while the pane is the terminal and the
   // opening includes the live screen: this is the one condition for both, and for the watch on the
@@ -1948,6 +1953,8 @@ export function MobileSession({
             typing={typingToProgram}
             connected={connected === true}
             target={target}
+            keyboardUp={keyboardUp}
+            terminalRoom={terminalRoom}
           />
           {pane === 'terminal' && liveScreen !== false && showsLiveScreen ? (
             <TerminalDock

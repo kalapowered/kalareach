@@ -5,17 +5,45 @@
  * The row comes and goes with the prompt, often, and never moves: it is drawn or it is not. It scrolls
  * sideways where its controls are wider than the screen. A launch the host refuses is explained in a
  * message in passing, which does not depend on the row being there: a launch takes the row away.
+ *
+ * The terminal's room comes first. The row is an offer, and where a keyboard stands over the page or
+ * the window is a phone's made short by one, it is not drawn when the terminal with it would keep
+ * fewer rows than it must. It is not in the tree while it gives way, and it is back when the room is.
  */
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CommitButton } from '../../components/ui'
 import { CHIPS_NAME, chipName } from './launch-chips'
+import { rowGivesWay } from './launch-room'
 import { useLaunchChips, type LaunchChipsInput } from './useLaunchChips'
 import './launch-chips.css'
 
 /** The room a control has, in points, at the least. */
 const LEAST_TARGET = 44
+
+/** A window that a phone's keyboard made short: the style file's own rule for the session screen. */
+const SHORT_WINDOW = '(max-height: 530px) and (max-width: 480px)'
+
+/** The terminal's room as it is now: its rows, and what one row takes in pixels. */
+export interface TerminalRoom {
+  readonly rows: number
+  readonly rowHeight: number
+}
+
+/** Whether a keyboard stands over the page or the window is short: where the terminal's room is weighed. */
+function weighing(keyboardUp: boolean): boolean {
+  return keyboardUp || (typeof window.matchMedia === 'function' && window.matchMedia(SHORT_WINDOW).matches)
+}
+
+/** What the row takes of the room under it, in pixels: its own height and the gap that follows it. */
+function pixelsTaken(row: HTMLElement): number {
+  const frame = row.parentElement
+  if (frame === null) return 0
+  const box = frame.getBoundingClientRect()
+  const next = frame.nextElementSibling?.getBoundingClientRect()
+  return next === undefined ? box.height : next.top - box.top
+}
 
 /** How much of a control the row's edge leaves in sight, and how much it hides, in pixels. */
 const PEEK = 16
@@ -51,14 +79,65 @@ function showThatMoreFollow(row: HTMLElement): void {
 /** The row of controls that start an agent, or nothing where the row has no place. */
 export function LaunchChips({
   target,
+  keyboardUp,
+  terminalRoom,
   ...input
 }: LaunchChipsInput & {
   /** The size of a target on this platform, in points. */
   readonly target: number
+  /** Whether a software keyboard stands over the page. */
+  readonly keyboardUp: boolean
+  /** The terminal's room now, or nothing while it cannot be measured. */
+  readonly terminalRoom: () => TerminalRoom | null
 }): ReactNode {
   const chips = useLaunchChips(input)
   const { drawing } = chips
   const row = useRef<HTMLDivElement | null>(null)
+  // Whether the row gives way to the terminal's room, what it took of it when it last stood (in pixels,
+  // kept for the weighing while it is gone), and the session screen that held it.
+  const [gives, setGives] = useState(false)
+  const took = useRef(0)
+  const screen = useRef<HTMLElement | null>(null)
+  const wanted = drawing.kind === 'row'
+  // The room is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
+  // The answer comes from the room the terminal has without the row and from the row's own height.
+  useLayoutEffect(() => {
+    if (!wanted) return undefined
+    const weigh = (): void => {
+      const element = row.current
+      screen.current = element?.closest<HTMLElement>('.m-session') ?? screen.current
+      if (!weighing(keyboardUp)) {
+        setGives(false)
+        return
+      }
+      if (element !== null) took.current = pixelsTaken(element)
+      const room = terminalRoom()
+      if (room === null || room.rowHeight <= 0 || took.current <= 0) {
+        setGives(false)
+        return
+      }
+      const answer = rowGivesWay({
+        rows: room.rows,
+        standing: element !== null,
+        taken: took.current / room.rowHeight
+      })
+      // A control of the row that has the focus as the row goes passes it to the terminal's own field.
+      if (answer && element?.contains(document.activeElement) === true) {
+        screen.current?.querySelector<HTMLElement>('[data-program-keyboard]')?.focus()
+      }
+      setGives(answer)
+    }
+    weigh()
+    const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(weigh)
+    if (screen.current !== null) watching?.observe(screen.current)
+    if (row.current !== null) watching?.observe(row.current)
+    const media = typeof window.matchMedia === 'function' ? window.matchMedia(SHORT_WINDOW) : null
+    media?.addEventListener('change', weigh)
+    return () => {
+      watching?.disconnect()
+      media?.removeEventListener('change', weigh)
+    }
+  }, [wanted, gives, keyboardUp, terminalRoom])
   // The session screen that a pressed control had the focus in, when the press took the row away.
   const owed = useRef<Element | null>(null)
   // A launch takes the whole row with it, the pressed control too, and the focus it held would fall to
@@ -85,8 +164,8 @@ export function LaunchChips({
     return () => {
       watching.disconnect()
     }
-  }, [offers])
-  if (drawing.kind !== 'row') return null
+  }, [offers, gives])
+  if (drawing.kind !== 'row' || gives) return null
   const size = Math.max(LEAST_TARGET, target)
   return (
     <div className="launch-chips" data-testid="launch-chips">

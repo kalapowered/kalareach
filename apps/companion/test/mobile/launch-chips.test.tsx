@@ -118,7 +118,15 @@ function draw(
       {/* The session screen: the row stands in it, and so does the terminal's own keyboard. */}
       <div className="m-session">
         <textarea data-program-keyboard="" aria-label="Type to the program" />
-        <LaunchChips {...HELD} launch={link} target={44} {...given} {...next} />
+        <LaunchChips
+          {...HELD}
+          launch={link}
+          target={44}
+          keyboardUp={false}
+          terminalRoom={() => null}
+          {...given}
+          {...next}
+        />
       </div>
       <Said />
     </AppProvider>
