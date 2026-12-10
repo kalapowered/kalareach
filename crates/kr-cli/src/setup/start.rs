@@ -1,9 +1,9 @@
 //! The step that starts the host's daemon, and what setup reads of the machine to choose which
-//! questions to ask about starting by itself and about sleep.
+//! steps have work about starting by itself and about sleep.
 //!
-//! The facts of [`Machine`] choose which questions show and which words say. No refusal and no
-//! safety check rests on one of them: the commands that make a start refuse root and a keyring
-//! host themselves.
+//! The facts of [`Machine`] choose which of those steps have work and which words say. No refusal
+//! and no safety check rests on one of them: the commands that make a start refuse root and a
+//! keyring host themselves.
 
 use std::path::Path;
 

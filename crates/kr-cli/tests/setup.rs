@@ -21,7 +21,7 @@ use kr_cli::report::Completion;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
-use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, execute};
+use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_steps};
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
@@ -74,6 +74,11 @@ struct Stand {
     read_takes: Option<Duration>,
     /// Each read that had a bound of its own: the bound, and the stand-in's clock when it began.
     bounded_reads: RefCell<Vec<(Duration, Duration)>>,
+    /// The state folder whose setup record is read when the sign-in command starts.
+    watched: Option<PathBuf>,
+    /// What the setup record held when the sign-in command started: nothing where the stand-in did
+    /// not see a sign-in start, and `Some(None)` where no record stood.
+    record_at_sign_in: RefCell<Option<Option<String>>>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -137,7 +142,20 @@ impl Stand {
             browser: true,
             read_takes: None,
             bounded_reads: RefCell::new(Vec::new()),
+            watched: None,
+            record_at_sign_in: RefCell::new(None),
         }
+    }
+
+    /// A stand-in that reads the setup record in `state` at the moment the sign-in command starts.
+    fn watching_the_record_in(mut self, state: PathBuf) -> Self {
+        self.watched = Some(state);
+        self
+    }
+
+    /// What the setup record held when the sign-in command started, where it started.
+    fn record_at_sign_in(&self) -> Option<Option<String>> {
+        self.record_at_sign_in.borrow().clone()
     }
 
     /// A stand-in whose reads that have a bound of their own take this long, up to the bound.
@@ -526,6 +544,12 @@ impl Surface for Stand {
     }
 
     fn act(&self, call: &Call) -> Ran {
+        if *call == Call::AccountSignIn
+            && let Some(state) = &self.watched
+        {
+            *self.record_at_sign_in.borrow_mut() =
+                Some(fs::read_to_string(state.join("setup.json")).ok());
+        }
         let ran = self.invoke(call);
         // The sign-in command prints its document. Any other command prints what the real one
         // prints. A run at a terminal holds it back: it is given as the command's output, and shown
@@ -581,6 +605,17 @@ impl Surface for Stand {
             .unwrap_or_else(|| i32::from(self.failing.contains(call.retry())));
         Some(code)
     }
+}
+
+/// Runs the steps of `plan` as a run does after its opening, with the notice of the daily read not
+/// shown yet, and with nothing that keeps the record before the sign-in.
+fn execute(
+    host: &Host,
+    plan: &Plan,
+    surface: &dyn Surface,
+    record: &mut Record,
+) -> Vec<(Step, Outcome)> {
+    kr_cli::setup::steps::execute(host, plan, surface, record, false, &mut |_, _| {})
 }
 
 /// A temporary home folder, with the programs a person's search path holds.
@@ -3716,6 +3751,56 @@ fn the_mark_of_the_daily_read_goes_down_only_where_the_words_were_said_and_a_ste
             .iter()
             .all(|line| !line.contains("updates.check")),
         "a build without the address says nothing of the read"
+    );
+}
+
+#[test]
+fn the_daily_read_notice_stands_directly_above_the_prompt_and_is_said_once() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.telling = Some(telling());
+    let stand = Stand::new();
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    let events = stand.events.borrow();
+    let notice: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, Event::Said(line) if line.contains("updates.check")))
+        .map(|(place, _)| place)
+        .collect();
+    assert_eq!(notice.len(), 1, "the words are said once");
+    let prompt = events
+        .iter()
+        .position(|event| matches!(event, Event::Asked(_)))
+        .expect("the prompt");
+    assert_eq!(
+        notice[0] + 1,
+        prompt,
+        "the notice is the last thing before the prompt: {events:?}"
+    );
+}
+
+#[test]
+fn the_record_stands_before_the_sign_in_starts() {
+    let world = World::new();
+    let stand = Stand::new().watching_the_record_in(world.state());
+    let _completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    let held = stand
+        .record_at_sign_in()
+        .expect("the sign-in started")
+        .expect("a record stood when the sign-in started");
+    assert!(
+        held.contains(r#""shell":"done""#),
+        "a stop in the wait leaves what the steps before it did: {held}"
+    );
+    assert!(
+        !held.contains(r#""account""#),
+        "the record before the sign-in does not hold the sign-in: {held}"
+    );
+    let end = fs::read_to_string(world.state().join("setup.json")).expect("the record at the end");
+    assert!(
+        end.contains(r#""account":"done""#),
+        "the record at the end holds the sign-in: {end}"
     );
 }
 
