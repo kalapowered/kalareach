@@ -1,6 +1,7 @@
 //! A stopped attempt is marked in its file, and every later write of that attempt, and every
 //! launch, meets the mark: the first write records nothing, an update refuses, the attempt's own
-//! clear still removes the file, and a new attempt writes a file with no mark.
+//! clear leaves the mark and only the stop's owner clears it, and a new attempt writes a file with
+//! no mark.
 //!
 //! The writer lock belongs to one `PairedHosts` instance, so a second instance on the same folder
 //! sees the mark when its own operation starts later; it is not excluded from an operation that is
