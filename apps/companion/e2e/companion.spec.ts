@@ -2541,6 +2541,33 @@ test.describe('how the host presents a raw view', () => {
         expect(found, 'what a hit test at its centre finds').toBe(true)
         await control.click()
         await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+        // The view the first tap asked for comes to rest before the next tap: the page rests the field on
+        // the keyboard's edge and the tab row moves with that scroll, and a press on a row that moves
+        // between its down and its up has no click. The wait ends at the layout's rest, for at most
+        // 600 frames; what the tab then does is the assertion's.
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              const place = (): string => {
+                const tab = document.querySelector('[role="tab"][aria-selected="false"]')?.getBoundingClientRect()
+                const composer = document.querySelector('.m-composer')?.getBoundingClientRect()
+                const main = document.querySelector('.m-main')
+                return [main?.scrollTop, tab?.top, tab?.height, composer?.top, composer?.height].join(' ')
+              }
+              let last = place()
+              let steady = 0
+              let frames = 0
+              const look = (): void => {
+                const now = place()
+                steady = now === last ? steady + 1 : 0
+                last = now
+                frames += 1
+                if (steady >= 10 || frames >= 600) resolve()
+                else requestAnimationFrame(look)
+              }
+              requestAnimationFrame(look)
+            })
+        )
         // And back: the conversation draws its tab row at every height.
         await page.getByRole('tab', { name: 'Terminal' }).click()
         await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
