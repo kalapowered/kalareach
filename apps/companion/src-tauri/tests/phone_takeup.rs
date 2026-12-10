@@ -19,7 +19,7 @@ use std::time::Duration;
 use companion_tauri::device::usefile::{Mark, UseState};
 use companion_tauri::device::{HOSTS_DIRECTORY, UseRead};
 use companion_tauri::state::testing::ChoicePoint;
-use kr_client::pairing::candidate::CandidateRoom;
+use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
 use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::paired::{AttemptMode, PairedHost, PairedHosts, PendingAttempt, Resumable};
 use kr_crypto::keys::DeviceKeys;
@@ -31,8 +31,8 @@ use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
 use serde_json::json;
 use support::{
-    Companion, LinkControl, NoOwner, Phone, StubIntake, pair, reference_for,
-    unpaired_phone_controlled,
+    Companion, LinkControl, NoOwner, Phone, StubIntake, awaiting_under, pair, reference_for,
+    unpaired_phone, unpaired_phone_controlled,
 };
 use tauri::Manager as _;
 
@@ -1307,6 +1307,247 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
         "no attempt is left to resume"
     );
     kept.stop().await;
+    waited_for.stop().await;
+}
+
+/// A direct invitation of `host` is read into the phone's pasted slot, as a person pastes it, and
+/// no pairing starts.
+async fn pasted_invitation_of(phone: &Phone, host: &Host, owner: &DeviceKeys) {
+    let mut client = host.client().await;
+    let invited = calls::invite_direct(
+        host.environment_id,
+        &mut client,
+        InviteGrantKind::SessionInvitation,
+        &proposal(&[ActionRight::SessionView]),
+        &Signer::OwnerDevice(owner),
+    )
+    .await
+    .expect("a direct invitation");
+    let InviteEntry::Direct { qr_text } = &invited.entry else {
+        panic!("a direct invitation");
+    };
+    phone.paste.copy(qr_text.as_str(), false);
+    phone
+        .companion
+        .call("pairing_paste", json!({}))
+        .expect("the invitation is read");
+}
+
+/// Waits until `control` holds `count` connections, for at most [`TAKEN_WITHIN`].
+async fn until_held(control: &LinkControl, count: usize) {
+    tokio::time::timeout(TAKEN_WITHIN, async {
+        while control.held() != count {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the connections are held");
+}
+
+/// A forget stops the attempt that waits on the network, and waits for its end: the computer that
+/// the attempt was to pair with is not recorded, and a pairing that the person starts after the
+/// forget is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing_records() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let listed = Host::start(&owner).await;
+    let waited_for = Host::start(&owner).await;
+    let control = LinkControl::new();
+    let phone = unpaired_phone_controlled(&waited_for, &control);
+    let companion = &phone.companion;
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(paired_with(&listed, "Desk"))
+        .expect("the first host is listed");
+
+    pasted_invitation_of(&phone, &waited_for, &owner).await;
+    control.hold();
+    companion
+        .call("pairing_start_read", json!({}))
+        .expect("the attempt starts");
+    until_held(&control, 1).await;
+    assert!(
+        !matches!(companion.device().view().state, AttemptState::Idle),
+        "the attempt waits on the network before it keeps its file"
+    );
+
+    companion
+        .call(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &listed) }),
+        )
+        .expect("the first host is forgotten");
+    assert!(
+        matches!(companion.device().view().state, AttemptState::Idle),
+        "the forget ended the attempt and waited for its end"
+    );
+    control.stop_holding();
+    control.release_all();
+    tokio::time::sleep(QUIET).await;
+    assert!(
+        listed_by(companion).is_empty(),
+        "no computer is recorded by the attempt that the forget stopped"
+    );
+    assert!(
+        matches!(
+            companion.device().pairing().hosts.waiting_attempt(),
+            Ok(None)
+        ),
+        "the stopped attempt left no file"
+    );
+
+    pair(&phone, &waited_for, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        listed_by(companion)
+            .iter()
+            .map(|each| each.host_device_id)
+            .collect::<Vec<_>>(),
+        vec![declared_by(&waited_for)],
+        "a pairing started after the forget records its computer"
+    );
+    listed.stop().await;
+    waited_for.stop().await;
+}
+
+/// A start is refused while a forget is under way, from the moment it has stopped the attempt until
+/// it has written, and is allowed again once it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_done() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let listed = Host::start(&owner).await;
+    let other = Host::start(&owner).await;
+    let phone = unpaired_phone(&other);
+    let companion = &phone.companion;
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(paired_with(&listed, "Desk"))
+        .expect("the host is listed");
+    pasted_invitation_of(&phone, &other, &owner).await;
+
+    // The choice gate is held, so the forget stops at it after it has taken its place.
+    let (gate_taken, taken) = tokio::sync::oneshot::channel::<()>();
+    let (let_go, waiting) = std::sync::mpsc::channel::<()>();
+    let handle = companion.app.handle().clone();
+    let holder = tokio::task::spawn_blocking(move || {
+        handle
+            .state::<companion_tauri::AppState>()
+            .under_the_choice_gate(|| {
+                let _ = gate_taken.send(());
+                let _ = waiting.recv_timeout(TASK_ENDS_WITHIN);
+            });
+    });
+    tokio::time::timeout(TAKEN_WITHIN, taken)
+        .await
+        .expect("the gate is taken")
+        .expect("the holder says so");
+    let forgetting = companion.start_call(
+        "hosts_forget",
+        json!({ "reference": reference_for(companion, &listed) }),
+    );
+    let refused = tokio::time::timeout(TAKEN_WITHIN, async {
+        loop {
+            match companion.call("pairing_start_read", json!({})) {
+                Err(refusal) if refusal.to_string().contains("is being forgotten") => {
+                    return refusal;
+                }
+                _ => tokio::time::sleep(Duration::from_millis(25)).await,
+            }
+        }
+    })
+    .await
+    .expect("a start is refused while the forget is under way");
+    assert!(
+        listed_by(companion).len() == 1 && refused.to_string().contains("try again"),
+        "the host is still listed while the forget waits: {refused}"
+    );
+
+    let_go.send(()).expect("the holder is waiting");
+    tokio::time::timeout(TAKEN_WITHIN, forgetting)
+        .await
+        .expect("the forget ends")
+        .expect("the call ends")
+        .expect("the host is forgotten");
+    holder.await.expect("the holder ends");
+    assert!(listed_by(companion).is_empty(), "the host is forgotten");
+    let started = companion
+        .call("pairing_start_read", json!({}))
+        .expect_err("no invitation is held");
+    assert!(
+        !started.to_string().contains("is being forgotten"),
+        "a start is no longer refused for the forget: {started}"
+    );
+    listed.stop().await;
+    other.stop().await;
+}
+
+/// A forget whose attempt does not end within the bound fails and changes nothing: the host stays
+/// listed. The attempt is held inside a write of the records, where an abort cannot reach it, and a
+/// forget that is asked once it has been let go succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_that_the_attempt_keeps_waiting_fails_and_changes_nothing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let listed = Host::start(&owner).await;
+    let waited_for = Host::start(&owner).await;
+    let phone = unpaired_phone(&waited_for);
+    let companion = &phone.companion;
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(paired_with(&listed, "Desk"))
+        .expect("the host is listed");
+    let awaiting = awaiting_under(
+        &phone,
+        &waited_for,
+        &owner,
+        proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    let held = companion
+        .device()
+        .pairing()
+        .hosts
+        .hold_before_attempt_write();
+    awaiting.approved_without_waiting(&waited_for, &owner).await;
+    assert!(
+        tokio::task::block_in_place(|| held.wait_reached(TAKEN_WITHIN)),
+        "the attempt reached its next write of the records"
+    );
+
+    companion
+        .device()
+        .bound_the_forget_wait(Duration::from_millis(300));
+    let reference = reference_for(companion, &listed);
+    let refusal = companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect_err("the attempt does not end within the bound");
+    assert!(
+        refusal.to_string().contains("has not ended yet"),
+        "the forget says why: {refusal}"
+    );
+    assert!(
+        listed_by(companion)
+            .iter()
+            .any(|each| each.host_device_id == declared_by(&listed)),
+        "the host stays listed"
+    );
+
+    held.release();
+    companion.device().bound_the_forget_wait(TASK_ENDS_WITHIN);
+    companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect("the host is forgotten once the attempt has ended");
+    assert!(
+        !listed_by(companion)
+            .iter()
+            .any(|each| each.host_device_id == declared_by(&listed)),
+        "the host is gone"
+    );
+    listed.stop().await;
     waited_for.stop().await;
 }
 

@@ -100,7 +100,9 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 /// leaves the connection.
 ///
 /// A local action. It reaches no host, so it works for one that no longer answers, among them one
-/// that revoked this computer. When `host` is the one in use its connection ends and none is in use
+/// that revoked this computer. It first stops the attempt of this computer and waits for its end,
+/// so a pairing that began before the forget cannot record a host after it, and no attempt begins
+/// until the records have been written. When `host` is the one in use its connection ends and none is in use
 /// until the person chooses another; any other host's connection is left as it is. What the push
 /// desk keeps of the host goes with it, and the owner has let go of what it held of the host. The
 /// device's one endpoint then forgets the host: its address lookups and the relays that no other
@@ -117,15 +119,21 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 /// # Errors
 ///
 /// Returns a local failure when this computer's pairing records could not be changed, and then the
-/// host is still listed.
+/// host is still listed; and a refusal when the attempt did not end within its bound, and then
+/// nothing has changed.
 pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> Result<Publication> {
     let state = app.state::<AppState>();
     let device = state.device()?;
-    state.forget_host(
+    // Before the gate, with no lock held: the attempt of this device is stopped and its end is
+    // waited for, and no attempt begins until the records have been written.
+    let order = device.order_forget().await?;
+    let forgotten = state.forget_host(
         host.host_device_id,
         "no host is in use: you forgot the one this application was reaching",
         || device.forget_host(host.host_device_id).map(|_| ()),
-    )?;
+    );
+    drop(order);
+    forgotten?;
     // The feed of a host this computer no longer reaches is one it no longer reads, so a request
     // it left there is not waited for: nothing could say it is settled.
     if let Ok(settings) = state.settings() {

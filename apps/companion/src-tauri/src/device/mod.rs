@@ -66,6 +66,15 @@ pub const HELD_FOR: Duration = Duration::from_secs(5 * 60);
 /// the owner of a stop still waits for the attempt to end.
 const NOT_ENDED: &str = "the attempt has not ended yet";
 
+/// What a start, the start of a held invitation and a change of the service are refused with while
+/// a host is being forgotten: the forget stops the attempt first, and no attempt begins before it
+/// has written.
+const FORGETTING: &str = "a host is being forgotten: try again when that is done";
+
+/// How long a forget waits for the attempt of this device to end. A forget that the attempt keeps
+/// waiting longer fails and changes nothing.
+const FORGET_WAITS_FOR_ATTEMPT: Duration = Duration::from_secs(30);
+
 /// What a stop answers when the attempt ended but the clear of what it stored did not finish.
 const UNCONFIRMED: &str =
     "the attempt ended, but this computer could not confirm that what it stored is cleared";
@@ -193,19 +202,40 @@ struct Running {
     /// write. A start is refused while it is set, because an attempt admitted before then would
     /// lose its file and its state to the owner.
     ending: Option<watch::Receiver<Option<Ended>>>,
+    /// How many forgets hold the orders that keep a new attempt from beginning (see
+    /// [`ForgetOrder`]).
+    forgetting: usize,
 }
 
 impl Running {
     /// Why a start, or a change of the service, is refused now: the owner of a stop still waits
-    /// for the attempt to end, or `running_words` when an attempt runs. `None` when neither does.
+    /// for the attempt to end, a forget is under way, or `running_words` when an attempt runs.
+    /// `None` when none of these does.
     fn refusal(&self, running_words: &'static str) -> Option<CommandError> {
         if self.ending.is_some() {
             return Some(CommandError::refused(NOT_ENDED));
+        }
+        if self.forgetting > 0 {
+            return Some(CommandError::refused(FORGETTING));
         }
         self.task
             .as_ref()
             .is_some_and(|task| !task.inner().is_finished())
             .then(|| CommandError::refused(running_words))
+    }
+}
+
+/// What orders a forget against the attempt of this device. While it stands a start is refused, so
+/// no attempt begins between the end of the one that was stopped and the forget's write; it is let
+/// go when the forget has written or has failed.
+pub struct ForgetOrder {
+    device: Arc<Device>,
+}
+
+impl Drop for ForgetOrder {
+    fn drop(&mut self) {
+        let mut running = lock(&self.device.running);
+        running.forgetting = running.forgetting.saturating_sub(1);
     }
 }
 
@@ -353,6 +383,8 @@ pub struct Device {
     intake_number: watch::Sender<u64>,
     sources: Mutex<Sources>,
     running: Mutex<Running>,
+    /// How long a forget waits for the attempt to end.
+    forget_wait: Mutex<Duration>,
     progress: watch::Sender<AttemptState>,
     contact: Mutex<BTreeMap<DeviceId, Contact>>,
     /// The pairing this application's commands go to, remembered across runs in `use_file`. It
@@ -875,6 +907,7 @@ impl Device {
             intake_number: watch::channel(0).0,
             sources: Mutex::new(Sources::default()),
             running: Mutex::new(Running::default()),
+            forget_wait: Mutex::new(FORGET_WAITS_FOR_ATTEMPT),
             progress: watch::channel(AttemptState::Idle).0,
             contact: Mutex::new(BTreeMap::new()),
             in_use: Mutex::new(in_use),
@@ -1840,6 +1873,73 @@ impl Device {
             Ok(Some(Ended::Unconfirmed)) => Err(CommandError::local_failure(UNCONFIRMED)),
             Ok(Some(Ended::Unended) | None) | Err(_) => Err(CommandError::local_failure(UNENDED)),
         }
+    }
+
+    /// Orders a forget against the attempt of this device: stops the attempt, waits for its end, and
+    /// refuses every start until the returned order is dropped.
+    ///
+    /// The device has one attempt's task at most, and [`Self::run`] is the only place that spawns
+    /// it, whether the attempt was started by a person or resumed at a launch, and whether its host
+    /// is known yet or not. A forget that wrote while that task waited on the network could not tell
+    /// an attempt that began after it from one that began before it, and the one that began before
+    /// would reach the records after the forget. So the order is taken first, which refuses every
+    /// start from then on, and the task is ended by the owner that a stop uses: the stored attempt
+    /// is marked as stopped, the task is aborted and awaited, and what it stored is cleared. A task
+    /// inside a blocking call ends only when the call returns, so the wait has a bound, and a
+    /// forget that the attempt keeps waiting fails, changing nothing.
+    ///
+    /// The caller waits here with no lock held: the owner's own steps take the choice gate and the
+    /// records' writer lock, and the task needs them too.
+    ///
+    /// # Errors
+    ///
+    /// Returns a refusal when the attempt did not end within the bound, and a failure when the
+    /// application ended the owner before it knew that the task had ended. A clear of the stored
+    /// attempt that the owner could not finish is no failure of the order: the task has ended, and
+    /// the forget then deals with the file that stands.
+    pub async fn order_forget(self: &Arc<Self>) -> Result<ForgetOrder> {
+        let order = {
+            lock(&self.running).forgetting += 1;
+            ForgetOrder {
+                device: Arc::clone(self),
+            }
+        };
+        let Some(mut over) = self.end_attempt_for_forget() else {
+            return Ok(order);
+        };
+        let bound = *lock(&self.forget_wait);
+        // The outcome is cloned out of the channel's guard in the same expression: the guard is not
+        // `Send` and must not be held across a later wait.
+        let told = tokio::time::timeout(bound, over.wait_for(Option::is_some))
+            .await
+            .map(|told| told.map(|told| (*told).clone()));
+        match told {
+            Err(_elapsed) => Err(CommandError::refused(NOT_ENDED)),
+            Ok(Ok(Some(Ended::Cleared | Ended::Refused(_) | Ended::Unconfirmed))) => Ok(order),
+            Ok(Ok(Some(Ended::Unended) | None) | Err(_)) => {
+                Err(CommandError::local_failure(UNENDED))
+            }
+        }
+    }
+
+    /// Bounds how long a forget waits for the attempt to end, for a case that holds the attempt.
+    #[cfg(feature = "testing")]
+    pub fn bound_the_forget_wait(&self, within: Duration) {
+        *lock(&self.forget_wait) = within;
+    }
+
+    /// The end of the attempt's task for a forget: begins it when a task runs, joins the owner that
+    /// already ends one, and says none when no task runs.
+    fn end_attempt_for_forget(self: &Arc<Self>) -> Option<watch::Receiver<Option<Ended>>> {
+        let running = lock(&self.running);
+        if let Some(over) = &running.ending {
+            return Some(over.clone());
+        }
+        running
+            .task
+            .as_ref()
+            .is_some_and(|task| !task.inner().is_finished())
+            .then(|| self.begin_ending(running))
     }
 
     /// Takes the attempt's task, aborts it and gives it to a new owner, or joins the owner that
