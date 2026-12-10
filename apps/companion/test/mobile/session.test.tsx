@@ -2842,6 +2842,55 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
   }
 
+  // The tray's first control while a keyboard is up. It is pressed here as a click with no press before it, so that the
+  // press itself gives the control no focus to take from the field: the field leaves the focus only by the control's own act.
+  it('lowers the keyboard from the tray: the field gives up the focus, the program gets nothing and the tray closes', async () => {
+    const { port, controls } = fakeHost()
+    const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.classList.contains('m-shell')) return DOMRect.fromRect({ x: 0, y: 0, width: 390, height: 800 })
+      return this.classList.contains('m-session')
+        ? DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 610 })
+        : new DOMRect()
+    })
+    const root = document.documentElement
+    try {
+      const person = await onTerminal(port)
+      await takeControl(person, controls)
+      const more = screen.getByRole('button', { name: 'More keys and options' })
+      expect(more).toHaveAttribute('aria-expanded', 'true')
+      // No keyboard yet: the tray has no control to lower one.
+      expect(screen.queryByRole('button', { name: 'Hide keyboard' })).toBeNull()
+      act(() => {
+        root.style.setProperty('--keyboard', '300px')
+      })
+      await waitFor(() => {
+        expect(document.querySelector('.m-session')).toHaveAttribute('data-keyboard')
+      })
+      const field = programKeyboard()
+      if (field === null) throw new Error('no program keyboard')
+      act(() => {
+        field.focus()
+      })
+      expect(field).toHaveFocus()
+      const before = programInputs(controls).length
+
+      fireEvent.click(screen.getByRole('button', { name: 'Hide keyboard' }))
+      await afterTask()
+      expect(field).not.toHaveFocus()
+      expect(document.activeElement?.matches('textarea, input')).not.toBe(true)
+      expect(programInputs(controls)).toHaveLength(before)
+      expect(more).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
+    } finally {
+      rects.mockRestore()
+      root.style.removeProperty('--keyboard')
+      if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', window800)
+    }
+  })
+
   it('keeps its controls in keyboard order: the keys, the tray control, the switch and the program keyboard', async () => {
     const { port, controls } = fakeHost()
     const person = await onTerminal(port)
