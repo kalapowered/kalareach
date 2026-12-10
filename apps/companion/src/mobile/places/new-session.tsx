@@ -55,6 +55,9 @@ export const NOT_KNOWN_ELSEWHERE = 'Not known whether the session started.'
 /** What is said where the connection changed before the request left, so that nothing was sent. */
 export const NOT_STARTED_CHANGED = 'Not started. The connection changed.'
 
+/** What is said where the person pressed Start and left by Back before the request left, so that nothing was sent. */
+export const NOT_STARTED_LEFT = 'Not started.'
+
 /** What is said of a session that was made while the terminal window on the computer did not open. */
 export const NO_WINDOW = 'The terminal window did not open on the computer.'
 
@@ -435,9 +438,12 @@ export function NewSessionSheet({
     const apply = (outcome: Outcome, present: boolean): void => {
       switch (outcome.kind) {
         case 'left':
-          // The sheet closed under a change of the connection before anything was sent: that is said
-          // once. A person who left the sheet themselves has nothing to be told.
+          // The sheet closed before the request left, and nothing was sent. That is said once: with its
+          // reason where the connection changed, and in two words where the person left by Back after
+          // pressing Start. A person who never pressed Start has no request that could be left, and
+          // hears nothing.
           if (changedBeforeSending()) say(NOT_STARTED_CHANGED, 'danger')
+          else say(NOT_STARTED_LEFT, 'neutral')
           return
         case 'started':
           if (present) {
@@ -515,7 +521,8 @@ export function NewSessionSheet({
       title="New session"
       closeLabel="Close new session"
       returnTo={opener}
-      // While the host is being asked, nothing leaves the sheet: the answer says where the person goes.
+      // While the host is being asked, the sheet's own controls hold. The platform's Back still closes it,
+      // and the outcome is then said in passing.
       held={starting}
       backEntry
       onClose={onClose}
