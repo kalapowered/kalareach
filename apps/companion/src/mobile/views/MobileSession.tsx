@@ -943,7 +943,11 @@ export function MobileSession({
       window.removeEventListener('resize', onResize)
       document.removeEventListener('focusin', onResize)
     }
-  }, [])
+    // A change of view starts the lift over. The terminal view works out no lift of its own, so what the conversation
+    // worked out for its field (the extra lift, and the scroll that put the field on the keyboard's edge) must not
+    // stand there when the keyboard's height is the same across the change: the cleanup puts the scroll back and
+    // the run takes the extra lift off, in the same commit, before the view is drawn.
+  }, [pane])
 
   // Restoring the position happens after the view has drawn, which is the only moment the element
   // is tall enough to be scrolled to where it was. The conversation holds its own place (the end, or a row

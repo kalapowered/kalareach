@@ -390,6 +390,54 @@ for (const phone of PHONES) {
       ).toBeLessThanOrEqual(1)
     })
 
+    test('has no extra lift under the foot in the terminal view when the keyboard stays up from the conversation, and no frame draws it', async ({
+      page
+    }) => {
+      const field = page.getByLabel('Message this session')
+      await field.focus()
+      await keyboard(page, phone.keyboard)
+      await page.waitForTimeout(SETTLE_MS * 4)
+      // A correction that is not zero, as the conversation's lift is where the field cannot be scrolled to rest on the
+      // keyboard's edge: it is set on the session, which no measure of the keyboard changes from here on.
+      await page.locator('.m-session').evaluate((node) => {
+        node.style.setProperty('--lift-more', '24px')
+      })
+      expect(await liftOf(page), 'the conversation has an extra lift').toBeGreaterThan(0)
+      // Every frame from here on records the view and the lift that it draws with.
+      await page.evaluate(() => {
+        const frames: string[] = []
+        const state = window as unknown as { liftFrames: string[]; liftFrame: number }
+        state.liftFrames = frames
+        const read = () => {
+          const session = document.querySelector<HTMLElement>('.m-session')
+          if (session !== null) frames.push(`${session.dataset.pane ?? ''}:${session.style.getPropertyValue('--lift-more')}`)
+          state.liftFrame = requestAnimationFrame(read)
+        }
+        read()
+      })
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+      await page.waitForTimeout(SETTLE_MS * 4)
+      const frames = await page.evaluate(() => {
+        const state = window as unknown as { liftFrames: string[]; liftFrame: number }
+        cancelAnimationFrame(state.liftFrame)
+        return state.liftFrames
+      })
+      expect(
+        frames.filter((frame) => frame.startsWith('terminal:') && frame !== 'terminal:'),
+        'frames of the terminal view that were drawn with the conversation\'s extra lift'
+      ).toEqual([])
+      expect(await liftOf(page), 'the terminal view has no extra lift').toBe(0)
+      // The foot rests on the keyboard by its own padding and nothing more: what the keyboard covers beyond what lies under the session.
+      const padding = await page.locator('.m-session > .m-composer').evaluate((node) => {
+        const session = node.parentElement as HTMLElement
+        const covered = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard')) || 0
+        const under = parseFloat(session.style.getPropertyValue('--under-session')) || 0
+        return { has: parseFloat(getComputedStyle(node).paddingBottom), needs: Math.max(0, covered - under) }
+      })
+      expect(Math.abs(padding.has - padding.needs), `the foot's padding is ${String(padding.has)} px where ${String(padding.needs)} px is what the keyboard covers`).toBeLessThanOrEqual(1)
+    })
+
     test('keeps the field in view and every one of the three commands reachable on a window too short for the whole composer', async ({
       page
     }) => {
