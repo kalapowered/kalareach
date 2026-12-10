@@ -351,19 +351,16 @@ function Start({
         <li className="first-run-step">
           <p className="first-run-step-title">Install KalaReach</p>
           <p className="first-run-step-text">
-            On the computer, go to <SetupGuideAddress /> and paste its install command into the
-            terminal.
+            Go to <SetupGuideAddress /> on the computer and paste its install command into the terminal.
           </p>
         </li>
         <li className="first-run-step">
           <p className="first-run-step-title">Get a pairing code</p>
-          <p className="first-run-step-text">
-            Setup starts by itself. At its step “Pair your phone”, press Enter, and a code appears.
-          </p>
+          <p className="first-run-step-text">When the install ends, follow the terminal until it shows a code.</p>
         </li>
       </ol>
       <p className="first-run-note">
-        KalaReach is already on your computer? Run <code>kr pair</code> in a terminal to get a code.
+        Already installed? Run <code>kr pair</code> in a new terminal window, outside any KalaReach session.
       </p>
       <IntakeFailure model={model} />
     </Page>

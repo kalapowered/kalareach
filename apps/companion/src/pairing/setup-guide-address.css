@@ -1,5 +1,10 @@
-/* The address of the setup guide is text to select; the system's own long press copies it. */
+/*
+ * The address of the setup guide is text to select; the system's own long press copies it. It breaks
+ * first after its slash; a part that alone is wider than the line breaks inside itself, wherever the
+ * address is drawn, so that it never runs past the screen.
+ */
 .setup-guide-address {
   -webkit-user-select: text;
   user-select: text;
+  overflow-wrap: anywhere;
 }

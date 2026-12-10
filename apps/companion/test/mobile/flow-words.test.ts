@@ -15,7 +15,7 @@ const squeeze = (source: string): string => source.replace(/\s+/g, ' ')
 
 describe('the flow that pairs another computer and the first launch', () => {
   it.each([
-    '<code>kr pair</code> in a terminal',
+    '<code>kr pair</code> in a new terminal window, outside any KalaReach session.',
     '<SetupGuideAddress />',
     'Paste code',
     'Type this value on your computer',
@@ -24,6 +24,28 @@ describe('the flow that pairs another computer and the first launch', () => {
   ])('both say %s', (words) => {
     expect(squeeze(flow)).toContain(words)
     expect(squeeze(firstLaunch)).toContain(words)
+  })
+
+  // Each sentence of the setup words stands whole as a row: a part of a sentence cannot see a change
+  // in the words around it.
+  it.each([
+    ['KalaReach runs on your computer. This phone pairs with it.'],
+    ['Open a terminal on your computer'],
+    ['On a Mac, open the Terminal app.'],
+    ['Install KalaReach'],
+    ['Go to <SetupGuideAddress /> on the computer and paste its install command into the terminal.'],
+    ['Get a pairing code'],
+    ['When the install ends, follow the terminal until it shows a code.'],
+    ['Already installed? Run <code>kr pair</code> in a new terminal window, outside any KalaReach session.']
+  ])('the first launch says %s', (sentence) => {
+    expect(squeeze(firstLaunch)).toContain(sentence)
+  })
+
+  it.each([
+    ['On that computer, run <code>kr pair</code> in a new terminal window, outside any KalaReach session.'],
+    ['Not installed there yet? Its setup guide is at <SetupGuideAddress />.']
+  ])('the flow says %s', (sentence) => {
+    expect(squeeze(flow)).toContain(sentence)
   })
 
   it('both ask the person to compare the value in the same sentence', () => {

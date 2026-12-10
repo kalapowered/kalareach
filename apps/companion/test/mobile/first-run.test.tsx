@@ -129,12 +129,9 @@ describe('a phone with no host paired', () => {
       ['Open a terminal on your computer', 'On a Mac, open the Terminal app.'],
       [
         'Install KalaReach',
-        'On the computer, go to reach.kala.to/tester and paste its install command into the terminal.'
+        'Go to reach.kala.to/tester on the computer and paste its install command into the terminal.'
       ],
-      [
-        'Get a pairing code',
-        'Setup starts by itself. At its step “Pair your phone”, press Enter, and a code appears.'
-      ]
+      ['Get a pairing code', 'When the install ends, follow the terminal until it shows a code.']
     ])
 
     // The address stands once, in the second step, as text to select and read as an address, not as a link.
@@ -151,7 +148,7 @@ describe('a phone with no host paired', () => {
     const quiet = code.closest('p')
     expect(quiet).not.toBeNull()
     expect(written(quiet as HTMLElement)).toBe(
-      'KalaReach is already on your computer? Run kr pair in a terminal to get a code.'
+      'Already installed? Run kr pair in a new terminal window, outside any KalaReach session.'
     )
 
     // The text comes first, in this order, and the two controls stand after it.
