@@ -2485,9 +2485,8 @@ async fn a_keeper_that_is_ended_records_its_end_before_the_wake_and_a_new_keeper
 }
 
 /// A host that is paired with again while its connection stands stays in use: the new pairing
-/// replaces the old in the saved choice, and the next start takes it up. The first pairing is made
-/// by the pairing flow and the connection is up when the second record replaces it; the host keeps
-/// its side of the first pairing, so the second is made with the records' own functions.
+/// replaces the old in the saved choice, and the next start takes it up. Both pairings are made by
+/// the pairing flow, the owner approving each, and the connection is up when the second one ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_at_the_next_start() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -2506,17 +2505,18 @@ async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_a
         "the connection is up"
     );
 
-    let mut again = listed_by(companion)
+    let first = listed_by(companion)
         .pop()
         .expect("the first pairing is listed");
-    again.device_id = DeviceId::new(kr_ipc::new_uuid());
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    let again = listed_by(companion)
+        .pop()
+        .expect("the second pairing is listed");
+    assert_ne!(
+        again.device_id, first.device_id,
+        "the host gave this device another identity"
+    );
     let new = PairingId::of(&again);
-    companion
-        .device()
-        .pairing()
-        .hosts
-        .record(again.clone())
-        .expect("the host is paired with again");
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
 
