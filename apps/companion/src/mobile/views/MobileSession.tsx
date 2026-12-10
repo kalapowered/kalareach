@@ -245,6 +245,9 @@ function isForSession(id: string, sessionId: string): boolean {
   return id.startsWith(`local:${sessionId}:`)
 }
 
+/** How long the mark of a session that this phone started stays, from the screen's first drawing. */
+const START_MARK_LIFE_MS = 10_000
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -254,6 +257,7 @@ export function MobileSession({
   connected,
   initialPane,
   startedHere = false,
+  onStartSpent,
   onOpenKept,
   onBack
 }: {
@@ -273,6 +277,13 @@ export function MobileSession({
    * takes control once, as a press of the switch does. It is read at the first drawing only.
    */
   readonly startedHere?: boolean
+  /**
+   * Told once, when the screen has spent that mark: at its first try to take control, at a move to
+   * another pane, when its view ends or the screen leaves before the view was ready, or ten seconds
+   * after the first drawing. The route that holds the mark takes it out, so that a place restored
+   * later opens without it.
+   */
+  readonly onStartSpent?: () => void
   /** Opens the list of kept drafts, where the shell has one. */
   readonly onOpenKept?: () => void
   /** Goes back to the list of sessions. */
@@ -771,22 +782,47 @@ export function MobileSession({
   useEffect(() => {
     if (controlling && rights !== null && !rights.includes('terminal.input')) lookAround()
   }, [controlling, rights, lookAround])
-  // A session that this phone has just started takes control once, with the call that a press of the
-  // switch makes: when the terminal view is ready and this phone may type. The first try spends the
-  // mark, whatever comes of it, and so does the person's move to another pane before it. Nothing
-  // asks again after a refusal, after the view attaches again or after control is given back.
+  // A session that this phone has just started, with no window of the computer's own, takes control
+  // once, with the call that a press of the switch makes: when the terminal view is ready and this
+  // phone may type. The first try spends the mark, whatever comes of it. So does the person's move to
+  // another pane, the end of the first view or the screen's leaving before the view was ready, and
+  // so do ten seconds after the first drawing. The route is told each time, so that a place restored
+  // later opens without the mark. Nothing asks again after a refusal, after the view attaches again
+  // or after control is given back. This take does not check who holds the input: it can end
+  // another holder's only where a second device opened this session and took control within the
+  // seconds that the mark lasts.
   const startMark = useRef(startedHere)
+  const spendMark = useCallback(() => {
+    if (!startMark.current) return
+    startMark.current = false
+    onStartSpent?.()
+  }, [onStartSpent])
   const viewReady = control !== null
+  const viewEnded = terminal?.state === 'ended'
   useEffect(() => {
     if (!startMark.current) return
-    if (pane !== 'terminal') {
-      startMark.current = false
+    if (pane !== 'terminal' || viewEnded) {
+      spendMark()
       return
     }
     if (!viewReady || !canControl) return
-    startMark.current = false
+    spendMark()
     takeControl()
-  }, [pane, viewReady, canControl, takeControl])
+  }, [pane, viewEnded, viewReady, canControl, takeControl, spendMark])
+  const screenOpen = useRef(false)
+  useEffect(() => {
+    screenOpen.current = true
+    const timer = startMark.current ? window.setTimeout(spendMark, START_MARK_LIFE_MS) : null
+    return () => {
+      screenOpen.current = false
+      if (timer !== null) window.clearTimeout(timer)
+      // A development rehearsal of this cleanup runs the effect again at once, and the screen stays;
+      // a screen that has gone is told as soon as the commit is over.
+      queueMicrotask(() => {
+        if (!screenOpen.current) spendMark()
+      })
+    }
+  }, [spendMark])
   // While the view controls the program, the field's place holds the program's keyboard.
   const typingToProgram = pane === 'terminal' && controlling && canControl
 

@@ -66,8 +66,10 @@ interface Place {
   /** The pane the session opens on, where the way into it names one. */
   readonly pane?: 'terminal'
   /**
-   * Set on the one opening that follows this phone's own applied start. The session screen takes
-   * control once for it. It lives in memory with the place: no other way into a session sets it.
+   * Set on the one opening that follows this phone's own applied start of a session with no window
+   * of the computer's own. The session screen takes control once for it, and tells the shell when it
+   * has spent the mark; the shell then takes it out of this place and out of every place it keeps.
+   * It lives in memory with the place: no other way into a session sets it.
    */
   readonly startedHere?: boolean
   readonly settings?: boolean
@@ -78,6 +80,18 @@ interface Place {
 }
 
 const TABS: readonly Tab[] = ['attention', 'sessions', 'hosts', 'account']
+
+/**
+ * The place without the mark of a start, and without it in every place it keeps to come back to.
+ * The place itself is returned where it held no mark.
+ */
+function withoutStartMark(place: Place): Place {
+  const from = place.from === undefined ? undefined : withoutStartMark(place.from)
+  if (place.startedHere !== true && from === place.from) return place
+  return from === undefined
+    ? { ...place, startedHere: false }
+    : { ...place, startedHere: false, from }
+}
 
 /**
  * Where an address says to open.
@@ -264,8 +278,20 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const openTerminal = useCallback((sessionId: string) => {
     setPlace({ tab: 'sessions', sessionId, pane: 'terminal' })
   }, [])
-  const openStarted = useCallback((sessionId: string) => {
-    setPlace({ tab: 'sessions', sessionId, pane: 'terminal', startedHere: true })
+  // A start opens on the terminal. Only a start with no window of the computer's own carries the
+  // mark: where a window opens, its program takes the input at its own attach, and the keyboard
+  // stays with it until the person's press of the switch takes it. A caller that does not say that a
+  // window stayed closed gets no mark.
+  const openStarted = useCallback((sessionId: string, windowOpened = true) => {
+    setPlace(
+      windowOpened
+        ? { tab: 'sessions', sessionId, pane: 'terminal' }
+        : { tab: 'sessions', sessionId, pane: 'terminal', startedHere: true }
+    )
+  }, [])
+  // The session screen has spent the mark of its start: no place that comes back later carries it.
+  const spendStart = useCallback(() => {
+    setPlace(withoutStartMark)
   }, [])
   const openSession = useCallback((sessionId: string, grantId?: string | null) => {
     setPlace(
@@ -433,6 +459,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               grantId={place.grantId ?? null}
               initialPane={place.pane}
               startedHere={place.startedHere === true}
+              onStartSpent={spendStart}
               surface={resolved}
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}
