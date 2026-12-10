@@ -6225,26 +6225,29 @@ test.describe("the phone's settings over a live session", () => {
       expect(clear ?? 0).toBeGreaterThanOrEqual(34)
     })
 
-    test(`close by the system's back first, and leave the session by the next, on ${surface}`, async ({
-      page
-    }) => {
-      await onPhone(page, surface, { width: 390, height: 844, scale: '100%' }, `&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await page.getByRole('button', { name: 'Settings' }).click()
-      await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
-        timeout: PRESENTATION_DEADLINE
+    // Only Android has a Back key: the scripted host sends its event as the native side does.
+    if (surface === 'android') {
+      test(`close by the system's back first, and leave the session by the next, on ${surface}`, async ({
+        page
+      }) => {
+        await onPhone(page, surface, { width: 390, height: 844, scale: '100%' }, `&session=${SESSION}`)
+        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('button', { name: 'Settings' }).click()
+        await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', {
+          timeout: PRESENTATION_DEADLINE
+        })
+        await page.evaluate(() => {
+          window.krTestHost?.pressBack()
+        })
+        await expect(page.getByTestId('sheet')).toBeHidden({ timeout: PRESENTATION_DEADLINE })
+        await expect(page.getByLabel('Message this session')).toBeVisible()
+        await page.evaluate(() => {
+          window.krTestHost?.pressBack()
+        })
+        await expect(page.getByLabel('Message this session')).toHaveCount(0)
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
       })
-      await page.evaluate(() => {
-        window.history.back()
-      })
-      await expect(page.getByTestId('sheet')).toBeHidden({ timeout: PRESENTATION_DEADLINE })
-      await expect(page.getByLabel('Message this session')).toBeVisible()
-      await page.evaluate(() => {
-        window.history.back()
-      })
-      await expect(page.getByLabel('Message this session')).toHaveCount(0)
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
-    })
+    }
   }
 })
 
