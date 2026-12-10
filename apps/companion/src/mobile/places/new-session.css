@@ -123,6 +123,13 @@
   overflow-wrap: anywhere;
 }
 
+/* The rows are set tighter than the page's body leading, as large type wants less leading as it grows.
+   At the largest text size on a screen 320 points wide the label of the window switch wraps to many
+   lines, and at the page's leading the row was too tall to be brought whole into the screen. */
+.ns-body .ms-row {
+  line-height: 1.25;
+}
+
 .ns-check {
   flex: none;
   color: var(--accent);
