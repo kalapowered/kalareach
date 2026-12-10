@@ -785,6 +785,15 @@ export interface FakeHostControls {
    * the rung of its order that said so: the host's configuration, or the product default.
    */
   withDefaultShell(mode: SessionCreateParams['shell_mode'], source: 'host_configuration' | 'default'): void
+  /**
+   * Changes what the host answers to a session creation: `applied` makes the session; `refused` is a
+   * receipt that refuses and says why; `unknown` is an answer that settles nothing; `window_failed`
+   * makes the session and says that its terminal window did not open; `held` makes it only when
+   * `answerHeldCreates` is called. Every creation is recorded, whatever the answer.
+   */
+  withCreateAnswer(answer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held'): void
+  /** Makes the sessions of the held creations and answers them, as a host that was slow would. */
+  answerHeldCreates(): void
   /** Every session creation the interface asked for, as it asked. */
   readonly sessionCreates: readonly SessionCreateParams[]
   /**
@@ -1504,6 +1513,8 @@ export function fakeHost(
   // The sessions created here, after the ones the host starts with, and what each creation asked.
   const created: SessionSummaryOf[] = []
   const sessionCreates: SessionCreateParams[] = []
+  let createAnswer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held' = 'applied'
+  const heldCreates: (() => void)[] = []
   let qualifiedShell = true
   let defaultShell: NonNullable<HostInfoResult['default_shell_mode']> = {
     mode: 'managed',
@@ -2459,20 +2470,56 @@ export function fakeHost(
           'no qualified shell packages are installed; KR_SHELL_PACKAGES names none either'
         )
       }
-      const summary = createdSession(params, created.length, stockShell)
-      created.push(summary)
-      records.startShell(summary.session_id)
-      const result: SessionCreateResult = {
-        deduplicated: false,
-        endpoint: null,
-        presentation_error: null,
-        session: summary
+      if (createAnswer === 'refused') {
+        return Promise.resolve({
+          receipt: {
+            ...receipt(nextActionId(), 'refused', 'session.create'),
+            error: {
+              code: 'SESSION_LIMIT',
+              diagnostic_id: null,
+              message: 'This computer is at its limit of sessions.',
+              retry: 'no_retry'
+            }
+          },
+          action_id: null,
+          value: null
+        })
       }
-      return Promise.resolve({
-        receipt: receipt(nextActionId(), 'applied', 'session.create'),
-        action_id: null,
-        value: result
-      })
+      if (createAnswer === 'unknown') {
+        return Promise.resolve({ receipt: null, action_id: nextActionId(), value: null })
+      }
+      const make = (): { receipt: Receipt; action_id: null; value: SessionCreateResult } => {
+        const summary = createdSession(params, created.length, stockShell)
+        created.push(summary)
+        records.startShell(summary.session_id)
+        const result: SessionCreateResult = {
+          deduplicated: false,
+          endpoint: null,
+          presentation_error:
+            createAnswer === 'window_failed'
+              ? {
+                  code: 'DESKTOP_UNAVAILABLE',
+                  diagnostic_id: null,
+                  message: 'No desktop is open to show a terminal window.',
+                  retry: 'no_retry'
+                }
+              : null,
+          session: summary
+        }
+        return {
+          receipt: receipt(nextActionId(), 'applied', 'session.create'),
+          action_id: null,
+          value: result
+        }
+      }
+      if (createAnswer === 'held') {
+        return new Promise<ReturnType<typeof make>>((resolve) => {
+          heldCreates.push(() => {
+            resolve(make())
+          })
+        })
+      }
+      return Promise.resolve(make())
     },
     sessionClose: (params, _subject, opening) => {
       requireConnection()
@@ -4343,6 +4390,12 @@ export function fakeHost(
     },
     withDefaultShell(mode, source) {
       defaultShell = { mode, source }
+    },
+    withCreateAnswer(answer) {
+      createAnswer = answer
+    },
+    answerHeldCreates() {
+      for (const answer of heldCreates.splice(0)) answer()
     },
     setInboxHosts(hosts) {
       inboxHosts = hosts
