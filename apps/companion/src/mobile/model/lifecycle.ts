@@ -53,10 +53,16 @@ export function describeResumption(resumption: Resumption): string {
 /** Everything the WebView keeps across a restart. */
 export interface DurableState {
   readonly submissions: readonly Submission[]
+  /**
+   * The submissions that were out when this run was suspended or its network changed: an answer
+   * could have been lost in that stop. Memory only. A submission made after it is not among them,
+   * and neither is one still on its way over the connection it was sent on.
+   */
+  readonly outAtBreak: readonly string[]
 }
 
 /** Nothing kept. */
-export const EMPTY_DURABLE_STATE: DurableState = { submissions: [] }
+export const EMPTY_DURABLE_STATE: DurableState = { submissions: [], outAtBreak: [] }
 
 /**
  * Writes the state a restart must find. Only what is unresolved is worth keeping.
@@ -64,7 +70,7 @@ export const EMPTY_DURABLE_STATE: DurableState = { submissions: [] }
  * Answers false when the record could not be written, which is this run having no durability
  * rather than having lost anything: what is in memory is still exactly what the person typed.
  */
-export function persist(store: DurableStore, state: DurableState): boolean {
+export function persist(store: DurableStore, state: Pick<DurableState, 'submissions'>): boolean {
   const submissions = writeRecord(store, SUBMISSIONS_KEY, unresolved(state.submissions).filter(awaitsHost))
   return submissions && store.isDurable(SUBMISSIONS_KEY)
 }
@@ -86,6 +92,7 @@ export function restore(store: DurableStore): DurableState {
       typeof each.state === 'string'
   )
   return {
+    outAtBreak: [],
     // A prompt kept from an earlier run was made before every refusal this run will keep, so it
     // carries no time of its own: a stamp ahead of this clock, from a clock that had stepped back,
     // would rank it above the action a refusal names.
@@ -120,9 +127,10 @@ function readList<T>(
 /**
  * What a resumption does to the state in memory.
  *
- * A suspension and a network change keep the process, so the submissions are already here. A cold
- * start and a termination have nothing in memory, so they read what was written. Every resumption
- * takes the drafts' associations away, which the window's book is told separately.
+ * A suspension and a network change keep the process, so the submissions are already here, and
+ * the ones that are out are marked: their answer could have been lost in the stop. A cold start
+ * and a termination have nothing in memory, so they read what was written. Every resumption takes
+ * the drafts' associations away, which the window's book is told separately.
  */
 export function onResume(
   resumption: Resumption,
@@ -130,7 +138,11 @@ export function onResume(
   store: DurableStore
 ): DurableState {
   if (resumption === 'cold_start' || resumption === 'restarted') return restore(store)
-  return current
+  const out = unresolved(current.submissions)
+    .filter(awaitsHost)
+    .map((submission) => submission.localId)
+    .filter((localId) => !current.outAtBreak.includes(localId))
+  return out.length === 0 ? current : { ...current, outAtBreak: [...current.outAtBreak, ...out] }
 }
 
 /** What the host reported about one draft's target when contact came back. */
@@ -177,13 +189,20 @@ export interface RecoverySummary {
  * detached, conflicted or orphaned, and the actions with no confirmed outcome, are things the
  * person has not yet been told about, so those are the only things counted. A run in which
  * nothing broke therefore summarises to nothing and shows no banner.
+ *
+ * An action has no confirmed outcome only when its answer can no longer come on the connection it
+ * was sent on: the host could not establish it, an earlier run sent it, or it was out when this
+ * run was suspended or its network changed. A send on its way over a live connection is none of
+ * these, and is not counted.
  */
 export function summarise(state: DurableState, drafts: readonly Draft[]): RecoverySummary {
   return {
     kept: drafts.filter((draft) => draft.state === 'detached').length,
     conflicted: drafts.filter((draft) => draft.state === 'conflicted').length,
     orphaned: drafts.filter((draft) => draft.state === 'orphaned').length,
-    unresolvedActions: unresolved(state.submissions).filter(awaitsHost).length
+    unresolvedActions: unresolved(state.submissions)
+      .filter(awaitsHost)
+      .filter((submission) => submission.state === 'unknown' || state.outAtBreak.includes(submission.localId)).length
   }
 }
 
