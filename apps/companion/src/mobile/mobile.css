@@ -809,7 +809,7 @@
  * own padding, so that nothing shows through that gap. Where the body does not scroll, the row stands
  * where it stood.
  */
-.m-session[data-pane='terminal'] > .ms-body > .ms-switch {
+.m-session:is([data-pane='terminal'], [data-pane='semantic']) > .ms-body > .ms-switch {
   position: sticky;
   inset-block-start: 0;
   z-index: 1;
@@ -821,11 +821,28 @@
 /*
  * The conversation never has less than three lines at its type's own size, whatever the composer
  * holds. The composer takes what it needs of the rest and the conversation all that is left, which
- * it scrolls within. Where the screen cannot hold both, the page scrolls rather than cut either.
+ * it scrolls within. Where the screen cannot hold both, the body scrolls rather than cut either: the
+ * place does not scroll, so the top bar stays at the top and the foot where it is, as under the terminal.
  */
 .m-session[data-pane='semantic'] {
   --stream-floor: calc(3 * var(--stream-size) * var(--stream-leading));
   --view-floor: var(--stream-floor);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.m-main:has(> .m-session[data-pane='semantic']) {
+  overflow: hidden;
+}
+
+.m-session[data-pane='semantic'] > .ms-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.m-session[data-pane='semantic'] > .ms-body::-webkit-scrollbar {
+  display: none;
 }
 
 /* The terminal fills its pane, under the words of a view that has ended. */
