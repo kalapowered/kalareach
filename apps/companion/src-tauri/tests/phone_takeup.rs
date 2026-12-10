@@ -1709,7 +1709,9 @@ async fn a_list_that_cannot_be_read_gives_no_host_to_a_command_and_the_host_retu
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     assert!(
-        state.paired_context().is_some(),
+        state
+            .paired_context()
+            .is_ok_and(|context| context.is_some()),
         "the host in use is the host that a command goes to"
     );
 
@@ -1720,16 +1722,109 @@ async fn a_list_that_cannot_be_read_gives_no_host_to_a_command_and_the_host_retu
         "a list that cannot be read is an error, not none"
     );
     assert!(
-        state.paired_context().is_none(),
-        "no command goes to a host while the list cannot be read"
+        state.paired_context().is_err(),
+        "no command goes to a host or to this machine while the list cannot be read"
     );
 
     mend_the_list(&list, &aside);
     assert!(
-        state.paired_context().is_some(),
+        state
+            .paired_context()
+            .is_ok_and(|context| context.is_some()),
         "the host in use comes back with the list"
     );
     live.stop().await;
+}
+
+/// A choice that could not be read when the application opened is unknown, which is not none: the
+/// host in use and the context of a command are errors, a command that would have gone to this
+/// machine's worker is refused with the failure, and the host is in use once a decision has read the
+/// list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_that_could_not_be_read_at_the_start_is_unknown_and_no_route_is_opened() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record))),
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let aside = spoil_the_list(&list);
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "the host in use is unknown, not none"
+    );
+    assert!(
+        state.paired_context().is_err(),
+        "the context of a command is an error, not none"
+    );
+    let refused = companion
+        .call(
+            "session_images",
+            json!({ "session_id": "00000000-0000-4000-8000-000000000001", "after": null }),
+        )
+        .expect_err("the command is refused");
+    assert!(
+        refused["message"].as_str().is_some_and(|words| {
+            words.contains("StoreFailed")
+                && !words.contains("listed by a host this device is paired with")
+        }),
+        "the refusal is the failure of the read, not the words of a computer with no host: {refused}"
+    );
+
+    mend_the_list(&list, &aside);
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the host is in use once a decision has read the list"
+    );
+    host.stop().await;
+}
+
+/// A saved choice that cannot be understood leaves the host in use unknown, not none: no command
+/// goes to this machine's worker, and a choice by hand makes the host known.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_choice_file_leaves_the_host_unknown_until_a_choice_by_hand() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(data.path().join("command-host"), "not a host").expect("the file is damaged");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "the host in use is unknown, not none"
+    );
+    assert!(
+        state.paired_context().is_err(),
+        "the context of a command is an error, not none"
+    );
+
+    companion
+        .call(
+            "hosts_use",
+            json!({ "reference": reference_for(companion, &host) }),
+        )
+        .expect("a choice by hand is kept");
+    assert_eq!(in_use(companion), Some(declared_by(&host)));
+    assert!(
+        state
+            .paired_context()
+            .is_ok_and(|context| context.is_some()),
+        "the choice is known"
+    );
+    host.stop().await;
 }
 
 /// A failed decision never says what a keeper that tries has not: a host in use that is not reached

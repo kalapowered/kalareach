@@ -303,7 +303,7 @@ impl WorkerLinks {
         action_id: ActionId,
     ) -> Result<Leased> {
         if opening.is_none()
-            && state.paired_context().is_some()
+            && state.paired_context()?.is_some()
             && let Some(answered) = state
                 .paired_links()
                 .answering_link(session_id, action_id)
@@ -405,7 +405,7 @@ impl WorkerLinks {
         session_id: SessionId,
         opening: Option<&str>,
     ) -> Result<SessionAgents> {
-        let paired = state.paired_context().is_some();
+        let paired = state.paired_context()?.is_some();
         let mut restarts = 0;
         // Whether a page of the instances read was refused for a worker of level 0.71 or earlier,
         // in which case the snapshot is what is read.
@@ -596,9 +596,11 @@ impl WorkerLinks {
     /// under a share, and its ambient link, which acts under the pairing. A link a call is still
     /// opening is not held yet and has no book, so nothing waits for it.
     pub(crate) fn held_for(&self, state: &AppState, session_id: SessionId) -> Vec<Arc<Link>> {
+        // This only reads which links are held: it opens no route, so a choice that is not known
+        // holds the links of this machine, as none in use does.
         let paired = state
             .paired_context()
-            .is_some()
+            .is_ok_and(|context| context.is_some())
             .then(|| state.paired_links());
         self.held_in(paired.map(|links| &**links), session_id)
     }
@@ -628,7 +630,9 @@ impl WorkerLinks {
     ) -> Result<Leased> {
         // Read before the host in use is: a host change between the two moves it on.
         let generation = state.paired_links().generation();
-        if let Some(context) = state.paired_context() {
+        // A choice that is not known is an error here: no route is opened to this machine's
+        // worker as if no host were in use.
+        if let Some(context) = state.paired_context()? {
             return match opening {
                 Some(opening) => state.paired_links().opened_link(session_id, opening),
                 None => {
@@ -707,7 +711,11 @@ impl WorkerLinks {
     /// A link opened for a session screen is not let go here. Its connection ending is what its
     /// watch reaches the host again for, and closing it says so.
     pub(crate) fn forget(&self, state: &AppState, session_id: SessionId, link: &Arc<Link>) {
-        if state.paired_context().is_some() {
+        // This lets go of a link that is held: it opens no route.
+        if state
+            .paired_context()
+            .is_ok_and(|context| context.is_some())
+        {
             state.paired_links().forget_ambient(session_id, link);
             // Closing says the connection is over to whatever watches it.
             link.session.close();
@@ -876,7 +884,11 @@ mod tests {
 
         // Off it, the slot's link, through the application's state: one that is on no paired host.
         let state = AppState::new();
-        assert!(state.paired_context().is_none());
+        assert!(
+            state
+                .paired_context()
+                .is_ok_and(|context| context.is_none())
+        );
         let held = links.held_for(&state, session_id);
         assert_eq!(held.len(), 1);
         assert!(Arc::ptr_eq(&held[0], &local));

@@ -1690,12 +1690,14 @@ pub async fn open_session<R: tauri::Runtime>(
     // outside the lock.
     let admitted = state.under_the_choice_gate(|| {
         state.paired_context().map(|context| {
-            state
-                .paired_links()
-                .admit(session_id, opening)
-                .map(|admitted| (context, admitted))
+            context.map(|context| {
+                state
+                    .paired_links()
+                    .admit(session_id, opening)
+                    .map(|admitted| (context, admitted))
+            })
         })
-    });
+    })?;
     let Some(admitted) = admitted else {
         if !well_formed(opening) {
             return Err(CommandError::invalid(

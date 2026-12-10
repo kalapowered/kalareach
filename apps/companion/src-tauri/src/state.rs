@@ -443,7 +443,7 @@ impl AppState {
                 account: self.account_of(organisation).await?,
             }),
             Err(error) => {
-                let context = self.paired_context().ok_or(error)?;
+                let context = self.paired_context()?.ok_or(error)?;
                 let organisation = context.host.proposed_grant.organisation.as_ref().is_some();
                 Ok(crate::open_transfers::Who {
                     device_id: context.host.device_id,
@@ -460,9 +460,13 @@ impl AppState {
     fn organisation_host(&self) -> bool {
         match self.paired_parts() {
             Ok((_, _, _, organisation, _)) => organisation,
-            Err(_) => self
-                .paired_context()
-                .is_some_and(|context| context.host.proposed_grant.organisation.as_ref().is_some()),
+            // A choice that is not known has no record to read: this answers for no host, and the
+            // command that asks is refused where it reads the host in use.
+            Err(_) => self.paired_context().is_ok_and(|context| {
+                context.is_some_and(|context| {
+                    context.host.proposed_grant.organisation.as_ref().is_some()
+                })
+            }),
         }
     }
 
@@ -561,33 +565,40 @@ impl AppState {
     /// no connection and no host in use the application is on its own machine, where a session's
     /// worker is reached by its descriptor. The device is asked after the owner has answered, so
     /// the owner is never held while the device's records are read.
-    #[must_use]
-    pub fn paired_context(&self) -> Option<PairedContext> {
-        let device = self.device.get()?;
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when no connection is held and the host in use is not known: its
+    /// saved choice or the list of pairings could not be read. That says nothing about which host
+    /// is in use, so a command is refused and no route is opened as if none were.
+    pub fn paired_context(&self) -> Result<Option<PairedContext>> {
+        let Some(device) = self.device.get() else {
+            return Ok(None);
+        };
         loop {
             // The choice and the connection are read together, and read again once the device has
             // answered: a choice that completed meanwhile, or a connection that arrived, makes the
             // device's answer one about a host that is no longer the one in use.
             let stand = self.contact.stand();
             match stand.held.as_ref().map(Connection::standing) {
-                Some(Standing::Owner) => return None,
+                Some(Standing::Owner) => return Ok(None),
                 Some(Standing::Paired { host, .. }) => {
-                    return Some(PairedContext {
+                    return Ok(Some(PairedContext {
                         device: Arc::clone(device),
                         host: (**host).clone(),
-                    });
+                    }));
                 }
                 None => {
-                    // Records that cannot be read say nothing about the host in use: there is no
-                    // paired context then, and the command is refused as not connected.
-                    let host = device.host_in_use().ok().flatten();
+                    // Records that cannot be read say nothing about the host in use: the error
+                    // goes to the command, which is refused with it.
+                    let host = device.host_in_use()?;
                     #[cfg(feature = "testing")]
                     self.pauses.device_read.wait();
                     if self.contact.stands_as(&stand) {
-                        return host.map(|host| PairedContext {
+                        return Ok(host.map(|host| PairedContext {
                             device: Arc::clone(device),
                             host,
-                        });
+                        }));
                     }
                 }
             }

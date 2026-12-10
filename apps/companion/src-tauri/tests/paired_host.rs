@@ -1677,6 +1677,7 @@ async fn paired_context_retries_when_a_choice_completes_during_the_device_read()
     let context = asking
         .await
         .expect("the read ran")
+        .expect("the choice is known")
         .expect("a host is in use");
     let second = companion
         .device()

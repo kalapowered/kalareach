@@ -331,9 +331,9 @@ pub struct Device {
     progress: watch::Sender<AttemptState>,
     contact: Mutex<BTreeMap<DeviceId, Contact>>,
     /// The pairing this application's commands go to, remembered across runs in `use_file`. It
-    /// holds only a pairing that a read of the file named and the list held, and a failed read
-    /// never changes it.
-    in_use: Mutex<Option<PairingId>>,
+    /// holds only a pairing, or none, that a read of the file and the list said, and a failed read
+    /// never changes it. Until a read has said, it is unknown, which is not none.
+    in_use: Mutex<InUse>,
     use_file: PathBuf,
     /// Why the file that keeps the host in use could not be brought to the shape this build reads,
     /// while it could not. An attempt is refused until it is on disk: a pairing that an attempt
@@ -359,12 +359,37 @@ impl std::fmt::Debug for Device {
     }
 }
 
-/// The listed pairing that `mark` names, when the list can be read and holds one.
-fn listed_as(pairing: &Pairing, mark: usefile::Mark) -> Option<PairingId> {
-    pairing
-        .hosts
-        .list()
-        .ok()?
+/// What this application knows of the pairing its commands go to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InUse {
+    /// Nothing is known: the choice was not read, or its file or the list of pairings could not be.
+    /// A command that needs the choice is refused with these words, and the choice is never read
+    /// as none.
+    Unknown(String),
+    /// A read of the choice and of the list says that no host is in use.
+    Nothing,
+    /// A read of the choice and of the list says that this pairing is in use.
+    Pairing(PairingId),
+}
+
+impl InUse {
+    /// What a read that succeeded says of `in_use`.
+    fn of(in_use: Option<PairingId>) -> Self {
+        in_use.map_or(Self::Nothing, Self::Pairing)
+    }
+
+    /// The pairing that a read named, when it named one.
+    fn pairing(&self) -> Option<PairingId> {
+        match self {
+            Self::Pairing(id) => Some(*id),
+            Self::Unknown(_) | Self::Nothing => None,
+        }
+    }
+}
+
+/// The listed pairing that `mark` names, among `listed`.
+fn listed_as(listed: &[PairedHost], mark: usefile::Mark) -> Option<PairingId> {
+    listed
         .iter()
         .map(PairingId::of)
         .find(|id| usefile::Mark::of(id) == mark)
@@ -397,7 +422,8 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
 ///   listed pairing declares it, and as none in use when none or two do; every listed pairing is
 ///   seen.
 /// - A file that cannot be read or understood is not migrated and is not replaced: each read
-///   tells its own answer, and a choice by hand mends it. Attempts stay allowed.
+///   tells its own answer, and a choice by hand mends it. Attempts stay allowed. The choice is
+///   unknown until then, as it is where a state names a pairing and the list cannot be read.
 ///
 /// REMOVAL CONDITION: remove the bare identity's branch, and with it `UseRead::Old`, when the signed
 /// release matrix's client ranges (`kr_client::services::matrix`, and the support window in
@@ -409,14 +435,22 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
 ///
 /// Returns the words of the failure when the list of hosts could not be read or the file could not
 /// be written, and then the file is as it was.
-fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<Option<PairingId>, String> {
+fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, String> {
     let old = match usefile::read(file) {
         UseRead::State(state) => {
-            return Ok(state.in_use.and_then(|mark| listed_as(pairing, mark)));
+            let Some(mark) = state.in_use else {
+                return Ok(InUse::Nothing);
+            };
+            return Ok(match pairing.hosts.list() {
+                Ok(listed) => InUse::of(listed_as(&listed, mark)),
+                Err(failure) => InUse::Unknown(failure.to_string()),
+            });
         }
         UseRead::Unreadable(words) | UseRead::Invalid(words) => {
             tracing::warn!(%words, "the file that keeps the host in use cannot be used");
-            return Ok(None);
+            return Ok(InUse::Unknown(format!(
+                "this computer could not read its saved choice of host: {words}"
+            )));
         }
         UseRead::Old(host) => Some(host),
         UseRead::Absent => None,
@@ -431,7 +465,7 @@ fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<Option<Pairin
         seen: marks_of(&listed),
     };
     usefile::write(file, &state).map_err(|error| error.to_string())?;
-    Ok(in_use)
+    Ok(InUse::of(in_use))
 }
 
 /// Runs the work it is given once, under a lock that the application holds.
@@ -695,13 +729,13 @@ impl Device {
         let origin_file = data.join("pairing-origin");
         let use_file = data.join("command-host");
         // Before the device can be reached, so before any attempt can record a host. A failure
-        // leaves the device unmigrated: the cache stays empty and each attempt is refused until a
+        // leaves the device unmigrated: the choice is unknown and each attempt is refused until a
         // later try puts the file on disk.
         let (in_use, unmigrated) = match migrated(&pairing, &use_file) {
             Ok(in_use) => (in_use, None),
             Err(words) => {
                 tracing::error!(%words, "the file that keeps the host in use could not be brought up to date");
-                (None, Some(words))
+                (InUse::Unknown(unsaved(&words).message), Some(words))
             }
         };
         let origin = std::fs::read_to_string(&origin_file)
@@ -833,7 +867,7 @@ impl Device {
     #[must_use]
     pub fn view(&self) -> PairingView {
         let contact = lock(&self.contact).clone();
-        let in_use = *lock(&self.in_use);
+        let in_use = lock(&self.in_use).pairing();
         let hosts = self
             .pairing
             .hosts
@@ -876,11 +910,15 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when a host is in use and the records could not be read. That says
-    /// nothing about which host is in use, so no caller reads it as none.
+    /// Returns a local failure when the choice is unknown (its file or the list could not be read
+    /// since the application opened, and no decision has read them since), and when a host is in
+    /// use and the records could not be read. That says nothing about which host is in use, so no
+    /// caller reads it as none.
     pub fn host_in_use(&self) -> Result<Option<PairedHost>> {
-        let Some(id) = *lock(&self.in_use) else {
-            return Ok(None);
+        let id = match &*lock(&self.in_use) {
+            InUse::Unknown(words) => return Err(CommandError::local_failure(words.clone())),
+            InUse::Nothing => return Ok(None),
+            InUse::Pairing(id) => *id,
         };
         Ok(self
             .pairing
@@ -894,7 +932,20 @@ impl Device {
     /// The pairing this application remembers as in use, without a read of the records.
     #[must_use]
     pub fn remembered_in_use(&self) -> Option<PairingId> {
-        *lock(&self.in_use)
+        lock(&self.in_use).pairing()
+    }
+
+    /// The pairing in use as this application remembers it, or, while the choice is unknown, as
+    /// `state` and `listed` say, which were read together just now.
+    fn pairing_in_use(
+        &self,
+        state: &usefile::UseState,
+        listed: &[PairedHost],
+    ) -> Option<PairingId> {
+        match &*lock(&self.in_use) {
+            InUse::Unknown(_) => state.in_use.and_then(|mark| listed_as(listed, mark)),
+            known => known.pairing(),
+        }
     }
 
     /// What the file that keeps the host in use holds now: absent, a state, a bare identity of an
@@ -907,7 +958,8 @@ impl Device {
     /// Remembers `in_use` as the pairing the file names, after a read of the file and of the list
     /// that both succeeded, and tells the page when that changes what it shows.
     pub fn remember_in_use(&self, in_use: Option<PairingId>) {
-        let changed = std::mem::replace(&mut *lock(&self.in_use), in_use) != in_use;
+        let now = InUse::of(in_use);
+        let changed = std::mem::replace(&mut *lock(&self.in_use), now.clone()) != now;
         if changed {
             (self.changed)();
         }
@@ -1061,7 +1113,7 @@ impl Device {
             let cached = if replaces {
                 None
             } else {
-                *lock(&self.in_use)
+                self.pairing_in_use(&state, &listed)
             };
             if self.write_use_if(&listed, &state, cached)? {
                 Ok(())
@@ -1144,7 +1196,7 @@ impl Device {
         })?;
         // The file is a state on disk now, which is all that a migration makes of it.
         *lock(&self.unmigrated) = None;
-        *lock(&self.in_use) = Some(id);
+        *lock(&self.in_use) = InUse::Pairing(id);
         (self.changed)();
         Ok(())
     }
@@ -1230,7 +1282,7 @@ impl Device {
                 )));
             }
         };
-        let cached = *lock(&self.in_use);
+        let cached = self.pairing_in_use(&before, &listed);
         let was_in_use = cached.is_some_and(|id| id.host_device_id == host)
             || target.is_some_and(|id| before.in_use == Some(usefile::Mark::of(&id)));
         let mut first = before.clone();
