@@ -410,6 +410,7 @@ pub fn device_in_boot(
         data,
         Parts {
             secrets,
+            name: a_name(),
             room,
             bind: Some(loopback()),
             clock: Arc::new(clock),
@@ -1449,11 +1450,17 @@ impl Companion {
     }
 }
 
+/// The name a test's device offers a host.
+pub fn a_name() -> kr_protocol::pairing::DeviceName {
+    kr_protocol::pairing::DeviceName::new("a test computer").expect("a name")
+}
+
 /// The parts a test's device is made of: secrets in `secrets`, rooms through `room`, endpoints on
 /// loopback, and this boot's clock.
 pub fn parts(secrets: Arc<dyn SecretStore>, room: Arc<dyn CandidateRoom>) -> Parts {
     Parts {
         secrets,
+        name: a_name(),
         room,
         bind: Some(loopback()),
         clock: Arc::new(DeviceClock::current().expect("a clock")),
@@ -5393,6 +5400,7 @@ pub mod scripted {
             data,
             Parts {
                 secrets,
+                name: super::a_name(),
                 room: Arc::new(NoRoom),
                 bind: Some(loopback()),
                 clock: Arc::new(DeviceClock::current().expect("a clock")),

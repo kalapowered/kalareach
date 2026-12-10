@@ -14,6 +14,7 @@ use companion_tauri::device::{Parts, pins_for};
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::services::matrix::PRODUCTION_FIRST_REVISION;
 use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_protocol::pairing::DeviceName;
 
 /// KR-REQ-17.46: the parts this application makes for itself name no keys to verify a release
 /// matrix by when the build has the `testing` seams, so the device reads none; a build without
@@ -22,6 +23,7 @@ use kr_crypto::store::{MemoryStore, SecretStore};
 fn a_testing_build_reads_no_production_matrix() {
     let parts = Parts::platform(
         Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+        DeviceName::new("a test computer").expect("a name"),
         DeviceClock::current().expect("a clock"),
     )
     .expect("the application's own parts");

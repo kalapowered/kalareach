@@ -44,12 +44,12 @@ use kr_pairing::platform::PairingClock;
 use kr_protocol::hello::PACKAGE_VERSION;
 use kr_protocol::ids::{BuildId, DeviceId};
 use kr_protocol::invitation::{DEFAULT_RENDEZVOUS_ORIGIN, default_rendezvous_origin};
-use kr_protocol::pairing::RendezvousOrigin;
+use kr_protocol::pairing::{DeviceName, RendezvousOrigin};
 use serde::Serialize;
 use tokio::sync::watch;
 
 pub use hosts::{Contact, HostRow};
-pub use identity::DeviceIdentity;
+pub use identity::{DeviceIdentity, this_computer};
 
 use crate::error::{CommandError, Result};
 use crate::lease::LeaseDesk;
@@ -347,12 +347,14 @@ fn failed(failure: &PairingFailure) -> CommandError {
 pub type LinkWrap =
     Box<dyn FnOnce(Arc<dyn HostLink>, Arc<EndpointPool>) -> Arc<dyn HostLink> + Send>;
 
-/// What a device is made of besides its records: where its secrets live, how it opens a room,
-/// where its endpoints bind and the clock it counts on. The product's come from the platform
-/// ([`Parts::platform`]); a test gives its own.
+/// What a device is made of besides its records: where its secrets live, the name it offers a host,
+/// how it opens a room, where its endpoints bind and the clock it counts on. The product's come
+/// from the platform ([`Parts::platform`]); a test gives its own.
 pub struct Parts {
     /// The store this computer's keys and its budget's key live in.
     pub secrets: Arc<dyn SecretStore>,
+    /// The name it offers a host when it pairs ([`this_computer`] makes the product's).
+    pub name: DeviceName,
     /// How it opens a room.
     pub room: Arc<dyn CandidateRoom>,
     /// The address its endpoints bind to, when not every interface.
@@ -410,14 +412,18 @@ pub fn pins_for(testing_seams: bool) -> Option<Pins> {
 
 impl Parts {
     /// This computer's own parts: `secrets`, the application's one secure store
-    /// (`companion_platform::secrets::open`, the same store the account keeps its tokens in); the
-    /// pairing service over the platform's TLS verifier; endpoints on every interface; and
-    /// `clock`, this boot's.
+    /// (`companion_platform::secrets::open`, the same store the account keeps its tokens in);
+    /// `name`, the one it offers a host; the pairing service over the platform's TLS verifier;
+    /// endpoints on every interface; and `clock`, this boot's.
     ///
     /// # Errors
     ///
     /// Returns a local failure when the TLS verifier cannot be set.
-    pub fn platform(secrets: Arc<dyn SecretStore>, clock: DeviceClock) -> Result<Self> {
+    pub fn platform(
+        secrets: Arc<dyn SecretStore>,
+        name: DeviceName,
+        clock: DeviceClock,
+    ) -> Result<Self> {
         let room = RoomConnector::platform().map_err(|error| {
             CommandError::local_failure(format!(
                 "the pairing service's TLS could not be set: {error}"
@@ -438,6 +444,7 @@ impl Parts {
         })?;
         Ok(Self {
             secrets,
+            name,
             room: Arc::new(room),
             bind: None,
             clock: Arc::new(clock),
@@ -465,7 +472,7 @@ impl Device {
         parts: Parts,
         changed: impl Fn() + Send + Sync + 'static,
     ) -> Result<Arc<Self>> {
-        let identity = DeviceIdentity::in_store(parts.secrets)?;
+        let identity = DeviceIdentity::in_store(parts.secrets, parts.name)?;
         let budget = DurableClientBudgetStore::open(
             data.join(BUDGET_DIRECTORY),
             Arc::clone(&identity.secrets),

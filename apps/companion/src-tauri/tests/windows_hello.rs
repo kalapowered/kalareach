@@ -45,7 +45,7 @@ use kr_crypto::store::MemoryStore;
 use kr_ipc::client::LocalClient;
 use kr_protocol::confirmation::ConfirmationSubject;
 use kr_protocol::invitation::{InviteGrantKind, InviteModeKind};
-use kr_protocol::pairing::{Locator, OwnerConfirmationRequest, RendezvousOrigin};
+use kr_protocol::pairing::{DeviceName, Locator, OwnerConfirmationRequest, RendezvousOrigin};
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::Nullable;
 use net_support::pairing as calls;
@@ -103,6 +103,7 @@ async fn the_ceremony_offered_is_the_one_windows_reports() {
         data.path(),
         Parts {
             secrets: Arc::new(MemoryStore::new()),
+            name: DeviceName::new("a test computer").expect("a name"),
             room: Arc::new(NoRoom),
             bind: Some("127.0.0.1:0".parse().expect("loopback")),
             clock: Arc::new(DeviceClock::current().expect("a clock")),

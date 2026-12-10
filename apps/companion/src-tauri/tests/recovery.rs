@@ -260,7 +260,11 @@ impl Computer {
 
     /// This computer's identity: its keys, made the first time and read from the store after.
     fn identity(&self) -> DeviceIdentity {
-        DeviceIdentity::in_store(Arc::clone(&self.secrets) as _).expect("the device's keys")
+        DeviceIdentity::in_store(
+            Arc::clone(&self.secrets) as _,
+            kr_protocol::pairing::DeviceName::new("a test computer").expect("a name"),
+        )
+        .expect("the device's keys")
     }
 
     /// The origin of the sync service this computer can reach.

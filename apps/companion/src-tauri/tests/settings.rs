@@ -505,7 +505,11 @@ impl Computer {
     }
 
     fn identity(&self) -> DeviceIdentity {
-        DeviceIdentity::in_store(Arc::clone(&self.secrets) as _).expect("the device's keys")
+        DeviceIdentity::in_store(
+            Arc::clone(&self.secrets) as _,
+            kr_protocol::pairing::DeviceName::new("a test computer").expect("a name"),
+        )
+        .expect("the device's keys")
     }
 
     fn origin(&self) -> GatewayOrigin {
