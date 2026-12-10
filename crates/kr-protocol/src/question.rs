@@ -28,6 +28,7 @@ use crate::ids::{
     ActorId, AgentBindingRevision, ApplicationInstanceId, ConnectionId, DeviceId, OfferId,
     QuestionId, QuestionRevision, SessionEpoch, SessionId,
 };
+use crate::offer::{check_offer_byte_len, check_offer_path, check_offered_name};
 use crate::scalars::{Bytes, DurationMs, Nullable, TimestampMs, U64};
 
 /// The largest answer a question accepts, in bytes.
@@ -516,9 +517,17 @@ impl Question {
 /// and only the read of an owner device that declared the capability of the form
 /// ([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills
 /// them, for as long as the item lives. A device that declared the first alone is shown no file
-/// item at all. `Debug` prints no address and no name.
+/// item at all. `Debug` prints no address and no name. A file's name is at most
+/// [`crate::offer::OFFER_NAME_MAX_BYTES`] bytes and exactly what the cleaner makes of it, and its
+/// size is within [`crate::offer::OFFER_MAX_BYTES`]: an item that breaks a bound is refused when it
+/// is read.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "form",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    try_from = "QuietItemWire"
+)]
 pub enum QuietItem {
     /// A web address that a program in the session wants a person to open.
     Link {
@@ -572,11 +581,67 @@ impl fmt::Debug for QuietItem {
     }
 }
 
+/// What [`QuietItem`] is read through, so that a name or a size outside the offer's bounds is
+/// refused where the item is read. The schema carries the name's length and the size's digit count;
+/// the rest of each rule is the check's.
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+enum QuietItemWire {
+    /// A web address that a program in the session wants a person to open.
+    Link {
+        /// The address, or null where the item no longer holds it.
+        address: Nullable<String>,
+    },
+    /// A file of this computer that a program in the session offers the owner's phone.
+    File {
+        /// The offer. The phone begins the download with it.
+        offer_id: OfferId,
+        /// The file's cleaned name, or null where the item no longer holds it.
+        #[schemars(extend("maxLength" = 120))]
+        name: Nullable<String>,
+        /// The file's size when it was offered.
+        #[schemars(extend("maxLength" = 9))]
+        byte_len: U64,
+    },
+}
+
+impl TryFrom<QuietItemWire> for QuietItem {
+    type Error = &'static str;
+
+    fn try_from(wire: QuietItemWire) -> Result<Self, Self::Error> {
+        match wire {
+            QuietItemWire::Link { address } => Ok(Self::Link { address }),
+            QuietItemWire::File {
+                offer_id,
+                name,
+                byte_len,
+            } => {
+                if let Some(name) = name.as_ref() {
+                    check_offered_name(name)?;
+                }
+                check_offer_byte_len(byte_len)?;
+                Ok(Self::File {
+                    offer_id,
+                    name,
+                    byte_len,
+                })
+            }
+        }
+    }
+}
+
 /// What a source asks `item.create` to raise.
 ///
-/// `Debug` prints no address and no path.
+/// `Debug` prints no address and no path. A file's path is absolute, at most
+/// [`crate::offer::OFFER_PATH_MAX_BYTES`] bytes, and holds no NUL: a path that breaks a bound is
+/// refused when the input is read.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    tag = "form",
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    try_from = "ItemInputWire"
+)]
 pub enum ItemInput {
     /// A web address.
     Link {
@@ -618,6 +683,39 @@ impl fmt::Debug for ItemInput {
                 .debug_struct("File")
                 .field("path", &"<path>")
                 .finish(),
+        }
+    }
+}
+
+/// What [`ItemInput`] is read through, so that a path outside the offer's bounds is refused where
+/// the input is read. The schema carries the path's length; the rest of the rule is the check's.
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
+enum ItemInputWire {
+    /// A web address.
+    Link {
+        /// The address: `https`, printable ASCII, no credentials, at most
+        /// [`MAX_ITEM_ADDRESS_BYTES`] bytes.
+        address: String,
+    },
+    /// A file of this computer, by the path the command made absolute.
+    File {
+        /// The path. The worker's own half opens it; no other part of the host does.
+        #[schemars(extend("maxLength" = 4096))]
+        path: String,
+    },
+}
+
+impl TryFrom<ItemInputWire> for ItemInput {
+    type Error = &'static str;
+
+    fn try_from(wire: ItemInputWire) -> Result<Self, Self::Error> {
+        match wire {
+            ItemInputWire::Link { address } => Ok(Self::Link { address }),
+            ItemInputWire::File { path } => {
+                check_offer_path(&path)?;
+                Ok(Self::File { path })
+            }
         }
     }
 }
@@ -1697,6 +1795,76 @@ mod tests {
             item.item.0.as_ref().map(QuietItem::form),
             Some(ItemForm::File)
         );
+    }
+
+    /// A file item as a reader is shown it, read with one member changed.
+    fn read_file_item(
+        member: &str,
+        value: serde_json::Value,
+    ) -> Result<QuietItem, serde_json::Error> {
+        let item = file_item_question(Some(SECRET_FILE_NAME)).item;
+        let mut object = serde_json::to_value(&item).expect("encodes");
+        object[member] = value;
+        serde_json::from_value(object)
+    }
+
+    /// A file item's name is at most the name bound and exactly what the cleaner makes of it; a
+    /// name that is null stays null.
+    #[test]
+    fn a_file_item_refuses_a_name_the_cleaner_would_change_or_that_is_too_long() {
+        let at_limit = "n".repeat(crate::offer::OFFER_NAME_MAX_BYTES);
+        assert!(read_file_item("name", serde_json::json!(at_limit)).is_ok());
+        let over = "n".repeat(crate::offer::OFFER_NAME_MAX_BYTES + 1);
+        assert!(read_file_item("name", serde_json::json!(over)).is_err());
+        assert!(read_file_item("name", serde_json::Value::Null).is_ok());
+        for changed in [
+            "",
+            "a/b",
+            "a\\b",
+            "..",
+            "con",
+            "a\u{202E}b",
+            "trailing.",
+            "trailing ",
+            "a\0b",
+        ] {
+            assert!(
+                read_file_item("name", serde_json::json!(changed)).is_err(),
+                "{changed:?}"
+            );
+        }
+        assert!(read_file_item("name", serde_json::json!("my report.pdf")).is_ok());
+    }
+
+    /// A file item's size is at most the offer's cap, and the cap itself is read.
+    #[test]
+    fn a_file_item_refuses_a_size_above_the_offer_cap() {
+        let cap = crate::offer::OFFER_MAX_BYTES;
+        assert!(read_file_item("byte_len", serde_json::json!(cap.to_string())).is_ok());
+        assert!(read_file_item("byte_len", serde_json::json!((cap + 1).to_string())).is_err());
+        assert!(read_file_item("byte_len", serde_json::json!(u64::MAX.to_string())).is_err());
+    }
+
+    /// The input that raises a file item takes an absolute path of at most the path bound with no
+    /// NUL, and a refusal repeats no part of the path.
+    #[test]
+    fn an_item_input_refuses_a_path_that_is_not_absolute_within_its_bound_and_without_a_nul() {
+        let read = |path: &str| {
+            serde_json::from_value::<ItemInput>(serde_json::json!({ "form": "file", "path": path }))
+        };
+        let at_limit = format!("/{}", "d".repeat(crate::offer::OFFER_PATH_MAX_BYTES - 1));
+        assert!(read(&at_limit).is_ok());
+        let over = format!("/{}", "d".repeat(crate::offer::OFFER_PATH_MAX_BYTES));
+        assert!(read(&over).is_err());
+        assert!(read(SECRET_FILE_PATH).is_ok());
+        assert!(read("C:\\Tasks\\files\\a.txt").is_ok());
+        for bad in ["", "a.txt", "./a.txt", "../a.txt", "/a\0b"] {
+            assert!(read(bad).is_err(), "{bad:?}");
+        }
+        let error = read("hush-3c9e/relative").expect_err("refused");
+        assert!(!error.to_string().contains("hush"), "{error}");
+        let link = serde_json::json!({ "form": "link", "address": SECRET_ADDRESS });
+        assert!(serde_json::from_value::<ItemInput>(link).is_ok());
     }
 
     /// No `Debug` of a file item, of the question that holds one or of the input that raises one

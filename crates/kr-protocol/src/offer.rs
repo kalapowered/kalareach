@@ -65,6 +65,89 @@ pub const OFFER_EXTENSION_MAX_BYTES: usize = 16;
 /// What a name is shown as when nothing of it can be.
 pub const OFFER_NAME_FALLBACK: &str = "file";
 
+/// The longest absolute path a program names for an offered file or its directory, in bytes.
+pub const OFFER_PATH_MAX_BYTES: usize = 4096;
+
+/// The longest single name a directory holds, in bytes.
+pub const OFFER_COMPONENT_MAX_BYTES: usize = 255;
+
+/// Checks the path of an offered file, or of the directory that holds it: absolute, at most
+/// [`OFFER_PATH_MAX_BYTES`] bytes, and no NUL. It reads the text only and opens nothing.
+///
+/// # Errors
+///
+/// Returns the fixed sentence of the first rule the path breaks. A sentence never repeats the path.
+pub fn check_offer_path(path: &str) -> Result<(), &'static str> {
+    if path.len() > OFFER_PATH_MAX_BYTES {
+        return Err("an offered path is too long");
+    }
+    if path.contains('\0') {
+        return Err("an offered path holds no NUL");
+    }
+    if !is_absolute_path(path) {
+        return Err("an offered path is absolute");
+    }
+    Ok(())
+}
+
+/// Whether the text is absolute on either family of systems: a leading slash, a drive and a
+/// separator, or two backslashes.
+fn is_absolute_path(path: &str) -> bool {
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || matches!(path.as_bytes(), [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic())
+}
+
+/// Checks the name a worker reports for an offered file: one component of its directory, at most
+/// [`OFFER_COMPONENT_MAX_BYTES`] bytes, with no separator and no NUL, and neither `.` nor `..`.
+///
+/// # Errors
+///
+/// Returns the fixed sentence of the first rule the name breaks. A sentence never repeats the name.
+pub fn check_offer_component(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() {
+        return Err("an offered file's name is not empty");
+    }
+    if name.len() > OFFER_COMPONENT_MAX_BYTES {
+        return Err("an offered file's name is too long");
+    }
+    if name.contains(['/', '\\', '\0']) {
+        return Err("an offered file's name is one component");
+    }
+    if name == "." || name == ".." {
+        return Err("an offered file's name is one file");
+    }
+    Ok(())
+}
+
+/// Checks the name a phone is shown for an offered file: at most [`OFFER_NAME_MAX_BYTES`] bytes and
+/// exactly what [`cleaned_name`] makes of it, so that a name the cleaner would change is refused.
+///
+/// # Errors
+///
+/// Returns the fixed sentence of the rule the name breaks. A sentence never repeats the name.
+pub fn check_offered_name(name: &str) -> Result<(), &'static str> {
+    if name.len() > OFFER_NAME_MAX_BYTES {
+        return Err("a shown name is too long");
+    }
+    if cleaned_name(name.as_bytes()) != name {
+        return Err("a shown name is the cleaned name");
+    }
+    Ok(())
+}
+
+/// Checks the size of an offered file against [`OFFER_MAX_BYTES`].
+///
+/// # Errors
+///
+/// Returns the fixed sentence when the size is above the cap.
+pub fn check_offer_byte_len(byte_len: U64) -> Result<(), &'static str> {
+    if byte_len.get() > OFFER_MAX_BYTES {
+        return Err("an offered file is larger than an offer carries");
+    }
+    Ok(())
+}
+
 /// Parameters of `offer.begin`: the owner's phone asks for the copy of one offered file.
 ///
 /// It names the offer and the session whose program raised it, and nothing else: a path, a folder,
@@ -119,9 +202,11 @@ pub struct OfferSourceRequest {
 /// A worker's answer to an [`OfferSourceRequest`]: the file as the program offered it.
 ///
 /// The paths and the name are the program's own words and are never logged, journalled or kept in
-/// a retained result; `Debug` prints none of it.
+/// a retained result; `Debug` prints none of it. The directory is absolute and the name is one
+/// component of it, and the size is within [`OFFER_MAX_BYTES`]: an answer that breaks a bound is
+/// refused when it is read.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "OfferSourceAnswerWire")]
 pub struct OfferSourceAnswer {
     /// The request this answers.
     pub request_id: RequestId,
@@ -146,6 +231,54 @@ impl fmt::Debug for OfferSourceAnswer {
         formatter
             .debug_struct("OfferSourceAnswer")
             .finish_non_exhaustive()
+    }
+}
+
+/// What [`OfferSourceAnswer`] is read through, so that a path, a name or a size outside the
+/// offer's bounds is refused where the answer is read. The schema carries the lengths and the size's
+/// digit count; the rest of each rule is the check's.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct OfferSourceAnswerWire {
+    /// The request this answers.
+    request_id: RequestId,
+    /// The question the offer's item is.
+    question_id: QuestionId,
+    /// The directory that holds the file, as an absolute path.
+    #[schemars(extend("maxLength" = 4096))]
+    parent_path: String,
+    /// The file's own name in that directory.
+    #[schemars(extend("minLength" = 1))]
+    #[schemars(extend("maxLength" = 255))]
+    name: String,
+    /// The device the file lived on when it was offered.
+    device: U64,
+    /// The file's identity on that device.
+    file_id: U64,
+    /// The file's size when it was offered.
+    #[schemars(extend("maxLength" = 9))]
+    byte_len: U64,
+    /// The file's modification time when it was offered, or null where it has none.
+    modified_ms: Nullable<TimestampMs>,
+}
+
+impl TryFrom<OfferSourceAnswerWire> for OfferSourceAnswer {
+    type Error = &'static str;
+
+    fn try_from(wire: OfferSourceAnswerWire) -> Result<Self, Self::Error> {
+        check_offer_path(&wire.parent_path)?;
+        check_offer_component(&wire.name)?;
+        check_offer_byte_len(wire.byte_len)?;
+        Ok(Self {
+            request_id: wire.request_id,
+            question_id: wire.question_id,
+            parent_path: wire.parent_path,
+            name: wire.name,
+            device: wire.device,
+            file_id: wire.file_id,
+            byte_len: wire.byte_len,
+            modified_ms: wire.modified_ms,
+        })
     }
 }
 
@@ -223,9 +356,6 @@ const DEVICE_STEMS: &[&str] = &[
 
 /// Characters the destination refuses in a name, and the two separators and the colon.
 const REFUSED_MARKS: &[char] = &['/', '\\', ':', '<', '>', '"', '|', '?', '*'];
-
-/// The longest component the destination accepts, in bytes.
-const DESTINATION_COMPONENT_MAX_BYTES: usize = 255;
 
 /// Returns the name a phone is shown, and saves a file under, for the file a program offered.
 ///
@@ -323,7 +453,7 @@ fn device_stem_of(name: &str) -> Option<String> {
 /// Whether the destination's own name test would pass the name as one component.
 fn destination_accepts(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= DESTINATION_COMPONENT_MAX_BYTES
+        && name.len() <= OFFER_COMPONENT_MAX_BYTES
         && name != "."
         && name != ".."
         && !name
@@ -338,11 +468,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        OFFER_EXTENSION_MAX_BYTES, OFFER_NAME_FALLBACK, OFFER_NAME_MAX_BYTES, OfferBeginParams,
+        OFFER_COMPONENT_MAX_BYTES, OFFER_EXTENSION_MAX_BYTES, OFFER_MAX_BYTES, OFFER_NAME_FALLBACK,
+        OFFER_NAME_MAX_BYTES, OFFER_PATH_MAX_BYTES, OfferBeginParams, OfferSourceAnswer,
         OfferSourceRequest, cleaned_name,
     };
-    use crate::ids::{EnvironmentId, OfferId, RequestId, SessionId};
-    use crate::scalars::Uuid;
+    use crate::ids::{EnvironmentId, OfferId, QuestionId, RequestId, SessionId};
+    use crate::scalars::{Nullable, U64, Uuid};
 
     fn cleaned(text: &str) -> String {
         cleaned_name(text.as_bytes())
@@ -432,6 +563,86 @@ mod tests {
     #[test]
     fn a_plain_space_stays_inside_a_name() {
         assert_eq!(cleaned("my report.pdf"), "my report.pdf");
+    }
+
+    /// A worker's answer as it is written, then read with one member changed.
+    fn read_answer(member: &str, value: Value) -> Result<OfferSourceAnswer, serde_json::Error> {
+        let answer = OfferSourceAnswer {
+            request_id: RequestId::new(1),
+            question_id: QuestionId::new(Uuid::from_bytes([4; 16])),
+            parent_path: "/home/owner/work".to_owned(),
+            name: "report.pdf".to_owned(),
+            device: U64::new(7),
+            file_id: U64::new(9),
+            byte_len: U64::new(10),
+            modified_ms: Nullable::null(),
+        };
+        let mut object = serde_json::to_value(answer).expect("encodes");
+        object[member] = value;
+        serde_json::from_value(object)
+    }
+
+    /// The answer as a worker writes it is read back whole.
+    #[test]
+    fn an_offer_source_answer_within_its_bounds_is_read() {
+        let read = read_answer("name", json!("report.pdf")).expect("read");
+        assert_eq!(read.name, "report.pdf");
+        assert_eq!(read.parent_path, "/home/owner/work");
+    }
+
+    /// A directory is an absolute path of at most the path bound and holds no NUL.
+    #[test]
+    fn an_offer_source_answer_refuses_a_directory_that_is_not_an_absolute_path_within_its_bound() {
+        let at_limit = format!("/{}", "d".repeat(OFFER_PATH_MAX_BYTES - 1));
+        assert_eq!(at_limit.len(), OFFER_PATH_MAX_BYTES);
+        assert!(read_answer("parent_path", json!(at_limit)).is_ok());
+        let over = format!("/{}", "d".repeat(OFFER_PATH_MAX_BYTES));
+        assert!(read_answer("parent_path", json!(over)).is_err());
+        for good in [
+            "/",
+            "C:\\Tasks\\files",
+            "C:/Tasks/files",
+            "\\\\server\\share",
+        ] {
+            assert!(read_answer("parent_path", json!(good)).is_ok(), "{good}");
+        }
+        for bad in [
+            "", "work", "./work", "../work", "\\work", "C:work", "1:/work", "/a\0b",
+        ] {
+            assert!(read_answer("parent_path", json!(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A name is one component of at most the component bound: no separator, no NUL, no empty name
+    /// and neither `.` nor `..`.
+    #[test]
+    fn an_offer_source_answer_refuses_a_name_that_is_not_one_component_within_its_bound() {
+        let at_limit = "n".repeat(OFFER_COMPONENT_MAX_BYTES);
+        assert!(read_answer("name", json!(at_limit)).is_ok());
+        let over = "n".repeat(OFFER_COMPONENT_MAX_BYTES + 1);
+        assert!(read_answer("name", json!(over)).is_err());
+        for bad in ["", ".", "..", "a/b", "a\\b", "/", "a\0b"] {
+            assert!(read_answer("name", json!(bad)).is_err(), "{bad:?}");
+        }
+        assert!(read_answer("name", json!("..a")).is_ok());
+    }
+
+    /// A size is at most the offer's cap, and the cap itself is read.
+    #[test]
+    fn an_offer_source_answer_refuses_a_size_above_the_offer_cap() {
+        assert!(read_answer("byte_len", json!(OFFER_MAX_BYTES.to_string())).is_ok());
+        assert!(read_answer("byte_len", json!((OFFER_MAX_BYTES + 1).to_string())).is_err());
+        assert!(read_answer("byte_len", json!(u64::MAX.to_string())).is_err());
+        assert!(read_answer("byte_len", json!("0")).is_ok());
+    }
+
+    /// A refusal is a fixed sentence and repeats no part of the path or the name.
+    #[test]
+    fn a_refused_offer_source_answer_repeats_no_part_of_its_path_or_name() {
+        let error = read_answer("parent_path", json!("hush-3c9e/relative")).expect_err("refused");
+        assert!(!error.to_string().contains("hush"), "{error}");
+        let error = read_answer("name", json!("hush-3c9e/a")).expect_err("refused");
+        assert!(!error.to_string().contains("hush"), "{error}");
     }
 
     #[test]
