@@ -620,6 +620,14 @@ fn attempt_bytes(pending: &PendingAttempt) -> Vec<u8> {
     std::fs::read(attempt_file(&scratch)).expect("the attempt file")
 }
 
+/// Puts the attempt `pending` in the store's attempt file, as the store keeps it: a file that only
+/// its owner may touch, which the store reads. A file made with the process's own mode is refused
+/// as insecure, and reads as one that cannot be read.
+fn put_attempt(records: &PairedHosts, pending: &PendingAttempt) {
+    kr_ipc::paths::write_owner_only_file(&attempt_file(records), &attempt_bytes(pending))
+        .expect("the attempt is put in its file");
+}
+
 /// The creation of an attempt of any computer ends every mark, once its attempt write returned: the
 /// attempt began after the forgets. A write of the marks' end that fails leaves them, and the keep
 /// says so.
@@ -707,7 +715,7 @@ fn a_forget_that_removes_an_attempt_durably_ends_the_marks_of_other_computers() 
     let (forgotten, kept) = (host(1), host(5));
     let (_directory, records) = marked(&forgotten, &kept);
     let pending = waiting(&kept, 2, AttemptMode::Direct);
-    std::fs::write(attempt_file(&records), attempt_bytes(&pending)).expect("an attempt");
+    put_attempt(&records, &pending);
 
     records
         .forget_if(kept.host_device_id, kept.device_id)
@@ -727,8 +735,7 @@ fn marked_with_attempt(
     pending: &PendingAttempt,
 ) -> (tempfile::TempDir, PairedHosts) {
     let (directory, records) = marked(forgotten, kept);
-    std::fs::write(attempt_file(&records), attempt_bytes(pending))
-        .expect("the attempt reads again");
+    put_attempt(&records, pending);
     (directory, records)
 }
 
@@ -882,7 +889,7 @@ fn a_forget_that_removed_its_attempt_durably_answers_gone_where_the_list_says_so
     let (_directory, records) = marked(&forgotten, &kept);
     let third = host(9);
     let pending = waiting(&third, 2, AttemptMode::Direct);
-    std::fs::write(attempt_file(&records), attempt_bytes(&pending)).expect("an attempt");
+    put_attempt(&records, &pending);
 
     let fault = records.fail_hosts_write();
     let outcome = records
@@ -1000,13 +1007,13 @@ fn a_launch_ends_the_attempt_of_a_marked_computer_and_takes_up_another_computers
     );
 
     let other = waiting(&kept, 2, AttemptMode::Direct);
-    std::fs::write(attempt_file(&records), attempt_bytes(&other)).expect("another attempt");
+    put_attempt(&records, &other);
     assert!(
         matches!(records.resumable_attempt(), Resumable::Attempt(_)),
         "the attempt of another computer is taken up while the mark stands"
     );
 
-    std::fs::write(attempt_file(&records), attempt_bytes(&pending)).expect("the attempt again");
+    put_attempt(&records, &pending);
     std::fs::write(
         records.directory().join("hosts.json"),
         b"this is not the paired hosts",
