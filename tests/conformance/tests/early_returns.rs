@@ -123,17 +123,17 @@ const ALLOWED: &[Allowed] = &[
     },
     Allowed {
         path: "crates/kr-flush/src/lib.rs",
-        said: "first ",
+        said: "first {:?}",
         reason: "the child half of the home cases, a process of this test program that those cases start: it prints the answer its parent reads and asserts",
     },
     Allowed {
         path: "crates/kr-flush/src/lib.rs",
-        said: "second ",
+        said: "second {:?}",
         reason: "the child half of the home cases: its second answer, which its parent reads and asserts",
     },
     Allowed {
         path: "crates/kr-flush/src/lib.rs",
-        said: "third ",
+        said: "third {:?}",
         reason: "the child half of the home cases: its third answer, which its parent reads and asserts; the child's work ends there",
     },
     Allowed {
