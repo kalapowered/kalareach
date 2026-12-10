@@ -143,7 +143,7 @@ import { useSessionView, type View } from '../session/view'
 import { ViewSwitch } from '../session/ViewSwitch'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
-import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
+import { afterKey, held as holds, NO_LATCH, type Latch, type PressOrigin } from '../model/accessory'
 import { ask } from '../model/call'
 import { lastReplyOf, lastRowOf } from '../model/stream'
 import { captionOf, type Where } from '../model/where'
@@ -775,6 +775,10 @@ export function MobileSession({
     setTypedToProgram(typingToProgram)
     if (!typingToProgram) setProgramFocus(false)
   }
+
+  // What a press on a terminal key begins under: this session and the control held now. A press that
+  // ends under another one (the control lost and taken again between) sends nothing.
+  const pressOrigin = useCallback((): PressOrigin => ({ session: sessionId, take: controlTake() }), [sessionId, controlTake])
 
   // What the terminal keys hold for the next key, which that key takes: a modifier held for one key
   // is let go as it does. Kept at each commit and as each key takes it, so no key reads it stale.
@@ -2322,11 +2326,14 @@ export function MobileSession({
               surface={surface}
               latch={latch}
               keysOff={!controlling || !canControl}
-              onKey={(key, locks) => {
+              origin={pressOrigin}
+              onKey={(key, locks, began) => {
                 tapKey({
                   key,
                   locks,
                   held: controlling && canControl,
+                  began,
+                  now: pressOrigin(),
                   latch: latchNow.current,
                   setLatch: (next) => {
                     latchNow.current = next

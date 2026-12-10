@@ -318,6 +318,51 @@ describe('what reaches the terminal without the control', () => {
     })
   })
 
+  it('sends no input from a key held down while the control was lost and taken again, and sends the next press', async () => {
+    const { host, person } = await open(undefined, (each) => {
+      each.controls.holdTerminalControl()
+    })
+    await onTerminal(person)
+    const row = screen.getByRole('group', { name: 'Terminal keys' })
+    await person.click(screen.getByRole('switch', { name: 'Take control' }))
+    act(() => {
+      host.controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(within(row).getByRole('button', { name: 'Escape' })).toBeEnabled()
+    })
+    const escape = within(row).getByRole('button', { name: 'Escape' })
+    const finger = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 }
+
+    // The finger comes down under the first control.
+    fireEvent.pointerDown(escape, finger)
+    // The control is lost and taken again while the finger stays down.
+    act(() => {
+      host.controls.terminalViews[0]?.loseControl()
+    })
+    await waitFor(() => {
+      expect(escape).toBeDisabled()
+    })
+    await person.click(screen.getByRole('switch', { name: 'Take control' }))
+    act(() => {
+      host.controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(escape).toBeEnabled()
+    })
+    // The finger lifts: the press that began under the first control sends nothing under the second.
+    fireEvent.pointerUp(escape, finger)
+    fireEvent.click(escape)
+    await settle()
+    expect(programInputs(host)).toEqual([])
+
+    // A press that begins and ends under the second control reaches the program: the key row was not dead.
+    await person.click(escape)
+    await waitFor(() => {
+      expect(programInputs(host).map((input) => input.kind)).toEqual(['key', 'key'])
+    })
+  })
+
   it('opens the rest of the keys and the view words in a tray, and closes it with Escape', async () => {
     const { person } = await open()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
@@ -365,6 +410,7 @@ describe('the keys of the row, on their own', () => {
         surface="ios"
         latch={NO_LATCH}
         keysOff={keysOff}
+        origin={() => ({ session: 'session', take: 1 })}
         onKey={(key) => {
           taps.push(key.id)
         }}
@@ -398,6 +444,7 @@ describe('the keys of the row, on their own', () => {
       surface: 'ios',
       latch: NO_LATCH,
       keysOff: false,
+      origin: () => ({ session: 'session', take: 1 }),
       onKey: () => undefined,
       control,
       stop: null,
@@ -448,6 +495,8 @@ describe('the keys of the row, on their own', () => {
         key: escape,
         locks: { capsLock: false, numLock: false },
         held,
+        began: null,
+        now: { session: 'session', take: 1 },
         latch: NO_LATCH,
         setLatch: () => undefined,
         takeLatch: () => NO_LATCH,
@@ -461,5 +510,93 @@ describe('the keys of the row, on their own', () => {
     expect(reached).toEqual([])
     tap(true)
     expect(reached.map((input) => (input.kind === 'key' ? input.event : input.kind))).toEqual(['press', 'release'])
+  })
+
+  it('send nothing from a press that began under another control or another session, and the press and the release from one that began under this', () => {
+    const escape = ROW_KEYS.find((key) => key.id === 'esc')
+    if (escape === undefined) throw new Error('the row has no Escape key')
+    const now = { session: 'session', take: 2 }
+    const sent = (began: { readonly session: string; readonly take: number | null } | null): string[] => {
+      const reached: string[] = []
+      tapKey({
+        key: escape,
+        locks: { capsLock: false, numLock: false },
+        held: true,
+        began,
+        now,
+        latch: NO_LATCH,
+        setLatch: () => undefined,
+        takeLatch: () => NO_LATCH,
+        toProgram: (input) => {
+          reached.push(input.kind === 'key' ? input.event : input.kind)
+          return Promise.resolve()
+        }
+      })
+      return reached
+    }
+    expect(sent({ session: 'session', take: 1 }), 'the control was lost and taken again').toEqual([])
+    expect(sent({ session: 'session', take: null }), 'the press began where no control was held').toEqual([])
+    expect(sent({ session: 'other', take: 2 }), 'another session').toEqual([])
+    expect(sent({ session: 'session', take: 2 })).toEqual(['press', 'release'])
+    expect(sent(null), 'a tap that no pointer began').toEqual(['press', 'release'])
+  })
+
+  it('keep a modifier as it was when its press began under another control', () => {
+    const modifier = ROW_KEYS.find((key) => key.modifier === 'ctrl')
+    if (modifier === undefined) throw new Error('the row has no Control key')
+    const latches: unknown[] = []
+    tapKey({
+      key: modifier,
+      locks: { capsLock: false, numLock: false },
+      held: true,
+      began: { session: 'session', take: 1 },
+      now: { session: 'session', take: 2 },
+      latch: NO_LATCH,
+      setLatch: (next) => {
+        latches.push(next)
+      },
+      takeLatch: () => NO_LATCH,
+      toProgram: () => Promise.resolve()
+    })
+    expect(latches).toEqual([])
+  })
+
+  it('hand the handler what a press began under, read when the finger came down and not when it lifted', async () => {
+    let take = 1
+    const heard: Array<{ readonly id: string; readonly began: unknown }> = []
+    render(
+      <TerminalDock
+        surface="ios"
+        latch={NO_LATCH}
+        keysOff={false}
+        origin={() => ({ session: 'session', take })}
+        onKey={(key, _locks, began) => {
+          heard.push({ id: key.id, began })
+        }}
+        control={control}
+        stop={null}
+        trayId="tray"
+        trayOpen={false}
+        onTray={() => undefined}
+        tray={null}
+      />
+    )
+    const escape = document.querySelector<HTMLButtonElement>('[data-key="esc"]')
+    if (escape === null) throw new Error('the row has no Escape key')
+    fireEvent.pointerDown(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch' })
+    take = 2
+    fireEvent.pointerUp(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch' })
+    fireEvent.click(escape)
+    expect(heard).toEqual([{ id: 'esc', began: { session: 'session', take: 1 } }])
+    // A tap that no pointer began (a key of the keyboard) carries no origin, and a finger that lifted off the key
+    // leaves none behind for the next tap.
+    heard.length = 0
+    fireEvent.click(escape)
+    expect(heard).toEqual([{ id: 'esc', began: null }])
+    heard.length = 0
+    fireEvent.pointerDown(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch' })
+    fireEvent.pointerUp(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 500, clientY: 500 })
+    fireEvent.click(escape)
+    expect(heard).toEqual([{ id: 'esc', began: null }])
   })
 })

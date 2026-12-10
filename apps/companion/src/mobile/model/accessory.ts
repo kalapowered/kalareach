@@ -65,6 +65,22 @@ export interface Latch {
 export const NO_LATCH: Latch = { ctrl: 'off', alt: 'off', shift: 'off' }
 
 /**
+ * The session and the control that a press on a key began under. A press that ends under another
+ * session, or under a control that was lost and taken again, is not the press that began: it sends
+ * nothing.
+ */
+export interface PressOrigin {
+  readonly session: string
+  /** The take of the control that was held, or null where none was. */
+  readonly take: number | null
+}
+
+/** Whether a press that began under one origin may end under another. */
+export function sameOrigin(began: PressOrigin, now: PressOrigin): boolean {
+  return began.session === now.session && began.take === now.take
+}
+
+/**
  * Presses a modifier.
  *
  * Off becomes held-for-one-key, held-for-one-key becomes locked, and locked turns off. Three

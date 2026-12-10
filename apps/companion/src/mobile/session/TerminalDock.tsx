@@ -17,7 +17,7 @@
 import { useEffect, useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 
 import { AccessoryRow } from '../components/keys'
-import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch } from '../model/accessory'
+import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch, type PressOrigin } from '../model/accessory'
 import { dismissByDrag, dragOffset, ignoresPointer, speedOf, type Sample } from '../model/tray-drag'
 import type { Surface } from '../platform'
 
@@ -82,6 +82,7 @@ export function TerminalDock({
   surface,
   latch,
   keysOff,
+  origin,
   onKey,
   control,
   stop,
@@ -94,7 +95,14 @@ export function TerminalDock({
   readonly latch: Latch
   /** True while this device does not hold the control: no key is on. */
   readonly keysOff: boolean
-  readonly onKey: (key: AccessoryKey, locks: { readonly capsLock: boolean; readonly numLock: boolean }) => void
+  /** What a press that begins now begins under: the session and its control. */
+  readonly origin: () => PressOrigin
+  /** A key was tapped, with the locks that were on and what its press began under (null where no pointer began it). */
+  readonly onKey: (
+    key: AccessoryKey,
+    locks: { readonly capsLock: boolean; readonly numLock: boolean },
+    began: PressOrigin | null
+  ) => void
   readonly control: ControlSwitch
   /** The control that stops the agent's turn, present only while the host says the agent works: the tray's first item. */
   readonly stop: ReactNode
@@ -254,6 +262,7 @@ export function TerminalDock({
           surface={surface}
           latch={latch}
           disabled={keysOff}
+          origin={origin}
           onKey={onKey}
           trailing={
             <button
@@ -317,6 +326,7 @@ export function TerminalDock({
             surface={surface}
             latch={latch}
             disabled={keysOff}
+            origin={origin}
             onKey={onKey}
           />
           {tray}
