@@ -11,7 +11,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createRef, type ReactNode } from 'react'
+import { createRef, useEffect, useState, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider, useApp } from '../../src/app/state'
@@ -498,6 +498,101 @@ describe('the sheet that starts a session, where the connection changes under it
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not known whether the session started.')
     })
+  })
+})
+
+/** Every message in passing, each time it was said, in order. */
+function Told({ into }: { readonly into: string[] }): ReactNode {
+  const { toast } = useApp()
+  useEffect(() => {
+    if (toast !== null) into.push(toast.text)
+  }, [toast, into])
+  return null
+}
+
+/** The sheet that starts a session, which stays open until it is asked to close, as a place holds it. */
+function Closable({ port, told }: { readonly port: HostPort; readonly told: string[] }): ReactNode {
+  const [open, setOpen] = useState(true)
+  return (
+    <AppProvider port={port}>
+      <NewSessionSheet
+        open={open}
+        surface="android"
+        computer="studio"
+        several={false}
+        folders={[]}
+        connection={HERE}
+        mayStart
+        opener={opener}
+        onClose={() => {
+          setOpen(false)
+        }}
+        onOpenComputers={() => undefined}
+        onStarted={() => undefined}
+        onUnknown={() => undefined}
+      />
+      <Told into={told} />
+    </AppProvider>
+  )
+}
+
+describe('the sheet that starts a session, where the person leaves by Back before the request leaves', () => {
+  it('says once that it was not started, where Start was pressed and the first read is still out', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const wait = gate()
+    let read = false
+    const slow: HostPort = {
+      ...port,
+      hostInfo: () => {
+        read = true
+        return wait.promise.then(() => port.hostInfo())
+      }
+    }
+    const told: string[] = []
+    render(<Closable port={slow} told={told} />)
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    await waitFor(() => {
+      expect(read, 'the first read is out').toBe(true)
+    })
+    pressBack()
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-open', 'false')
+    })
+    await act(async () => {
+      wait.open()
+      await wait.promise
+    })
+    await waitFor(() => {
+      expect(told).toEqual(['Not started.'])
+    })
+    // A second message would come after the first: give it the time it would need.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+    expect(told).toEqual(['Not started.'])
+    expect(controls.sessionCreates, 'the request did not leave').toHaveLength(0)
+  })
+
+  it('says nothing where Start was never pressed', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const told: string[] = []
+    render(<Closable port={port} told={told} />)
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    pressBack()
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-open', 'false')
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+    expect(told).toEqual([])
+    expect(controls.sessionCreates).toHaveLength(0)
   })
 })
 
