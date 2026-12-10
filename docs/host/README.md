@@ -3388,9 +3388,9 @@ caller presents. That key proves possession and nothing else. The command line o
 challenge at an interactive controlling terminal outside a KalaReach session, which protects against
 an agent starting the ceremony by accident; it is not isolation from other code running under the
 same account. It asks for no word to issue the first owner's invitation: the person typed the
-command at that terminal just now, under the same guards. It says, as the last line before the
-invitation's code, that the device the person approves becomes the owner, with full control until
-they revoke it. The commit that pairs the first owner device writes the owner record in the same
+command at that terminal just now, under the same guards. It draws the QR picture first, and says,
+in the line directly above the invitation's code line, that the device the person approves becomes
+the owner, with full control until they revoke it. The commit that pairs the first owner device writes the owner record in the same
 transaction, and from then on the terminal channel is refused, even if every owner device is later
 revoked: revoking authority must never turn into a weaker way to confirm. The one exception is the
 end of exclusive management on a host that is exclusively organisation-managed, has an owner and

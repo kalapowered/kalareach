@@ -18,15 +18,16 @@ the same checks, and stay as they are.
    approves the device.
 
 On a host with no owner yet, the run issues the invitation at once: it asks for no word, because
-the person typed the command at this terminal just now. As the last line before the code it says
-`This computer has no owner yet. The device that you approve becomes its owner, with full control
-until you revoke it.` The one answer typed at the terminal itself is the verification value, before
-the device is approved. The run does not show the verification value: the person types the value
+the person typed the command at this terminal just now. The QR picture is drawn first, and the
+invitation's text ends with the sentence `This computer has no owner yet. The device that you
+approve becomes its owner, with full control until you revoke it.` and then the code line, so that
+a terminal of 24 rows shows both. The one answer typed at the terminal itself is the verification
+value, before the device is approved. The run does not show the verification value: the person types the value
 that the new device shows, so a value cannot be copied from the terminal. A value stays good for
 two minutes. A value that does not
 match, or that the host does not take while the device still waits (for example because its two
 minutes ended while it was typed), is asked for again, three more times; after the fourth the run
-ends the invitation, denies the device and says so. Both answers are read from the controlling
+ends the invitation, denies the device and says so. The value is read from the controlling
 terminal, not from standard input. On a host that has an owner, an owner device confirms each step,
 and the run waits for it, as the plain commands do.
 

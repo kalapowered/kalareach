@@ -85,7 +85,8 @@ that the release's `SHA256SUMS` (on GitHub) lists. Only a host that is already i
 8. It starts `kr setup` only where a terminal is there (a probe of `/dev/tty`); with no terminal it
    says `run kr setup in a terminal` and quotes the path of `kr`, which on macOS holds a space.
    Setup then prints the list of what it will do and asks once for an Enter; keys that were typed
-   while the script ran do not answer it. After that it asks nothing.
+   while the script ran do not answer it. After that it asks nothing of its own: the one value that
+   it waits for is the one that the phone shows at the pairing.
 
 The whole script after its header comment is one brace group, which opens on the line after the
 comment and closes on the last line, and the body is one function inside it. The shell reads to the
