@@ -114,10 +114,12 @@ afterEach(() => {
 /** The session screen on its own, opened as the phone's shell opens it. */
 function OnSession({
   startedHere = false,
-  initialPane = 'terminal'
+  initialPane = 'terminal',
+  onStartSpent
 }: {
   readonly startedHere?: boolean
   readonly initialPane?: 'semantic' | 'terminal'
+  readonly onStartSpent?: () => void
 }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
@@ -128,6 +130,7 @@ function OnSession({
       connected={true}
       initialPane={initialPane}
       startedHere={startedHere}
+      onStartSpent={onStartSpent}
       onBack={() => undefined}
     />
   )
@@ -251,6 +254,37 @@ describe('the control a session takes when this phone has just started it', () =
     expect(takes(controls)).toBe(0)
     expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
   }, 30_000)
+
+  it('takes_nothing_when_the_clock_is_past_the_deadline_before_the_marks_timer_has_run', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalViews()
+    const spent = vi.fn()
+    show(port, <OnSession startedHere onStartSpent={spent} />)
+    await waitFor(() => {
+      expect(controls.terminalViews.length).toBe(1)
+    }, WAIT)
+    expect(spent).not.toHaveBeenCalled()
+    // The clock goes past the deadline and the timer is not called, as the timers of an application
+    // that the phone holds in the background are not: only the date is moved.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(Date.now() + 11_000)
+      const view = controls.terminalViews[0]
+      act(() => {
+        view?.attach()
+      })
+      act(() => {
+        view?.show()
+      })
+      await viewReady()
+      await quiet()
+      expect(takes(controls)).toBe(0)
+      expect(spent).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('does_not_ask_again_after_the_take_is_refused_and_leaves_the_switch_to_the_person', async () => {
     const { port, controls } = fakeHost()
