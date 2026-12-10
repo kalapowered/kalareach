@@ -799,7 +799,8 @@
 }
 
 /* While the program's field has the focus the row keeps the height of a line, empty or not. */
-.ms-thin-row[data-reserved] {
+.ms-thin-row[data-reserved],
+.ms-thin-row[data-reserved] > .ms-thin {
   min-block-size: calc(var(--text-caption, 0.8125rem) * 1.4);
 }
 

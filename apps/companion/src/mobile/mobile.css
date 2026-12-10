@@ -1146,6 +1146,44 @@
 }
 
 /*
+ * While a keyboard stands for the program's field the foot holds the status row and the keys, and the composer's
+ * rows are not drawn. The keys are the controls the person types with, so they keep their height; the status row is
+ * the part that gives way: it takes what the keys leave and scrolls inside itself, as the reasons box does above
+ * the field. Its reserve of one line is kept by its line (session.css), so where there is room the row is as high as
+ * it was.
+ */
+.m-session[data-pane='terminal'][data-typing='program'] > .m-composer > .m-composer-body > .ms-thin-row {
+  flex: 0 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+}
+
+.m-session[data-pane='terminal'][data-typing='program'] > .m-composer > .m-composer-body > .ms-thin-row::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+ * On a screen as short as 640 points the air around the parts gives way to the parts that stay: the space over the
+ * switch row (in both views, so that the switch stands in one place), the space between the body and the foot, and
+ * the space between the foot's rows are smaller. Nothing is drawn smaller, and the parts give way in the same order.
+ */
+@media (max-height: 640px) {
+  .m-main:has(> .m-session) {
+    padding-block-start: var(--gap-2);
+  }
+
+  .m-session[data-pane='terminal'] {
+    row-gap: var(--gap-1);
+  }
+
+  .m-session[data-pane='terminal'] > .m-composer > .m-composer-body {
+    gap: var(--gap-1);
+  }
+}
+
+/*
  * Under the terminal, what does not fit beside the field and Send on their line, the state of the
  * last thing sent, goes on a row above them rather than under them, so the field and Send keep the
  * composer's bottom.
