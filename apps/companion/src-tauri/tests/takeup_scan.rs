@@ -56,20 +56,33 @@ fn lines_with(needle: &str) -> Vec<(String, String)> {
     lines
 }
 
-/// The phone's start asks for the decision, and so does every change of the pairing: the one on a
-/// phone that has just paired, and the end of an attempt that a stop or a start leaves. Both only
-/// wake the slot; the decision reads the records itself.
+/// The start asks for the decision where the law wants it, and so does every change of the pairing:
+/// the one on a phone that has just paired, and the end of an attempt that a stop or a start leaves.
+/// The start asks on a phone always, and on a computer only where the choice of host could not be
+/// read at the open, so that it is not left unknown. All of them only wake the slot; the decision
+/// reads the records itself.
 #[test]
-fn the_phone_start_and_each_change_of_a_pairing_ask_for_the_decision() {
+fn the_start_and_each_change_of_a_pairing_ask_for_the_decision() {
     let lib = source("lib.rs");
     let start = function(&lib, "fn start_with_records(");
-    let phone = start
-        .split("#[cfg(mobile)]")
-        .nth(1)
-        .expect("the phone's start is under the phone's cfg");
+    assert_eq!(
+        start.matches("takeup().wake()").count(),
+        1,
+        "the start asks for the decision in one place: {start}"
+    );
+    let before_wake = &start[..start
+        .find("takeup().wake()")
+        .expect("the start wakes the decision")];
+    let condition = &before_wake[before_wake
+        .rfind("if ")
+        .expect("the start's wake is under a condition")..];
     assert!(
-        phone.contains("takeup().wake()"),
-        "the phone's start wakes the decision: {start}"
+        condition.starts_with("if cfg!(mobile)"),
+        "a phone's start wakes the decision whatever it reads: {start}"
+    );
+    assert!(
+        condition.contains("host_in_use().is_err()"),
+        "a computer's start wakes it once where the choice could not be read: {start}"
     );
 
     let pairing = function(&lib, "pub fn start_pairing<");
