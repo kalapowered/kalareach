@@ -430,8 +430,13 @@ impl Surface for Stand {
                     } else {
                         "off"
                     };
+                    // The configuration declares a value where the person chose one, `off` too;
+                    // the setting reads `off` for the default and for a chosen `off` alike.
+                    let declared = ["power", "power-battery", "power-off"]
+                        .iter()
+                        .any(|fact| done(fact));
                     self.answer(format!(
-                        r#"{{"ok":true,"power":{{"setting":"{setting}"}}}}"#
+                        r#"{{"ok":true,"setting_declared":{declared},"power":{{"setting":"{setting}"}}}}"#
                     ))
                 } else {
                     Ran::default()
@@ -4616,7 +4621,9 @@ fn work_that_an_earlier_run_did_and_that_is_absent_now_is_not_done_again() {
 
 #[test]
 fn the_power_step_does_not_act_where_the_person_set_any_value() {
-    for fact in ["power", "power-battery"] {
+    // `power-off` is the person's own `kr host power --set off`: the setting reads `off`, as it does
+    // for the default, and the configuration declares it.
+    for fact in ["power", "power-battery", "power-off"] {
         let world = World::new();
         let host = linux(&world, true, true);
         let stand = Stand::new().holding("daemon").holding(fact);

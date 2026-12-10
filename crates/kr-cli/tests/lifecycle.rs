@@ -2526,6 +2526,10 @@ fn a_host_kept_awake_for_a_question_says_so_in_kr_status_and_lets_go_when_it_is_
         !document.exists(),
         "nothing was chosen, so nothing was written"
     );
+    // The default reads `off` and the configuration declares nothing.
+    let default = host.kr_json(&["host", "power"]);
+    assert_eq!(default["power"]["setting"], "off", "{default}");
+    assert_eq!(default["setting_declared"], false, "{default}");
 
     // The owner's choice: one validated edit of the host's configuration, which the host applies
     // at once and shows with where it came from.
@@ -2603,6 +2607,10 @@ fn a_host_kept_awake_for_a_question_says_so_in_kr_status_and_lets_go_when_it_is_
     let off = power_in_status(&host, &display);
     assert_eq!(off["setting"], "off", "{off}");
     assert_eq!(off["active"], false, "{off}");
+    // A chosen `off` reads like the default, and the configuration declares it.
+    let declared = host.kr_json(&["host", "power"]);
+    assert_eq!(declared["power"]["setting"], "off", "{declared}");
+    assert_eq!(declared["setting_declared"], true, "{declared}");
 }
 
 /// KR-REQ-07.52: end of input and a crash close a session just as its shell's own exit does, and

@@ -3597,8 +3597,10 @@ the power state. Each capability record carries the facility it is about and tha
 identity, which is what to compare after installing a new version of a tool. In text form those become a line for the desktop, a line per profile and the same
 inhibition line.
 
-`kr host power --json` returns `{ "ok": true, "environment_id": "...", "power": { ... } }`. The
-power object holds the setting, whether an assertion is held, its reason, the facility holding it,
+`kr host power --json` returns `{ "ok": true, "environment_id": "...", "setting_declared": false,
+"power": { ... } }`. `setting_declared` is true where the host's configuration declares a power
+setting, `off` included, and false where the setting is the default: `power.setting` reads `off`
+for both. The power object holds the setting, whether an assertion is held, its reason, the facility holding it,
 the power source, the counts behind the decision, and either the holder or the reason nothing is
 held, each as its class and its length.
 

@@ -413,7 +413,7 @@ fn read<T: DeserializeOwned>(ran: &Ran) -> Option<T> {
 }
 
 /// The outcome of a step whose state could not be read: it does nothing, and says what to run.
-fn unread(call: &Call) -> Outcome {
+pub(super) fn unread(call: &Call) -> Outcome {
     Outcome::Pending(shown!(
         "could not read what is already done; nothing was changed. Run `{}` when you can",
         call.retry()
