@@ -379,6 +379,8 @@ export function MobileSession({
   // field has the focus decides, with a keyboard up, whether the field or the keys stand.
   const [composerOpen, setComposerOpen] = useState(false)
   const [inComposer, setInComposer] = useState(false)
+  // Whether the program's field has the focus: a hardware keyboard types into it with no software keyboard up.
+  const [programFocus, setProgramFocus] = useState(false)
   // The field, and the number of lines of the draft that it does not show while it is short.
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
   // Set by the field's change handler and cleared by the send control at the next drawing, which is the one
@@ -765,6 +767,14 @@ export function MobileSession({
   }, [controlling, rights, lookAround])
   // While the view controls the program, the field's place holds the program's keyboard.
   const typingToProgram = pane === 'terminal' && controlling && canControl
+  // The person types to the program while its field has the focus, with a software keyboard or a hardware one. A field
+  // that goes from the page does not always say that it lost the focus, so the focus is forgotten with the field.
+  const inProgram = typingToProgram && programFocus
+  const [typedToProgram, setTypedToProgram] = useState(typingToProgram)
+  if (typedToProgram !== typingToProgram) {
+    setTypedToProgram(typingToProgram)
+    if (!typingToProgram) setProgramFocus(false)
+  }
 
   // What the terminal keys hold for the next key, which that key takes: a modifier held for one key
   // is let go as it does. Kept at each commit and as each key takes it, so no key reads it stale.
@@ -1462,7 +1472,15 @@ export function MobileSession({
   // The program's keyboard: a field of one pixel in a place of its own, which only takes the keys. It holds an
   // invisible character, and what is being composed in it is said in the status line.
   const programField = (
-    <span className="m-program-keyboard">
+    <span
+      className="m-program-keyboard"
+      onFocus={(event) => {
+        if (event.target instanceof HTMLTextAreaElement) setProgramFocus(true)
+      }}
+      onBlur={(event) => {
+        if (event.target instanceof HTMLTextAreaElement) setProgramFocus(false)
+      }}
+    >
       <textarea
         ref={attach}
         data-program-keyboard=""
@@ -1636,7 +1654,7 @@ export function MobileSession({
           presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
           unsent: typingToProgram ? unsent : null,
           waiting: waitingWords,
-          typing: typingToProgram && keyboardUp
+          typing: inProgram
         })
   // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
   // share) the line stands at the foot of the body, in the same place for the person.
@@ -1662,7 +1680,7 @@ export function MobileSession({
       data-tier={statusLine?.tier}
       // While the program's field has the focus the row keeps the height of a line, so that a composition that
       // begins or ends moves nothing under a finger: the program is sized once, with the keyboard.
-      data-reserved={typingToProgram && keyboardUp ? '' : undefined}
+      data-reserved={inProgram ? '' : undefined}
     >
       {statusLine === null ? null : statusLine.tier === 'presentation' && presented !== null ? (
         // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
@@ -2354,6 +2372,7 @@ export function MobileSession({
                   contact={
                     contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
                   }
+                  unsent={typingToProgram ? unsent : null}
                   attaching={terminal === null}
                   presented={presented}
                   sentenceRef={sentenceRef}

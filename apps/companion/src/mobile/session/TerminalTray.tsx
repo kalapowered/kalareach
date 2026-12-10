@@ -34,6 +34,7 @@ export function TerminalTray({
   position,
   modeWords,
   contact,
+  unsent,
   attaching,
   presented,
   sentenceRef,
@@ -55,6 +56,8 @@ export function TerminalTray({
   readonly modeWords: string
   /** The whole of what the status line says of the contact with the host, or null where it says nothing of it. */
   readonly contact: string | null
+  /** Why the last input did not reach the program, whole, or null where none was refused. */
+  readonly unsent: string | null
   /** Whether the view is not yet attached. */
   readonly attaching: boolean
   readonly presented: Presentation | null
@@ -92,6 +95,7 @@ export function TerminalTray({
       {/* What the view says, all of it. A screen reader reads it as it reads the thin line. */}
       <div className="ms-tray-status">
         {contact === null ? null : <p data-testid="terminal-contact">{contact}</p>}
+        {unsent === null ? null : <p data-testid="terminal-unsent">{unsent}</p>}
         {note === null ? null : (
           <p>
             <Badge tone="warning" data-testid="terminal-place-note" data-kind={note}>

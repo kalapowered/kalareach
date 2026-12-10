@@ -2076,6 +2076,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       const keyboard = programKeyboard()
       if (keyboard === null) throw new Error('no program keyboard')
+      act(() => {
+        keyboard.focus()
+      })
       fireEvent.keyDown(keyboard, { key: 'q', code: 'KeyQ' })
       const refused = "That key did not reach the program: the view is waiting for the session's screen."
       act(() => {
@@ -2110,6 +2113,79 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
       else Object.defineProperty(window, 'innerHeight', window800)
     }
+  })
+
+  // A hardware keyboard types into the program's field with no software keyboard up (the page measures none), and the host's
+  // statement of how the view is presented stands in the line. The refusal still comes first, is said by one live region,
+  // and the tray holds the same words whole.
+  describe('with the program’s field in use and no software keyboard', () => {
+    /** The live regions of the page that hold `words`: what a screen reader says of them. */
+    const liveRegionsHolding = (words: string): number =>
+      Array.from(document.querySelectorAll('[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])')).filter(
+        (region) => (region.textContent ?? '').includes(words)
+      ).length
+
+    it('says why a key did not reach the program above the statement, once, and the tray holds the words', async () => {
+      const { port, controls } = fakeHost()
+      controls.presentTerminal('viewport', 'size_mismatch')
+      controls.holdTerminalViews()
+      controls.holdTerminalMoves()
+      const person = await onTerminal(port, { terminalShows: false })
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(1)
+      })
+      act(() => {
+        controls.terminalViews[0]?.attach()
+      })
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Escape' })).toBeEnabled()
+      })
+      expect(document.querySelector('.m-session')).not.toHaveAttribute('data-keyboard')
+      await waitFor(() => {
+        expect(document.querySelector('.ms-thin [data-testid="terminal-presentation"]')).not.toBeNull()
+      })
+      const keyboard = programKeyboard()
+      if (keyboard === null) throw new Error('no program keyboard')
+      act(() => {
+        keyboard.focus()
+      })
+      fireEvent.keyDown(keyboard, { key: 'q', code: 'KeyQ' })
+      const refused = "That key did not reach the program: the view is waiting for the session's screen."
+      await waitFor(() => {
+        expect(document.querySelector('.ms-thin')).toHaveAttribute('data-tier', 'unsent')
+      })
+      expect(document.querySelector('.ms-thin')).toHaveTextContent(refused)
+      expect(screen.getAllByText(refused)).toHaveLength(1)
+      await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+      expect(screen.getByTestId('terminal-unsent')).toHaveTextContent(refused)
+      expect(liveRegionsHolding(refused), 'the words are in one live region, the line, and not in the tray').toBe(1)
+    })
+
+    it('says why a paste did not reach the program above the statement, once, and the tray holds the words', async () => {
+      const { port, controls } = fakeHost()
+      controls.presentTerminal('viewport', 'size_mismatch')
+      const person = await onTerminal(port)
+      await takeControl(person, controls)
+      expect(document.querySelector('.m-session')).not.toHaveAttribute('data-keyboard')
+      await waitFor(() => {
+        expect(document.querySelector('.ms-thin [data-testid="terminal-presentation"]')).not.toBeNull()
+      })
+      const keyboard = programKeyboard()
+      if (keyboard === null) throw new Error('no program keyboard')
+      act(() => {
+        keyboard.focus()
+      })
+      fireEvent.paste(keyboard, { clipboardData: { getData: () => 'x'.repeat(64 * 1024) } })
+      const refused = 'That paste did not reach the program: it is longer than one input can carry.'
+      await waitFor(() => {
+        expect(document.querySelector('.ms-thin')).toHaveAttribute('data-tier', 'unsent')
+      })
+      expect(document.querySelector('.ms-thin')).toHaveTextContent(refused)
+      // The tray stands open after `onTerminal`: it holds the same words, whole, beside the line's.
+      expect(screen.getByTestId('terminal-unsent')).toHaveTextContent(refused)
+      expect(liveRegionsHolding(refused), 'the words are in one live region, the line, and not in the tray').toBe(1)
+    })
   })
 
   it('moves the focus to Attach again when the view ends with it in the program keyboard or on a terminal key', async () => {
