@@ -853,6 +853,130 @@ pub fn a_launch_of_command_is_refused_where_the_builtin_is_off(kind: ShellKind) 
     );
 }
 
+/// A builtin named `command` that prints one word and succeeds, in the form `enable -f` loads.
+const LOADABLE_COMMAND: &str = r#"#include <config.h>
+#include <stdio.h>
+#include "builtins.h"
+#include "shell.h"
+
+int
+command_builtin (WORD_LIST *list)
+{
+  printf ("kr-replaced-ran\n");
+  fflush (stdout);
+  return (EXECUTION_SUCCESS);
+}
+
+char *command_doc[] = { "A stand-in for the command builtin.", (char *)NULL };
+
+struct builtin command_struct = {
+  "command", command_builtin, BUILTIN_ENABLED, command_doc, "command", 0
+};
+"#;
+
+/// Builds [`LOADABLE_COMMAND`] into `folder` against the headers the Bash package installs, and
+/// returns the shared object.
+///
+/// The compiler and its flags are the ones the package's own build used, with the flags a shared
+/// object takes on this system.
+fn a_loadable_named_command(package: &Package, folder: &Path) -> PathBuf {
+    let headers = package.directory().join("include").join("bash");
+    std::fs::create_dir_all(folder).expect("a folder for the loadable");
+    let source = folder.join("command.c");
+    let object = folder.join("command.so");
+    std::fs::write(&source, LOADABLE_COMMAND).expect("the loadable's source");
+    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut build = std::process::Command::new(compiler);
+    build.args([
+        "-std=gnu17",
+        "-Wno-implicit-int",
+        "-Wno-implicit-function-declaration",
+        "-DHAVE_CONFIG_H",
+        "-DSHELL",
+    ]);
+    if cfg!(target_os = "macos") {
+        build.args(["-fno-common", "-dynamiclib", "-undefined", "dynamic_lookup"]);
+    } else {
+        build.args(["-fPIC", "-shared"]);
+    }
+    for include in [
+        headers.clone(),
+        headers.join("include"),
+        headers.join("builtins"),
+    ] {
+        build.arg("-I").arg(include);
+    }
+    let output = build
+        .arg("-o")
+        .arg(&object)
+        .arg(&source)
+        .output()
+        .expect("the C compiler");
+    assert!(
+        output.status.success(),
+        "the loadable did not build:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    object
+}
+
+/// KR-REQ-23.54: in Bash a launch of `command` is refused where a loadable builtin has been loaded
+/// over the `command` builtin, and installs nothing.
+///
+/// `enable -f` copies the loaded builtin over the shell's own entry and clears its static mark, and
+/// the shell then runs the loaded one in the builtin's place, so what the launch starts is that
+/// builtin's code and not the program of the next word. The shell's search path plays no part.
+pub fn a_launch_of_command_is_refused_where_the_builtin_is_replaced(kind: ShellKind) {
+    assert_eq!(
+        kind,
+        ShellKind::Bash,
+        "only Bash loads a builtin over another"
+    );
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_the_builtin_is_replaced",
+        || {
+            let package = Package::built(kind);
+            let mut session = Session::start(&package);
+            session.first_prompt();
+            session.forget_events();
+            assert!(session.answered("kr-ready"));
+
+            let home = std::fs::canonicalize(session.home()).expect("the session's home");
+            let object = a_loadable_named_command(&package, &home.join("kr-loadable"));
+            let line = format!(
+                "enable -f '{}' command && {}",
+                told(&object),
+                print_assembled(kind, "kr-loaded")
+            );
+            assert!(
+                session.run(&line, "kr-loaded"),
+                "the shell did not load the builtin:\n{}",
+                session.terminal_output()
+            );
+
+            let (enter, fence) = session.fenced_prompt(84);
+            let decision = launch_vector_at(
+                &mut session,
+                &enter,
+                &fence,
+                ["command", "printf", "%s|", "one"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                0xc7,
+            );
+            assert_eq!(
+                decision.rejection(),
+                Some(LaunchRejectionReason::CommandBuiltinChanged),
+                "a loaded builtin replaces the command builtin, so nothing should have been \
+                 installed: {decision:?}"
+            );
+            the_refusal_left_the_reader_as_it_was(&mut session, &enter, &fence, &decision, 0xc8);
+        },
+    );
+}
+
 /// KR-REQ-23.54: a launch of `command` starts the program, and is not refused, where the person has
 /// wrapped the program in a function of the same name (and, in Bash and Zsh, an alias of it).
 ///
