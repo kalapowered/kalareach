@@ -411,34 +411,51 @@ fn a_file_that_is_not_the_one_offered_makes_no_row_for_identity_size_or_time() {
 }
 
 /// A change made in place between the copy and the compare is found, whichever way the copy was
-/// made: where the platform clones, the clone path is the one that runs.
+/// made: where the platform clones, the clone path is the one that runs. A file that grows is also
+/// found by the read of the source that follows the compare on the byte-copy path, so the compare
+/// alone is told apart by a change that leaves the bytes and the size as they were: the
+/// modification time moves.
 #[test]
 fn a_change_between_the_copy_and_the_compare_is_found_on_both_paths() {
     for copying in [true, false] {
-        let harness = harness_with_a_small_cap();
-        harness.service.copy_snapshots(copying);
-        let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
-        let path = offer.path();
-        harness.service.set_offer_hold(move |point| {
-            if point == OfferPoint::AfterTheCopy {
-                use std::io::Write as _;
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&path)
-                    .expect("opens the source")
-                    .write_all(b"x")
-                    .expect("changes it in place");
-            }
-        });
-        let cancel = AtomicBool::new(false);
-        let refused = stage(&harness, &mut offer, &cancel).expect_err("the file changed");
-        assert!(
-            matches!(refused, TransferError::SourceChanged { .. }),
-            "{refused:?}"
-        );
-        assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
-        assert_eq!(payloads_on_disk(&harness), 0);
-        harness.service.clear_offer_hold();
+        for grown in [true, false] {
+            let harness = harness_with_a_small_cap();
+            harness.service.copy_snapshots(copying);
+            let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
+            let path = offer.path();
+            harness.service.set_offer_hold(move |point| {
+                if point != OfferPoint::AfterTheCopy {
+                    return;
+                }
+                if grown {
+                    use std::io::Write as _;
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)
+                        .expect("opens the source")
+                        .write_all(b"x")
+                        .expect("changes it in place");
+                } else {
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .expect("opens the source")
+                        .set_modified(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000),
+                        )
+                        .expect("moves the modification time");
+                }
+            });
+            let cancel = AtomicBool::new(false);
+            let refused = stage(&harness, &mut offer, &cancel).expect_err("the file changed");
+            assert!(
+                matches!(refused, TransferError::SourceChanged { .. }),
+                "{refused:?}"
+            );
+            assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
+            assert_eq!(payloads_on_disk(&harness), 0);
+            harness.service.clear_offer_hold();
+        }
     }
 }
 
