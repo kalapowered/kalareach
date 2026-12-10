@@ -88,14 +88,14 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// The failure to flush any other directory is reported, because the names in it may be this
 /// process's own.
 ///
-/// On Unix a failure is passed over on one of two grounds, and on no other. Three things are asked.
-/// The first is the directory's owner: another account's, or not (this account's, or the system did
-/// not say). The second is the write test, `access(W_OK)`, which succeeds, fails with EPERM, fails
-/// with EACCES or EROFS, or fails otherwise: a failure to ask is not proof that writing is
-/// forbidden. The third is the flush's own error, read for whether it was EPERM, by its raw error
-/// number: the kind of error also holds EACCES. Owner and write test are both about the real user,
-/// which is the user every process of this product runs as; the effective user is the same one. The
-/// grounds:
+/// On Unix a failure is passed over on one of three grounds, and on no other; the third is for a
+/// real iPhone alone. Three things are asked of every system. The first is the directory's owner:
+/// another account's, or not (this account's, or the system did not say). The second is the write
+/// test, `access(W_OK)`, which succeeds, fails with EPERM, fails with EACCES or EROFS, or fails
+/// otherwise: a failure to ask is not proof that writing is forbidden. The third is the flush's own
+/// error, read for whether it was EPERM, by its raw error number: the kind of error also holds
+/// EACCES. Owner and write test are both about the real user, which is the user every process of
+/// this product runs as; the effective user is the same one. The grounds:
 ///
 /// 1. Another account owns the directory, and the write test fails with EACCES or EROFS: the
 ///    permissions, or a read-only filesystem, keep this process out of a directory that is not its
@@ -105,6 +105,16 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///    walk always had.
 /// 2. The flush itself failed with EPERM and the write test fails with EPERM: the system refuses
 ///    this process the directory itself, to open and to add a name to, and the owner is not asked.
+/// 3. On a real iPhone alone (a build for the device: not the simulator, and not Mac Catalyst), the
+///    flush itself failed with EPERM and the directory is a strict ancestor of the application's
+///    own home. The home is `HOME`, made real once and compared by path components; the home
+///    itself, and everything in it, is not covered, and the write test is not asked. The reason:
+///    the system makes every directory above an application's home, the container sandbox gives
+///    the application none of them to add a name to, so nothing above the home is the
+///    application's; and what the write test answers there is the system's to change.
+///
+/// Grounds 1 and 2 hold on every system, an iPhone included, and decide wherever ground 3 does not
+/// apply. Their table:
 ///
 /// | write test | not another's: flush EPERM | other | another's: flush EPERM | other |
 /// |---|---|---|---|---|
@@ -113,24 +123,27 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// | EACCES or EROFS | no | no | yes | yes |
 /// | fails otherwise | no | no | no | no |
 ///
-/// Everything else is reported: a write test that succeeds (the system says this process may add a
-/// name); a directory of this account's own that the permissions refuse (its owner can change the
-/// mode, and the names in it may be its own); and a write test that fails with EPERM beside a flush
-/// that failed another way. EPERM comes from a policy of the system, a sandbox on Darwin, but also
-/// from a file flag that locks a directory (the immutable flag on Linux, the user's lock flag on
-/// macOS) and from a filter of system calls, where a plain permission check answers EACCES. A
-/// directory so locked still opens, this process may have made names in it before it was locked,
-/// and a flush of it that fails by an input or output error is reported: only a flush that the
-/// system itself refused with EPERM is passed over.
+/// Every other flush failure is reported. The flush's one error does not say which step failed, the
+/// open or the sync, so no rule here speaks of a directory that opened. What is reported includes a
+/// write test that succeeds (the system says this process may add a name); a directory of this
+/// account's own that the permissions refuse (its owner can change the mode, and the names in it
+/// may be its own); and a write test that fails with EPERM beside a flush that failed another way.
+/// EPERM comes from a policy of the system, a sandbox on Darwin, but also from a file flag that
+/// locks a directory (the immutable flag on Linux, the user's lock flag on macOS) and from a filter
+/// of system calls, where a plain permission check answers EACCES. A directory so locked still
+/// opens, this process may have made names in it before it was locked, and a flush of it that
+/// fails by an input or output error is reported: only a flush that the system itself refused with
+/// EPERM is passed over.
 ///
 /// What the device showed: on an iPhone, with a build of this product, the flush of `/private`
 /// failed with EPERM. That is the whole of what a device has shown, and it is for that one
-/// directory. What is known of the system and was not measured here: an iPhone application's
-/// records lie under `/private/var/mobile/Containers/Data/Application/`, its sandbox lets it reach
-/// through the directories above its own container and refuses to open them, and every application
-/// runs as one account, `mobile`, which owns `/private/var/mobile` and the directories below it
-/// down to the container. The owner then says nothing about what the sandbox keeps the application
-/// out of, and ground 2 does not ask it.
+/// directory. The folders below it, their owner and what the sandbox answers there are the system's
+/// known behaviour, not measured here: an iPhone application's records lie under
+/// `/private/var/mobile/Containers/Data/Application/`, its sandbox lets it reach through the
+/// directories above its own container and refuses to open them, and every application runs as one
+/// account, `mobile`, which owns `/private/var/mobile` and the directories below it down to the
+/// container. The owner then says nothing about what the sandbox keeps the application out of, and
+/// grounds 2 and 3 do not ask it.
 ///
 /// Measured on macOS with a plain program, with no sandbox and then under `sandbox-exec`: with no
 /// sandbox, the write test on `/private` fails with EACCES and the directory can be opened and
@@ -139,10 +152,19 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// metadata as well, inspecting it fails with EPERM too. The write test on `/` fails with EROFS in
 /// each case.
 ///
-/// Neither ground loses what could be had. A flush that the system refuses outright cannot be made
-/// by trying again, and under ground 2 the system also refuses this process every name in the
-/// directory; under ground 1 the directory is another account's and this process may not add to
-/// it. A directory that this process may write to is never passed over.
+/// No ground loses what could be had. A flush that the system refuses outright cannot be made by
+/// trying again; under ground 2 the system also refuses this process every name in the directory,
+/// under ground 1 the directory is another account's and this process may not add to it, and under
+/// ground 3 every name in the directory was made by the system. A directory that this process may
+/// write to is passed over only by ground 3, which never reaches the home or what is in it.
+///
+/// Three reports are not cured here, and the step word of the pairing store's message says which
+/// one a device shows. `inspect <folder>`: the sandbox refused the walk's look at a name deeper on the
+/// way, which the walk makes before it flushes the directory that holds it, and which it needs to
+/// tell a link. `flush <folder>` where the folder lies inside the application's home: the walk
+/// reports it, because ground 3 does not reach the home. `open <store folder>/lock: Operation not
+/// permitted`: the store's own lock file, closed by data protection before the first unlock after
+/// a restart; it is the store's own file, not a directory on the way.
 ///
 /// The directory a store works in is not on the way: a failure there is always reported.
 #[cfg(unix)]
@@ -160,8 +182,25 @@ pub fn may_pass_over(directory: &Path, error: &std::io::Error) -> bool {
         Err(rustix::io::Errno::ACCESS | rustix::io::Errno::ROFS) => WriteTest::Denied,
         Err(_) => WriteTest::FailsOtherwise,
     };
-    keeps_this_process_out(owner, flush_failure(error), write_test)
+    let flush = flush_failure(error);
+    // The home is looked for only where ground 3 can use it.
+    let (system, home) = if BUILT_FOR_AN_IPHONE && flush == Flush::NotPermitted {
+        (System::Iphone, home_of(directory))
+    } else {
+        (System::Other, Home::NotStrictAncestor)
+    };
+    keeps_this_process_out(owner, flush, write_test, system, home)
 }
+
+/// Whether this build is for a real iPhone: for the device, and neither for the iPhone simulator
+/// nor for Mac Catalyst. Ground 3 of [`may_pass_over`] rests on the device's container sandbox,
+/// which neither of the other two has.
+#[cfg(unix)]
+const BUILT_FOR_AN_IPHONE: bool = cfg!(all(
+    target_os = "ios",
+    not(target_abi = "sim"),
+    not(target_abi = "macabi")
+));
 
 /// What the system says of a directory's owner, for [`keeps_this_process_out`].
 #[cfg(unix)]
@@ -200,6 +239,26 @@ enum WriteTest {
     FailsOtherwise,
 }
 
+/// What this build is, for [`keeps_this_process_out`].
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum System {
+    /// A build for a real iPhone: see [`BUILT_FOR_AN_IPHONE`].
+    Iphone,
+    /// Any other build.
+    Other,
+}
+
+/// Where a directory lies against the application's own home, for [`keeps_this_process_out`].
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Home {
+    /// The directory is above the home, and not the home itself.
+    StrictAncestor,
+    /// The directory is the home, or inside it, or elsewhere, or the home is not known.
+    NotStrictAncestor,
+}
+
 /// Reads whether `error`, the failure of a flush, was the system's EPERM, by its raw error number.
 /// The kind of an error holds EACCES as well, and an error that came from no system call has no
 /// number.
@@ -212,17 +271,63 @@ fn flush_failure(error: &std::io::Error) -> Flush {
     }
 }
 
+/// Where `directory` lies against the application's own home: [`Home::StrictAncestor`] only where
+/// the home is known and `directory` is above it.
+#[cfg(unix)]
+fn home_of(directory: &Path) -> Home {
+    match real_home() {
+        Some(home) if is_strict_ancestor(directory, home) => Home::StrictAncestor,
+        _ => Home::NotStrictAncestor,
+    }
+}
+
+/// The application's own home, `HOME` made real, kept for the process once it has been made. Where
+/// `HOME` is not set, or cannot be made real, there is no home for this attempt and the next
+/// attempt tries again: a failure is not kept.
+#[cfg(unix)]
+fn real_home() -> Option<&'static Path> {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+    if let Some(home) = HOME.get() {
+        return Some(home);
+    }
+    let real = made_real(std::env::var_os("HOME"))?;
+    Some(HOME.get_or_init(|| real))
+}
+
+/// `home` made real: every link in it followed. `None` where it is not set or cannot be made real.
+#[cfg(unix)]
+fn made_real(home: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    std::fs::canonicalize(home?).ok()
+}
+
+/// Whether `directory` is above `home`, by path components, and is not `home` itself.
+#[cfg(unix)]
+fn is_strict_ancestor(directory: &Path, home: &Path) -> bool {
+    directory != home && home.starts_with(directory)
+}
+
 /// Whether the system keeps this process out of a directory, so that the failed flush of it may be
-/// passed over: the two grounds of [`may_pass_over`], as a decision on what was asked of the system
+/// passed over: the three grounds of [`may_pass_over`], as a decision on what was asked and found
 /// and nothing else. A further ground is one more term here, with the input it needs.
 #[cfg(unix)]
-const fn keeps_this_process_out(owner: Owner, flush: Flush, write_test: WriteTest) -> bool {
+const fn keeps_this_process_out(
+    owner: Owner,
+    flush: Flush,
+    write_test: WriteTest,
+    system: System,
+    home: Home,
+) -> bool {
     let another_accounts = matches!((owner, write_test), (Owner::Another, WriteTest::Denied));
     let refused_outright = matches!(
         (flush, write_test),
         (Flush::NotPermitted, WriteTest::NotPermitted)
     );
-    another_accounts || refused_outright
+    let above_the_home = matches!(
+        (system, home, flush),
+        (System::Iphone, Home::StrictAncestor, Flush::NotPermitted)
+    );
+    another_accounts || refused_outright || above_the_home
 }
 
 /// Whether the refusal `error` of the flush of `directory`, a directory on the way to a store's
@@ -831,22 +936,30 @@ mod tests {
         }
     }
 
-    /// What [`keeps_this_process_out`] answers for one write test, for four cases in turn: a
-    /// directory that is not another account's, then one that is, each with a flush that the
-    /// system refused with EPERM and with one that failed another way.
+    /// What [`keeps_this_process_out`] answers for one write test on `system`, with the directory
+    /// at `home`, for four cases in turn: a directory that is not another account's, then one
+    /// that is, each with a flush that the system refused with EPERM and with one that failed
+    /// another way.
     #[cfg(unix)]
-    fn answers_for(write_test: WriteTest) -> [bool; 4] {
+    fn answers_on(system: System, home: Home, write_test: WriteTest) -> [bool; 4] {
         [
             (Owner::NotAnother, Flush::NotPermitted),
             (Owner::NotAnother, Flush::FailedOtherwise),
             (Owner::Another, Flush::NotPermitted),
             (Owner::Another, Flush::FailedOtherwise),
         ]
-        .map(|(owner, flush)| keeps_this_process_out(owner, flush, write_test))
+        .map(|(owner, flush)| keeps_this_process_out(owner, flush, write_test, system, home))
     }
 
-    /// A directory this process may write to is never passed over, whoever owns it and however
-    /// its flush failed: the names in it may be this process's own.
+    /// What [`keeps_this_process_out`] answers for one write test where the third ground does not
+    /// apply: on another system than an iPhone, with the directory nowhere above a home.
+    #[cfg(unix)]
+    fn answers_for(write_test: WriteTest) -> [bool; 4] {
+        answers_on(System::Other, Home::NotStrictAncestor, write_test)
+    }
+
+    /// A directory this process may write to is never passed over by the first two grounds,
+    /// whoever owns it and however its flush failed: the names in it may be this process's own.
     #[cfg(unix)]
     #[test]
     fn a_directory_this_process_may_write_to_is_never_passed_over() {
@@ -877,7 +990,13 @@ mod tests {
     fn an_eperm_write_test_beside_a_flush_that_failed_another_way_is_reported() {
         for owner in [Owner::NotAnother, Owner::Another] {
             assert!(
-                !keeps_this_process_out(owner, Flush::FailedOtherwise, WriteTest::NotPermitted),
+                !keeps_this_process_out(
+                    owner,
+                    Flush::FailedOtherwise,
+                    WriteTest::NotPermitted,
+                    System::Other,
+                    Home::NotStrictAncestor
+                ),
                 "{owner:?}"
             );
         }
@@ -900,6 +1019,146 @@ mod tests {
         assert_eq!(
             answers_for(WriteTest::FailsOtherwise),
             [false, false, false, false]
+        );
+    }
+
+    /// Every answer of the write test, for the cases of the third ground.
+    #[cfg(unix)]
+    const WRITE_TESTS: [WriteTest; 4] = [
+        WriteTest::Succeeds,
+        WriteTest::NotPermitted,
+        WriteTest::Denied,
+        WriteTest::FailsOtherwise,
+    ];
+
+    /// On an iPhone, a directory above the application's home whose flush the system refused with
+    /// EPERM is passed over whatever the write test says and whoever owns it: what the write test
+    /// answers there is the system's to change. A flush that failed another way is not.
+    #[cfg(unix)]
+    #[test]
+    fn an_iphone_passes_over_an_ancestor_of_the_home_whose_flush_was_refused_with_eperm() {
+        for write_test in WRITE_TESTS {
+            for owner in [Owner::NotAnother, Owner::Another] {
+                assert!(
+                    keeps_this_process_out(
+                        owner,
+                        Flush::NotPermitted,
+                        write_test,
+                        System::Iphone,
+                        Home::StrictAncestor
+                    ),
+                    "{owner:?} {write_test:?}"
+                );
+            }
+        }
+        assert!(
+            !keeps_this_process_out(
+                Owner::NotAnother,
+                Flush::FailedOtherwise,
+                WriteTest::Succeeds,
+                System::Iphone,
+                Home::StrictAncestor
+            ),
+            "a flush that failed another way"
+        );
+    }
+
+    /// The same facts on any other system are reported: the argument rests on the device's
+    /// container sandbox, which no other system has.
+    #[cfg(unix)]
+    #[test]
+    fn the_same_facts_on_another_system_are_reported() {
+        for owner in [Owner::NotAnother, Owner::Another] {
+            assert!(
+                !keeps_this_process_out(
+                    owner,
+                    Flush::NotPermitted,
+                    WriteTest::Succeeds,
+                    System::Other,
+                    Home::StrictAncestor
+                ),
+                "{owner:?}"
+            );
+        }
+    }
+
+    /// On an iPhone, a directory that is the home, inside it, or elsewhere, or a home that is not
+    /// known, is reported where the flush was refused with EPERM and the write test succeeds: the
+    /// names in it may be this process's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_inside_the_home_is_reported_on_an_iphone() {
+        for owner in [Owner::NotAnother, Owner::Another] {
+            assert!(
+                !keeps_this_process_out(
+                    owner,
+                    Flush::NotPermitted,
+                    WriteTest::Succeeds,
+                    System::Iphone,
+                    Home::NotStrictAncestor
+                ),
+                "{owner:?}"
+            );
+        }
+    }
+
+    /// The first two grounds decide the same on an iPhone as everywhere, where the third does not
+    /// apply.
+    #[cfg(unix)]
+    #[test]
+    fn the_first_two_grounds_decide_the_same_on_an_iphone_where_the_third_does_not_apply() {
+        for write_test in WRITE_TESTS {
+            assert_eq!(
+                answers_on(System::Iphone, Home::NotStrictAncestor, write_test),
+                answers_for(write_test),
+                "{write_test:?}"
+            );
+        }
+    }
+
+    /// A directory is above the home when the home lies below it by path components, and is not
+    /// the home itself: the directories of the way down to the home, and nothing inside it.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_directory_above_the_home_by_components_is_a_strict_ancestor() {
+        let home = Path::new("/a/b/c");
+        for above in ["/", "/a", "/a/b"] {
+            assert!(is_strict_ancestor(Path::new(above), home), "{above}");
+        }
+        for not_above in [
+            "/a/b/c",
+            "/a/b/c/",
+            "/a/b/c/d",
+            "/a/bc",
+            "/a/b/cd",
+            "/x",
+            "/a/b/c/d/e",
+        ] {
+            assert!(
+                !is_strict_ancestor(Path::new(not_above), home),
+                "{not_above}"
+            );
+        }
+    }
+
+    /// The home is made real, with every link in it followed, only where `HOME` is set and leads
+    /// to a directory that is there.
+    #[cfg(unix)]
+    #[test]
+    fn the_home_is_made_real_only_where_it_can_be() {
+        assert_eq!(made_real(None), None, "no HOME");
+        let own = Scratch::new("home");
+        let real = std::fs::canonicalize(&own.0).expect("the directory as the system finds it");
+        std::os::unix::fs::symlink(&real, own.0.join("link")).expect("a link to it");
+        assert_eq!(
+            made_real(Some(own.0.join("link").into_os_string())),
+            Some(real),
+            "a home behind a link"
+        );
+        assert_eq!(
+            made_real(Some(own.0.join("missing").into_os_string())),
+            None,
+            "a home that is not there"
         );
     }
 
