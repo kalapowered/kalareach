@@ -2905,15 +2905,20 @@ fn split_host_path(text: &str) -> Result<(PathBuf, Vec<&str>), OpenRefusal> {
 /// A Windows path in its verbatim form (`\\?\C:\...`, which is what a real path comes back as) is
 /// split at a backslash alone, so a `/` stays inside a name. The open would read that name as a
 /// path of its own, drop a `..` in it and follow a link on the way. A colon in a Windows name
-/// opens a stream of a file, which has the identity of the file. Both are refused, so that every
-/// name this open takes is one name. On a Unix host a colon is an ordinary character and `/` never
-/// stands inside a name, so a real name with a colon or a backslash still opens there.
+/// opens a stream of a file, which has the identity of the file. A Windows name that ends in a dot
+/// or a space is read one way by the system's ordinary open, which drops that ending, and another
+/// by this descent, which keeps it: `C:\d\report.` would open a literal `report.` where the person
+/// sees `report`, and both can exist. All three are refused, so that every name this open takes is
+/// one name that means the same to every reader. On a Unix host a colon and a final dot or space
+/// are ordinary characters and `/` never stands inside a name, so a real name with a colon, a
+/// backslash or a trailing dot still opens there.
 fn one_name(name: &OsStr) -> Result<&str, OpenRefusal> {
     let name = name.to_str().ok_or(OpenRefusal::NotFullPath)?;
     let holds_more_than_a_name = name
         .chars()
         .any(|character| std::path::is_separator(character) || (cfg!(windows) && character == ':'));
-    if holds_more_than_a_name {
+    let ends_where_windows_trims = cfg!(windows) && name.ends_with(['.', ' ']);
+    if holds_more_than_a_name || ends_where_windows_trims {
         return Err(OpenRefusal::NotFullPath);
     }
     Ok(name)

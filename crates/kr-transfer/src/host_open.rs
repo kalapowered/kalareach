@@ -675,8 +675,9 @@ mod tests {
         assert_eq!(refused_text(&gate, &hidden).await, None);
     }
 
-    // The forms of a Windows path that cannot be held to one name or to a local drive. This case
-    // runs on the hosted Windows job alone: no job of the build host can run it.
+    // The forms of a Windows path that cannot be held to one name that means the same to every
+    // reader, or to a local drive. This case runs on the hosted Windows job alone: no job of the
+    // build host can run it.
     #[cfg(windows)]
     #[tokio::test]
     async fn a_windows_path_with_a_separator_in_a_name_a_stream_or_a_foreign_prefix_is_refused() {
@@ -692,6 +693,10 @@ mod tests {
             // A stream of a file that is there, and its main stream by name.
             format!("{base}\\file.txt:hidden"),
             format!("{base}\\file.txt::$DATA"),
+            // A final dot or space: the system's ordinary open drops it and opens `file.txt`, so
+            // the file that the person sees is not the literal name that the descent would open.
+            format!("{base}\\file.txt."),
+            format!("{base}\\file.txt "),
             // A share, a device and two other verbatim forms.
             r"\\server\share\file.txt".to_owned(),
             r"\\.\pipe\offered".to_owned(),
