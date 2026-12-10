@@ -189,13 +189,27 @@ impl AppState {
     ///
     /// Returns what `start` returns, and then nothing has changed.
     pub fn choose_host(&self, reason: &str, start: impl FnOnce() -> Result<Started>) -> Result<()> {
+        self.choose_host_with(|| start().map(|started| (started, reason.to_owned())))
+    }
+
+    /// Makes a new choice of host as [`Self::choose_host`] does, for a step that finds the words of
+    /// its choice inside the gate, from what it reads there: `start` returns them with what it
+    /// makes ready.
+    ///
+    /// # Errors
+    ///
+    /// Returns what `start` returns, and then nothing has changed.
+    pub fn choose_host_with(
+        &self,
+        start: impl FnOnce() -> Result<(Started, String)>,
+    ) -> Result<()> {
         #[cfg(feature = "testing")]
         self.pauses.before_gate.wait();
         let _gate = self.lock_choice_gate();
         #[cfg(feature = "testing")]
         self.pauses.before_start.wait();
-        let started = start()?;
-        let chosen = self.contact.choose(&started.target, reason);
+        let (started, reason) = start()?;
+        let chosen = self.contact.choose(&started.target, &reason);
         let choice = chosen.value;
         let task = (started.spawn)(choice);
         let stale = self.contact.set_task(choice, task);
