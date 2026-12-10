@@ -313,6 +313,7 @@ impl Surface for Stand {
                 | Call::SkillStatus(_)
                 | Call::AccountShow
                 | Call::NetworkShow
+                | Call::DeviceList
         );
         if status && self.unreadable.contains(call.retry()) {
             return Ran::default();
@@ -5002,6 +5003,31 @@ fn the_pairing_runs_only_where_no_device_is_paired() {
         &mut Record::default(),
     );
     assert_eq!(none.attached(), [Call::Pair]);
+}
+
+#[test]
+fn a_device_list_that_cannot_be_read_starts_no_pairing_and_the_step_is_not_done_yet() {
+    let world = World::new();
+    let stand = Stand::new().unreadable("kr device list");
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    // The first owner's invitation is never started on a guess.
+    assert!(stand.attached().is_empty(), "{:?}", stand.attached());
+    let pair = outcome(&results, Step::Pair);
+    assert!(
+        matches!(pair, Outcome::Pending(_)) && !pair.fails(),
+        "{pair:?}"
+    );
+    assert!(
+        pair.detail()
+            .expect("a detail")
+            .to_string()
+            .contains("kr pair")
+    );
 }
 
 #[test]
