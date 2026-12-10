@@ -182,7 +182,9 @@ export function phaseWords(phase: Phase): string | null {
     case 'applied':
       return null
     case 'queued':
-      return 'Queued for the agent'
+      // The phone knows that the person chose to queue the send and that the host took it. It cannot know whether the
+      // agent has taken it from the queue since, so the words say what was done and not where the message stands now.
+      return 'Sent to the agent’s queue.'
     case 'refused':
       return 'Not sent.'
     case 'unknown':
@@ -211,14 +213,15 @@ export interface Aim {
   readonly agentBindingRevision: string | null
 }
 
-/** Whether a send went to another conversation than the one the session is in now. */
+/**
+ * Whether a send went to another conversation than the one the session is in now. The phone holds a conversation as the
+ * application instance and the binding's revision, and the revision changes when the execution's owner does as well as
+ * when the conversation does: a revision alone does not say that the conversation changed, so only another instance does.
+ */
 export function wentEarlier(sentTo: Aim | undefined, now: Aim | null): boolean {
   if (sentTo === undefined || now === null) return false
   if (sentTo.applicationInstanceId === null || now.applicationInstanceId === null) return false
-  return (
-    sentTo.applicationInstanceId !== now.applicationInstanceId ||
-    sentTo.agentBindingRevision !== now.agentBindingRevision
-  )
+  return sentTo.applicationInstanceId !== now.applicationInstanceId
 }
 
 /* ---- The window ---------------------------------------------------------------------------------- */
@@ -289,6 +292,8 @@ export interface Stream {
   readonly rows: readonly Row[]
   /** The identity of every host row of the log, drawn or not, oldest first. */
   readonly ids: readonly string[]
+  /** The identity of each of those rows that is a message of the agent: the rows that the control for new messages counts. */
+  readonly messages: ReadonlySet<string>
   readonly earlier: 'none' | 'more' | 'limit'
   /** The host's rows in the window, own rows not counted. */
   readonly shown: number
@@ -351,7 +356,16 @@ export function buildStream(
     if (own !== undefined) rows.push(...own)
   }
   rows.push(...atEnd)
-  return { rows, ids, earlier: earlierOf(ids, view), shown: end - start }
+  const messages = new Set(hosts.flatMap((host) => (host.kind === 'message' ? [host.id] : [])))
+  return { rows, ids, messages, earlier: earlierOf(ids, view), shown: end - start }
+}
+
+/**
+ * How many messages of the agent stand after the first `known` host rows: what 'New messages' counts. A turn's end and a
+ * tool's row arrive with the messages and are not told of, since the reader is told of what was said to them.
+ */
+export function freshOf(ids: readonly string[], messages: ReadonlySet<string>, known: number): number {
+  return ids.slice(known).filter((id) => messages.has(id)).length
 }
 
 /** The row a send is, or null where it is none: an interrupt, which carries no text and no display data. */

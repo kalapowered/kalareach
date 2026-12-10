@@ -13,6 +13,10 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import type { InputState } from '../../src/model/receipts'
+import type { Aim, OwnSend } from '../../src/mobile/model/stream'
+import { Stream } from '../../src/mobile/session/Stream'
+import { useStreamKeeper } from '../../src/mobile/session/stream-keeper'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 
@@ -51,6 +55,107 @@ function Screen(): ReactNode {
     />
   )
 }
+
+/** The sends of this device, drawn alone: a conversation with no row of the host's. */
+function Sends({ sends, aim }: { readonly sends: readonly OwnSend[]; readonly aim: Aim | null }): ReactNode {
+  const keeper = useStreamKeeper()
+  return (
+    <Stream
+      items={[]}
+      sends={sends}
+      aim={aim}
+      earlierRun={false}
+      caption={null}
+      notes={[]}
+      panel={null}
+      emptyWords={null}
+      openLink={() => undefined}
+      opening=""
+      over={false}
+      keeper={keeper}
+    />
+  )
+}
+
+function drawn(sends: readonly OwnSend[], aim: Aim | null): void {
+  render(
+    <AppProvider port={fakeHost().port}>
+      <Sends sends={sends} aim={aim} />
+    </AppProvider>
+  )
+}
+
+/** Every phase of a send, by what the record says: the person's own choice to queue it is a phase of its own. */
+const PHASES: readonly (readonly [phase: string, state: InputState, queued: boolean])[] = [
+  ['pending', 'queued', false],
+  ['held', 'sent', false],
+  ['refused', 'refused', false],
+  ['unknown', 'unknown', false],
+  ['applied', 'applied', false],
+  ['queued', 'applied', true]
+]
+
+describe('the words that a send says of itself, in every phase', () => {
+  it.each(PHASES)('says "With files." for a send with files that is %s, and "Sent with files." for none', (_phase, state, queued) => {
+    drawn([{ localId: 'a', text: '', state, error: null, createdAtMs: 1, shown: { after: null, files: true, queued } }], null)
+    expect(screen.getByText('With files.')).toBeInTheDocument()
+    expect(screen.queryByText('Sent with files.')).toBeNull()
+  })
+
+  it.each(PHASES)('says "With files." once under the words of a send that is %s', (_phase, state, queued) => {
+    drawn([{ localId: 'a', text: 'read these', state, error: null, createdAtMs: 1, shown: { after: null, files: true, queued } }], null)
+    expect(screen.getAllByText('With files.')).toHaveLength(1)
+  })
+
+  it.each(PHASES)('says "For an earlier conversation." for a send that is %s where the instance changed', (_phase, state, queued) => {
+    drawn(
+      [
+        {
+          localId: 'a',
+          text: 'read these',
+          state,
+          error: null,
+          createdAtMs: 1,
+          shown: { after: null, files: false, queued },
+          sentTo: { applicationInstanceId: 'old', agentBindingRevision: '1' }
+        }
+      ],
+      { applicationInstanceId: 'new', agentBindingRevision: '1' }
+    )
+    expect(screen.getByText('For an earlier conversation.')).toBeInTheDocument()
+    expect(screen.queryByText('Sent to an earlier conversation.')).toBeNull()
+  })
+
+  it.each(PHASES)('says nothing of an earlier conversation for a send that is %s where only the revision changed', (_phase, state, queued) => {
+    drawn(
+      [
+        {
+          localId: 'a',
+          text: 'read these',
+          state,
+          error: null,
+          createdAtMs: 1,
+          shown: { after: null, files: false, queued },
+          sentTo: { applicationInstanceId: 'same', agentBindingRevision: '1' }
+        }
+      ],
+      { applicationInstanceId: 'same', agentBindingRevision: '2' }
+    )
+    expect(screen.queryByText(/earlier conversation/)).toBeNull()
+  })
+
+  it('says that a send the person queued went to the agent’s queue, and that no other did', () => {
+    drawn(
+      [
+        { localId: 'a', text: 'one', state: 'applied', error: null, createdAtMs: 1, shown: { after: null, files: false, queued: true } },
+        { localId: 'b', text: 'two', state: 'applied', error: null, createdAtMs: 1, shown: { after: null, files: false, queued: false } }
+      ],
+      null
+    )
+    expect(screen.getAllByText('Sent to the agent’s queue.')).toHaveLength(1)
+    expect(screen.queryByText('Queued for the agent')).toBeNull()
+  })
+})
 
 describe("the phone's conversation while the person types", () => {
   it('reads no Markdown and draws no row again for a key typed with the window full', async () => {

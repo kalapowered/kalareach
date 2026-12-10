@@ -12,7 +12,7 @@
 
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 
-import { anchorOf, atLogEnd, pin, scrollFor, unpin, type Placed, type View } from '../model/stream'
+import { anchorOf, atLogEnd, freshOf, pin, scrollFor, unpin, type Placed, type View } from '../model/stream'
 import type { Keeper } from './stream-keeper'
 
 /** The pane that scrolls the stream. */
@@ -42,6 +42,7 @@ export function useReaderPlace({
   root,
   keeper,
   ids,
+  messages,
   sendCount,
   rowsKey
 }: {
@@ -49,12 +50,14 @@ export function useReaderPlace({
   readonly keeper: Keeper
   /** Every host row of the log, oldest first. */
   readonly ids: readonly string[]
+  /** Which of those rows are messages of the agent, the only rows that 'New messages' counts. */
+  readonly messages: ReadonlySet<string>
   /** How many sends this device has made: a send brings its maker to the end. */
   readonly sendCount: number
   /** Changes when the rows that are drawn change. */
   readonly rowsKey: string
 }): {
-  /** How many rows arrived while the reader was away from the end. */
+  /** How many messages arrived while the reader was away from the end. */
   readonly fresh: number
   /** Takes the reader to the end and has the stream follow it again. */
   readonly toEnd: () => void
@@ -200,7 +203,7 @@ export function useReaderPlace({
     sent.current = sendCount
   }, [sendCount, root, setView])
 
-  return { fresh: following ? 0 : Math.max(0, ids.length - known), toEnd, hold }
+  return { fresh: following ? 0 : freshOf(ids, messages, known), toEnd, hold }
 }
 
 /**

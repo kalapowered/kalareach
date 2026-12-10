@@ -17,6 +17,7 @@ import {
   atLogEnd,
   buildStream,
   earlierOf,
+  freshOf,
   hostRowOf,
   lastReplyOf,
   lastRowOf,
@@ -146,7 +147,7 @@ describe('the phases of a send', () => {
   it('says nothing for an applied send and something different for every other phase', () => {
     expect(phaseWords('applied')).toBeNull()
     const words = (['pending', 'held', 'queued', 'refused', 'unknown'] as const).map(phaseWords)
-    expect(words).toEqual(['Sending…', 'Received by the host', 'Queued for the agent', 'Not sent.', 'Not sure it was sent.'])
+    expect(words).toEqual(['Sending…', 'Received by the host', 'Sent to the agent’s queue.', 'Not sent.', 'Not sure it was sent.'])
     expect(new Set(words).size).toBe(words.length)
   })
 
@@ -250,7 +251,7 @@ describe('where a send stands among the host’s rows', () => {
     expect(rows.find((row) => row.id === 'u')).toMatchObject({ phase: 'unknown', reason: null })
   })
 
-  it('says a send went to an earlier conversation by its instance and by its binding revision', () => {
+  it('says a send went to an earlier conversation by its instance, and not by a binding revision alone', () => {
     const now = { applicationInstanceId: 'a', agentBindingRevision: '2' }
     const aimed = (applicationInstanceId: string | null, agentBindingRevision: string | null): OwnSend => ({
       ...send('s', 'applied'),
@@ -260,8 +261,35 @@ describe('where a send stands among the host’s rows', () => {
       buildStream(items, [own], FIRST_VIEW, aim).rows.find((row) => row.id === 's')
     expect(earlier(aimed('a', '2'), now)).toMatchObject({ earlier: false })
     expect(earlier(aimed('b', '2'), now)).toMatchObject({ earlier: true })
-    expect(earlier(aimed('a', '1'), now)).toMatchObject({ earlier: true })
+    // The revision changes for the execution's owner too, so it does not say that the conversation changed.
+    expect(earlier(aimed('a', '1'), now)).toMatchObject({ earlier: false })
     expect(earlier(aimed('a', '1'), null)).toMatchObject({ earlier: false })
+    expect(earlier(aimed(null, '1'), now)).toMatchObject({ earlier: false })
+  })
+})
+
+describe('the messages that the control for new messages counts', () => {
+  const kinds = ['message', 'turn.ended', 'tool.finished', 'message', 'tool.failed', 'status.changed', 'turn.ended']
+  const stream = buildStream(
+    kinds.map((kind, index) => entry(index, kind)),
+    [],
+    FIRST_VIEW,
+    null
+  )
+
+  it('marks the rows that are messages of the agent, and no other', () => {
+    expect([...stream.messages]).toEqual([stream.ids[0], stream.ids[3]])
+  })
+
+  it.each([
+    [0, 2],
+    [1, 1],
+    [3, 1],
+    [4, 0],
+    [7, 0],
+    [9, 0]
+  ])('counts, after %i rows were known, %i messages and no end of a turn, tool or other row', (known, count) => {
+    expect(freshOf(stream.ids, stream.messages, known)).toBe(count)
   })
 })
 

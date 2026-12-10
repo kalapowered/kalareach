@@ -911,6 +911,28 @@ test('puts the focus on the first row when the last Show earlier is pressed by a
   await expect(first).toContainText('Entry 1 said.')
 })
 
+test('tells a reader above the end of messages only, and not of the end of a turn or of a tool', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 200)
+  await expect(page.getByText('Entry 200 said.')).toBeVisible({ timeout: READ })
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await frames(page)
+  const done = page.locator('.m-stream [data-row="done"]')
+  const tools = page.locator('.m-stream [data-row="tool"]')
+  const before = { done: await done.count(), tools: await tools.count() }
+  await say(page, [
+    ['turn.ended', ''],
+    ['tool.finished', 'ran the tests']
+  ])
+  await expect(done).toHaveCount(before.done + 1, { timeout: READ })
+  await expect(tools).toHaveCount(before.tools + 1)
+  await expect(page.getByRole('button', { name: 'New messages' })).toHaveCount(0)
+  await sayMany(page, 1, 201)
+  await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible({ timeout: READ })
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {

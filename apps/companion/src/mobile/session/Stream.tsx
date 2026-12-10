@@ -166,6 +166,7 @@ export function Stream({
     root,
     keeper,
     ids: stream.ids,
+    messages: stream.messages,
     sendCount: sends.length,
     rowsKey: `${String(stream.rows.length)}|${first}|${last}`
   })
@@ -406,7 +407,7 @@ function OwnRowView({
       >
         <span className="visually-hidden">You: </span>
         {row.text === '' ? (
-          <p className="m-pre">Sent with files.</p>
+          <p className="m-pre">With files.</p>
         ) : (
           <Clipped
             id={row.id}
@@ -427,7 +428,7 @@ function OwnRowView({
         </p>
       )}
       {row.reason === null ? null : <p className="m-own-state m-own-reason">{row.reason}</p>}
-      {row.earlier ? <p className="m-own-state">Sent to an earlier conversation.</p> : null}
+      {row.earlier ? <p className="m-own-state">For an earlier conversation.</p> : null}
     </div>
   )
 }
