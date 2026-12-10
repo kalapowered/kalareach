@@ -599,6 +599,125 @@ fn a_forget_whose_attempt_removal_cannot_be_flushed_writes_the_mark() {
     );
 }
 
+/// A store that holds `forgotten`'s mark and `kept`'s record, and no attempt file: `forgotten` was
+/// forgotten while its attempt file could not be read, and the file was then removed by hand.
+fn marked(forgotten: &PairedHost, kept: &PairedHost) -> (tempfile::TempDir, PairedHosts) {
+    let (directory, records) = store();
+    records.record(forgotten.clone()).expect("recorded");
+    records.record(kept.clone()).expect("recorded");
+    std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+    records
+        .forget_if(forgotten.host_device_id, forgotten.device_id)
+        .expect("the forget answers");
+    assert_eq!(marks(&records), vec![id_of(forgotten)], "the mark stands");
+    (directory, records)
+}
+
+/// The bytes of the file that keeps `pending`, as a store writes them.
+fn attempt_bytes(pending: &PendingAttempt) -> Vec<u8> {
+    let (_directory, scratch) = store();
+    scratch.keep_attempt(pending).expect("the attempt is kept");
+    std::fs::read(attempt_file(&scratch)).expect("the attempt file")
+}
+
+/// The creation of an attempt of any computer ends every mark, once its attempt write returned: the
+/// attempt began after the forgets. A write of the marks' end that fails leaves them, and the keep
+/// says so.
+#[test]
+fn a_new_attempt_ends_every_mark_once_its_file_is_written() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    let fault = records.fail_hosts_write();
+    let refused = records.keep_attempt(&waiting(&kept, 2, AttemptMode::Direct));
+    drop(fault);
+    assert!(refused.is_err(), "the keep says that the marks stay");
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "a failed write leaves the mark"
+    );
+
+    records
+        .keep_attempt(&waiting(&kept, 3, AttemptMode::Direct))
+        .expect("the attempt is kept");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "the keep of an attempt ends every mark"
+    );
+    assert_eq!(
+        listed(&records),
+        vec![kept.host_device_id],
+        "the records are as they were"
+    );
+}
+
+/// Each removal of the attempt file ends every mark once the folder is flushed: the clear of the
+/// task and the clear of nothing in particular. A failed flush or write leaves the marks, and the
+/// clear says so.
+#[test]
+fn a_removal_of_the_attempt_file_ends_every_mark_after_the_flush() {
+    let (forgotten, kept) = (host(1), host(5));
+    let key = waiting(&kept, 2, AttemptMode::Direct).key();
+    for how in ["clear", "clear of a key"] {
+        let (_directory, records) = marked(&forgotten, &kept);
+        let flush = records.fail_folder_flush();
+        let unflushed = match how {
+            "clear" => records.clear_attempt(),
+            _ => records.clear_attempt_of(&key),
+        };
+        drop(flush);
+        assert!(unflushed.is_err(), "{how}: a failed flush is said");
+        assert_eq!(
+            marks(&records),
+            vec![id_of(&forgotten)],
+            "{how}: a failed flush leaves the mark"
+        );
+
+        let write = records.fail_hosts_write();
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        let unwritten = match how {
+            "clear" => records.clear_attempt(),
+            _ => records.clear_attempt_of(&key),
+        };
+        drop(write);
+        assert!(unwritten.is_err(), "{how}: a failed write is said");
+        assert_eq!(
+            marks(&records),
+            vec![id_of(&forgotten)],
+            "{how}: a failed write leaves the mark"
+        );
+
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        match how {
+            "clear" => records.clear_attempt(),
+            _ => records.clear_attempt_of(&key),
+        }
+        .expect("the file is removed");
+        assert!(
+            hosts_file(&records).get("forgotten").is_none(),
+            "{how}: the removal ends the mark"
+        );
+    }
+}
+
+/// A forget that removes a readable attempt of another computer durably ends the marks too: the
+/// file they guarded is gone.
+#[test]
+fn a_forget_that_removes_an_attempt_durably_ends_the_marks_of_other_computers() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    let pending = waiting(&kept, 2, AttemptMode::Direct);
+    std::fs::write(attempt_file(&records), attempt_bytes(&pending)).expect("an attempt");
+
+    records
+        .forget_if(kept.host_device_id, kept.device_id)
+        .expect("the forget answers");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "the removal of the file that the marks guarded ends them"
+    );
+}
+
 /// A file that holds a mark and another computer keeps the mark through every write of the records
 /// that is not the one that drops it: a revision raised, a name set and a record made.
 #[test]

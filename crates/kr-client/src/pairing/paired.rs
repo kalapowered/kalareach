@@ -653,10 +653,46 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be written.
+    /// Returns [`FailureKind::StoreFailed`] when it cannot be written, and when the marks of
+    /// forgotten computers cannot be ended after it was: the attempt is then written, and the
+    /// marks stand.
     pub fn keep_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
         let _writing = self.lock();
-        self.write_attempt(attempt)
+        self.write_attempt(attempt)?;
+        // That rename replaced the file that the marks guarded, and the write flushed the folder,
+        // so every mark ends here, for every computer: this attempt began after them. A failed
+        // write leaves them, and the keep says so.
+        self.drop_marks()
+    }
+
+    /// Ends every mark in one write of the paired-host file, with the writer lock held. A file that
+    /// holds no mark, or cannot be read, is left as it is.
+    fn drop_marks(&self) -> Result<(), PairingFailure> {
+        let Ok(Some(file)) = read_hosts_file(&self.directory) else {
+            return Ok(());
+        };
+        if file.forgotten.is_empty() {
+            return Ok(());
+        }
+        self.write_hosts_with(file.hosts, Vec::new())
+    }
+
+    /// With the writer lock held, once the attempt file is removed or found absent: the marks
+    /// guarded that file, so they end once the removal is durable. The folder is flushed, and then
+    /// the marks go in one write. A file with no mark costs no flush and no write. A failed flush
+    /// or write leaves the marks, and the removal says so.
+    fn end_marks_after_removal(&self) -> Result<(), PairingFailure> {
+        if !matches!(self.marks(), Ok(marks) if !marks.is_empty()) {
+            return Ok(());
+        }
+        self.flush_folder().map_err(|error| {
+            store_failed(crate::shown!(
+                "{}: {}",
+                Shown::root(&self.directory),
+                Shown::io(&error)
+            ))
+        })?;
+        self.drop_marks()
     }
 
     fn write_attempt(&self, attempt: &PendingAttempt) -> Result<(), PairingFailure> {
@@ -888,14 +924,17 @@ impl PairedHosts {
         }
         let path = self.directory.join(ATTEMPT_FILE);
         match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(store_failed(crate::shown!(
-                "{}: {}",
-                Shown::within(&self.directory, ATTEMPT_FILE),
-                Shown::io(&error)
-            ))),
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(store_failed(crate::shown!(
+                    "{}: {}",
+                    Shown::within(&self.directory, ATTEMPT_FILE),
+                    Shown::io(&error)
+                )));
+            }
         }
+        self.end_marks_after_removal()
     }
 
     /// What the paired-host file holds. It takes no lock: a reader that acts on what it reads asks
@@ -966,13 +1005,23 @@ impl PairedHosts {
             .iter()
             .any(|held| held.host_device_id == host_device_id);
         // Read before anything changes, so that a failure here leaves everything as it was.
-        let mut marks = self.marks()?;
+        let carried = self.marks()?;
         let ended = self.end_attempt_naming(host_device_id)?;
         let attempt_ended = ended.key();
-        if ended.needs_mark() && !marks.contains(&host_device_id) {
-            marks.push(host_device_id);
-        }
-        if !listed && !ended.needs_mark() {
+        let marks = if ended.needs_mark() {
+            let mut marks = carried.clone();
+            if !marks.contains(&host_device_id) {
+                marks.push(host_device_id);
+            }
+            marks
+        } else if matches!(ended, AttemptEnd::Removed(_)) {
+            // The file that the marks guarded is removed and its removal is durable: they end in
+            // this write.
+            Vec::new()
+        } else {
+            carried.clone()
+        };
+        if !listed && marks == carried {
             let write_error = self.flush_folder().err().map(|error| {
                 store_failed(crate::shown!(
                     "{}: {}",
