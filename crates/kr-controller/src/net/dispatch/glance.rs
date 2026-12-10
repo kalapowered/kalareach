@@ -210,8 +210,10 @@ impl RemoteConnection {
         // from the device's record as this connection holds it, and is held to the clocks, the
         // policy's leases and the rights ceiling as they stand now; a share is read again from the
         // grant store, so a share that was revoked or has run out refuses the call. A withdrawn
-        // registration is found when the answer is made, and the authority feed's refusal at the
-        // write of the answer, not here.
+        // registration is found here for a share, because the decision notes the share against the
+        // registration and refuses a connection that has none; for a pairing grant it is found when
+        // the answer is made. The authority feed's refusal is found at the write of the answer, not
+        // here.
         let over = match self.scope() {
             Scope::Session { session_id, .. } => Some(session_id),
             Scope::Open | Scope::Host => None,
