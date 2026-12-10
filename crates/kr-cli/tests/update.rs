@@ -6443,15 +6443,35 @@ fn journal_reads(journal: &std::path::Path, query: &str) -> String {
 /// take, and a rollback to such a release is refused for it
 /// (`a_rollback_is_refused_for_a_transfer_journal_at_version_eight_that_the_release_before_cannot_read`).
 /// The columns that this build added stay: they hold no value and the release before names none of
-/// them. The daemon keeps running until the rollback stops it, as in the upgrade suite's own puts
-/// back of a store. Removed when no case rolls back to a release that reads the journal below
-/// version 8.
+/// them. A journal at the version that keeps each draft's binding revision in a column of the table
+/// of drafts gets that column, empty, as a release that writes that version leaves it, because the
+/// daemon that the rollback starts reads the column when it brings such a journal forward. The
+/// daemon keeps running until the rollback stops it, as in the upgrade suite's own puts back of a
+/// store. Removed when no case rolls back to a release that reads the journal below version 8.
 fn put_the_transfers_journal_of_the_daemon_back(host: &Host, version: i64) {
     let journal = kr_transfer::staging::StagingArea::store_path(&host.tree.environment());
     let connection = rusqlite::Connection::open(&journal).expect("opens the journal");
     connection
         .busy_timeout(std::time::Duration::from_secs(10))
         .expect("waits for a write");
+    if version == kr_transfer::store::COLUMN_VERSION {
+        let present: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('drafts')
+                  WHERE name = 'agent_binding_revision'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("reads the columns of the drafts");
+        if present == 0 {
+            connection
+                .execute(
+                    "ALTER TABLE drafts ADD COLUMN agent_binding_revision INTEGER",
+                    [],
+                )
+                .expect("adds the column of the binding revision");
+        }
+    }
     connection
         .execute("UPDATE schema_version SET version = ?1", [version])
         .expect("puts the version back");
