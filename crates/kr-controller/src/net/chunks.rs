@@ -395,9 +395,18 @@ impl StreamPolicy {
                     Self::wrong_stream(mutation.request_id)
                 }
             }
-            // An attachment-chunk stream carries uploads. A download's chunk is read on the stream
-            // of its own kind, so it is refused here whatever the door serves for a download.
-            ControlFrame::Request(request) => Self::wrong_stream(request.request_id),
+            ControlFrame::Request(request) => {
+                let method = request.method.method();
+                if carries(StreamKind::AttachmentChunks, method)
+                    && method == Some(Method::DownloadChunk)
+                {
+                    // Refused by name at the door, and the stream stays: it is not a frame this
+                    // stream could not carry.
+                    Ruling::Serve
+                } else {
+                    Self::wrong_stream(request.request_id)
+                }
+            }
             // A frame that is neither is no frame of this host's to answer: the stream ends and
             // nothing is said on it.
             _ => Ruling::Refuse {
@@ -681,6 +690,48 @@ mod tests {
                 "{kind:?} is a kind the listener takes"
             );
         }
+    }
+
+    /// A `download.chunk` read on an attachment-chunk stream is left to the door, which refuses it by
+    /// name, and the stream stays; any other read is refused with the stream's own words and ends
+    /// the stream.
+    #[test]
+    fn a_download_chunk_read_on_an_upload_stream_goes_to_the_door_and_the_stream_stays() {
+        use kr_protocol::envelope::Request;
+        use kr_protocol::ids::{ConnectionId, EnvironmentId, RequestId};
+        use kr_protocol::method::MethodVersion;
+        use kr_protocol::scalars::Nullable;
+
+        let header = StreamHeader {
+            kind: StreamKind::AttachmentChunks,
+            connection_id: ConnectionId::new(kr_ipc::new_uuid()),
+            stream_id: Nullable::null(),
+            resource: kr_protocol::frame::StreamResource {
+                environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+                session_id: Nullable::null(),
+                attachment_id: Nullable::null(),
+                transfer_id: Nullable::some(TransferId::new(kr_ipc::new_uuid())),
+            },
+        };
+        let read = |method: Method| {
+            ControlFrame::Request(Request {
+                request_id: RequestId::new(7),
+                method: method.into(),
+                method_version: MethodVersion::V1,
+                params: ParamsValue::empty(),
+            })
+        };
+        assert!(matches!(
+            StreamPolicy::admits(&read(Method::DownloadChunk), &header),
+            Ruling::Serve
+        ));
+        let Ruling::Refuse { answer, end } =
+            StreamPolicy::admits(&read(Method::SessionImages), &header)
+        else {
+            panic!("another read is refused on an upload stream");
+        };
+        assert!(end, "the stream ends with a refusal of another read");
+        assert!(answer.is_some(), "the refusal carries its words");
     }
 
     /// KR-REQ-23.21: a stream that is revoked before the registry registers it replaces nothing and
