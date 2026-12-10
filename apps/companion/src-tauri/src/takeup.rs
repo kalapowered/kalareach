@@ -830,9 +830,12 @@ mod tests {
         })
         .await
         .expect("the task ends");
-        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
-            .await
-            .expect("an end wakes the slot");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+                .await
+                .is_ok(),
+            "an end wakes the slot"
+        );
 
         let aborted = Arc::clone(&slot);
         let keeper = tokio::spawn(async move {
@@ -842,9 +845,12 @@ mod tests {
         tokio::task::yield_now().await;
         keeper.abort();
         assert!(keeper.await.is_err(), "the task was aborted");
-        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
-            .await
-            .expect("an abort wakes the slot");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+                .await
+                .is_ok(),
+            "an abort wakes the slot"
+        );
 
         let panicked = Arc::clone(&slot);
         let keeper = tokio::spawn(async move {
@@ -852,8 +858,11 @@ mod tests {
             panic!("a keeper that panics");
         });
         assert!(keeper.await.is_err(), "the task panicked");
-        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
-            .await
-            .expect("a panic wakes the slot");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+                .await
+                .is_ok(),
+            "a panic wakes the slot"
+        );
     }
 }

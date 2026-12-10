@@ -285,7 +285,7 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
     let newer = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    list_without_an_application(data.path(), &older, "Older");
+    let record_older = list_without_an_application(data.path(), &older, "Older");
     list_without_an_application(data.path(), &newer, "Newer");
 
     let phone = phone_on(data, &older);
@@ -295,6 +295,10 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&newer)),
         "the newer pairing is the one taken up"
+    );
+    assert!(
+        is_seen(companion, &record_older),
+        "the older pairing is seen by the write that takes the newer one"
     );
 
     let reference = reference_for(companion, &newer);
@@ -340,6 +344,13 @@ async fn a_host_forgotten_while_another_is_paired_leaves_none_in_use() {
         .call("hosts_forget", json!({ "reference": reference }))
         .expect("the host in use is forgotten");
     until_no_choice_is_under_way(companion).await;
+    assert!(
+        matches!(
+            companion.device().use_read(),
+            UseRead::State(state) if state.in_use.is_none()
+        ),
+        "the file no longer names the host that was left"
+    );
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
@@ -840,6 +851,53 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
     b.stop().await;
 }
 
+/// A pairing that was seen leaves the list by a way that writes nothing to the file (the store
+/// removes it, as when the host ends the pairing). The next decision cuts it from what was seen,
+/// even though it takes nothing, so a host that gives the same identities again is owed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_seen_pairing_that_the_store_removed_is_cut_by_the_next_decision_and_owed_when_it_returns()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let seen = UseState {
+        in_use: None,
+        seen: marks_of(std::slice::from_ref(&record)),
+    };
+    std::fs::write(data.path().join("command-host"), seen.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .forget(declared_by(&host))
+        .expect("the store removes the pairing");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState::default()),
+        "the decision cut the pairing that no record names"
+    );
+
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(record)
+        .expect("the pairing is recorded again with the same identities");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing that came back is owed again and taken"
+    );
+    host.stop().await;
+}
+
 /// Whether the file that keeps the host in use holds the pairing `record` as seen.
 fn is_seen(companion: &Companion, record: &PairedHost) -> bool {
     matches!(
@@ -1181,9 +1239,12 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
-    let words = until_told(companion, "could not read its list of computers", QUIET)
-        .await
-        .expect("the connection's state says that the list cannot be read");
+    let told = until_told(companion, "could not read its list of computers", QUIET).await;
+    assert!(
+        told.is_some(),
+        "the connection's state says that the list cannot be read"
+    );
+    let words = told.unwrap_or_default();
     assert!(
         words.ends_with(" and will try again by itself."),
         "a retry is named: {words}"
