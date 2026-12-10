@@ -36,12 +36,11 @@
  * the focus, the line that holds the caret is kept inside the part of the scroll that is seen.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
 import type { Frame } from '../../components/resting'
 import { Button, Sheet } from '../../components/ui'
-import { prefersReducedMotion } from '../../motion'
 import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
 import { chooseEmphasis } from '../approval-emphasis/choose'
@@ -51,6 +50,7 @@ import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
 import { refusalsOf, usePressGuard, type RefusedLine } from './press'
 import { seenRoom } from './room'
 import { useSettling } from './settle'
+import { useMotionEnds, useRoomChanges, useTextSize } from './stand'
 import { useAnswerWatch } from './watch'
 
 /** What stands under a request while its answer is on its way. */
@@ -219,77 +219,6 @@ function useKeyboardUp(): boolean {
     }
   }, [])
   return up
-}
-
-/**
- * How many times the sheet's own motion has ended with the sheet at rest over the screen: its arrival,
- * and again each arrival after a reopen, and each return to rest after a drag. The motion is the
- * sheet's (`data-presentation` on its element reads `here` once it has come to rest). With reduced
- * motion nothing moves by itself, and the first drawing is the arrival: no end is counted.
- */
-function useMotionEnds(host: RefObject<HTMLElement | null>): number {
-  const [ends, setEnds] = useState(0)
-  useEffect(() => {
-    const sheet = host.current?.closest<HTMLElement>('.sheet') ?? null
-    if (sheet === null || prefersReducedMotion()) return
-    const watch = new MutationObserver(() => {
-      if (sheet.getAttribute('data-presentation') === 'here') setEnds((count) => count + 1)
-    })
-    watch.observe(sheet, { attributes: true, attributeFilter: ['data-presentation'] })
-    return () => {
-      watch.disconnect()
-    }
-  }, [host])
-  return ends
-}
-
-/**
- * How many times the room that a person sees has changed: a turn of the phone and a change of the
- * window's or the visual viewport's size, which the keyboard's coming and going also makes.
- */
-function useRoomChanges(): number {
-  const [changes, setChanges] = useState(0)
-  useEffect(() => {
-    const changed = () => {
-      setChanges((count) => count + 1)
-    }
-    window.addEventListener('resize', changed)
-    window.addEventListener('orientationchange', changed)
-    window.visualViewport?.addEventListener('resize', changed)
-    return () => {
-      window.removeEventListener('resize', changed)
-      window.removeEventListener('orientationchange', changed)
-      window.visualViewport?.removeEventListener('resize', changed)
-    }
-  }, [])
-  return changes
-}
-
-/** The document's font size as it resolves now. */
-function documentTextSize(): string {
-  return getComputedStyle(document.documentElement).fontSize
-}
-
-/**
- * The size of the page's text, as the document's own font size says it: the system's scale is written
- * to the document's style and the browser's own setting moves the size it resolves to, and the window
- * is resized by a browser zoom.
- */
-function useTextSize(): string {
-  const [size, setSize] = useState(documentTextSize)
-  useEffect(() => {
-    const changed = () => {
-      setSize(documentTextSize())
-    }
-    const watch = new MutationObserver(changed)
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
-    window.addEventListener('resize', changed)
-    return () => {
-      watch.disconnect()
-      window.removeEventListener('resize', changed)
-    }
-  }, [])
-  return size
 }
 
 /** The sheet for one waiting item, shut while there is none. */
