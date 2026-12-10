@@ -732,7 +732,7 @@ mod tests {
                 Some("stu\u{202e}dio\n\u{ad}box\u{200b}"),
                 "studio box".to_owned(),
             ),
-            (Some("  build   box  "), "build box".to_owned()),
+            (Some("  my   studio  "), "my studio".to_owned()),
             (Some(long.as_str()), format!("{}\u{2026}", "n".repeat(39))),
             (Some("\u{202e}\u{200b}\n"), UNNAMED_HOST.to_owned()),
             (Some(""), UNNAMED_HOST.to_owned()),
