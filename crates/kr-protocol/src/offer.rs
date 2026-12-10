@@ -394,6 +394,9 @@ pub fn cleaned_name(raw: &[u8]) -> String {
     }
     let name = cut(&name);
     let name = without_trailing_dots_and_spaces(&name);
+    // The device check above ran on the whole name. A cut and a trim can leave a device stem that
+    // it did not see (`con`, 118 spaces and `abc.txt` is cut to `con`, spaces and `.txt`), so the
+    // destination's own test below is the check that ends such a name as the fallback.
     if name.is_empty() || !destination_accepts(name) {
         OFFER_NAME_FALLBACK.to_owned()
     } else {
@@ -762,6 +765,19 @@ mod tests {
     fn a_cut_that_leaves_a_trailing_dot_or_space_loses_it() {
         let name = format!("{} {}", "a".repeat(OFFER_NAME_MAX_BYTES - 1), "b".repeat(5));
         assert_eq!(cleaned(&name), "a".repeat(OFFER_NAME_MAX_BYTES - 1));
+    }
+
+    #[test]
+    fn a_cut_that_leaves_a_device_stem_is_the_fallback() {
+        // The cut keeps `con` and its spaces and drops `abc`: a device's name, which the check on
+        // the whole name did not see.
+        let kept_extension = format!("con{}abc.txt", " ".repeat(118));
+        assert_eq!(kept_extension.len(), OFFER_NAME_MAX_BYTES + 8);
+        assert_eq!(cleaned(&kept_extension), OFFER_NAME_FALLBACK);
+        // The cut keeps `aux` and its spaces and drops `x`; the trim then leaves `aux`.
+        let trimmed = format!("aux{}x", " ".repeat(117));
+        assert_eq!(trimmed.len(), OFFER_NAME_MAX_BYTES + 1);
+        assert_eq!(cleaned(&trimmed), OFFER_NAME_FALLBACK);
     }
 
     #[test]

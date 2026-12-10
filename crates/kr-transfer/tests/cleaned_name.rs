@@ -41,6 +41,9 @@ fn corpus() -> Vec<Vec<u8>> {
     .iter()
     .map(|text| text.as_bytes().to_vec())
     .collect();
+    // A cut that leaves a device's name: the destination's test is the only check that sees it.
+    inputs.push(format!("con{}abc.txt", " ".repeat(118)).into_bytes());
+    inputs.push(format!("aux{}x", " ".repeat(117)).into_bytes());
     inputs.push(b"a\0b.txt".to_vec());
     inputs.push(b"caf\xE9.txt".to_vec());
     inputs.push(vec![0xFF; 300]);
