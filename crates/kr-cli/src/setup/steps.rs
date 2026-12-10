@@ -84,8 +84,10 @@ pub enum Call {
     SkillStatus(Agent),
     /// `kr skill install` for an agent, at user scope.
     SkillInstall(Agent),
-    /// `kr pair` with no word: the guided pairing, which the person answers at the keyboard.
+    /// `kr pair`: the guided pairing, which the person answers at the keyboard.
     Pair,
+    /// `kr device list --json`: the devices paired with this host.
+    DeviceList,
     /// `kr account show --json`.
     AccountShow,
     /// `kr account sign-in`: prints the address that the person opens in a browser, and opens it.
@@ -136,6 +138,7 @@ impl Call {
                 vec!["skill", "install", "--agent", agent.id(), "--scope", "user"]
             }
             Self::Pair => vec!["pair"],
+            Self::DeviceList => vec!["device", "list", "--json"],
             Self::AccountShow => vec!["account", "show", "--json"],
             Self::AccountSignIn => vec!["account", "sign-in"],
             Self::Restart => vec!["host", "restart"],
@@ -164,6 +167,7 @@ impl Call {
                 "kr skill install --agent codex --scope user"
             }
             Self::Pair => "kr pair",
+            Self::DeviceList => "kr device list",
             Self::AccountShow | Self::AccountSignIn => "kr account sign-in",
             Self::Restart => "kr host restart",
             Self::PowerShow => "kr host power",
@@ -828,7 +832,11 @@ fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
         match act(surface, &Call::SkillInstall(agent)) {
             Outcome::Failed(reason) => failed = Some(reason),
             _ => {
-                surface.say(&shown!("{} is connected.", agent.label()));
+                // Codex runs the hooks only after the person has opened it once and trusted them.
+                surface.say(&Shown::said(match agent {
+                    Agent::ClaudeCode => "Claude Code is connected.",
+                    Agent::Codex => "Codex is connected. Open Codex once and trust its hooks.",
+                }));
                 connected += 1;
             }
         }
@@ -851,6 +859,30 @@ fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 
+/// What setup reads of `kr device list --json`: whether any device is paired and not revoked.
+#[derive(Deserialize)]
+struct DeviceListDocument {
+    #[serde(default)]
+    devices: Vec<DeviceEntry>,
+}
+
+#[derive(Deserialize)]
+struct DeviceEntry {
+    #[serde(default)]
+    revoked: bool,
+}
+
+/// Whether a device is paired with this host, as the command line's own list says: nothing where
+/// the list could not be read.
+pub(super) fn devices_paired(surface: &dyn Surface) -> Option<bool> {
+    let ran = surface.invoke(&Call::DeviceList);
+    if !ran.ok {
+        return None;
+    }
+    let document: DeviceListDocument = serde_json::from_slice(&ran.output).ok()?;
+    Some(document.devices.iter().any(|device| !device.revoked))
+}
+
 fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     let later = || {
         Outcome::Pending(shown!(
@@ -870,21 +902,19 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         ));
         return later();
     }
-    surface.say(&shown!(
-        "   Install the KalaReach app on your phone: open {} on the phone.",
-        PHONE_PAGE
-    ));
-    // Only an Enter starts the pairing: the end of the input, a read error and an interrupt do not.
-    if surface
-        .ask(&Shown::said(
-            "   Press Enter when the app is on your phone, and `kr pair` starts.",
-        ))
-        .is_none()
-    {
-        return later();
+    // A second run does not ask for a new owner: more devices are paired by `kr pair`.
+    match devices_paired(surface) {
+        Some(true) => return Outcome::AlreadyDone,
+        Some(false) => {}
+        None => return later(),
     }
-    // The one step that runs its command attached to the terminal: the person types the word and
-    // the phone's value in the child, and setup reads only the code it exited with, from the one
+    surface.say(&shown!(
+        "Get the app on your phone: {}",
+        PHONE_PAGE.strip_prefix("https://").unwrap_or(PHONE_PAGE)
+    ));
+    // The pairing starts at once and waits for nothing but the person's own answers in it.
+    // The one step that runs its command attached to the terminal: the person types the phone's
+    // value in the child, and setup reads only the code it exited with, from the one
     // place that names the codes (`CliError`).
     let code = surface.attach(&Call::Pair);
     let is = |known: u8| code == Some(i32::from(known));

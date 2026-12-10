@@ -10,7 +10,8 @@ use kr_client::shown::Shown;
 
 use super::plan::{Plan, Record, Step};
 use super::steps::{
-    Agent, Host, Surface, agents_to_connect, path_has_work, shell_has_work, turned_off,
+    Agent, Host, Surface, agents_to_connect, devices_paired, path_has_work, shell_has_work,
+    turned_off,
 };
 use super::{login, start};
 
@@ -27,10 +28,14 @@ pub const STOPPED: &str = "Nothing was changed. Run kr setup when you are ready;
 /// sign-in where it applies.
 fn start_line(now: bool, at_sign_in: bool, at_boot: bool) -> Option<&'static str> {
     match (now, at_boot, at_sign_in) {
-        (true, true, _) => Some("start KalaReach now, and each time this computer starts"),
+        (true, true, _) => Some(
+            "start KalaReach now, and each time this computer starts (your user services then start at boot)",
+        ),
         (true, false, true) => Some("start KalaReach now, and each time you sign in"),
         (true, false, false) => Some("start KalaReach now"),
-        (false, true, _) => Some("start KalaReach each time this computer starts"),
+        (false, true, _) => Some(
+            "start KalaReach each time this computer starts (your user services then start at boot)",
+        ),
         (false, false, true) => Some("start KalaReach each time you sign in"),
         (false, false, false) => None,
     }
@@ -42,20 +47,25 @@ fn agents_line(agents: &[Agent]) -> Option<&'static str> {
         agents.contains(&Agent::ClaudeCode),
         agents.contains(&Agent::Codex),
     ) {
-        (true, true) => Some("connect Claude Code and Codex"),
-        (true, false) => Some("connect Claude Code"),
-        (false, true) => Some("connect Codex"),
+        (true, true) => {
+            Some("connect Claude Code and Codex (adds KalaReach's hooks to their settings)")
+        }
+        (true, false) => Some("connect Claude Code (adds KalaReach's hooks to its settings)"),
+        (false, true) => Some("connect Codex (adds KalaReach's hooks to its settings)"),
         (false, false) => None,
     }
 }
 
-/// The last line: the sign-in and the pairing, whichever of the two the run takes.
-fn account_line(plan: &Plan) -> Option<&'static str> {
-    match (plan.skips(Step::Account), plan.skips(Step::Pair)) {
-        (false, false) => Some("sign this computer in, then pair your phone"),
-        (false, true) => Some("sign this computer in"),
-        (true, false) => Some("pair your phone"),
-        (true, true) => None,
+/// The last line: the sign-in and the pairing, whichever of the two the run takes. The pairing says
+/// what a paired phone can do.
+fn account_line(signs_in: bool, pairs: bool) -> Option<&'static str> {
+    match (signs_in, pairs) {
+        (true, true) => Some(
+            "sign this computer in, then pair your phone (it can then control this computer's terminals)",
+        ),
+        (true, false) => Some("sign this computer in"),
+        (false, true) => Some("pair your phone (it can then control this computer's terminals)"),
+        (false, false) => None,
     }
 }
 
@@ -67,7 +77,8 @@ fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Ve
     if (runs(Step::Path) && path_has_work(host)) || (runs(Step::Shell) && shell_has_work(surface)) {
         lines.push("put kr on your search path and into your shell");
     }
-    let now = runs(Step::Start) && !start::daemon_answers(host, surface);
+    let daemon = start::daemon_answers(host, surface);
+    let now = runs(Step::Start) && !daemon;
     let at_sign_in = runs(Step::Login) && login::login_item_has_work(host, surface);
     let at_boot = (runs(Step::Boot) || runs(Step::Linger)) && login::boot_has_work(host, surface);
     lines.extend(start_line(now, at_sign_in, at_boot));
@@ -77,7 +88,13 @@ fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Ve
     if runs(Step::Agents) {
         lines.extend(agents_line(&agents_to_connect(host, surface)));
     }
-    lines.extend(account_line(plan));
+    // The pairing runs only where no device is paired. Nothing is read of the devices where no
+    // daemon answers: a host that is not running has no list to read here, and the step reads it.
+    let paired = daemon && devices_paired(surface) == Some(true);
+    lines.extend(account_line(
+        !plan.skips(Step::Account),
+        !plan.skips(Step::Pair) && !paired,
+    ));
     lines
 }
 

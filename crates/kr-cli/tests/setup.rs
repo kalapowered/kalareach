@@ -399,6 +399,15 @@ impl Surface for Stand {
             }
             Call::SkillInstall(agent) => make(agent.id().to_owned()),
             Call::Pair => make("pair".to_owned()),
+            // The paired devices: one that is not revoked where the world holds `paired`.
+            Call::DeviceList => self.answer(
+                if done("paired") {
+                    r#"{"devices":[{"revoked":true},{"revoked":false}]}"#
+                } else {
+                    r#"{"devices":[{"revoked":true}]}"#
+                }
+                .to_owned(),
+            ),
             // One answer to each read: the case's own, or the world's (a sign-in has run or not).
             Call::AccountShow => {
                 let read = self.account_reads.get();
@@ -1008,6 +1017,7 @@ fn call_argument_lists_are_fixed() {
             "skill install --agent codex --scope user",
         ),
         (Call::Pair, "pair"),
+        (Call::DeviceList, "device list --json"),
         (Call::AccountShow, "account show --json"),
         (Call::AccountSignIn, "account sign-in"),
         (Call::Restart, "host restart"),
@@ -1126,7 +1136,7 @@ fn a_skipped_step_changes_nothing() {
             Call::StartupStandalone => step == Step::Startup,
             Call::NetworkJoin => step == Step::Network,
             Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
-            Call::Pair => step == Step::Pair,
+            Call::Pair | Call::DeviceList => step == Step::Pair,
             Call::AccountShow | Call::AccountSignIn | Call::NetworkShow => step == Step::Account,
             Call::Restart => step == Step::Start,
             Call::PowerMains => step == Step::Power,
@@ -2201,31 +2211,7 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
         stand.calls()
     );
     assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
-    assert_eq!(stand.asks(), 1, "setup waits for Enter once");
-    let events = stand.events.borrow();
-    let said = |needle: &str| {
-        events
-            .iter()
-            .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
-            .unwrap_or_else(|| panic!("{needle} is never said"))
-    };
-    let paused = events
-        .iter()
-        .position(|event| matches!(event, Event::Asked(_)))
-        .expect("a pause");
-    let attached = events
-        .iter()
-        .position(|event| matches!(event, Event::Attached(Call::Pair)))
-        .expect("the pairing is attached");
-    assert!(
-        said("https://reach.kala.to/tester") < paused,
-        "the phone links show before the wait"
-    );
-    assert!(
-        paused < attached,
-        "setup waits before it starts the pairing"
-    );
-    drop(events);
+    assert_eq!(stand.asks(), 0, "the pairing asks for no Enter");
 
     let failing = Stand::new().failing("kr pair");
     let results = execute(&host, &asking(), &failing, &mut Record::default());
@@ -4017,8 +4003,8 @@ fn the_opening_of_a_mac_with_a_battery_and_both_agents() {
             "  - put kr on your search path and into your shell",
             "  - start KalaReach now, and each time you sign in",
             "  - keep this computer awake while an agent works (mains power only)",
-            "  - connect Claude Code and Codex",
-            "  - sign this computer in, then pair your phone",
+            "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
+            "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
         ]
     );
 }
@@ -4036,8 +4022,8 @@ fn the_opening_of_a_linux_desktop_with_no_battery_and_one_agent() {
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
             "  - start KalaReach now, and each time you sign in",
-            "  - connect Codex",
-            "  - sign this computer in, then pair your phone",
+            "  - connect Codex (adds KalaReach's hooks to its settings)",
+            "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
         ]
     );
 }
@@ -4053,9 +4039,9 @@ fn the_opening_of_a_linux_server_where_the_boot_start_applies() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
-            "  - start KalaReach now, and each time this computer starts",
-            "  - connect Claude Code and Codex",
-            "  - sign this computer in, then pair your phone",
+            "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
+            "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
+            "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
         ]
     );
 }
@@ -4072,7 +4058,7 @@ fn the_opening_of_a_run_with_nothing_left_but_the_sign_in_and_the_pairing_shows_
         said,
         [
             "KalaReach setup will:",
-            "  - sign this computer in, then pair your phone",
+            "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
         ]
     );
 }
@@ -4088,7 +4074,7 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
         [
             "KalaReach setup will:",
             "  - start KalaReach now",
-            "  - pair your phone",
+            "  - pair your phone (it can then control this computer's terminals)",
         ]
     );
 }
@@ -4177,9 +4163,11 @@ fn after_the_opening_only_the_pairing_waits_for_the_person() {
             _ => None,
         })
         .collect();
-    assert_eq!(prompts[0], OPENING_PROMPT);
-    // No step waits after the opening, and the pairing's own wait goes with the next change.
-    assert!(prompts.len() <= 2, "{prompts:?}");
+    assert_eq!(
+        prompts,
+        [OPENING_PROMPT],
+        "the opening is the only prompt of the run"
+    );
 }
 
 #[test]
@@ -4202,8 +4190,8 @@ fn each_step_that_changes_something_says_one_short_line() {
             "It starts each time this computer starts.",
             "This computer stays awake while an agent works, on mains power only.",
             "Claude Code is connected.",
-            "Codex is connected.",
-            "The sign-in finishes in the browser. Setup reads where it stands when this run ends.",
+            "Codex is connected. Open Codex once and trust its hooks.",
+            "Sign in on the browser page that opened. Setup goes on when you are signed in.",
             "This computer is signed in.",
         ]
     );
@@ -4887,8 +4875,9 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
 }
 
 #[test]
-fn the_end_of_input_at_the_pause_starts_no_pairing() {
+fn the_pairing_starts_at_once_with_the_phone_page_and_waits_for_no_enter() {
     let world = World::new();
+    // The input has ended: a pairing that waited for an Enter would not start.
     let stand = Stand::new().at_the_end_of_input();
     let results = execute(
         &world.with_everything(),
@@ -4896,16 +4885,80 @@ fn the_end_of_input_at_the_pause_starts_no_pairing() {
         &stand,
         &mut Record::default(),
     );
-    assert_eq!(stand.asks(), 1, "setup waits for Enter once");
+    assert_eq!(stand.asks(), 0, "the pairing asks for nothing");
+    assert_eq!(stand.attached(), [Call::Pair]);
+    assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
+    let said = stand.said();
+    let page = said
+        .iter()
+        .position(|line| line == "Get the app on your phone: reach.kala.to/tester")
+        .unwrap_or_else(|| panic!("the phone page is never said: {said:?}"));
     assert!(
-        !stand.attached().contains(&Call::Pair),
-        "no pairing starts without an Enter: {:?}",
-        stand.attached()
+        said.iter()
+            .all(|line| !line.contains("Press Enter when the app")),
+        "{said:?}"
     );
-    let pair = outcome(&results, Step::Pair);
+    let attached = index_of(&stand, "the pairing", |event| {
+        matches!(event, Event::Attached(Call::Pair))
+    });
+    let page_event = index_of(
+        &stand,
+        "the phone page",
+        |event| matches!(event, Event::Said(line) if line == "Get the app on your phone: reach.kala.to/tester"),
+    );
     assert!(
-        matches!(pair, Outcome::Pending(_)) && !pair.fails(),
-        "{pair:?}"
+        page_event < attached,
+        "the page shows before the pairing starts ({page})"
+    );
+}
+
+#[test]
+fn the_pairing_runs_only_where_no_device_is_paired() {
+    let world = World::new();
+    let paired = Stand::new().holding("paired");
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &paired,
+        &mut Record::default(),
+    );
+    assert!(paired.attached().is_empty(), "{:?}", paired.attached());
+    assert!(matches!(
+        outcome(&results, Step::Pair),
+        Outcome::AlreadyDone
+    ));
+    assert!(
+        paired
+            .said()
+            .iter()
+            .all(|line| !line.contains("Get the app")),
+        "{:?}",
+        paired.said()
+    );
+    // The control: a revoked device is no paired device.
+    let none = Stand::new();
+    execute(
+        &world.with_everything(),
+        &asking(),
+        &none,
+        &mut Record::default(),
+    );
+    assert_eq!(none.attached(), [Call::Pair]);
+}
+
+#[test]
+fn the_opening_has_no_pairing_where_a_device_is_paired() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().holding("daemon").holding("paired");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert!(
+        said.iter().all(|line| !line.contains("pair your phone")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|line| line == "  - sign this computer in"),
+        "{said:?}"
     );
 }
 
