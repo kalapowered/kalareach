@@ -707,7 +707,9 @@ fn open_the_records(app: &tauri::AppHandle) -> Result<()> {
             format!("the secret store could not be opened: {error}"),
         )
     })?;
-    let mut parts = device::Parts::platform(secrets, application_clock(app)?)?;
+    // The name is asked of the phone's native half, which waits here, as the secure store does.
+    let name = device::this_computer(app);
+    let mut parts = device::Parts::platform(secrets, name, application_clock(app)?)?;
     parts.leases = Some(lease::LeaseDesk::for_app(app));
     start_pairing(
         app,

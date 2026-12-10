@@ -42,12 +42,13 @@ impl std::fmt::Debug for DeviceIdentity {
 }
 
 impl DeviceIdentity {
-    /// This computer's identity from `secrets`, with keys created the first time.
+    /// This computer's identity from `secrets`, with keys created the first time, offering `name`
+    /// to a host ([`this_computer`] makes it).
     ///
     /// # Errors
     ///
     /// Returns a local failure when the store cannot be read or written.
-    pub fn in_store(secrets: Arc<dyn SecretStore>) -> Result<Self> {
+    pub fn in_store(secrets: Arc<dyn SecretStore>, name: DeviceName) -> Result<Self> {
         let stored = load_device_keys(&*secrets, SCOPE).map_err(|error| {
             CommandError::local_failure(format!("this computer's keys could not be read: {error}"))
         })?;
@@ -67,19 +68,23 @@ impl DeviceIdentity {
         };
         Ok(Self {
             keys,
-            name: this_computer(),
+            name,
             platform: this_platform(),
             secrets,
         })
     }
 }
 
-/// The name this computer offers a host: its host name, without the local network's suffix.
-fn this_computer() -> DeviceName {
-    sysinfo::System::host_name()
-        .map(|name| name.trim().trim_end_matches(".local").to_owned())
-        .and_then(|name| DeviceName::new(name).ok())
-        .unwrap_or_else(|| DeviceName::new("A KalaReach companion").expect("a fixed name"))
+/// The name this device offers a host. A computer offers its host name; a phone's system gives an
+/// application the same host name on every phone, so a phone offers what its own system says of
+/// it (`companion_platform::device_name`). The question of a phone is answered by its native half,
+/// and waits for it: the call is made from a thread that may wait.
+pub fn this_computer<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> DeviceName {
+    companion_platform::device_name::offered(
+        this_platform(),
+        &companion_platform::device_name::ask(app),
+        sysinfo::System::host_name().as_deref(),
+    )
 }
 
 /// The platform this build runs on.

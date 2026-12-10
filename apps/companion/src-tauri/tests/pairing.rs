@@ -47,7 +47,8 @@ use kr_protocol::invitation::{
 };
 use kr_protocol::method::Method;
 use kr_protocol::pairing::{
-    CodeQrPayload, KeyPurpose, Locator, ProposedGrant, QrPayload, RendezvousOrigin, ShortCode,
+    CodeQrPayload, DeviceName, KeyPurpose, Locator, ProposedGrant, QrPayload, RendezvousOrigin,
+    ShortCode,
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Digest256, Nullable, Uuid, to_base64url};
@@ -1805,6 +1806,7 @@ fn noticed_device(
         data,
         Parts {
             secrets: Arc::new(MemoryStore::new()),
+            name: DeviceName::new("a test computer").expect("a name"),
             room,
             bind: Some(loopback()),
             clock: Arc::new(DeviceClock::current().expect("a clock")),
