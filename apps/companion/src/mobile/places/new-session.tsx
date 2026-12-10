@@ -486,7 +486,7 @@ export function NewSessionSheet({
         </div>
       }
     >
-      <div className="ns-body" data-testid="new-session-sheet">
+      <div className="ns-body" data-testid="new-session-sheet" data-busy={starting ? 'true' : undefined}>
         {failure === null ? null : <Banner tone="danger" title={NOT_STARTED} detail={failure.detail} />}
 
         <div className="ns-on">
