@@ -178,6 +178,12 @@ pub enum LaunchRejectionReason {
     /// The shell's own state refuses the launch, and the same launch is refused again until the
     /// abbreviation is gone.
     AbbreviationShadowsLaunchWord,
+    /// The builtin that the line's first word names is disabled or replaced in the shell, so the
+    /// shell would start a program of that name from its search path instead.
+    ///
+    /// The shell's own state refuses the launch, and the same launch is refused again until the
+    /// builtin is back.
+    CommandBuiltinChanged,
 }
 
 impl LaunchRejectionReason {
@@ -201,6 +207,7 @@ impl LaunchRejectionReason {
         Self::AliasShadowsLaunchWord,
         Self::GlobalAliasShadowsLaunchWord,
         Self::AbbreviationShadowsLaunchWord,
+        Self::CommandBuiltinChanged,
     ];
 
     /// Returns the stable wire string.
@@ -224,6 +231,7 @@ impl LaunchRejectionReason {
             Self::AliasShadowsLaunchWord => "alias_shadows_launch_word",
             Self::GlobalAliasShadowsLaunchWord => "global_alias_shadows_launch_word",
             Self::AbbreviationShadowsLaunchWord => "abbreviation_shadows_launch_word",
+            Self::CommandBuiltinChanged => "command_builtin_changed",
         }
     }
 
@@ -257,7 +265,8 @@ impl LaunchRejectionReason {
             Self::FunctionShadowsLaunchWord
             | Self::AliasShadowsLaunchWord
             | Self::GlobalAliasShadowsLaunchWord
-            | Self::AbbreviationShadowsLaunchWord => ErrorCode::ShellIntegrationUnsupported,
+            | Self::AbbreviationShadowsLaunchWord
+            | Self::CommandBuiltinChanged => ErrorCode::ShellIntegrationUnsupported,
         }
     }
 }
@@ -479,6 +488,7 @@ mod tests {
             LaunchRejectionReason::AliasShadowsLaunchWord,
             LaunchRejectionReason::GlobalAliasShadowsLaunchWord,
             LaunchRejectionReason::AbbreviationShadowsLaunchWord,
+            LaunchRejectionReason::CommandBuiltinChanged,
         ] {
             assert_eq!(
                 reason.code(),

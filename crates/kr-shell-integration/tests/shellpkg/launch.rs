@@ -812,3 +812,42 @@ pub fn a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word(
         },
     );
 }
+
+/// KR-REQ-23.54: in Bash and Zsh a launch of `command` is refused where the person has switched
+/// the `command` builtin off, and installs nothing.
+///
+/// The launch counts on the first word being the builtin that runs the program of the next word.
+/// With the builtin off, the shell reads the word as the name of a program and looks for one of
+/// that name on the search path, so what runs is whatever the person's path holds under it.
+pub fn a_launch_of_command_is_refused_where_the_builtin_is_off(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_the_builtin_is_off",
+        || {
+            let package = Package::built(kind);
+            let off = if kind == ShellKind::Bash {
+                "enable -n command"
+            } else {
+                "disable command"
+            };
+            let mut session = a_session_holding(kind, &package, off);
+
+            let (enter, fence) = session.fenced_prompt(81);
+            let decision = launch_vector_at(
+                &mut session,
+                &enter,
+                &fence,
+                ["command", "printf", "%s|", "one"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                0xc1,
+            );
+            assert_eq!(
+                decision.rejection(),
+                Some(LaunchRejectionReason::CommandBuiltinChanged),
+                "the command builtin is off, so nothing should have been installed: {decision:?}"
+            );
+            the_refusal_left_the_reader_as_it_was(&mut session, &enter, &fence, &decision, 0xc2);
+        },
+    );
+}

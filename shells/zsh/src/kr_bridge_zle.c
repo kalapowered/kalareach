@@ -401,6 +401,19 @@ kr_shell_word_table(const char *word, int first)
         }
         free(key);
     }
+
+    /*
+     * The first word names a builtin that the launch counts on. The table gives no node for one
+     * that `disable` has switched off, and the shell then starts a program of that name from the
+     * search path instead.
+     */
+    if (first && table == KR_WORD_FREE) {
+        key = kr_table_key(word);
+        if (builtintab->getnode(builtintab, key) == NULL) {
+            table = KR_WORD_BUILTIN_CHANGED;
+        }
+        free(key);
+    }
     return table;
 }
 

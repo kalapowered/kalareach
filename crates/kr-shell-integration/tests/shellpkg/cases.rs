@@ -4588,6 +4588,7 @@ fn driven_here(kind: ShellKind, reason: LaunchRejectionReason) -> bool {
             | LaunchRejectionReason::AliasShadowsLaunchWord
             | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
             | LaunchRejectionReason::AbbreviationShadowsLaunchWord
+            | LaunchRejectionReason::CommandBuiltinChanged
     )
 }
 
@@ -4622,6 +4623,13 @@ fn not_reachable_here(kind: ShellKind, reason: LaunchRejectionReason) -> Option<
         // Only fish expands an abbreviation at the editor's own execute, so only its reader asks.
         LaunchRejectionReason::AbbreviationShadowsLaunchWord if kind != ShellKind::Fish => {
             Some("this shell holds no abbreviation")
+        }
+        // Only Bash and Zsh can switch their `command` builtin off or replace it, and only their
+        // readers ask the builtin table.
+        LaunchRejectionReason::CommandBuiltinChanged
+            if !matches!(kind, ShellKind::Bash | ShellKind::Zsh) =>
+        {
+            Some("this shell cannot lose its `command` builtin")
         }
         _ => None,
     }

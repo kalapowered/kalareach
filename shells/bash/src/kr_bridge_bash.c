@@ -101,6 +101,18 @@ kr_shell_word_table (word, first)
    */
   if (first && find_function ((char *) word))
     return KR_WORD_FUNCTION;
+  /*
+   * The first word names a builtin that the launch counts on. One that `enable -n` has switched
+   * off is not found, and one that `enable -f` has replaced has lost its static mark, so in either
+   * case the shell starts a program of that name from the search path instead.
+   */
+  if (first)
+    {
+      struct builtin *builtin = builtin_address_internal (word, 0);
+
+      if (builtin == 0 || (builtin->flags & STATIC_BUILTIN) == 0)
+	return KR_WORD_BUILTIN_CHANGED;
+    }
   return KR_WORD_FREE;
 }
 

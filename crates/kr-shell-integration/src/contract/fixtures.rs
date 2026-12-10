@@ -4465,6 +4465,7 @@ mod tests {
                     | LaunchRejectionReason::AliasShadowsLaunchWord
                     | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
                     | LaunchRejectionReason::AbbreviationShadowsLaunchWord
+                    | LaunchRejectionReason::CommandBuiltinChanged
             ) {
                 continue;
             }

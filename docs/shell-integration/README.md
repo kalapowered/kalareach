@@ -531,12 +531,14 @@ named. The reason decides what the caller is told:
 | `buffer_not_empty`, `buffer_revision_mismatch`, `prompt_generation_mismatch`, `cwd_revision_mismatch` | `DRAFT_CONFLICT` |
 | `confirmation_lost` | `OUTCOME_UNKNOWN` |
 | `session_closing` | `SESSION_CLOSED` |
-| `function_shadows_launch_word`, `alias_shadows_launch_word`, `global_alias_shadows_launch_word`, `abbreviation_shadows_launch_word` | `SHELL_INTEGRATION_UNSUPPORTED` |
+| `function_shadows_launch_word`, `alias_shadows_launch_word`, `global_alias_shadows_launch_word`, `abbreviation_shadows_launch_word`, `command_builtin_changed` | `SHELL_INTEGRATION_UNSUPPORTED` |
 
 A launch whose first word is `command` is the caller's way to say "run the program of this name",
 and the Bash, Zsh and Fish readers ask the shell's own tables before they install it. Bash and Zsh
 refuse it where a function of that name would run in the builtin's place
-(`function_shadows_launch_word`). Zsh also refuses it where an alias holds the first word as the line
+(`function_shadows_launch_word`), and where the builtin itself is gone: Bash `enable -n command` or
+`enable -f` and Zsh `disable command` leave the first word to be read as a program of that name from the
+search path (`command_builtin_changed`). Zsh also refuses it where an alias holds the first word as the line
 writes it, quotes included (`alias_shadows_launch_word`), or a global alias holds any later word as the
 line writes it (`global_alias_shadows_launch_word`). Zsh looks an alias up by a word with its quotes on,
 and a global alias is replaced in any place of a line. Zsh suffix aliases are not asked: one is looked
