@@ -122,7 +122,8 @@ async function made(held: HeldReads, count: number): Promise<void> {
 const REFUSED = {
   code: 'RESOURCE_UNAVAILABLE',
   message: 'The host did not give the history.',
-  user_action: 'retry'
+  user_action: 'retry',
+  outcome: 'refused'
 }
 
 describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)', () => {
@@ -184,7 +185,8 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
         throw {
           code: 'RESOURCE_UNAVAILABLE',
           message: 'The host refused before it answered.',
-          user_action: 'retry'
+          user_action: 'retry',
+          outcome: 'refused'
         }
       }
     })
@@ -198,7 +200,7 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
     openConversation({
       ...port,
       agentSnapshot: () =>
-        Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: '', user_action: 'retry' })
+        Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: '', user_action: 'retry', outcome: 'refused' })
     })
 
     const refusal = await screen.findByTestId('conversation-unread')
@@ -257,7 +259,8 @@ describe('the conversation reads the agent from its worker (KR-REQ-13.02, 11.03)
         Promise.reject({
           code: 'INTERNAL',
           message: 'The event stream could not be opened.',
-          user_action: 'retry'
+          user_action: 'retry',
+          outcome: 'refused'
         })
     })
 
@@ -507,13 +510,15 @@ describe('what the person writes goes where they wrote it (KR-REQ-13.12)', () =>
         code: 'RESOURCE_UNAVAILABLE',
         message: 'The host cannot take that now.',
         user_action: 'retry',
-        retry: 'transient'
+        retry: 'transient',
+        outcome: 'refused'
       },
       {
         code: 'PERMISSION_DENIED',
         message: 'This device may not send there.',
         user_action: 'nothing',
-        retry: 'configuration_change'
+        retry: 'configuration_change',
+        outcome: 'refused'
       }
     ]
     const ends = vi.spyOn(DraftBook.prototype, 'endSend')
@@ -552,7 +557,8 @@ describe('what the person writes goes where they wrote it (KR-REQ-13.12)', () =>
           code: 'OUTCOME_UNKNOWN',
           message: 'The host did not say what became of it.',
           user_action: 'ask',
-          retry: 'outcome_unknown'
+          retry: 'outcome_unknown',
+          outcome: 'unknown'
         })
       }
     })

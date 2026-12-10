@@ -82,7 +82,8 @@ interface Recorded {
 const QUOTE_REFUSED = Object.assign(new Error('the earlier result has not been shown'), {
   code: 'DRAFT_CONFLICT',
   message: 'the earlier result has not been shown',
-  user_action: 'retry'
+  user_action: 'retry',
+  outcome: 'refused'
 })
 
 /**
@@ -655,7 +656,8 @@ describe('on the desktop', () => {
       const refused = Object.assign(new Error('the earlier result has not been shown'), {
         code: 'DRAFT_CONFLICT',
         message: 'the earlier result has not been shown',
-        user_action: 'retry'
+        user_action: 'retry',
+        outcome: 'refused'
       })
       const recorded: Recorded = { state: 'unknown', revision: '3' }
       const reads: string[] = []
@@ -933,7 +935,8 @@ describe('on the desktop', () => {
       const refused = Object.assign(new Error('the quote was not the newest'), {
         code: 'DRAFT_CONFLICT',
         message: `DRAFT_CONFLICT: the uncertain outcome of this subject is action ${ACTION}, not ${ANOTHER_ACTION}`,
-        user_action: 'retry'
+        user_action: 'retry',
+        outcome: 'refused'
       })
       const recorded: Recorded = { state: 'unknown', revision: '3' }
       const reads: string[] = []
@@ -1003,7 +1006,8 @@ describe('on the desktop', () => {
       const refused = Object.assign(new Error('the quote was not the newest'), {
         code: 'DRAFT_CONFLICT',
         message: `DRAFT_CONFLICT: the uncertain outcome of this subject is action ${ACTION}, not ${ANOTHER_ACTION}`,
-        user_action: 'retry'
+        user_action: 'retry',
+        outcome: 'refused'
       })
       const recorded: Recorded = { state: 'unknown', revision: '3' }
       const reads: string[] = []
@@ -1557,7 +1561,8 @@ describe('on the phone', () => {
     const refused = Object.assign(new Error('the quote was not the newest'), {
       code: 'DRAFT_CONFLICT',
       message: `DRAFT_CONFLICT: the uncertain outcome of this subject is action ${ACTION}, not ${ANOTHER_ACTION}`,
-      user_action: 'retry'
+      user_action: 'retry',
+      outcome: 'refused'
     })
     const recorded: Recorded = { state: 'unknown', revision: '3' }
     const reads: string[] = []
@@ -1626,7 +1631,8 @@ describe('on the phone', () => {
     const refused = Object.assign(new Error('the quote was not the newest'), {
       code: 'DRAFT_CONFLICT',
       message: `DRAFT_CONFLICT: the uncertain outcome of this subject is action ${ACTION}, not ${ANOTHER_ACTION}`,
-      user_action: 'retry'
+      user_action: 'retry',
+      outcome: 'refused'
     })
     const recorded: Recorded = { state: 'unknown', revision: '3' }
     const reads: string[] = []

@@ -173,7 +173,12 @@ describe('a prompt from a draft leaves the stored draft until the host took it (
     startOver(device, IN_MAIN, (port) => ({
       ...port,
       composerSubmit: () =>
-        Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+        Promise.reject({
+          code: 'UNAVAILABLE',
+          message: 'The host did not answer.',
+          user_action: 'retry',
+          outcome: 'refused'
+        })
     }))
     await person.type(await screen.findByTestId('composer-input'), 'send this too')
     await waitFor(() => {
@@ -215,7 +220,12 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
     await person.click(screen.getByTestId('composer-send'))
     // The composer is empty and the person writes the next thing while the prompt is on its way.
     await person.type(screen.getByTestId('composer-input'), 'the next thing')
-    answer.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+    answer.reject({
+      code: 'UNAVAILABLE',
+      message: 'The host did not answer.',
+      user_action: 'retry',
+      outcome: 'refused'
+    })
 
     await waitFor(() => {
       expect(device.all().map((draft) => draft.text).sort()).toEqual(['send this', 'the next thing'])
@@ -292,7 +302,12 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
     await waitFor(() => {
       expect(screen.getByTestId('kept-drafts-empty')).toBeInTheDocument()
     })
-    answer.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+    answer.reject({
+      code: 'UNAVAILABLE',
+      message: 'The host did not answer.',
+      user_action: 'retry',
+      outcome: 'refused'
+    })
 
     await waitFor(() => {
       expect(device.all().map((draft) => draft.text)).toEqual(['send this'])
@@ -323,7 +338,12 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
     })
     await person.click(screen.getByTestId('composer-send'))
     await person.type(screen.getByTestId('composer-input'), 'the next thing')
-    answer.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+    answer.reject({
+      code: 'UNAVAILABLE',
+      message: 'The host did not answer.',
+      user_action: 'retry',
+      outcome: 'refused'
+    })
     await waitFor(() => {
       expect(device.all().map((draft) => draft.text)).toEqual(['send'])
     })
@@ -392,7 +412,8 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
   it('does not say a session is not listed when the host could not be asked', async () => {
     const { person } = await withAnUnstoredPrompt((port) => ({
       ...port,
-      sessionList: () => Promise.reject({ code: 'UNAVAILABLE', message: 'No host.', user_action: 'retry' })
+      sessionList: () =>
+        Promise.reject({ code: 'UNAVAILABLE', message: 'No host.', user_action: 'retry', outcome: 'not_sent' })
     }))
     await person.click(screen.getByRole('button', { name: 'Sessions' }))
     await person.click(await screen.findByRole('button', { name: 'One prompt' }))
@@ -423,7 +444,12 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
     await person.click(screen.getByRole('button', { name: 'Sessions' }))
     await person.click(await screen.findByTestId('session-row-2'))
     await person.click(await screen.findByRole('button', { name: 'Close the tab for session 01' }))
-    answer.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+    answer.reject({
+      code: 'UNAVAILABLE',
+      message: 'The host did not answer.',
+      user_action: 'retry',
+      outcome: 'refused'
+    })
 
     await waitFor(() => {
       expect(device.all().map((draft) => draft.text)).toEqual(['sent from a tab that closed'])
@@ -478,7 +504,8 @@ describe('the drafts no composer shows (KR-REQ-13.13)', () => {
     const person = userEvent.setup()
     startOver(device, { view: 'drafts' }, (port) => ({
       ...port,
-      sessionList: () => Promise.reject({ code: 'UNAVAILABLE', message: 'No host.', user_action: 'retry' })
+      sessionList: () =>
+        Promise.reject({ code: 'UNAVAILABLE', message: 'No host.', user_action: 'retry', outcome: 'not_sent' })
     }))
     const entry = await screen.findByTestId('kept-draft')
     expect(await screen.findByTestId('kept-drafts-offline')).toBeInTheDocument()
