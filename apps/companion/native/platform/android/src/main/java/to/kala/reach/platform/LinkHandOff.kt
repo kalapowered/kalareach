@@ -19,10 +19,13 @@ enum class LinkHandOff(val kind: String) {
     /** The system accepted the start for the default browser. It does not say the page loaded. */
     TAKEN("taken"),
 
-    /** No single browser could be found, or the one found could not take the address. */
+    /**
+     * The phone has no single default browser: the probe found none, the system's chooser, or a
+     * forward to another profile. The person can act on it, by choosing or installing a browser.
+     */
     NO_BROWSER("no_browser"),
 
-    /** The system refused the start. */
+    /** The browser found could not be started, or the system refused the start. */
     REFUSED("refused");
 
     companion object {
@@ -86,12 +89,14 @@ enum class LinkHandOff(val kind: String) {
             val view = Intent(Intent.ACTION_VIEW, Uri.parse(href))
                 .addCategory(Intent.CATEGORY_BROWSABLE)
                 .setPackage(browser)
-            if (resolve(packages, view) == null) return NO_BROWSER
+            // A browser was found and then could not take the start: that is a failed hand-off, not a
+            // phone with no browser.
+            if (resolve(packages, view) == null) return REFUSED
             return try {
                 activity.startActivity(view)
                 TAKEN
             } catch (missing: ActivityNotFoundException) {
-                NO_BROWSER
+                REFUSED
             } catch (denied: SecurityException) {
                 REFUSED
             }

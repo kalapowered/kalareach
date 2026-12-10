@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use companion_platform::link::HandOff;
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::{
@@ -100,9 +101,9 @@ fn open_params(worker: &ScriptedWorker, revision: u64, drawn: &str) -> Value {
     } })
 }
 
-/// Replaces the platform's opener with one that records each address it is given, and says whether
-/// the platform took it.
-fn opener(page: &Page, takes: bool) -> Arc<Mutex<Vec<String>>> {
+/// Replaces the platform's opener with one that records each address it is given, and answers
+/// `answer` for each: what handing the address over came to. It starts no browser.
+fn opener(page: &Page, answer: HandOff) -> Arc<Mutex<Vec<String>>> {
     let opened = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&opened);
     page.app
@@ -112,7 +113,7 @@ fn opener(page: &Page, takes: bool) -> Arc<Mutex<Vec<String>>> {
             seen.lock()
                 .expect("the record of opened addresses")
                 .push(href.to_owned());
-            takes
+            answer
         });
     opened
 }
@@ -235,7 +236,7 @@ async fn a_pending_item_with_an_offered_address_is_told_to_the_page_as_facts() {
 async fn an_open_of_a_pending_item_hands_over_the_kept_address() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
     let asked = press(&page, &worker, &mut link, 2, DRAWN, listed).await;
@@ -251,7 +252,7 @@ async fn an_open_of_a_pending_item_hands_over_the_kept_address() {
 async fn a_kept_copy_that_says_pending_opens_nothing_where_the_read_says_expired() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed).await;
     let expired = item(&worker, 3, QuestionState::Expired, ADDRESS);
@@ -269,7 +270,7 @@ async fn a_kept_copy_that_says_pending_opens_nothing_where_the_read_says_expired
 async fn an_item_whose_address_changed_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed).await;
     let other = item(
@@ -289,7 +290,7 @@ async fn an_item_whose_address_changed_opens_nothing() {
 async fn an_item_whose_revision_moved_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed).await;
     let moved = item(&worker, 3, QuestionState::Pending, ADDRESS);
@@ -303,7 +304,7 @@ async fn an_item_whose_revision_moved_opens_nothing() {
 async fn an_item_that_cannot_be_read_again_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed).await;
     page.app
@@ -323,7 +324,7 @@ async fn an_item_that_cannot_be_read_again_opens_nothing() {
 async fn an_open_for_a_line_the_page_did_not_draw_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed).await;
     let told = answered(page.call(
@@ -345,7 +346,7 @@ async fn an_open_for_a_line_the_page_did_not_draw_opens_nothing() {
 async fn an_item_that_was_never_viewed_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed).await;
     let asked = page.call(
@@ -369,7 +370,7 @@ async fn an_item_that_was_never_viewed_opens_nothing() {
 async fn a_second_open_after_a_good_hand_off_and_end_opens_nothing() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
     let asked = press(&page, &worker, &mut link, 2, DRAWN, listed).await;
@@ -390,7 +391,7 @@ async fn a_second_open_after_a_good_hand_off_and_end_opens_nothing() {
 async fn a_lost_answer_to_the_end_never_opens_again() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, true);
+    let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
     page.app
@@ -418,7 +419,7 @@ async fn a_lost_answer_to_the_end_never_opens_again() {
 async fn a_platform_that_does_not_take_the_address_leaves_the_item_for_another_press() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let opened = opener(&page, false);
+    let opened = opener(&page, HandOff::Refused);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
     let first = pressed(&page, &worker, &mut link, 2, DRAWN, listed.clone()).await;
@@ -429,6 +430,31 @@ async fn a_platform_that_does_not_take_the_address_leaves_the_item_for_another_p
         opened_so_far(&opened).len(),
         2,
         "a failed hand-off frees the item for the next press"
+    );
+}
+
+/// A phone with no default browser says so by its own kind, apart from a hand-off that failed. The
+/// item is not ended on the computer, and it stays for another press.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_with_no_default_browser_says_so_and_ends_nothing() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let opened = opener(&page, HandOff::NoBrowser);
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    let first = pressed(&page, &worker, &mut link, 2, DRAWN, listed.clone()).await;
+    assert_eq!(first["outcome"], "refused", "{first}");
+    assert_eq!(first["refusal"]["kind"], "no_browser", "{first}");
+    let second = pressed(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    assert_eq!(second["refusal"]["kind"], "no_browser", "{second}");
+    assert_eq!(
+        opened_so_far(&opened).len(),
+        2,
+        "a refusal for want of a browser frees the item for the next press"
+    );
+    assert!(
+        link.quiet_for(Duration::from_millis(300)).await,
+        "an item that was not handed over is not ended"
     );
 }
 
@@ -616,7 +642,7 @@ async fn a_view_an_open_and_a_dismissal_leave_no_word_of_the_address_in_what_is_
     const SECRET: &str = "https://sentinelhost.example.com/sentinelpath?token=sentinelquery";
     let mut worker = ScriptedWorker::start(Challenge::Answered);
     let page = Page::new(worker.paths());
-    let _opened = opener(&page, true);
+    let _opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, SECRET);
     let (mut link, told) = first_view(&mut worker, &page, 2, listed.clone()).await;
     assert_eq!(told["outcome"], "facts", "{told}");

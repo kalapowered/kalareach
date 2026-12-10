@@ -24,7 +24,11 @@ export interface FakeLinkItems {
    * item, and every command refuses it as such.
    */
   script(questionId: string, view: LinkItemView): void
-  /** Makes the next open answer `answer`, whatever the item, and then answers as before. */
+  /**
+   * Makes the next open answer `answer`, whatever the item, and then answers as before. A refusal,
+   * `no_browser` and `hand_off_failed` among them, opens and ends nothing: the item stays for
+   * another press.
+   */
   answerNextOpen(answer: LinkItemOpened): void
   /** The lines the page asked to open, in order, for the items the stand-in opened. */
   readonly opened: readonly LinkItemOpenParams[]
