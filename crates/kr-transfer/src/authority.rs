@@ -515,6 +515,7 @@ enum Climb {
 
 /// A step of a climb that could not be made.
 #[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
 struct StepFailed;
 
 /// What a climb does once a step has read the identity of the directory above the one it stands
@@ -532,7 +533,8 @@ enum Climbing {
 
 /// Decides what a climb does after a step, from three identities: the directory it stands in
 /// (`here`), the directory its parent entry leads to (`above`) and the root of this process as the
-/// process sees it (`root`, read once before the climb).
+/// process sees it (`root`, read once before the climb). Where the identities cannot say, it asks
+/// `mounts` for the mount of `here` and the mount of `above`, and only then.
 ///
 /// The climb ends only at the root. A parent that has the identity of the directory below it is no
 /// sign of the top: a directory that is mounted onto one of its own children has its own identity
@@ -540,13 +542,35 @@ enum Climbing {
 /// directory that has the identity of the root and a parent of another identity is a second view
 /// of the root (a mount of the root elsewhere): that is not the top the process sees, and the
 /// climb makes no chain from it.
+///
+/// A directory that has the identity of the root and a parent of the same identity is the top
+/// only where the two lie in one mount: at the root of the process the parent entry leads to the
+/// root itself, and at a second view of the root that lies directly below the root, or inside
+/// another view of it, the parent lies in another mount. A mount that cannot be read stops the
+/// climb.
+///
+/// Where a host gives the device alone for a mount (every system but Linux), the two cannot be
+/// told apart by this check: a second view of the root whose parent has the root's identity reads
+/// as the top there. Such a layout needs the right to mount, and the daemon and the worker read
+/// the same chain of the same objects from it.
 #[cfg(unix)]
-fn climbing(here: ObjectIdentity, above: ObjectIdentity, root: ObjectIdentity) -> Climbing {
+fn climbing(
+    here: ObjectIdentity,
+    above: ObjectIdentity,
+    root: ObjectIdentity,
+    mounts: impl FnOnce() -> Result<(MountId, MountId), StepFailed>,
+) -> Result<Climbing, StepFailed> {
     match (above == here, here == root) {
-        (true, true) => Climbing::Top,
-        (true, false) => Climbing::GoOn,
-        (false, true) => Climbing::Stopped,
-        (false, false) => Climbing::GoOn,
+        (true, true) => {
+            let (here_mount, above_mount) = mounts()?;
+            Ok(if here_mount == above_mount {
+                Climbing::Top
+            } else {
+                Climbing::Stopped
+            })
+        }
+        (true, false) | (false, false) => Ok(Climbing::GoOn),
+        (false, true) => Ok(Climbing::Stopped),
     }
 }
 
@@ -562,8 +586,8 @@ fn climbing(here: ObjectIdentity, above: ObjectIdentity, root: ObjectIdentity) -
 ///
 /// Returns [`ChainStop::NothingOpens`] when the directory's own identity cannot be read, and
 /// [`ChainStop::ClimbStopped`] when the root's identity cannot be read, a step above the directory
-/// fails, a step cannot say whether it reached the top, or the climb makes [`MAX_CLIMB`] parents
-/// and does not reach the top.
+/// fails, a step cannot say whether it reached the top (a second view of the root, or a mount that
+/// cannot be read), or the climb makes [`MAX_CLIMB`] parents and does not reach the top.
 #[cfg(unix)]
 pub fn identity_chain_from(start: Dir) -> Result<Vec<ObjectIdentity>, ChainStop> {
     let first = directory_identity(&start, Path::new("the start directory"))
@@ -624,7 +648,12 @@ fn climb_step(
     .map_err(|_| StepFailed)?;
     let above = Dir::from_std_file(std::fs::File::from(held));
     let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
-    match climbing(here_identity, identity, root) {
+    let decision = climbing(here_identity, identity, root, || {
+        let here_mount = mount_of(here, "the directory climbed from").map_err(|_| StepFailed)?;
+        let above_mount = mount_of(&above, "its parent").map_err(|_| StepFailed)?;
+        Ok((here_mount, above_mount))
+    })?;
+    match decision {
         Climbing::Top => Ok(Climb::Top),
         Climbing::GoOn => Ok(Climb::Above(above, identity)),
         Climbing::Stopped => Err(StepFailed),
@@ -4147,13 +4176,61 @@ mod tests {
         }
     }
 
-    /// The directory that is the root of the process and whose parent entry leads to itself is the
-    /// top.
+    /// Mounts that stand in for the mounts of two directories, so that a climb's decision is read
+    /// without a mount.
+    #[cfg(unix)]
+    fn stand_in_mount(number: u64) -> MountId {
+        MountId {
+            mount: number,
+            device: 7,
+        }
+    }
+
+    /// The mounts of a decision that needs none: a decision that reads them where the identities
+    /// say enough has gone further than the climb's rule.
+    #[cfg(unix)]
+    fn no_mounts_are_read() -> Result<(MountId, MountId), StepFailed> {
+        panic!("the mounts are read only where the identities cannot say");
+    }
+
+    /// The directory that is the root of the process and whose parent entry leads to itself, in the
+    /// one mount, is the top.
     #[cfg(unix)]
     #[test]
     fn a_climb_ends_at_the_root_whose_parent_is_itself() {
         let root = stand_in(2);
-        assert_eq!(climbing(root, root, root), Climbing::Top);
+        let one_mount = stand_in_mount(1);
+        assert_eq!(
+            climbing(root, root, root, || Ok((one_mount, one_mount))),
+            Ok(Climbing::Top)
+        );
+    }
+
+    /// A directory with the identity of the root whose parent has the identity of the root too, in
+    /// another mount, is a second view of the root that lies directly below the root or inside
+    /// another view of it: it is not the top of this process, and the climb makes no chain from it.
+    #[cfg(unix)]
+    #[test]
+    fn a_view_of_the_root_in_another_mount_than_its_parent_stops_the_climb() {
+        let root = stand_in(2);
+        let (view, tree) = (stand_in_mount(2), stand_in_mount(1));
+        assert_eq!(
+            climbing(root, root, root, || Ok((view, tree))),
+            Ok(Climbing::Stopped),
+            "a second view of the root is read as the top"
+        );
+    }
+
+    /// A mount that cannot be read, where the identities lead to the top, stops the climb: it
+    /// fails closed, and no chain is made from a place that is not told apart from the root.
+    #[cfg(unix)]
+    #[test]
+    fn a_mount_that_cannot_be_read_at_the_top_stops_the_climb() {
+        let root = stand_in(2);
+        assert_eq!(
+            climbing(root, root, root, || Err(StepFailed)),
+            Err(StepFailed)
+        );
     }
 
     /// A parent of another identity is not the top, and neither is the root when it is above: the
@@ -4162,8 +4239,14 @@ mod tests {
     #[test]
     fn a_climb_goes_on_from_a_parent_of_another_identity() {
         let (start, parent, root) = (stand_in(10), stand_in(11), stand_in(2));
-        assert_eq!(climbing(start, parent, root), Climbing::GoOn);
-        assert_eq!(climbing(parent, root, root), Climbing::GoOn);
+        assert_eq!(
+            climbing(start, parent, root, no_mounts_are_read),
+            Ok(Climbing::GoOn)
+        );
+        assert_eq!(
+            climbing(parent, root, root, no_mounts_are_read),
+            Ok(Climbing::GoOn)
+        );
     }
 
     /// A directory that is mounted onto one of its own children has its own identity at the mount
@@ -4177,13 +4260,14 @@ mod tests {
         // The parent entry of each directory the climb stands in, in the order it stands in them:
         // the mount root, the directory it shows, the root.
         let entries = [(shown, shown), (shown, root), (root, root)];
-        let answers: Vec<Climbing> = entries
+        let one_mount = stand_in_mount(1);
+        let answers: Vec<Result<Climbing, StepFailed>> = entries
             .iter()
-            .map(|&(here, above)| climbing(here, above, root))
+            .map(|&(here, above)| climbing(here, above, root, || Ok((one_mount, one_mount))))
             .collect();
         assert_eq!(
             answers,
-            [Climbing::GoOn, Climbing::GoOn, Climbing::Top],
+            [Ok(Climbing::GoOn), Ok(Climbing::GoOn), Ok(Climbing::Top)],
             "a short chain is not read as a whole one"
         );
     }
@@ -4194,6 +4278,9 @@ mod tests {
     #[test]
     fn a_second_view_of_the_root_stops_the_climb() {
         let (root, elsewhere) = (stand_in(2), stand_in(11));
-        assert_eq!(climbing(root, elsewhere, root), Climbing::Stopped);
+        assert_eq!(
+            climbing(root, elsewhere, root, no_mounts_are_read),
+            Ok(Climbing::Stopped)
+        );
     }
 }

@@ -146,7 +146,12 @@ expected one, or if the worker cannot read its own chain to the top, the create 
 of its own and no shell starts. A remount gives new numbers, so a start after one is refused as
 changed. With an expected start the worker never falls back to the home folder, and it reports the
 chain it read from the folder it opened. A move of a folder above the start after that reading is
-not seen: the shell starts in the folder it opened, wherever its parents now stand. A create with no
+not seen: the shell starts in the folder it opened, wherever its parents now stand. The chain ends
+at the root of the worker's own process. On Linux a second view of that root, a mount of it that
+lies below it or inside another view of it, stops the climb, and the worker reads no chain. A
+system that names a mount by its device alone cannot tell such a view from the root when its parent
+has the root's identity, and reads it as the top; that layout needs the right to mount, and the host
+and the worker read the same chain of the same objects from it. A create with no
 expected start is unchanged. A Windows worker cannot hold a start to a chain, so it refuses a create
 that carries one.
 
