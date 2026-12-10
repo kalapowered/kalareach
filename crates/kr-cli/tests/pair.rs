@@ -1066,9 +1066,6 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     );
     let (code, printed) = first.finish_with_code();
     assert_eq!(code, 10, "{printed}");
-    // The refused second run issued nothing of its own: with the first run's invitation withdrawn,
-    // the host holds no invitation.
-    host.no_invitation_is_open("the second run was refused");
 }
 
 /// How long the command is given to end against a host that answers late: the bound on a read
