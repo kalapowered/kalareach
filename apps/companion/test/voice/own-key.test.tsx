@@ -137,7 +137,8 @@ describe('a call on the host owner’s own key, before it starts', () => {
         voiceStart: vi.fn(() =>
           Promise.reject(
             Object.assign(new Error(`DRAFT_CONFLICT: ${conflict}`), {
-              code: 'DRAFT_CONFLICT'
+              code: 'DRAFT_CONFLICT',
+              outcome: 'refused'
             })
           )
         )

@@ -249,7 +249,8 @@ function fakeUnreachable(): HostPort {
       Promise.reject({
         code: 'RESOURCE_UNAVAILABLE',
         message: 'This host cannot be contacted right now.',
-        user_action: 'retry'
+        user_action: 'retry',
+        outcome: 'not_sent'
       })
   }
 }
@@ -435,7 +436,8 @@ describe('starting a call', () => {
     vi.spyOn(port, 'voicePrepare').mockRejectedValue({
       code: 'RESOURCE_UNAVAILABLE',
       message: 'This host cannot be contacted right now.',
-      user_action: 'retry'
+      user_action: 'retry',
+      outcome: 'not_sent'
     })
 
     await user.click(screen.getByRole('button', { name: 'Start voice session' }))
@@ -904,7 +906,8 @@ describe('while a call is running', () => {
     const unreadable = vi.spyOn(port, 'agentCapabilities').mockRejectedValue({
       code: 'RESOURCE_UNAVAILABLE',
       message: 'The session’s worker is not answering.',
-      user_action: 'retry'
+      user_action: 'retry',
+      outcome: 'unknown'
     })
     await readAgain()
 
@@ -969,7 +972,8 @@ describe('while a call is running', () => {
                   reject({
                     code: 'DRAFT_CONFLICT',
                     message: 'the turn named is not the one running',
-                    user_action: 'retry'
+                    user_action: 'retry',
+                    outcome: 'refused'
                   })
         })
     )
@@ -1013,7 +1017,8 @@ describe('while a call is running', () => {
                   reject({
                     code: 'PERMISSION_DENIED',
                     message: 'The host will not select context.',
-                    user_action: 'none'
+                    user_action: 'none',
+                    outcome: 'refused'
                   })
         })
     )
