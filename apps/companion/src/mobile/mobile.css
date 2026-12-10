@@ -843,6 +843,8 @@
  * for a finger does not reach it.
  */
 .m-session[data-pane='terminal'] .ms-view:is(:has(> .m-empty), :has(> .banner)) {
+  /* The words keep the room of four rows, whatever the one row that the screen may be left with, so that a way on is whole in the view at the largest text. */
+  min-block-size: calc(4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: none;
