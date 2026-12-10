@@ -165,7 +165,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   // screen is asked whether it is still on that opening: where it is not, the outcome is one message
   // in passing and nothing leads anywhere.
   const close = (): void => {
-    if (pressed.current) return
+    // A sheet that was told to close stands while it leaves, and a press on it is not a request.
+    if (!open || pressed.current) return
     const opening = openings.tokenOf(sessionId)
     if (opening === undefined) {
       setRefusal(NOT_CLOSED_WORDS)

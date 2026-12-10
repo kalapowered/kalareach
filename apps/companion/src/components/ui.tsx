@@ -1845,6 +1845,9 @@ export function Sheet({
         data-testid="sheet"
         data-open={open ? 'true' : 'false'}
         data-presentation={presentation}
+        // From the moment it is dismissed the whole surface takes no press and no focus, however long
+        // its leaving lasts. Where the web view has no `inert`, the stylesheet takes the press away.
+        inert={!open}
       >
         <div
           className="sheet-grip"

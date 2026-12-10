@@ -1041,6 +1041,12 @@ textarea::placeholder {
   will-change: transform;
 }
 
+/* A sheet that has been dismissed takes no press while it leaves. Where the web view has `inert` the
+   attribute holds the whole surface; this is what holds where it has none. */
+.sheet[data-open='false'] {
+  pointer-events: none;
+}
+
 .sheet-grip {
   display: flex;
   justify-content: center;

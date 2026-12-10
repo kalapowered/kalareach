@@ -635,3 +635,22 @@ describe('the platform’s back, with the sheet of actions open', () => {
     })
   })
 })
+
+describe('the question, while its sheet leaves', () => {
+  it('makes no close request where its own control is pressed after Cancel', async () => {
+    const { closes } = draw()
+    await ask()
+    const sheet = screen.getByTestId('sheet')
+    const confirm = screen.getByTestId('close-session-confirm')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-open', 'false')
+    })
+    // The sheet stands while it leaves, with the question's control in it: a press is no request.
+    fireEvent.click(confirm)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(closes).toHaveLength(0)
+  })
+})

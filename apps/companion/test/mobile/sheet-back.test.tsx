@@ -46,7 +46,7 @@ async function arrived(sheet: HTMLElement): Promise<void> {
 }
 
 /** The phone application on Android, with a person ready to drive it. */
-function startApp(answer?: 'held') {
+function startApp(answer?: 'held' | 'unknown') {
   const { port, controls } = fakeHost()
   controls.withDefaultShell('managed', 'default')
   if (answer !== undefined) controls.withCreateAnswer(answer)
@@ -184,6 +184,44 @@ describe('a sheet that may not be dismissed now', () => {
     })
     expect(onClose).not.toHaveBeenCalled()
     expect(sheet.style.transform).toBe(AT_REST)
+  })
+})
+
+describe('a sheet that was told to close, while it leaves', () => {
+  it('takes no press and no focus from the moment it is dismissed', async () => {
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <Sheet open title="Leaving" closeLabel="Close leaving" onClose={onClose}>
+        <button type="button">Inside</button>
+      </Sheet>
+    )
+    const sheet = await screen.findByRole('dialog', { name: 'Leaving' })
+    await arrived(sheet)
+    expect(sheet).not.toHaveAttribute('inert')
+    rerender(
+      <Sheet open={false} title="Leaving" closeLabel="Close leaving" onClose={onClose}>
+        <button type="button">Inside</button>
+      </Sheet>
+    )
+    expect(sheet).toHaveAttribute('data-open', 'false')
+    expect(sheet).toHaveAttribute('inert')
+  })
+
+  it('sends no second request where Start is pressed after an outcome that nobody knows', async () => {
+    const { person, controls } = startApp('unknown')
+    const sheet = await openNewSession(person)
+    const start = within(sheet).getByRole('button', { name: 'Start' })
+    await person.click(start)
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-open', 'false')
+    })
+    // The sheet stands while it leaves, and Start is ready in it: a press now is no request.
+    expect(start).toBeEnabled()
+    fireEvent.click(start)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(controls.sessionCreates).toHaveLength(1)
   })
 })
 
