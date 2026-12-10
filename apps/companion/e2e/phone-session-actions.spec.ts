@@ -22,15 +22,20 @@ const SIZES = [
   { screen: SCREENS[1], text: TEXTS[1] }
 ] as const
 
-type Size = (typeof SIZES)[number]
+/** The two phone surfaces: each has its own target size, and each shows the same controls. */
+const SURFACES = ['ios', 'android'] as const
 
-const labelOf = (size: Size): string => `${size.screen.name} at ${size.text.name}`
+type Size = (typeof SIZES)[number]
+type Surface = (typeof SURFACES)[number]
+
+const labelOf = (surface: Surface, size: Size): string =>
+  `${surface}, ${size.screen.name} at ${size.text.name}`
 
 /** Opens the session on its terminal with the person in control, and the host offering `agents`. */
-async function openInControl(page: Page, size: Size, agents: number): Promise<void> {
+async function openInControl(page: Page, surface: Surface, size: Size, agents: number): Promise<void> {
   await withSystemTextScale(page, size.text.scale)
   await page.setViewportSize({ width: size.screen.width, height: size.screen.height })
-  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
   await page.waitForFunction(() => window.krTestHost !== undefined)
   await page.evaluate((count) => {
     window.krTestHost?.offerAgents(count)
@@ -62,24 +67,28 @@ async function expectReached(control: Locator, least: number): Promise<void> {
   expect(width, 'the control’s width').toBeGreaterThanOrEqual(least)
 }
 
-for (const size of SIZES) {
-  test.describe(`the controls inside a session, ${labelOf(size)}`, () => {
+/** Each size on each surface. */
+const CASES = SURFACES.flatMap((surface) => SIZES.map((size) => ({ ...size, surface })))
+
+for (const size of CASES) {
+  const { surface } = size
+  test.describe(`the controls inside a session, ${labelOf(surface, size)}`, () => {
     test('with two agents offered and a ready prompt, both controls are reached and no line passes the edge', async ({
       page
     }) => {
-      await openInControl(page, size, 2)
+      await openInControl(page, surface, size, 2)
       const row = page.getByRole('group', { name: 'Start an agent' })
       await expect(row).toBeVisible()
       await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
       for (const name of ['Start Claude Code', 'Start Codex CLI']) {
-        await expectReached(row.getByRole('button', { name }), TARGET.ios)
+        await expectReached(row.getByRole('button', { name }), TARGET[surface])
       }
       expect(await overrunning(page, '.launch-chips'), 'lines past the screen’s edge in the row').toEqual([])
       expect(await overrunning(page, '.ms-pane-bar'), 'lines past the screen’s edge in the bar').toEqual([])
     })
 
     test('a press launches once and the row goes', async ({ page }) => {
-      await openInControl(page, size, 2)
+      await openInControl(page, surface, size, 2)
       const row = page.getByRole('group', { name: 'Start an agent' })
       await expect(row).toBeVisible()
       await row.getByRole('button', { name: 'Start Claude Code' }).click()
@@ -91,23 +100,23 @@ for (const size of SIZES) {
     })
 
     test('the close is asked, done and leads back to the list', async ({ page }) => {
-      await openInControl(page, size, 2)
+      await openInControl(page, surface, size, 2)
       const actions = page.getByRole('button', { name: 'Session actions' })
-      await expectReached(actions, TARGET.ios)
+      await expectReached(actions, TARGET[surface])
       await actions.click()
       const list = page.getByRole('dialog', { name: 'Session actions' })
       await expect(list).toBeVisible()
       const action = list.getByRole('button', { name: 'Close session', exact: true })
-      await expectReached(action, TARGET.ios)
+      await expectReached(action, TARGET[surface])
       await action.click()
 
       const question = page.getByRole('dialog', { name: 'Close this session?' })
       await expect(question).toBeVisible()
-      await expect(question).toContainText(/Its terminal on .+ ends, and a program that runs in it stops\./)
+      await expect(question).toContainText(/Its terminal on .+ ends\. Claude Code stops, and its work ends\./)
       const confirm = question.getByRole('button', { name: 'Close session', exact: true })
       const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
-      await expectReached(confirm, TARGET.ios)
-      await expectReached(cancel, TARGET.ios)
+      await expectReached(confirm, TARGET[surface])
+      await expectReached(cancel, TARGET[surface])
       expect(await overrunning(page, '[role="dialog"]'), 'lines past the screen’s edge in the sheet').toEqual([])
 
       await confirm.click()
@@ -134,7 +143,7 @@ for (const size of SIZES) {
     })
 
     test('a question that is cancelled closes nothing', async ({ page }) => {
-      await openInControl(page, size, 2)
+      await openInControl(page, surface, size, 2)
       await page.getByRole('button', { name: 'Session actions' }).click()
       await page
         .getByRole('dialog', { name: 'Session actions' })
@@ -142,9 +151,30 @@ for (const size of SIZES) {
         .click()
       const question = page.getByRole('dialog', { name: 'Close this session?' })
       await expect(question).toBeVisible()
-      await question.getByRole('button', { name: 'Cancel', exact: true }).click()
+      // The question took the place of the control that was pressed: the way out has the focus.
+      const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(cancel).toBeFocused()
+      await cancel.click()
       await expect(page.getByRole('dialog', { name: 'Close this session?' })).toHaveCount(0, { timeout: 3_000 })
       await expect(page.locator('.m-session')).toBeVisible()
+
+      // Nothing was asked of the host, and the session is still the one on the screen.
+      const closes = await page.evaluate(
+        () => window.krTestHost?.standings.carried.filter((call) => call.command === 'sessionClose') ?? []
+      )
+      expect(closes, 'no close request reached the host').toEqual([])
+      await expect(page.getByRole('tab', { name: 'Terminal' })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('Sessions')
+      await expect(page.locator('.toast', { hasText: /closed/ })).toHaveCount(0)
+    })
+
+    test('a launch pressed from the keyboard leaves the focus on the terminal’s own keyboard', async ({ page }) => {
+      await openInControl(page, surface, size, 2)
+      const chip = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
+      await chip.focus()
+      await page.keyboard.press('Enter')
+      await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: 'Type to the program' })).toBeFocused()
     })
   })
 }
