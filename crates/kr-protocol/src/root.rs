@@ -1199,10 +1199,12 @@ pub struct ShellLaunchSurfaceResult {
     pub shell: Nullable<LaunchShell>,
     /// What the host has an agent package for, by command.
     pub offers: Vec<LaunchOffer>,
-    /// Whether the session's shell bridge asks the shell's own tables before it installs a launch of
-    /// the word `command`, and refuses the launch where a function, an alias, an abbreviation, a
-    /// disabled or replaced `command` builtin or (in Zsh) a hash entry made by hand would change
-    /// what runs. The tables are read once, at the empty primary prompt, before the line is
+    /// Whether the session's shell bridge asks the shell's own tables before it installs a launch
+    /// given as `arguments` whose first element is exactly `command`, and refuses it where a
+    /// function, an alias, an abbreviation, a disabled or replaced `command` builtin or (in Zsh) a
+    /// hash entry made by hand would change what runs. Only that launch is checked: a launch given
+    /// as `quoted_command`, or as `arguments` that start with any other element, is installed
+    /// without the check. The tables are read once, at the empty primary prompt, before the line is
     /// installed. A launch can still meet code of the person's own shell that runs after that read
     /// and before the program (a Zsh `zle-line-finish`, `zshaddhistory` or `preexec` function, a
     /// Bash DEBUG trap, a Fish `fish_preexec` handler), a Bash hash entry made by hand, and a
