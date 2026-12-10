@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use kr_ipc::client::LocalClient;
 use kr_ipc::endpoint::Listener;
+use kr_ipc::testing::started_environment::{StartedEnvironment, USER_MANAGER_VARIABLES};
 use kr_ipc::verify::WorkerIdentity;
 use kr_protocol::confirmation::{OwnerConfirmationPendingParams, OwnerConfirmationPendingResult};
 use kr_protocol::hello::PROTOCOL_VERSION;
@@ -104,7 +105,12 @@ impl Host {
         std::fs::create_dir_all(&bin).expect("a directory for the executable");
         let controller = copy_into(&controller, &bin, "kr-controller");
         let log = std::fs::File::create(temp.root().join("daemon.log")).expect("the daemon's log");
-        let child = std::process::Command::new(&controller)
+        let mut command = std::process::Command::new(&controller);
+        // The daemon is given a home and a search path inside the tree, not the person's. It keeps
+        // the variables of the user's service manager, which it chooses its supervisor by.
+        StartedEnvironment::within(temp.root())
+            .apply_keeping(&mut command, &USER_MANAGER_VARIABLES);
+        let child = command
             .current_dir(temp.root())
             .arg("--runtime-dir")
             .arg(temp.root().join("r"))
