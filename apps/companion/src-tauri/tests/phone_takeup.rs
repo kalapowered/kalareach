@@ -10,18 +10,23 @@
 mod net_support;
 mod support;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use companion_tauri::device::HOSTS_DIRECTORY;
+use companion_tauri::device::usefile::{Mark, UseState};
+use companion_tauri::device::{HOSTS_DIRECTORY, UseRead};
 use companion_tauri::state::testing::ChoicePoint;
 use kr_client::pairing::candidate::CandidateRoom;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::paired::{PairedHost, PairedHosts};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore};
 use kr_protocol::ids::{DeviceId, DeviceKeyRevision, GrantId};
+use kr_protocol::invitation::{InviteEntry, InviteGrantKind};
 use kr_protocol::rights::ActionRight;
+use net_support::pairing::{self as calls, Signer};
 use net_support::{Host, proposal};
 use serde_json::json;
 use support::{
@@ -113,6 +118,16 @@ fn list_without_an_application(data: &Path, host: &Host, name: &str) {
         .expect("the host is recorded");
 }
 
+/// The file that the first start of a fresh install writes: no host in use and nothing seen, so a
+/// pairing recorded after it is owed. Written by hand, in the shape the reader requires.
+fn the_first_start_wrote_its_file(data: &Path) {
+    std::fs::write(
+        data.join("command-host"),
+        r#"{"version":1,"in_use":null,"seen":[]}"#,
+    )
+    .expect("the file of the first start is written");
+}
+
 /// A phone whose records stand in the folder `data`, started over them.
 fn phone_on(data: tempfile::TempDir, host: &Host) -> Phone {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
@@ -170,6 +185,7 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &host, "Studio");
     let phone = phone_on(data, &host);
     let companion = &phone.companion;
@@ -197,18 +213,15 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
 }
 
 /// A process ended after the pairing's record was written and before anything was chosen: the
-/// folder holds the record, no attempt and no use file, and no application ran over it. The next
-/// start takes the pairing up.
+/// folder holds the file that the first start wrote (no host in use, nothing seen), the record and
+/// no attempt, and no application ran over it. The next start takes the pairing up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pairing_that_a_process_end_left_without_a_choice_is_taken_up_at_the_next_start() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &host, "Studio");
-    assert!(
-        !data.path().join("command-host").exists(),
-        "no use file stands"
-    );
 
     let phone = phone_on(data, &host);
     companion_tauri::hosts::take_up_now(phone.companion.app.handle()).await;
@@ -228,6 +241,7 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
     let older = Host::start(&owner).await;
     let newer = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &older, "Older");
     list_without_an_application(data.path(), &newer, "Newer");
 
@@ -332,8 +346,6 @@ async fn a_use_file_that_cannot_be_understood_is_not_replaced_by_a_pairing() {
 /// whose records cannot be read is an error, not none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_reads_of_the_records_keep_their_answers_apart() {
-    use companion_tauri::device::UseRead;
-
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let phone = unpaired_phone_controlled(&host, &LinkControl::new());
@@ -341,6 +353,12 @@ async fn the_reads_of_the_records_keep_their_answers_apart() {
     let device = companion.device();
     let file = phone.data.path().join("command-host");
 
+    assert_eq!(
+        device.use_read(),
+        UseRead::State(UseState::default()),
+        "the first start of a fresh install wrote the file: no host in use and nothing seen"
+    );
+    std::fs::remove_file(&file).expect("the file is removed");
     assert_eq!(device.use_read(), UseRead::Absent);
     std::fs::write(&file, "not a host").expect("the file is written");
     assert!(matches!(device.use_read(), UseRead::Invalid(_)));
@@ -371,5 +389,248 @@ async fn the_reads_of_the_records_keep_their_answers_apart() {
     std::fs::remove_dir(&list).expect("the place is free");
     std::fs::rename(&aside, &list).expect("the list is back");
     assert!(device.host_in_use().expect("the records read").is_some());
+    host.stop().await;
+}
+
+/// The digests of the pairings in `listed`.
+fn marks_of(listed: &[PairedHost]) -> BTreeSet<Mark> {
+    listed
+        .iter()
+        .map(|host| Mark::of(&PairingId::of(host)))
+        .collect()
+}
+
+/// The pairings that the records list now, read through the application's own device.
+fn listed_by(companion: &Companion) -> Vec<PairedHost> {
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .list()
+        .expect("the records read")
+}
+
+/// A bare host identity, which an earlier build wrote, is migrated when the application opens: the
+/// listed pairing of that host is in use, and every listed pairing is seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bare_host_identity_from_an_earlier_build_is_migrated_to_that_host_in_use() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let other = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &other, "Other");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(
+        data.path().join("command-host"),
+        declared_by(&host).to_string(),
+    )
+    .expect("the file of the earlier build is written");
+
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let in_use_now = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("the host the earlier build chose is in use");
+    assert_eq!(in_use_now.host_device_id, declared_by(&host));
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: Some(Mark::of(&PairingId::of(&in_use_now))),
+            seen: marks_of(&listed_by(companion)),
+        }),
+        "the file is written in the new shape, every listed pairing seen"
+    );
+    host.stop().await;
+    other.stop().await;
+}
+
+/// A bare host identity that no listed pairing declares is migrated to none in use, with every
+/// listed pairing seen: a host the person left is not taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bare_host_identity_that_no_pairing_declares_is_migrated_to_none_in_use() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let left = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(
+        data.path().join("command-host"),
+        declared_by(&left).to_string(),
+    )
+    .expect("the file of the earlier build is written");
+
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    assert_eq!(in_use(companion), None);
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed_by(companion)),
+        })
+    );
+    host.stop().await;
+    left.stop().await;
+}
+
+/// A file that is absent where hosts are listed means no host in use and every listed pairing seen:
+/// the migration writes it so, and nothing is taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_absent_file_where_hosts_are_listed_sees_every_pairing_and_takes_none() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let older = Host::start(&owner).await;
+    let newer = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &older, "Older");
+    list_without_an_application(data.path(), &newer, "Newer");
+
+    let phone = phone_on(data, &older);
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no pairing is taken up");
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed_by(companion)),
+        })
+    );
+    older.stop().await;
+    newer.stop().await;
+}
+
+/// A file that is absent where no host is listed is written as no host in use and nothing seen, so
+/// the first pairing is owed and is taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_absent_file_where_no_host_is_listed_sees_nothing_and_the_first_pairing_is_taken() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    assert_eq!(
+        std::fs::read(phone.data.path().join("command-host")).expect("the file stands"),
+        br#"{"version":1,"in_use":null,"seen":[]}"#.to_vec(),
+        "the first start writes the file: no host in use and nothing seen"
+    );
+
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(&phone.companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the first pairing is owed, so it is taken up"
+    );
+    host.stop().await;
+}
+
+/// A file in the new shape is not rewritten by the migration, whatever it holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_in_the_new_shape_is_left_as_it_is() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    let listed = PairedHosts::open(data.path().join(HOSTS_DIRECTORY))
+        .expect("the records open")
+        .list()
+        .expect("the records read");
+    let state = UseState {
+        in_use: None,
+        seen: marks_of(&listed),
+    };
+    let file = data.path().join("command-host");
+    std::fs::write(&file, state.to_bytes()).expect("the file is written");
+
+    let phone = phone_on(data, &host);
+    until_no_choice_is_under_way(&phone.companion).await;
+    assert_eq!(
+        std::fs::read(&file).expect("the file stands"),
+        state.to_bytes()
+    );
+    assert_eq!(in_use(&phone.companion), None);
+    host.stop().await;
+}
+
+/// A device whose file could not be written refuses a pairing and says why, and does not lose the
+/// invitation that was held; once the file is on disk the start goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_could_not_save_its_settings_refuses_a_pairing_until_it_can() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let blocked = data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    assert_eq!(companion.device().use_read(), UseRead::Absent);
+
+    let mut client = host.client().await;
+    let invited = calls::invite_direct(
+        host.environment_id,
+        &mut client,
+        InviteGrantKind::SessionInvitation,
+        &proposal(&[ActionRight::SessionView]),
+        &Signer::OwnerDevice(&owner),
+    )
+    .await
+    .expect("a direct invitation");
+    let InviteEntry::Direct { qr_text } = &invited.entry else {
+        panic!("a direct invitation");
+    };
+    phone.paste.copy(qr_text.as_str(), false);
+    companion
+        .call("pairing_paste", json!({}))
+        .expect("the invitation is read");
+    let refused = companion
+        .call("pairing_start_read", json!({}))
+        .expect_err("the start is refused");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not save its settings")),
+        "the refusal says why: {refused}"
+    );
+    assert_eq!(companion.device().use_read(), UseRead::Absent);
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    companion
+        .device()
+        .migrate()
+        .expect("the file is written once nothing stands in its way");
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState::default())
+    );
+    companion
+        .call("pairing_start_read", json!({}))
+        .expect("the start goes through, with the invitation still held");
+    host.stop().await;
+}
+
+/// A file that cannot be read is not migrated and not replaced, and a pairing is still allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_that_cannot_be_read_is_not_migrated_and_a_pairing_is_still_allowed() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let file = data.path().join("command-host");
+    std::fs::create_dir(&file).expect("a directory stands where the file is read");
+    let phone = phone_on(data, &host);
+    assert!(matches!(
+        phone.companion.device().use_read(),
+        UseRead::Unreadable(_)
+    ));
+
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    until_no_choice_is_under_way(&phone.companion).await;
+    assert!(
+        file.is_dir(),
+        "what stands where the file is read is not replaced"
+    );
+    assert!(matches!(
+        phone.companion.device().use_read(),
+        UseRead::Unreadable(_)
+    ));
     host.stop().await;
 }

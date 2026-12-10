@@ -315,6 +315,10 @@ pub struct Device {
     /// never changes it.
     in_use: Mutex<Option<PairingId>>,
     use_file: PathBuf,
+    /// Why the file that keeps the host in use could not be brought to the shape this build reads,
+    /// while it could not. An attempt is refused until it is on disk: a pairing that an attempt
+    /// recorded before then would be read as old data at the next start.
+    unmigrated: Mutex<Option<String>>,
     /// What gives a host this computer's membership lease, when it has any to give.
     leases: Option<LeaseDesk>,
     /// The reader of the signed release matrix the managed service publishes, when this computer
@@ -343,12 +347,68 @@ fn listed_as(pairing: &Pairing, mark: usefile::Mark) -> Option<PairingId> {
         .find(|id| usefile::Mark::of(id) == mark)
 }
 
-/// The ONE listed pairing with the host identity `host`; none when no pairing or two declare it.
-fn listed_by_host(pairing: &Pairing, host: DeviceId) -> Option<PairingId> {
-    let list = pairing.hosts.list().ok()?;
-    let mut declared = list.iter().filter(|each| each.host_device_id == host);
+/// The ONE listed pairing with the host identity `host`; none when no pairing or two declare it
+/// (the writers cannot make two, so that is a damaged file's case).
+fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
+    let mut declared = listed.iter().filter(|each| each.host_device_id == host);
     let only = declared.next()?;
     declared.next().is_none().then(|| PairingId::of(only))
+}
+
+/// Brings the file at `file` to the shape this build reads, and says the pairing in use that it
+/// then names. It runs where the device opens, before any attempt can record a host, and again at
+/// each pass while it has not succeeded.
+///
+/// - A state is left as it is.
+/// - A file that is absent is written: no host in use, and every listed pairing seen. Where none is
+///   listed nothing is seen, so the first pairing is owed.
+/// - A bare host identity, which an earlier build wrote, is written as that host in use when one
+///   listed pairing declares it, and as none in use when none or two do; every listed pairing is
+///   seen.
+/// - A file that cannot be read or understood is not migrated and is not replaced: each read
+///   tells its own answer, and a choice by hand mends it. Attempts stay allowed.
+///
+/// REMOVAL CONDITION: remove the bare identity's branch, and with it `UseRead::Old`, when the signed
+/// release matrix's client ranges (`kr_client::services::matrix`, and the support window in
+/// `docs/releases/support-window.md`) list no build older than the first that writes the shape in
+/// `usefile`, and the words of an invalid file have shipped. A bare identity then reads as
+/// invalid, which sends the person to a choice by hand. No reader of both shapes stays.
+///
+/// # Errors
+///
+/// Returns the words of the failure when the list of hosts could not be read or the file could not
+/// be written, and then the file is as it was.
+fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<Option<PairingId>, String> {
+    let old = match usefile::read(file) {
+        UseRead::State(state) => {
+            return Ok(state.in_use.and_then(|mark| listed_as(pairing, mark)));
+        }
+        UseRead::Unreadable(words) | UseRead::Invalid(words) => {
+            tracing::warn!(%words, "the file that keeps the host in use cannot be used");
+            return Ok(None);
+        }
+        UseRead::Old(host) => Some(host),
+        UseRead::Absent => None,
+    };
+    let listed = pairing
+        .hosts
+        .list()
+        .map_err(|failure| failure.to_string())?;
+    let in_use = old.and_then(|host| only_declaring(&listed, host));
+    let state = usefile::UseState {
+        in_use: in_use.as_ref().map(usefile::Mark::of),
+        seen: listed
+            .iter()
+            .map(|each| usefile::Mark::of(&PairingId::of(each)))
+            .collect(),
+    };
+    usefile::write(file, &state).map_err(|error| error.to_string())?;
+    Ok(in_use)
+}
+
+/// What an attempt is refused with while the file that keeps the host in use is not on disk.
+fn unsaved(words: &str) -> CommandError {
+    CommandError::local_failure(format!("this device could not save its settings: {words}"))
 }
 
 /// What the reader of the release matrix tells at the end of each read.
@@ -593,15 +653,14 @@ impl Device {
         };
         let origin_file = data.join("pairing-origin");
         let use_file = data.join("command-host");
-        let in_use = match usefile::read(&use_file) {
-            UseRead::State(state) => state.in_use.and_then(|mark| listed_as(&pairing, mark)),
-            UseRead::Old(host) => listed_by_host(&pairing, host),
-            UseRead::Absent => None,
-            // Each later read of the file tells its own answer, so a file that cannot be used is
-            // not cached as "none" here.
-            UseRead::Unreadable(words) | UseRead::Invalid(words) => {
-                tracing::warn!(%words, "the file that keeps the host in use cannot be used");
-                None
+        // Before the device can be reached, so before any attempt can record a host. A failure
+        // leaves the device unmigrated: the cache stays empty and each attempt is refused until a
+        // later try puts the file on disk.
+        let (in_use, unmigrated) = match migrated(&pairing, &use_file) {
+            Ok(in_use) => (in_use, None),
+            Err(words) => {
+                tracing::error!(%words, "the file that keeps the host in use could not be brought up to date");
+                (None, Some(words))
             }
         };
         let origin = std::fs::read_to_string(&origin_file)
@@ -622,6 +681,7 @@ impl Device {
             contact: Mutex::new(BTreeMap::new()),
             in_use: Mutex::new(in_use),
             use_file,
+            unmigrated: Mutex::new(unmigrated),
             leases: parts.leases,
             matrix,
             changed: Box::new(changed),
@@ -796,6 +856,34 @@ impl Device {
         usefile::read(&self.use_file)
     }
 
+    /// Tries again to bring the file that keeps the host in use to the shape this build reads, when
+    /// the device opened without it. Nothing happens when it did not.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure with the words of the failure while the file is not on disk, and
+    /// then an attempt stays refused.
+    pub fn migrate(&self) -> Result<()> {
+        let mut unmigrated = lock(&self.unmigrated);
+        if unmigrated.is_none() {
+            return Ok(());
+        }
+        match migrated(&self.pairing, &self.use_file) {
+            Ok(in_use) => {
+                *lock(&self.in_use) = in_use;
+                *unmigrated = None;
+                drop(unmigrated);
+                (self.changed)();
+                Ok(())
+            }
+            Err(words) => {
+                let refusal = unsaved(&words);
+                *unmigrated = Some(words);
+                Err(refusal)
+            }
+        }
+    }
+
     /// The host this computer paired with last, when it has paired with any.
     #[must_use]
     pub fn newest_host(&self) -> Option<PairedHost> {
@@ -838,6 +926,8 @@ impl Device {
                 "this computer could not keep which host you chose: {error}"
             ))
         })?;
+        // The file is a state on disk now, which is all that a migration makes of it.
+        *lock(&self.unmigrated) = None;
         *lock(&self.in_use) = Some(id);
         (self.changed)();
         Ok(())
@@ -1129,6 +1219,10 @@ impl Device {
         if let Some(refusal) = self.refusal("an attempt is already running") {
             return Err(refusal);
         }
+        // Before the held invitation is taken, so a refused start does not cost the person it.
+        if let Some(refusal) = self.unsaved_refusal() {
+            return Err(refusal);
+        }
         let held = lock(&self.held)
             .take()
             .filter(|held| !held.is_stale())
@@ -1242,6 +1336,11 @@ impl Device {
         lock(&self.running).refusal(running_words)
     }
 
+    /// Why an attempt is refused while the file that keeps the host in use is not on disk.
+    fn unsaved_refusal(&self) -> Option<CommandError> {
+        lock(&self.unmigrated).as_deref().map(unsaved)
+    }
+
     /// What a person is shown of the held invitation, dropping it once it is too old.
     fn held_summary(&self) -> Option<InvitationSummary> {
         let mut held = lock(&self.held);
@@ -1257,6 +1356,9 @@ impl Device {
         F: FnOnce(Arc<Pairing>, watch::Sender<AttemptState>) -> Attempt + Send + 'static,
         Attempt: Future<Output = ()> + Send + 'static,
     {
+        if let Some(refusal) = self.unsaved_refusal() {
+            return Err(refusal);
+        }
         let mut running = lock(&self.running);
         if let Some(refusal) = running.refusal("an attempt is already running") {
             return Err(refusal);

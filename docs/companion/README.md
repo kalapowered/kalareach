@@ -387,8 +387,17 @@ module:
   `pairing`, each written whole and renamed into place. They hold no secret.
 - The service it pairs through is `https://reach.kala.to` until the person picks another, and the
   choice is kept in `pairing-origin`.
-- The host its commands go to is kept in `command-host`, written whole and renamed into place, and a
-  choice that could not be kept is not made.
+- The host its commands go to, and the pairings that the last decision of the application saw, are
+  kept in `command-host`, written whole and renamed into place, and a choice that could not be kept
+  is not made. The file is one JSON object with three members, each required: `version` (1),
+  `in_use` (a digest or null) and `seen` (a sorted list of digests). A pairing is one SHA-256
+  digest over a label of the file and the host's identity, the host's endpoint and the identity
+  the host gave the device, so no endpoint key stands in the file in the clear, which the phone's
+  backup carries. A file that is absent means no host in use, with every listed pairing seen. A
+  file that cannot be read, or that is not exactly this shape, is an error with words, and a
+  choice by hand mends it. A bare host identity written by an earlier build is migrated when the
+  application opens; a device that could not write the migrated file refuses to start a pairing
+  until it can.
 - The last release matrix this computer accepted from the managed service is kept in
   `release-matrix`, and it is read again at start, when a pairing attempt starts, when the
   application comes to the front and when the phone unlocks, whenever the kept copy is six hours old
