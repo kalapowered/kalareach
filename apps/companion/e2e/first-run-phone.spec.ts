@@ -67,6 +67,25 @@ async function picture(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: shot(name) })
 }
 
+/**
+ * Whether a finger at the centre of the control lands on it once the page has scrolled to its end:
+ * the control lies inside the screen and nothing is drawn over it.
+ */
+async function reachedByScroll(page: Page, control: Locator): Promise<boolean> {
+  await page.evaluate(() => {
+    const root = document.scrollingElement ?? document.documentElement
+    root.scrollTo(0, root.scrollHeight)
+  })
+  return control.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const x = box.left + box.width / 2
+    const y = box.top + box.height / 2
+    if (x < 0 || x > window.innerWidth || y < 0 || y > window.innerHeight) return false
+    const hit = document.elementFromPoint(x, y)
+    return hit !== null && element.contains(hit)
+  })
+}
+
 for (const surface of ['ios', 'android'] as const) {
   for (const [size, ratio] of [
     ['the default text size', 1],
@@ -89,6 +108,21 @@ for (const surface of ['ios', 'android'] as const) {
         }
         await picture(page, `pair-${label}`)
         expect(await overrunning(page, '.first-run-page')).toEqual([])
+      })
+
+      test('says how KalaReach gets onto the computer, with no line past the screen of a small phone and both controls in reach', async ({
+        page
+      }) => {
+        await page.setViewportSize({ width: 320, height: 568 })
+        const steps = page.getByTestId('install-steps').getByRole('listitem')
+        await expect(steps).toHaveCount(3)
+        await expect(page.getByTestId('setup-guide-address')).toHaveText('reach.kala.to/tester')
+        await picture(page, `pair-small-${label}`)
+        expect(await overrunning(page, '.first-run-page'), 'no line passes the screen').toEqual([])
+        for (const name of ['Scan code', 'Enter code']) {
+          const control = page.getByRole('button', { name, exact: true })
+          expect(await reachedByScroll(page, control), `${name} is reached by the page's scroll`).toBe(true)
+        }
       })
 
       test('gives the way to the settings and the long words a finger of room', async ({ page }) => {

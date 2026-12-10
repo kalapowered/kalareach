@@ -23,6 +23,7 @@ import { Button, CommitButton } from '../../components/ui'
 import { useApp } from '../../app/state'
 import { failureMessage, type HostRow } from '../../host/port'
 import { usePairingModel, type PairingModel } from '../../pairing/PairingFlow'
+import { SetupGuideAddress } from '../../pairing/SetupGuideAddress'
 import { VerificationValue } from '../../pairing/VerificationValue'
 import {
   actionLabel,
@@ -341,8 +342,28 @@ function Start({
         </>
       }
     >
-      <p className="first-run-lead">
-        On your computer, run <code>kr pair</code>.
+      <p className="first-run-lead">KalaReach runs on your computer. This phone pairs with it.</p>
+      <ol className="first-run-steps" data-testid="install-steps">
+        <li className="first-run-step">
+          <p className="first-run-step-title">Open a terminal on your computer</p>
+          <p className="first-run-step-text">On a Mac, open the Terminal app.</p>
+        </li>
+        <li className="first-run-step">
+          <p className="first-run-step-title">Install KalaReach</p>
+          <p className="first-run-step-text">
+            On the computer, go to <SetupGuideAddress /> and paste its install command into the
+            terminal.
+          </p>
+        </li>
+        <li className="first-run-step">
+          <p className="first-run-step-title">Get a pairing code</p>
+          <p className="first-run-step-text">
+            Setup starts by itself. At its step “Pair your phone”, press Enter, and a code appears.
+          </p>
+        </li>
+      </ol>
+      <p className="first-run-note">
+        KalaReach is already on your computer? Run <code>kr pair</code> in a terminal to get a code.
       </p>
       <IntakeFailure model={model} />
     </Page>

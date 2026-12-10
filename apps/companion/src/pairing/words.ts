@@ -449,6 +449,13 @@ export const STOPPING_WORDS = 'Stopping the attempt.'
 export const STOP_LATE_WORDS =
   'Stopping is taking longer than it should. If a system window asks for a password or a permission, answer it. If nothing changes, close KalaReach and open it again.'
 
+/**
+ * Where a person finds the setup guide that puts KalaReach on a computer, as they type it and without
+ * the scheme. This is the setup guide of the test builds: the public release changes this one
+ * constant, and the pairing screens that name the guide read it from here.
+ */
+export const SETUP_GUIDE_ADDRESS = 'reach.kala.to/tester'
+
 /** A grouped verification value spelled for a screen reader: "f 3 c 1, 4 6 f d". */
 export function spelledValue(value: string): string {
   return value

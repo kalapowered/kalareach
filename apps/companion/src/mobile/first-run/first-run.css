@@ -61,7 +61,8 @@
   color: var(--muted);
 }
 
-.first-run-lead code {
+.first-run-lead code,
+.first-run-note code {
   padding: 0.125rem 0.5rem;
   border-radius: var(--radius-control, 12px);
   background: var(--subtle);
@@ -74,6 +75,37 @@
   margin: 0;
   font-size: 0.9375rem;
   line-height: 1.45;
+  color: var(--muted);
+}
+
+/*
+ * How KalaReach gets onto the computer, as a numbered list: the list draws the numbers, so that a
+ * screen reader says each step's place. A step is one strong line and one plain line under it.
+ */
+.first-run-steps {
+  margin: 0;
+  padding-inline-start: 1.75rem;
+  font-size: 1.0625rem;
+  line-height: 1.45;
+}
+
+.first-run-step + .first-run-step {
+  margin-block-start: var(--gap-4);
+}
+
+.first-run-step::marker {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.first-run-step-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.first-run-step-text {
+  margin: 0;
+  font-size: 0.9375rem;
   color: var(--muted);
 }
 
@@ -308,8 +340,13 @@
 
   .first-run-lead,
   .first-run-note,
+  .first-run-step-text,
   .first-run-waiting,
   .first-run-label {
+    color: var(--text);
+  }
+
+  .first-run-step::marker {
     color: var(--text);
   }
 }
