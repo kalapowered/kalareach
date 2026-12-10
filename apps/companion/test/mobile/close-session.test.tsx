@@ -884,6 +884,26 @@ describe('a close that left and of which nobody knows what became', () => {
     })
   })
 
+  it('offers the close again after a failure that came through the boundary and says that nothing was sent', async () => {
+    const { closes, onClosed } = draw({
+      close: () =>
+        Promise.reject(
+          new FakeHostError('NOT_REACHABLE', 'This phone cannot reach the computer.', 'not_sent').toPayload()
+        )
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await screen.findByTestId('close-session-refusal')
+    expect(spoken).toEqual([])
+    expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+    expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(2)
+    })
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
   it('has sent nothing where the failure comes before the call: the sheet stays with its reason and the close is offered again', async () => {
     // A read of the session with no session in it: the subject of the close cannot be made.
     const { closes, onClosed } = draw({ read: () => Promise.resolve({} as never) })

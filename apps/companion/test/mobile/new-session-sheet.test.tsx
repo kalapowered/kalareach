@@ -627,6 +627,28 @@ describe('the sheet that starts a session from the phone', () => {
     expect(creates).toBe(1)
   })
 
+  it('keeps the sheet with the reason, and Start ready again, where a failure that came through the boundary says that nothing was sent', async () => {
+    const { port } = fakeHost()
+    let creates = 0
+    place({
+      ...port,
+      sessionCreate: () => {
+        creates += 1
+        return Promise.reject(
+          new FakeHostError('NOT_REACHABLE', 'This phone cannot reach the computer.', 'not_sent').toPayload()
+        )
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    expect(banner.parentElement?.textContent).toMatch(/This phone cannot reach the computer\./)
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(said(NOT_KNOWN)).toHaveLength(0)
+    expect(creates).toBe(1)
+  })
+
   it('has sent nothing where a failure comes before the call: the sheet stays with its failure, and Start is ready again', async () => {
     const { port, controls } = fakeHost()
     // A read of the host with nothing in it, once the sheet is open: the request's parameters cannot be made.

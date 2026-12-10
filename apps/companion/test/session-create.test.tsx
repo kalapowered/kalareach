@@ -16,7 +16,7 @@ import type { SessionCreateParams } from '@kalareach/protocol'
 
 import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
-import { fakeHost } from '../src/host/fake'
+import { FakeHostError, fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { MobileSessions } from './mobile/with-reader'
 
@@ -232,6 +232,56 @@ describe('creating a session (KR-REQ-07.21)', () => {
       expect(controls.sessionCreates).toHaveLength(2)
     })
     expect(controls.sessionCreates[1]?.shell_mode).toBe('native_compat')
+  })
+
+  // What is known of a failed request decides what the form offers again: the computer's word and a
+  // request that never left give the form back, and an outcome that is unknown, which may have
+  // started the session, gives nothing to press again.
+  for (const known of ['refused', 'not_sent'] as const) {
+    it(`gives the form back where the request failed and the failure says ${known}`, async () => {
+      const person = userEvent.setup()
+      const { port } = fakeHost()
+      let creates = 0
+      open({
+        ...port,
+        sessionCreate: () => {
+          creates += 1
+          return Promise.reject(new FakeHostError('SESSION_LIMIT', 'No room for another session.', known).toPayload())
+        }
+      })
+      const sheet = await startCreating(person)
+      await person.type(within(sheet).getByRole('textbox', { name: 'Directory' }), '/Users/rs/work/notes')
+      await person.click(within(sheet).getByRole('button', { name: 'Create session' }))
+
+      expect(await within(sheet).findByText('The session was not created')).toBeInTheDocument()
+      expect(sheet).toHaveTextContent('No room for another session.')
+      expect(within(sheet).getByRole('button', { name: 'Create session' })).toBeEnabled()
+      expect(creates).toBe(1)
+    })
+  }
+
+  it('offers nothing to press again where the request failed and the failure says that nothing is known of it', async () => {
+    const person = userEvent.setup()
+    const { port } = fakeHost()
+    let creates = 0
+    open({
+      ...port,
+      sessionCreate: () => {
+        creates += 1
+        return Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown').toPayload()
+        )
+      }
+    })
+    const sheet = await startCreating(person)
+    await person.type(within(sheet).getByRole('textbox', { name: 'Directory' }), '/Users/rs/work/notes')
+    await person.click(within(sheet).getByRole('button', { name: 'Create session' }))
+
+    expect(await within(sheet).findByText('Not known whether the session was created')).toBeInTheDocument()
+    expect(sheet).toHaveTextContent('The list of sessions shows it if it began.')
+    expect(within(sheet).queryByText('The session was not created')).toBeNull()
+    expect(within(sheet).getByRole('button', { name: 'Create session' })).toBeDisabled()
+    expect(creates).toBe(1)
   })
 
   it('labels a stock shell in the session list and in the session’s own settings', async () => {

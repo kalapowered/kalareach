@@ -11,9 +11,10 @@ import userEvent from '@testing-library/user-event'
 
 import { App } from '../src/App'
 import { AppProvider, type Place } from '../src/app/state'
-import { fakeHost, type FakeHostControls } from '../src/host/fake'
+import { FakeHostError, fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { receivedFailure } from '../src/host/tauri'
+import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 import { CommitButton } from '../src/components/ui'
 import { technicalWordText } from './technical-word-text'
 
@@ -683,6 +684,48 @@ describe('closing a session', () => {
     await person.pointer({ keys: '[/MouseLeft]', target: confirm })
     expect(await screen.findByText(/The session is closed/)).toBeInTheDocument()
   })
+
+  // What is known of a failed close decides the words: the computer's own words after its refusal or
+  // a request that never left, and the page's words after an outcome of which nothing is known,
+  // which never say that the person may try again.
+  for (const known of ['refused', 'not_sent', 'unknown'] as const) {
+    it(`says ${known === 'unknown' ? 'that nothing is known' : 'the failure’s own words'} where a close fails and the failure says ${known}`, async () => {
+      const { port } = fakeHost()
+      let closes = 0
+      render(
+        <AppProvider
+          port={{
+            ...port,
+            sessionClose: () => {
+              closes += 1
+              return Promise.reject(
+                new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', known).toPayload()
+              )
+            }
+          }}
+          initialPlace={{ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' }}
+        >
+          <App />
+        </AppProvider>
+      )
+      await userEvent.click(await screen.findByTestId('close-session'))
+      const confirm = await screen.findByTestId('confirm-close')
+      const person = userEvent.setup()
+      await person.pointer({ keys: '[MouseLeft>]', target: confirm })
+      await person.pointer({ keys: '[/MouseLeft]', target: confirm })
+
+      if (known === 'unknown') {
+        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        expect(screen.queryByText(/This device may not close that session\./)).toBeNull()
+      } else {
+        expect(await screen.findByText(/This device may not close that session\./)).toBeInTheDocument()
+        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+      }
+      expect(screen.queryByText(/The session is closed/)).toBeNull()
+      expect(UNKNOWN_OUTCOME_WORDS).not.toMatch(/try again/i)
+      expect(closes).toBe(1)
+    })
+  }
 })
 
 describe('the sheet', () => {
