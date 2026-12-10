@@ -235,6 +235,37 @@ describe("the phone's terminal control switch", () => {
     expect(within(screen.getByTestId('terminal-status')).getByText(LOST_CONTROL)).toBeInTheDocument()
   })
 
+  it('says the loss of control in one live region only: the announcer’s, and not the status line’s words', async () => {
+    const { host, person } = await open()
+    await onTerminal(person)
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+    await waitFor(() => {
+      expect(host.controls.terminalViews[0]?.control.state).toBe('controlling')
+    })
+    act(() => {
+      host.controls.terminalViews[0]?.loseControl()
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toBeInTheDocument()
+    })
+    // Every live region of the page, the status line's included: the terminal's own text is not an announcement.
+    const saying = (): string[] =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"]), [data-announcements]'
+        )
+      )
+        .filter((region) => region.closest('.ms-view') === null)
+        .map((region) => (region.textContent ?? '').trim())
+        .filter((words) => words.includes(LOST_CONTROL) || words.includes('Control of the terminal ended.'))
+    await waitFor(() => {
+      expect(saying()).toEqual(['Control of the terminal ended.'])
+    })
+    // The reason still stands on the screen for the eye, outside every live region.
+    const reason = within(screen.getByTestId('terminal-status')).getByText(LOST_CONTROL)
+    expect(reason.closest('[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])')).toBeNull()
+  })
+
   it('takes the control with one tap, and gives it back with one', async () => {
     const { host, person } = await open()
     await onTerminal(person)

@@ -661,13 +661,18 @@
   pointer-events: none;
 }
 
-/* It takes no height of its own: the row is as high as its line and its reserve, whatever is composed. */
+/* Words that stand in the row for the eye and are no part of its live line: what is composed, and why control ended. */
 .ms-thin-quiet {
   align-self: start;
-  block-size: 0;
   min-inline-size: 0;
   margin: 0;
   font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+}
+
+/* What is composed takes no height of its own: the row is as high as its line and its reserve, whatever is composed. */
+.ms-thin-quiet[data-quiet='composing'] {
+  block-size: 0;
 }
 
 /* Where no dock stands the row is the last thing in the body, under the view. */
@@ -688,7 +693,7 @@
  * The host's own reason for the end of a control can be long, and the sentence that this session does not let a person
  * type has no other place to be read whole: each takes two lines, and the switch's description holds the reason.
  */
-.ms-thin[data-tier='ended'] .ms-thin-words,
+.ms-thin-quiet[data-quiet='ended'] .ms-thin-words,
 .ms-thin[data-tier='cannot-type'] .ms-thin-words {
   display: -webkit-box;
   overflow: hidden;

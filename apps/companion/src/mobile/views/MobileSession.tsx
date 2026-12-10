@@ -1675,6 +1675,10 @@ export function MobileSession({
   // drawn beside the live line and not in it: the line says what the view says, and a composition that comes and
   // goes must not make a screen reader say the line again after each word.
   const composition = typingToProgram && composing !== null && composing !== '' ? composing : null
+  // A control that ended is said once, by the frame's announcer (`useSessionSay`). Its reason stands in the row for the
+  // eye and not in the live line, so that no second speaker says the loss.
+  const endedWords = statusLine?.tier === 'ended' ? statusLine.words : null
+  const said = endedWords === null ? statusLine : null
   // The row is always in the page, so a screen reader that watches its live line hears the words when they come.
   const thinLine = (
     <div
@@ -1685,8 +1689,8 @@ export function MobileSession({
       data-composing={composition === null ? undefined : ''}
       data-empty={statusLine === null && composition === null && !inProgram ? '' : undefined}
     >
-      <p className="ms-thin" role="status" data-tier={statusLine?.tier}>
-        {statusLine === null ? null : statusLine.tier === 'presentation' && presented !== null ? (
+      <p className="ms-thin" role="status" data-tier={said?.tier}>
+        {said === null ? null : said.tier === 'presentation' && presented !== null ? (
           // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
           <button
             type="button"
@@ -1712,7 +1716,7 @@ export function MobileSession({
           >
             <span className="ms-thin-opener-words">{presented.sentence}</span>
           </button>
-        ) : statusLine.tier === 'waiting' ? (
+        ) : said.tier === 'waiting' ? (
           <button
             type="button"
             className="ms-thin-line ms-thin-link"
@@ -1720,21 +1724,24 @@ export function MobileSession({
             data-outcome={unconfirmed ? 'unknown' : 'held'}
             onClick={showConversation}
           >
-            {statusLine.words}
+            {said.words}
           </button>
         ) : (
           <span
             className="ms-thin-words"
-            data-testid={statusLine.tier === 'cannot-type' ? 'no-terminal-input' : 'terminal-status'}
+            data-testid={said.tier === 'cannot-type' ? 'no-terminal-input' : 'terminal-status'}
           >
-            {statusLine.words}
+            {said.words}
           </span>
         )}
       </p>
-      {composition === null ? null : (
-        <p className="ms-thin-quiet">
-          <span className="ms-thin-words" data-testid="terminal-composing">
-            {composition}
+      {composition === null && endedWords === null ? null : (
+        <p className="ms-thin-quiet" data-quiet={composition === null ? 'ended' : 'composing'}>
+          <span
+            className="ms-thin-words"
+            data-testid={composition === null ? 'terminal-status' : 'terminal-composing'}
+          >
+            {composition ?? endedWords}
           </span>
         </p>
       )}

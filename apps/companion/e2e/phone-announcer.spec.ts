@@ -96,6 +96,45 @@ test('a refused send is said in one live paragraph, and said again when it is re
   await expect.poll(refusals, { message: 'live paragraphs about the refusal, the second time' }).toEqual([words])
 })
 
+/**
+ * Every paragraph that any live region of the page holds, the terminal dock's status line included (`paragraphsSaid`
+ * leaves it out): a fact that two speakers say shows here as two paragraphs.
+ */
+async function everyParagraphSaid(page: Page): Promise<string[]> {
+  return await page.evaluate((live) => {
+    const regions = Array.from(document.querySelectorAll<HTMLElement>(live)).filter(
+      (region) => region.closest('.ms-view') === null && (region.parentElement?.closest(live) ?? null) === null
+    )
+    const said: string[] = []
+    for (const region of regions) {
+      const paragraphs = Array.from(region.querySelectorAll('p')).map((each) => each.textContent ?? '')
+      for (const words of paragraphs.length > 0 ? paragraphs : [region.textContent ?? '']) {
+        if (words.trim() !== '') said.push(words.trim())
+      }
+    }
+    return said
+  }, LIVE)
+}
+
+test('control revoked by the host is said once by every live region, the status line’s included', async ({ page }) => {
+  await openSession(page)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+  await page.getByRole('switch', { name: 'Take control' }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+  await expect.poll(async () => (await everyParagraphSaid(page)).length, { message: 'live paragraphs once control is taken' }).toBe(1)
+  const reason = 'Another person has taken the control.'
+  await page.evaluate((words) => {
+    window.krTestHost?.terminalViews.at(-1)?.loseControl(words)
+  }, reason)
+  await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+  // The reason is on the screen for the eye.
+  await expect(page.getByTestId('terminal-status')).toHaveText(reason)
+  await expect
+    .poll(async () => await everyParagraphSaid(page), { message: 'every live paragraph after control was revoked' })
+    .toEqual(['Control of the terminal ended.'])
+})
+
 test('control taken is said once and control ended is said once, in the same one paragraph', async ({ page }) => {
   await openSession(page)
   await page.getByRole('tab', { name: 'Terminal' }).click()
