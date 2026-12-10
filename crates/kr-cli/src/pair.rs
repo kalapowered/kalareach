@@ -1128,54 +1128,56 @@ fn invitation_lines(
         invited.invitation_id,
         remaining(invited.expires_at_ms.get(), now_ms)
     )];
-    // The sentence is the last line before the code, so that it stays on the screen with it.
-    if first_owner {
-        lines.push(stdout_line!("{}", FIRST_OWNER_SENTENCE));
-    }
-    let qr = match &invited.entry {
-        InviteEntry::Code {
-            rendezvous_origin,
-            code,
+    let (qr, introduction) = match &invited.entry {
+        InviteEntry::Code { qr_text, .. } => (
             qr_text,
-        } => {
-            lines.push(stdout_line!(
-                "Code: {}  at {}",
-                Asked::text(Request::Invitation, code.as_str()),
-                Shown::address(rendezvous_origin.as_str())
-            ));
-            if let Next::Commands(environment) = next {
-                lines.push(match environment {
-                    Some(environment) => stdout_line!(
-                        "To reserve a code at another rendezvous origin, cancel this invitation \
-                         with kr pair cancel {} --environment {}, then run kr pair invite again \
-                         with --origin <address> --environment {}.",
-                        invited.invitation_id,
-                        environment,
-                        environment
-                    ),
-                    None => stdout_line!(
-                        "To reserve a code at another rendezvous origin, cancel this invitation \
-                         with kr pair cancel {}, then run kr pair invite again with --origin \
-                         <address>.",
-                        invited.invitation_id
-                    ),
-                });
-            }
-            lines.push(stdout_line!(
-                "Enter the code on the new device, or scan this QR code with it:"
-            ));
-            qr_text
-        }
-        InviteEntry::Direct { qr_text } => {
-            lines.push(stdout_line!(
-                "Scan this QR code with the new device, on this network:"
-            ));
-            qr_text
-        }
+            "Enter the code on the new device, or scan this QR code with it:",
+        ),
+        InviteEntry::Direct { qr_text } => (
+            qr_text,
+            "Scan this QR code with the new device, on this network:",
+        ),
     };
+    lines.push(stdout_line!("{}", introduction));
+    // The picture comes first: it fills most of a terminal of 24 rows. The first owner's sentence
+    // and the code line are the last lines before whatever the person does next, so that both stay
+    // on the screen with the prompt that follows.
     if draw {
         for line in qr_lines(qr.as_str())? {
             lines.push(stdout_line!("{}", Asked::text(Request::Invitation, &line)));
+        }
+    }
+    if first_owner {
+        lines.push(stdout_line!("{}", FIRST_OWNER_SENTENCE));
+    }
+    if let InviteEntry::Code {
+        rendezvous_origin,
+        code,
+        ..
+    } = &invited.entry
+    {
+        lines.push(stdout_line!(
+            "Code: {}  at {}",
+            Asked::text(Request::Invitation, code.as_str()),
+            Shown::address(rendezvous_origin.as_str())
+        ));
+        if let Next::Commands(environment) = next {
+            lines.push(match environment {
+                Some(environment) => stdout_line!(
+                    "To reserve a code at another rendezvous origin, cancel this invitation \
+                     with kr pair cancel {} --environment {}, then run kr pair invite again \
+                     with --origin <address> --environment {}.",
+                    invited.invitation_id,
+                    environment,
+                    environment
+                ),
+                None => stdout_line!(
+                    "To reserve a code at another rendezvous origin, cancel this invitation \
+                     with kr pair cancel {}, then run kr pair invite again with --origin \
+                     <address>.",
+                    invited.invitation_id
+                ),
+            });
         }
     }
     if let Next::Commands(environment) = next {
@@ -1670,10 +1672,11 @@ mod tests {
         assert_eq!(document["rendezvous_origin"], "https://reach.kala.to");
     }
 
-    /// The first owner's invitation says what the device that answers becomes, and the sentence is
-    /// the last line before the code, so that a terminal of 24 rows shows both.
+    /// The first owner's invitation says what the device that answers becomes. The QR picture is
+    /// drawn first, and the sentence and the code line stand below it: in the guided pairing they
+    /// are the last two lines before the prompt, so that a terminal of 24 rows shows both.
     #[test]
-    fn the_first_owner_sentence_is_the_line_directly_above_the_code() {
+    fn the_first_owner_sentence_and_the_code_line_stand_below_the_picture() {
         let now = 1_764_000_000_000;
         let origin = RendezvousOrigin::new("https://reach.kala.to").expect("an origin");
         let code = ShortCode::new("4XkP-Qm7-Zr2").expect("a code");
@@ -1693,12 +1696,13 @@ mod tests {
             },
         };
         let lines_of = |first_owner: bool, next: Next| {
-            invitation_lines(&invited, now, false, next, first_owner)
+            invitation_lines(&invited, now, true, next, first_owner)
                 .expect("a description")
                 .iter()
                 .map(|line| line.text().to_owned())
                 .collect::<Vec<_>>()
         };
+        let picture = qr_lines(text.as_str()).expect("a QR code");
         for next in [Next::Nothing, Next::Commands(None)] {
             let with = lines_of(true, next);
             let code_line = with
@@ -1709,6 +1713,26 @@ mod tests {
                 with[code_line - 1],
                 "This computer has no owner yet. The device that you approve becomes its owner, with full control until you revoke it."
             );
+            let last_picture_row = with
+                .iter()
+                .rposition(|line| picture.contains(line))
+                .expect("the picture");
+            assert!(
+                last_picture_row < code_line - 1,
+                "the picture is drawn before the sentence and the code line: {with:?}"
+            );
+            assert_eq!(
+                with.iter().filter(|line| picture.contains(line)).count(),
+                picture.len(),
+                "every row of the picture stands above the sentence: {with:?}"
+            );
+            if matches!(next, Next::Nothing) {
+                assert_eq!(
+                    code_line,
+                    with.len() - 1,
+                    "the code line is the last line of the guided pairing: {with:?}"
+                );
+            }
             let without = lines_of(false, next);
             assert!(
                 without.iter().all(|line| !line.contains("no owner yet")),

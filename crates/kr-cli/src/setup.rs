@@ -34,6 +34,7 @@ use crate::report::Completion;
 use crate::stdout_line;
 use crate::terminal::ControllingTerminal;
 
+use self::opening::Opened;
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
 
@@ -156,24 +157,42 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
     // A run in a terminal lists what it will do and asks once; a run that is refused says why in
     // `execute`, and `--yes` and `--json` take no prompt at all.
     let mut record = Record::start_from(&read);
-    if !json
-        && !plan.yes()
-        && host.refusal().is_none()
-        && !opening::opening(host, plan, &record, surface)
-    {
-        surface.say(&Shown::said(opening::STOPPED));
-        return Completion::Done;
+    let mut told = false;
+    if !json && !plan.yes() && host.refusal().is_none() {
+        match opening::opening(host, plan, &record, surface) {
+            Opened::Stopped => {
+                surface.say(&Shown::said(opening::STOPPED));
+                return Completion::Done;
+            }
+            Opened::Go { told: shown } => told = shown,
+        }
     }
-    let results = steps::execute(host, plan, surface, &mut record);
+    // The steps keep the record once before the sign-in, which can wait for ten minutes, and the
+    // run keeps it again at its end. What the first keeping wrote is the baseline of the second.
+    let mut early = None;
+    let results = steps::execute(
+        host,
+        plan,
+        surface,
+        &mut record,
+        told,
+        &mut |so_far, acted| {
+            early = Some((so_far.clone(), so_far.keep(&read, &host.state_root, acted)));
+        },
+    );
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
     let recorded = if refused {
         Recorded::Unchanged
     } else {
-        match record.keep(&read, &host.state_root, plan::acted(&results)) {
-            Ok(Wrote::Unchanged) => Recorded::Unchanged,
-            Ok(Wrote::Written(note)) => Recorded::Written(note),
+        let (baseline, earlier) = match early {
+            Some((snapshot, Ok(Wrote::Written(note)))) => (Loaded::Found(snapshot), Some(note)),
+            _ => (read, None),
+        };
+        match record.keep(&baseline, &host.state_root, plan::acted(&results)) {
+            Ok(Wrote::Unchanged) => earlier.map_or(Recorded::Unchanged, Recorded::Written),
+            Ok(Wrote::Written(note)) => Recorded::Written(note.or_else(|| earlier.flatten())),
             Err(reason) => Recorded::Failed(reason),
         }
     };

@@ -210,7 +210,7 @@ pub fn acted(results: &[(Step, Outcome)]) -> bool {
         .any(|(step, outcome)| *step != Step::Check && matches!(outcome, Outcome::Done))
 }
 
-/// Which steps run, and whether the questions are asked.
+/// Which steps run, and whether the run takes a prompt.
 #[derive(Clone, Debug)]
 pub struct Plan {
     skipped: Vec<Step>,
@@ -255,7 +255,8 @@ impl Plan {
         !self.yes || step.default_yes()
     }
 
-    /// Whether every question takes its default answer without asking.
+    /// Whether the run takes no prompt: the steps that a run takes by default run, and the opening
+    /// shows no list and asks nothing.
     #[must_use]
     pub const fn yes(&self) -> bool {
         self.yes

@@ -11,7 +11,7 @@ use kr_client::shown::Shown;
 use super::plan::{Plan, Record, Step};
 use super::steps::{
     Agent, Host, Surface, agents_to_connect, pairing_has_work, path_has_work, shell_has_work,
-    sign_in_has_work, turned_off,
+    sign_in_has_work, tell_of_the_daily_read, turned_off,
 };
 use super::{login, start};
 
@@ -105,24 +105,34 @@ fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Ve
     lines
 }
 
-/// Says what this run will do and asks once. Gives true where the person sent an empty line: what
-/// was typed before the prompt is thrown away, and any other line shows the prompt again. The end
-/// of the input and a read error are no answer: nothing has been changed, and the run stops. A run
-/// with nothing to do asks nothing.
-pub(super) fn opening(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> bool {
+/// How the opening ended.
+pub(super) enum Opened {
+    /// The person stopped, or the opening could not be answered: nothing has been changed.
+    Stopped,
+    /// The run goes on. `told` is whether the notice of the daily read was shown above the prompt.
+    Go { told: bool },
+}
+
+/// Says what this run will do, then the notice of the daily read where this build has one, and asks
+/// once, so that the prompt is the last line. The run goes on where the person sent an empty line:
+/// what was typed before the prompt is thrown away, and any other line shows the prompt again. The
+/// end of the input and a read error are no answer: nothing has been changed, and the run stops. A
+/// run with nothing to do asks nothing, and tells nothing here.
+pub(super) fn opening(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Opened {
     let lines = lines(host, plan, record, surface);
     if lines.is_empty() {
-        return true;
+        return Opened::Go { told: false };
     }
     surface.say(&Shown::said(HEADING));
     for line in lines {
         surface.say(&shown!("  - {}", line));
     }
+    let told = tell_of_the_daily_read(host, surface);
     loop {
         match surface.ask(&Shown::said(PROMPT)) {
-            Some(typed) if typed.is_empty() => return true,
+            Some(typed) if typed.is_empty() => return Opened::Go { told },
             Some(_) => {}
-            None => return false,
+            None => return Opened::Stopped,
         }
     }
 }

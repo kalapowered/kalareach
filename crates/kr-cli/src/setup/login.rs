@@ -1,10 +1,10 @@
 //! The steps that make the host start by itself and keep a laptop awake: the login item, the boot
 //! start, lingering and the stay-awake choice.
 //!
-//! Each step reads what is already done through a command of this program, asks with the answer
-//! yes for a bare return (and so under `--yes`), and changes something only through one command
-//! with one fixed argument list. Which questions show depends on the machine ([`super::start::Machine`]);
-//! no refusal rests on it, since each command refuses root and a keyring host itself.
+//! Each step reads what is already done through a command of this program, asks nothing (the run
+//! asks once, at its opening), and changes something only through one command with one fixed
+//! argument list. Which steps have work depends on the machine ([`super::start::Machine`]); no
+//! refusal rests on it, since each command refuses root and a keyring host itself.
 
 use kr_client::shown;
 use kr_client::shown::Shown;

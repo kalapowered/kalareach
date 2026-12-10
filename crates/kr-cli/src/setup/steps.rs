@@ -235,7 +235,7 @@ pub trait Surface {
 }
 
 /// Whether this installation has an environment identity yet. Reading it creates nothing, and a
-/// command that would create it is not run before the person says yes.
+/// command that would create it is not run only to read what stands.
 #[derive(Clone)]
 pub enum Environment {
     /// The identity is recorded.
@@ -275,7 +275,7 @@ pub struct Host {
     pub supported: bool,
     /// Whether this process runs inside a KalaReach session.
     pub in_session: bool,
-    /// What setup reads of the computer to choose which questions to ask.
+    /// What setup reads of the computer to choose which steps have work.
     pub machine: Machine,
     /// What the notice says of the daily read, where this build holds the address of the pointer.
     pub telling: Option<Vec<Shown>>,
@@ -501,13 +501,29 @@ pub(super) fn act(surface: &dyn Surface, call: &Call) -> Outcome {
     }
 }
 
+/// Tells the person of the daily read, where this build has words for it, and gives whether the
+/// person was shown them. A person learns of the read before the first one: where it goes, what it
+/// tells the site, and both ways to stop it. The words are the notice's own, and only a build that
+/// holds the address of the pointer has any: a build without one reads nothing.
+pub(super) fn tell_of_the_daily_read(host: &Host, surface: &dyn Surface) -> bool {
+    host.telling
+        .as_deref()
+        .is_some_and(|words| surface.told(words))
+}
+
 /// Runs every step the person did not skip, in order, and says each one before it acts. Setup
-/// refuses to start, and changes nothing, as root and on a system that has no host.
+/// refuses to start, and changes nothing, as root and on a system that has no host. `told` is
+/// whether the person was shown the notice of the daily read already, above the opening's prompt:
+/// where it is not, it is said before the first step. `keep` is called with the record so far, and
+/// whether a step has changed something, before the sign-in: a stop in the wait for the browser or at
+/// the pairing's code then leaves the record of every step before it.
 pub fn execute(
     host: &Host,
     plan: &Plan,
     surface: &dyn Surface,
     record: &mut Record,
+    told: bool,
+    keep: &mut dyn FnMut(&Record, bool),
 ) -> Vec<(Step, Outcome)> {
     if let Some(reason) = host.refusal() {
         surface.say(&reason);
@@ -517,15 +533,12 @@ pub fn execute(
             .map(|step| (step, Outcome::Refused(reason.clone())))
             .collect();
     }
-    // A person learns of the daily read before the first one: where it goes, what it tells the
-    // site, and both ways to stop it. The words are the notice's own, and only a build that holds
-    // the address of the pointer has any: a build without one reads nothing.
-    let told = host
-        .telling
-        .as_deref()
-        .is_some_and(|words| surface.told(words));
+    let told = told || tell_of_the_daily_read(host, surface);
     let mut results = Vec::new();
     for step in Step::ALL {
+        if step == Step::Account {
+            keep(record, super::plan::acted(&results));
+        }
         let outcome = if plan.skips(step) {
             Outcome::Skipped
         } else if !plan.takes(step) {
@@ -742,8 +755,8 @@ fn shell_entry(surface: &dyn Surface) -> Outcome {
 
 fn choose_start(host: &Host, surface: &dyn Surface) -> Outcome {
     // The command that shows the start finds this installation's environment, and makes it where
-    // it is not there: it is not run before the person says yes, and where no identity is
-    // recorded there is nothing chosen to read.
+    // it is not there: it is not run only to read, and where no identity is recorded there is
+    // nothing chosen to read.
     let chosen = match &host.environment {
         Environment::Absent => None,
         Environment::Unreadable(reason) => {
@@ -1292,7 +1305,7 @@ fn account(
             ));
         }
         Standing::Unread => return unread(&Call::AccountShow),
-        // A sign-in that waits or finishes is no account yet: the question is asked as before.
+        // A sign-in that waits or finishes is no account yet: the step goes on to its sign-in.
         Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => {}
     }
     if host.in_session {
