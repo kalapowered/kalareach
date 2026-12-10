@@ -1533,8 +1533,6 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_directory_on_the_way_is_passed_over_and_a_refused_last_one_is_not() {
-        use std::os::unix::fs::DirBuilderExt as _;
-
         let scratch = Scratch::new("sandbox");
         let directory =
             std::fs::canonicalize(&scratch.0).expect("the directory as the walk finds it");
@@ -1562,10 +1560,8 @@ mod tests {
             "{said_by_child:?}"
         );
 
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&budget)
-            .expect("the directory the budget ends in");
+        // The first child's store made the budget's directory, with its lock and slots in it.
+        assert!(budget.is_dir(), "the directory the budget ends in");
         let said_by_child = sandboxed(&refusing(&[&folder, &walk, &budget]), &directory, &folder)
             .expect("sandbox-exec ran a moment ago");
         assert_eq!(
