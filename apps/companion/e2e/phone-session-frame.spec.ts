@@ -151,10 +151,17 @@ for (const surface of ['ios', 'android'] as const) {
     await page.locator('.ms-body > .ms-switch').evaluate((slot) => {
       ;(window as unknown as { krSwitch?: Element }).krSwitch = slot.firstElementChild ?? undefined
     })
-    const inChat = await rectangleOf(page, '.ms-body > .ms-switch')
+    // The slot carries the space under the row as its own padding in the terminal view, so that nothing shows through it
+    // where the row stays at the top: the slot's height is the row's and that space. Where it lies and how wide it is, and
+    // the whole rectangle of the row, are the same in both views.
+    const where = async (): Promise<number[][]> => {
+      const [left, top, width] = await rectangleOf(page, '.ms-body > .ms-switch')
+      return [[left, top, width], [...(await rectangleOf(page, '.ms-body > .ms-switch > :first-child'))]]
+    }
+    const inChat = await where()
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-    await expect.poll(() => rectangleOf(page, '.ms-body > .ms-switch'), { message: 'the row stands where it stood in Chat' }).toEqual(inChat)
+    await expect.poll(where, { message: 'the row stands where it stood in Chat' }).toEqual(inChat)
     const same = await page.evaluate(
       () => document.querySelector('.ms-body > .ms-switch')?.firstElementChild === (window as unknown as { krSwitch?: Element }).krSwitch
     )
