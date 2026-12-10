@@ -251,7 +251,15 @@ impl InboxDesk {
                 hosts: Vec::new(),
             };
         };
-        let in_use = device.host_in_use().map(|host| host.host_device_id);
+        // Which host is in use cannot be told when the records cannot be read, so no host is
+        // visited then.
+        let Ok(in_use) = device.host_in_use() else {
+            return InboxHosts {
+                revision: self.owner.revision(),
+                hosts: Vec::new(),
+            };
+        };
+        let in_use = in_use.map(|host| host.host_device_id);
         let hosts: Vec<PairedHost> = listed
             .iter()
             .filter(|host| Some(host.host_device_id) != in_use)

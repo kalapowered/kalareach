@@ -1196,7 +1196,7 @@ pub fn start_pairing<R: tauri::Runtime>(
                 // commands go to, so a phone that has just paired is talking to the host it paired
                 // with without a second step. Once a host is in use, or while one is reached
                 // (a computer's own host, say), this does nothing.
-                if device.host_in_use().is_none()
+                if matches!(device.host_in_use(), Ok(None))
                     && !emitter.state::<AppState>().connection_state().connected
                     && let Some(host) = device.newest_host()
                 {

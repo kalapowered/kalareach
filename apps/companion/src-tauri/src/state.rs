@@ -555,7 +555,9 @@ impl AppState {
                     });
                 }
                 None => {
-                    let host = device.host_in_use();
+                    // Records that cannot be read say nothing about the host in use: there is no
+                    // paired context then, and the command is refused as not connected.
+                    let host = device.host_in_use().ok().flatten();
                     #[cfg(feature = "testing")]
                     self.pauses.device_read.wait();
                     if self.contact.stands_as(&stand) {

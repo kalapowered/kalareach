@@ -90,7 +90,7 @@ async fn choose<R: Runtime>(
                         return Err(unknown_host());
                     }
                     if first_only
-                        && (device.host_in_use().is_some()
+                        && (device.host_in_use()?.is_some()
                             || handle.state::<AppState>().connection_state().connected)
                     {
                         return Err(CommandError::refused("a host is already in use"));
@@ -222,7 +222,7 @@ pub fn resume<R: Runtime>(app: &AppHandle<R>) {
         "this application is reaching the host you chose",
         move || {
             let host = device
-                .host_in_use()
+                .host_in_use()?
                 .ok_or_else(CommandError::not_connected)?;
             Ok(Started {
                 target: target_of(&host),

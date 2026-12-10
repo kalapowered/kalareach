@@ -169,8 +169,11 @@ impl<R: Runtime> HostReach for AppReach<R> {
 
     fn another_host_in_use(&self, host: &PairedHost) -> bool {
         let state = self.app.state::<AppState>();
-        if let Some(chosen) = state.device().ok().and_then(|device| device.host_in_use()) {
-            return chosen.host_device_id != host.host_device_id;
+        match state.device().ok().map(|device| device.host_in_use()) {
+            Some(Ok(Some(chosen))) => return chosen.host_device_id != host.host_device_id,
+            // A host in use that cannot be read is not none: another host may be in use.
+            Some(Err(_)) => return true,
+            Some(Ok(None)) | None => {}
         }
         // None is chosen: only this computer's own host is another one.
         state

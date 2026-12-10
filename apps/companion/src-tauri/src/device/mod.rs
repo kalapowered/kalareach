@@ -327,6 +327,32 @@ impl std::fmt::Debug for Device {
     }
 }
 
+/// What the file that keeps the host in use holds, as one read finds it. The answers are never read
+/// as one another: a file that cannot be read or understood is not an absent one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UseRead {
+    /// There is no file: no host was chosen.
+    Absent,
+    /// The file names this host.
+    Host(DeviceId),
+    /// The file is there and could not be read; the words say why.
+    Unreadable(String),
+    /// The file was read and does not name a host.
+    Invalid(String),
+}
+
+/// Reads the file at `path` that keeps the host in use.
+fn read_use_file(path: &std::path::Path) -> UseRead {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.trim().parse::<DeviceId>().map_or_else(
+            |_| UseRead::Invalid("the file does not name a host".to_owned()),
+            UseRead::Host,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => UseRead::Absent,
+        Err(error) => UseRead::Unreadable(error.to_string()),
+    }
+}
+
 /// What the reader of the release matrix tells at the end of each read.
 fn seen(seen: &Seen) {
     tracing::debug!(observed = ?seen.observed, "the release matrix was read");
@@ -569,9 +595,16 @@ impl Device {
         };
         let origin_file = data.join("pairing-origin");
         let use_file = data.join("command-host");
-        let in_use = std::fs::read_to_string(&use_file)
-            .ok()
-            .and_then(|text| text.trim().parse::<DeviceId>().ok());
+        let in_use = match read_use_file(&use_file) {
+            UseRead::Host(id) => Some(id),
+            UseRead::Absent => None,
+            // Each later read of the file tells its own answer, so a file that cannot be used is
+            // not cached as "none" here.
+            UseRead::Unreadable(words) | UseRead::Invalid(words) => {
+                tracing::warn!(%words, "the file that keeps the host in use cannot be used");
+                None
+            }
+        };
         let origin = std::fs::read_to_string(&origin_file)
             .ok()
             .and_then(|text| RendezvousOrigin::new(text.trim()).ok())
@@ -737,16 +770,30 @@ impl Device {
     }
 
     /// The host this application's commands went to when it last ran or was last told, when this
-    /// computer is still paired with it.
-    #[must_use]
-    pub fn host_in_use(&self) -> Option<PairedHost> {
-        let id = (*lock(&self.in_use))?;
-        self.pairing
+    /// computer is still paired with it: none when no host is in use, and none when the one that
+    /// was is no longer listed.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when a host is in use and the records could not be read. That says
+    /// nothing about which host is in use, so no caller reads it as none.
+    pub fn host_in_use(&self) -> Result<Option<PairedHost>> {
+        let Some(id) = *lock(&self.in_use) else {
+            return Ok(None);
+        };
+        Ok(self
+            .pairing
             .hosts
             .list()
-            .unwrap_or_default()
+            .map_err(|failure| failed(&failure))?
             .into_iter()
-            .find(|host| host.host_device_id == id)
+            .find(|host| host.host_device_id == id))
+    }
+
+    /// What the file that keeps the host in use holds now: absent, a host, unreadable or invalid.
+    #[must_use]
+    pub fn use_read(&self) -> UseRead {
+        read_use_file(&self.use_file)
     }
 
     /// The host this computer paired with last, when it has paired with any.

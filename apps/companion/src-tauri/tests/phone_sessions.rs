@@ -167,7 +167,10 @@ fn code(refusal: &Value) -> &str {
 /// Redeems `invitation` as the phone, over a connection of the phone's own, as its Accept flow does.
 async fn redeem(phone: &Phone, host: &Host, invitation_id: InvitationId) {
     let device = phone.companion.device();
-    let paired = device.host_in_use().expect("a host in use");
+    let paired = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let identity = device.pairing().paired_identity_for(&paired);
     let session = device
         .pairing()
@@ -196,7 +199,12 @@ async fn shared_with(
     session: SessionId,
     selection: RoleSelection,
 ) -> kr_protocol::grant::Grant {
-    let paired = phone.companion.device().host_in_use().expect("a host");
+    let paired = phone
+        .companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host");
     let record = adopted
         .host
         .network()
@@ -3299,7 +3307,12 @@ async fn kr_req_19_08_a_device_revoked_before_its_admission_is_told_the_hosts_wo
     let session = adopted.workers[0].session_id;
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let companion = &phone.companion;
-    let device_id = companion.device().host_in_use().expect("a host").device_id;
+    let device_id = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host")
+        .device_id;
 
     let (arrived, release) = adopted.host.controller().pause_connection_registration();
     let opening = opening_call(companion, session, None, "revoked");
@@ -4443,6 +4456,7 @@ async fn kr_req_19_08_the_watch_after_a_full_budget_says_what_its_last_try_came_
     let host = companion
         .device()
         .host_in_use()
+        .expect("the records read")
         .expect("a host in use")
         .host_device_id;
 
@@ -4614,6 +4628,7 @@ fn host_of(companion: &Companion) -> kr_protocol::ids::DeviceId {
     companion
         .device()
         .host_in_use()
+        .expect("the records read")
         .expect("a host in use")
         .host_device_id
 }
@@ -4886,7 +4901,10 @@ async fn kr_req_19_08_the_main_links_dial_does_not_wait_behind_other_dials() {
     let device = phone.companion.device();
     // A host this phone holds no connection to, so that every place on it is free; the dials reach
     // the governed link and never the real host.
-    let mut elsewhere = device.host_in_use().expect("a host in use");
+    let mut elsewhere = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     elsewhere.host_device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
     let places = companion_tauri::places::budget();
     let others = companion_tauri::places::HOST_CONNECTIONS - 1;
@@ -4971,7 +4989,10 @@ async fn kr_req_19_08_holders_that_ask_for_another_connection_are_refused_and_ev
     let adopted = Adopted::start(1).await;
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let device = phone.companion.device();
-    let paired = device.host_in_use().expect("a host in use");
+    let paired = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let host = paired.host_device_id;
     let places = companion_tauri::places::budget();
     let main_only = places.held_on(host);
@@ -5045,7 +5066,10 @@ async fn kr_req_19_08_the_main_link_reconnects_while_other_dials_hold_every_othe
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let companion = &phone.companion;
     let device = companion.device();
-    let paired = device.host_in_use().expect("a host in use");
+    let paired = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let host = paired.host_device_id;
     let places = companion_tauri::places::budget();
 
@@ -5106,7 +5130,10 @@ async fn kr_req_19_08_a_connection_that_was_not_opened_says_why() {
     let adopted = Adopted::start(1).await;
     let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
     let device = phone.companion.device();
-    let host = device.host_in_use().expect("a host in use");
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     let dial = || async { Connection::paired(&device, &host).await.map(|_| ()) };
 
     // The host refuses the connection for its bound.
@@ -5177,7 +5204,10 @@ async fn kr_req_19_08_the_current_main_link_is_given_its_place_while_a_former_on
     let device = phone.companion.device();
     // A host this phone holds no connection to, so that every place on it is free; the dials reach
     // the governed link and never the real host.
-    let mut elsewhere = device.host_in_use().expect("a host in use");
+    let mut elsewhere = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
     elsewhere.host_device_id = kr_protocol::ids::DeviceId::new(kr_ipc::new_uuid());
     let places = companion_tauri::places::budget();
     let others = companion_tauri::places::HOST_CONNECTIONS - 1;

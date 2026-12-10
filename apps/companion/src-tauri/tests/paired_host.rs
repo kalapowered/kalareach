@@ -99,7 +99,11 @@ async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_cho
     // again of its own accord, and then this one is refused: either way a host is in use.
     let _ = companion_tauri::hosts::use_first_host(companion.app.handle(), paired).await;
     assert!(
-        companion.device().host_in_use().is_some(),
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .is_some(),
         "the choice that did not wait was made"
     );
     connection(companion, true).await;
@@ -371,6 +375,7 @@ async fn a_voice_screen_opens_once_the_person_has_allowed_what_it_may_do() {
     let device_id = companion
         .device()
         .host_in_use()
+        .expect("the records read")
         .expect("the host in use")
         .device_id
         .to_string();
@@ -1227,7 +1232,11 @@ async fn a_phone_its_host_revoked_can_forget_that_host() {
         assert_eq!(refused["code"], "INVALID_ARGUMENT", "{command}: {refused}");
     }
     assert!(
-        companion.device().host_in_use().is_none(),
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .is_none(),
         "no host is the one in use"
     );
 
@@ -1281,7 +1290,13 @@ async fn forgetting_the_host_in_use_ends_the_connection_to_it() {
         .call("session_list", every_session())
         .expect_err("no command goes to a host that was forgotten");
     assert_eq!(refused["code"], "HOST_NOT_CONFIGURED", "{refused}");
-    assert!(companion.device().host_in_use().is_none());
+    assert!(
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .is_none()
+    );
     host.stop().await;
 }
 
@@ -1312,7 +1327,13 @@ async fn a_forget_whose_write_reports_a_failure_once_the_record_is_gone_still_en
         .call("pairing_view", json!({}))
         .expect("the pairing screen");
     assert_eq!(view["hosts"], json!([]), "{view}");
-    assert!(companion.device().host_in_use().is_none());
+    assert!(
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .is_none()
+    );
     let refused = companion
         .call("session_list", every_session())
         .expect_err("no command goes to a host that was forgotten");
@@ -1349,7 +1370,13 @@ async fn a_choice_made_from_a_listing_that_has_since_forgotten_the_host_is_refus
         "{refused:?}"
     );
 
-    assert!(companion.device().host_in_use().is_none());
+    assert!(
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .is_none()
+    );
     let state = companion
         .call("connection_state", json!({}))
         .expect("the connection's state");
@@ -1773,13 +1800,21 @@ async fn a_choice_made_with_a_stale_pairing_changes_nothing() {
         kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([42; 16]));
     let state = companion.app.state::<companion_tauri::AppState>();
     let revision = state.contact_owner().revision();
-    let in_use = companion.device().host_in_use().map(|host| host.device_id);
+    let in_use = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .map(|host| host.device_id);
 
     let refused = companion_tauri::hosts::use_host(companion.app.handle(), stale).await;
     assert!(refused.is_err(), "the stale choice is refused");
     assert_eq!(state.contact_owner().revision(), revision, "no revision");
     assert_eq!(
-        companion.device().host_in_use().map(|host| host.device_id),
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .map(|host| host.device_id),
         in_use,
         "the device's own record of the host in use"
     );
@@ -1846,7 +1881,11 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_is_refuse
         .record(paired_again)
         .expect("the pairing is recorded again");
     let before = state.connection_state();
-    let in_use = companion.device().host_in_use().map(|host| host.device_id);
+    let in_use = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .map(|host| host.device_id);
     assert_eq!(
         in_use,
         Some(other_pairing.device_id),
@@ -1865,7 +1904,11 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_is_refuse
         "the same publication: no revision and the same host in use"
     );
     assert_eq!(
-        companion.device().host_in_use().map(|host| host.device_id),
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .map(|host| host.device_id),
         in_use,
         "the device's own record of the host in use"
     );
@@ -1967,7 +2010,11 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_of_the_sa
             && matches!(&before.host, Some(HostLabel::Paired { reference: shown, .. }) if *shown == reference),
         "the host paired again is selected and connected: {before:?}"
     );
-    let in_use = companion.device().host_in_use().map(|host| host.device_id);
+    let in_use = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .map(|host| host.device_id);
     assert_eq!(
         in_use,
         Some(second.device_id),
@@ -1984,7 +2031,11 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_of_the_sa
         "the same publication: no revision and the same host in use"
     );
     assert_eq!(
-        companion.device().host_in_use().map(|host| host.device_id),
+        companion
+            .device()
+            .host_in_use()
+            .expect("the records read")
+            .map(|host| host.device_id),
         in_use,
         "the device's own record of the host in use"
     );

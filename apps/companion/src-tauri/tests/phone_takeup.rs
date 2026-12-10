@@ -45,6 +45,8 @@ fn in_use(companion: &Companion) -> Option<DeviceId> {
     companion
         .device()
         .host_in_use()
+        .ok()
+        .flatten()
         .map(|host| host.host_device_id)
 }
 
@@ -322,5 +324,52 @@ async fn a_use_file_that_cannot_be_understood_is_not_replaced_by_a_pairing() {
         Some(declared_by(&host)),
         "the choice by hand mends the file"
     );
+    host.stop().await;
+}
+
+/// The reads that the decision stands on keep their answers apart: a use file that is absent, one
+/// that cannot be read and one that cannot be understood are three answers, and a host in use
+/// whose records cannot be read is an error, not none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reads_of_the_records_keep_their_answers_apart() {
+    use companion_tauri::device::UseRead;
+
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    let device = companion.device();
+    let file = phone.data.path().join("command-host");
+
+    assert_eq!(device.use_read(), UseRead::Absent);
+    std::fs::write(&file, "not a host").expect("the file is written");
+    assert!(matches!(device.use_read(), UseRead::Invalid(_)));
+    std::fs::remove_file(&file).expect("the file is removed");
+    std::fs::create_dir(&file).expect("a directory stands in its place");
+    assert!(matches!(device.use_read(), UseRead::Unreadable(_)));
+    std::fs::remove_dir(&file).expect("the place is free");
+    assert!(
+        device.host_in_use().expect("the records read").is_none(),
+        "no host is in use before a pairing"
+    );
+
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    assert!(matches!(device.use_read(), UseRead::Host(_)));
+
+    let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::rename(&list, &aside).expect("the list is put aside");
+    std::fs::create_dir(&list).expect("a directory stands in its place");
+    assert!(
+        device.host_in_use().is_err(),
+        "a host in use whose records cannot be read is an error, not none"
+    );
+    std::fs::remove_dir(&list).expect("the place is free");
+    std::fs::rename(&aside, &list).expect("the list is back");
+    assert!(device.host_in_use().expect("the records read").is_some());
     host.stop().await;
 }
