@@ -47,6 +47,11 @@ const SHORT_PATIENCE: Duration = Duration::from_millis(100);
 /// never ends runs it out.
 const LONG_PATIENCE: Duration = Duration::from_secs(30);
 
+/// The patience of a read that a worker holds back until the read does what the case expects of
+/// it: a read that does not is ended by this, which is far under a case's own deadline.
+#[cfg(unix)]
+const HELD_PATIENCE: Duration = Duration::from_secs(5);
+
 /// How many forwarded reads the worker keeps: a case that sends more has a fault of its own.
 const KEPT_READS: usize = 16;
 
@@ -68,6 +73,10 @@ enum Behaviour {
     AnswerOther,
     /// Writes a frame that is no message of the protocol.
     Garbage,
+    /// Ends what it sends, so that the peer finds the link ended, and keeps reading until the peer
+    /// ends the link too.
+    #[cfg(unix)]
+    HalfClose,
 }
 
 /// What the worker has been sent and has done.
@@ -80,20 +89,53 @@ struct Script {
     ended: AtomicUsize,
     /// How many answers it wrote after a gate opened, whether or not anything could read them.
     gated_answers: AtomicUsize,
+    /// Whether the worker takes a connection only when the one before it has ended.
+    one_at_a_time: bool,
+    /// What the worker saw of its connections, in the order it saw it: `accepted 1`, `ended 1`.
+    /// Only a worker that takes one connection at a time records the end of one.
+    sightings: Mutex<Vec<String>>,
     /// Told whenever one of the above changes.
     changed: Notify,
 }
 
 impl Script {
     fn new(behaviours: Vec<Behaviour>) -> Arc<Self> {
+        Self::made(behaviours, false)
+    }
+
+    /// A worker that takes a connection only when the one before it has ended.
+    #[cfg(unix)]
+    fn one_at_a_time(behaviours: Vec<Behaviour>) -> Arc<Self> {
+        Self::made(behaviours, true)
+    }
+
+    fn made(behaviours: Vec<Behaviour>, one_at_a_time: bool) -> Arc<Self> {
         Arc::new(Self {
             behaviours: Mutex::new(behaviours.into()),
             heard: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             gated_answers: AtomicUsize::new(0),
+            one_at_a_time,
+            sightings: Mutex::new(Vec::new()),
             changed: Notify::new(),
         })
+    }
+
+    fn sight(&self, what: String) {
+        self.sightings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(what);
+        self.changed.notify_waiters();
+    }
+
+    #[cfg(unix)]
+    fn sightings(&self) -> Vec<String> {
+        self.sightings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn reads(&self) -> Vec<(usize, ForwardedRequest)> {
@@ -165,7 +207,7 @@ fn scripted(
                     return;
                 };
                 let number = script.connections.fetch_add(1, Ordering::SeqCst) + 1;
-                script.changed.notify_waiters();
+                script.sight(format!("accepted {number}"));
                 connections.spawn(serve(
                     connection,
                     peer,
@@ -174,6 +216,11 @@ fn scripted(
                     number,
                     Arc::clone(&script),
                 ));
+                if script.one_at_a_time {
+                    // The next connection is taken only when this one has ended.
+                    let _ = connections.join_next().await;
+                    script.sight(format!("ended {number}"));
+                }
             }
         })
     }
@@ -260,6 +307,14 @@ async fn serve(
                 script.changed.notify_waiters();
                 return;
             }
+            #[cfg(unix)]
+            Behaviour::HalfClose => {
+                // The read is heard and not answered. What the worker sends ends, and its own end of
+                // the link stays open until the peer's end of it is gone.
+                let _ = writer.shut_down(std::net::Shutdown::Write);
+                while reader.read_message::<ControlFrame>().await.is_ok() {}
+                return;
+            }
             Behaviour::AnswerWhen(gate) => {
                 let _ = gate.await;
                 let answer = answering(Outcome::Ok(answer_of(session_id, arrival)));
@@ -277,7 +332,17 @@ async fn serve(
 
 /// A daemon with one worker, a stand-in that does what `behaviours` say.
 async fn worker_that(behaviours: Vec<Behaviour>) -> (Silent, Arc<Script>) {
-    let script = Script::new(behaviours);
+    worker_of(Script::new(behaviours)).await
+}
+
+/// A daemon with one worker that takes a connection only when the one before it has ended, a
+/// stand-in that does what `behaviours` say.
+#[cfg(unix)]
+async fn worker_that_takes_one_link_at_a_time(behaviours: Vec<Behaviour>) -> (Silent, Arc<Script>) {
+    worker_of(Script::one_at_a_time(behaviours)).await
+}
+
+async fn worker_of(script: Arc<Script>) -> (Silent, Arc<Script>) {
     let silent = world::fake_world_reached(scripted(Arc::clone(&script))).await;
     (silent, script)
 }
@@ -549,6 +614,48 @@ async fn a_link_the_worker_ended_since_is_replaced_once_and_the_check_runs_befor
         assert_eq!(which(&second), "read 2");
         assert_eq!(script.connections(), 2, "one fresh link");
         assert_eq!(checks.load(Ordering::SeqCst), 2, "before each write");
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// The old link is closed before the fresh one is opened. The worker here takes a connection only
+/// when the one before it has ended, and ends the first only when it finds the daemon's end of it
+/// gone, so a read that opened the second link before it closed the first is never answered: it
+/// runs out of patience at the second link, which the worker does not take.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_the_worker_ended_since_is_closed_before_its_replacement_is_opened() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) =
+            worker_that_takes_one_link_at_a_time(vec![Behaviour::Answer, Behaviour::HalfClose])
+                .await;
+        let first = read_within(&silent, HELD_PATIENCE, &always)
+            .await
+            .expect("the worker answers");
+        assert_eq!(which(&first), "read 1");
+        assert!(
+            slot_holds_a_link(&silent).await,
+            "the link went back to its slot"
+        );
+
+        // The worker hears the second read over the same link, and ends what it sends: the link is
+        // an old one. It takes the next connection only when it has seen this one end.
+        let second = read_within(&silent, HELD_PATIENCE, &always)
+            .await
+            .expect("the read goes again over a fresh link");
+        assert_eq!(which(&second), "read 3");
+        assert_eq!(
+            script.sightings(),
+            ["accepted 1", "ended 1", "accepted 2"],
+            "the first link ended before the second was taken"
+        );
+        assert_eq!(script.reads().len(), 3);
+        assert!(
+            slot_holds_a_link(&silent).await,
+            "the fresh link went back to its slot"
+        );
         end(silent).await;
     })
     .await
