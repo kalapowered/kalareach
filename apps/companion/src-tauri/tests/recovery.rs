@@ -4570,6 +4570,9 @@ async fn a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only
         .served
         .web()
         .fail_with_member(SYNC_PATH, "exchange", 1, Moment::Before);
+    // The start is read before the act that leads to the failed step, so the floor below is
+    // exact: the step sets its retry one window on from itself, which is after this moment.
+    let before = std::time::Instant::now();
     settings
         .set_colour_mode(ColourMode::Dark)
         .await
@@ -4582,7 +4585,6 @@ async fn a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only
         "the failed write is told: {}",
         line_of(&page)
     );
-    let failed_at = std::time::Instant::now();
     assert_eq!(
         colour_in(&bundle_of(&computer, &page).await),
         None,
@@ -4593,7 +4595,7 @@ async fn a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only
     assert!(
         until(Duration::from_secs(10), || async {
             let saved = line_of(&page) == json!({ "state": "saved" });
-            if saved && failed_at.elapsed() < window - Duration::from_millis(300) {
+            if saved && before.elapsed() < window {
                 seen_saved_early.set(true);
             }
             saved
@@ -4604,7 +4606,7 @@ async fn a_failed_write_is_retried_at_the_end_of_the_window_and_saved_shows_only
         !seen_saved_early.get(),
         "it was retried before the window ended"
     );
-    assert!(failed_at.elapsed() >= window - Duration::from_millis(300));
+    assert!(before.elapsed() >= window, "{:?}", before.elapsed());
     assert_eq!(
         colour_in(&bundle_of(&computer, &page).await).as_deref(),
         Some("dark")
@@ -5125,6 +5127,9 @@ async fn every_trigger_shares_one_deadline_and_a_change_in_the_window_stays_sche
     told_at_least(&page, 1, "the start step told the page").await;
     page.call("recovery_turn_on", json!({})).expect("on");
     told_at_least(&page, 2, "the step the turn-on wanted told the page").await;
+    // The start is read before the act that leads to the first write, so the floor below is
+    // exact: the window starts at that write, which is after this moment.
+    let before = std::time::Instant::now();
     settings
         .set_colour_mode(ColourMode::Dark)
         .await
@@ -5136,7 +5141,6 @@ async fn every_trigger_shares_one_deadline_and_a_change_in_the_window_stays_sche
         })
         .await
     );
-    let first = std::time::Instant::now();
 
     // Inside the window: a change (one trigger) and a cover that reaches the service (another).
     settings
@@ -5168,11 +5172,7 @@ async fn every_trigger_shares_one_deadline_and_a_change_in_the_window_stays_sche
         .await,
         "the change inside the window was kept scheduled"
     );
-    assert!(
-        first.elapsed() >= window - Duration::from_millis(300),
-        "{:?}",
-        first.elapsed()
-    );
+    assert!(before.elapsed() >= window, "{:?}", before.elapsed());
     assert!(
         until(Duration::from_secs(10), || async {
             line_of(&page) == json!({ "state": "saved" })
