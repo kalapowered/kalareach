@@ -20,7 +20,7 @@ pub mod hosts;
 pub mod identity;
 pub mod usefile;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
-use kr_client::pairing::paired::{PairedHost, PairedHosts, Records, Resumable};
+use kr_client::pairing::paired::{ForgetOutcome, PairedHost, PairedHosts, Records, Resumable};
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::matrix::Pins;
 use kr_client::services::matrix::reader::{MatrixReader, PERIOD, RealPace, Seen, Wall};
@@ -347,6 +347,14 @@ fn listed_as(pairing: &Pairing, mark: usefile::Mark) -> Option<PairingId> {
         .find(|id| usefile::Mark::of(id) == mark)
 }
 
+/// The digests of the pairings in `listed`.
+fn marks_of(listed: &[PairedHost]) -> BTreeSet<usefile::Mark> {
+    listed
+        .iter()
+        .map(|each| usefile::Mark::of(&PairingId::of(each)))
+        .collect()
+}
+
 /// The ONE listed pairing with the host identity `host`; none when no pairing or two declare it
 /// (the writers cannot make two, so that is a damaged file's case).
 fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
@@ -397,10 +405,7 @@ fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<Option<Pairin
     let in_use = old.and_then(|host| only_declaring(&listed, host));
     let state = usefile::UseState {
         in_use: in_use.as_ref().map(usefile::Mark::of),
-        seen: listed
-            .iter()
-            .map(|each| usefile::Mark::of(&PairingId::of(each)))
-            .collect(),
+        seen: marks_of(&listed),
     };
     usefile::write(file, &state).map_err(|error| error.to_string())?;
     Ok(in_use)
@@ -1009,32 +1014,99 @@ impl Device {
     /// computer, one that revoked it among them. The host keeps whatever it holds of this device;
     /// that is the host's to remove.
     ///
+    /// The file that keeps the host in use is written FIRST, with no host in use when this one was,
+    /// and with every listed pairing seen when this one was in use or had not been seen, so a
+    /// pairing that was owed is not taken in its place. Then the record goes, and with it the
+    /// waiting attempt that names the host, in one hold of the records' writer lock, so a later
+    /// start does not resume an attempt that brings the record back. Then the file is written a
+    /// second time with what the records list now, so no pairing that was seen outlives its record:
+    /// a host that gives the same identities again is a new pairing, and is owed.
+    ///
     /// A write of the records can report a failure after the record is gone, as one does whose
     /// last step, making the rename durable, fails. What the records hold decides: a host no longer
     /// in them is forgotten whatever the write said, and the rest of the forgetting is done, so no
-    /// connection is kept to a host this computer does not list.
+    /// connection is kept to a host this computer does not list. The second write of the file that
+    /// fails leaves the pairing seen until the next decision cuts it: a host that gives the same
+    /// identities again is then not taken by itself, and the person picks it.
+    ///
+    /// The caller holds the choice gate, which is the file's one lock against another writer.
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the records could not be changed, and then nothing is.
+    /// Returns a local failure when the file could not be read or written or the records could not
+    /// be changed, and then nothing is removed and the host stays in use.
     pub fn forget_host(&self, host: DeviceId) -> Result<bool> {
-        if let Err(failure) = self.pairing.hosts.forget(host) {
-            // Still listed, or not readable: the host is not known to be forgotten.
-            if self.is_paired_with(host).unwrap_or(true) {
-                return Err(failed(&failure));
+        let listed = self
+            .pairing
+            .hosts
+            .list()
+            .map_err(|failure| failed(&failure))?;
+        let target = listed
+            .iter()
+            .find(|each| each.host_device_id == host)
+            .map(PairingId::of);
+        let (before, readable) = match usefile::read(&self.use_file) {
+            UseRead::State(state) => (state, true),
+            UseRead::Absent => (
+                usefile::UseState {
+                    in_use: None,
+                    seen: marks_of(&listed),
+                },
+                false,
+            ),
+            // A choice by hand mends a file that cannot be understood, and so does this.
+            UseRead::Invalid(_) | UseRead::Old(_) => (usefile::UseState::default(), false),
+            UseRead::Unreadable(words) => {
+                return Err(CommandError::local_failure(format!(
+                    "this device could not read its saved choice of computer: {words}"
+                )));
             }
-        }
-        let was_in_use = {
-            let mut in_use = lock(&self.in_use);
-            let was = in_use.is_some_and(|id| id.host_device_id == host);
-            if was {
-                *in_use = None;
-            }
-            was
         };
+        let cached = *lock(&self.in_use);
+        let was_in_use = cached.is_some_and(|id| id.host_device_id == host)
+            || target.is_some_and(|id| before.in_use == Some(usefile::Mark::of(&id)));
+        let mut first = before.clone();
         if was_in_use {
-            // A choice left behind names no record, so nothing reads it as a host in use.
-            let _ = std::fs::remove_file(&self.use_file);
+            first.in_use = None;
+        }
+        if was_in_use || !target.is_some_and(|id| before.seen.contains(&usefile::Mark::of(&id))) {
+            first.seen.extend(marks_of(&listed));
+        }
+        let kept_in_use = if was_in_use { None } else { cached };
+        let written = !(readable && first == before);
+        if written && !self.write_use_if(&listed, &first, kept_in_use)? {
+            return Err(CommandError::refused(
+                "the list of computers changed while this one was forgotten: try again",
+            ));
+        }
+        let pairing = target.map_or(host, |id| id.device_id);
+        let outcome = self.pairing.hosts.forget_if(host, pairing);
+        let refusal = match outcome {
+            Ok(ForgetOutcome::Gone { .. }) => None,
+            Ok(ForgetOutcome::Changed) => Some(CommandError::refused(
+                "this computer's pairing with that host changed: try again",
+            )),
+            Ok(ForgetOutcome::Kept { error, .. }) | Err(error) => Some(failed(&error)),
+        };
+        if let Some(refusal) = refusal {
+            // Nothing is removed, so the file goes back to what it held and the host stays in use.
+            if written && readable {
+                let _ = self.write_use_if(&listed, &before, cached);
+            }
+            self.remember_in_use(cached);
+            return Err(refusal);
+        }
+        self.remember_in_use(kept_in_use);
+        if let Ok(left) = self.pairing.hosts.list() {
+            let second = usefile::UseState {
+                in_use: first.in_use,
+                seen: first.seen.intersection(&marks_of(&left)).copied().collect(),
+            };
+            if second != first
+                && let Err(error) = self.write_use_if(&left, &second, kept_in_use)
+            {
+                tracing::warn!(%error, "the pairings seen could not be cut after a host was forgotten");
+            }
         }
         lock(&self.contact).remove(&host);
         // A lease kept for a host this computer forgot is not one a later pairing with it may reuse.

@@ -74,6 +74,23 @@ async fn until_in_use(companion: &Companion, within: Duration) -> Option<DeviceI
     .ok()
 }
 
+/// Waits until the application's connection is up, for at most `within`.
+async fn until_connected(companion: &Companion, within: Duration) -> bool {
+    tokio::time::timeout(within, async {
+        loop {
+            if companion
+                .call("connection_state", json!({}))
+                .is_ok_and(|state| state["connected"] == true)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
 /// Lets every choice that is under way end: each one that reaches the pause inside the gate is let
 /// go, until none has come for [`QUIET`], and then the gate is taken once.
 async fn until_no_choice_is_under_way(companion: &Companion) {
@@ -97,7 +114,7 @@ async fn until_no_choice_is_under_way(companion: &Companion) {
 
 /// Records `host` as a host this computer is paired with, as a device that is not its owner, in the
 /// records under `data`, with no application running.
-fn list_without_an_application(data: &Path, host: &Host, name: &str) {
+fn list_without_an_application(data: &Path, host: &Host, name: &str) -> PairedHost {
     let identity = host.network().pairing().identity();
     let record = PairedHost {
         host_device_id: identity.device_id,
@@ -114,8 +131,9 @@ fn list_without_an_application(data: &Path, host: &Host, name: &str) {
     };
     PairedHosts::open(data.join(HOSTS_DIRECTORY))
         .expect("the records open")
-        .record(record)
+        .record(record.clone())
         .expect("the host is recorded");
+    record
 }
 
 /// The file that the first start of a fresh install writes: no host in use and nothing seen, so a
@@ -633,4 +651,152 @@ async fn a_file_that_cannot_be_read_is_not_migrated_and_a_pairing_is_still_allow
         UseRead::Unreadable(_)
     ));
     host.stop().await;
+}
+
+/// A forget whose first write fails removes nothing: the host stays listed and in use, its
+/// connection stays, and the words say why. Once the write can be made the forget goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_whose_first_write_fails_removes_nothing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection is up"
+    );
+    let blocked = phone.data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+
+    let reference = reference_for(companion, &host);
+    let refused = companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect_err("the forget is refused");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not save its choice")),
+        "the refusal says why: {refused}"
+    );
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&host)),
+        "the host stays listed and in use"
+    );
+    assert_eq!(
+        companion
+            .call("connection_state", json!({}))
+            .expect("the connection's state")["connected"],
+        true,
+        "its connection stays"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect("the forget goes through once the file can be written");
+    assert_eq!(in_use(companion), None);
+    host.stop().await;
+}
+
+/// A host that is forgotten and paired with again is a new pairing: it is taken up once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    let reference = reference_for(companion, &host);
+    companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect("the host is forgotten");
+    assert_eq!(in_use(companion), None, "none is in use after the forget");
+
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the new pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let chosen = state.contact_owner().stand().choice;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        state.contact_owner().stand().choice,
+        chosen,
+        "a later decision chooses nothing again"
+    );
+    host.stop().await;
+}
+
+/// A pairing that was seen and then forgotten is cut from what is seen, so a pairing that comes
+/// back with the same three identities is owed again: of the two pairings owed the last is taken
+/// and the other is seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_again() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let a = Host::start(&owner).await;
+    let b = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record_a = list_without_an_application(data.path(), &a, "A");
+    let record_b = list_without_an_application(data.path(), &b, "B");
+    let seen_a = UseState {
+        in_use: None,
+        seen: marks_of(std::slice::from_ref(&record_a)),
+    };
+    std::fs::write(data.path().join("command-host"), seen_a.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &a);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+
+    // The decision waits before the gate while A is forgotten and comes back.
+    let mut waiting = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let handle = companion.app.handle().clone();
+    let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
+    waiting.reached().await;
+    let reference = reference_for(companion, &a);
+    companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect("A is forgotten");
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(record_a.clone())
+        .expect("A is recorded again with the same identities");
+    waiting.release();
+    tokio::time::timeout(TAKEN_WITHIN, asked)
+        .await
+        .expect("the decision ends")
+        .expect("the ask ends");
+
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&a)),
+        "the last pairing owed is taken"
+    );
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: Some(Mark::of(&PairingId::of(&record_a))),
+            seen: marks_of(&[record_b, record_a]),
+        }),
+        "the other pairing is seen by the same write"
+    );
+    a.stop().await;
+    b.stop().await;
 }
