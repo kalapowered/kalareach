@@ -555,6 +555,10 @@ enum Climbing {
 /// told apart by this check: a second view of the root whose parent has the root's identity reads
 /// as the top there. Such a layout needs the right to mount, and the daemon and the worker read
 /// the same chain of the same objects from it.
+///
+/// A Linux kernel older than 5.8 does not report the mount a handle was resolved through, so every
+/// climb that reaches the top stops there and a start held to a chain is always refused: it fails
+/// closed.
 #[cfg(unix)]
 fn climbing(
     here: ObjectIdentity,
