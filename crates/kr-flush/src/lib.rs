@@ -92,16 +92,16 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// system, ground 2 on a build for an iOS device alone. Five things decide it. The owner of the
 /// directory is another account's, or not (this account's, or the system did not say). The write
 /// test is `access(W_OK)`, which succeeds, fails with EPERM, fails with EACCES or EROFS, or fails
-/// otherwise: a failure to ask is not proof that writing is forbidden. The flush's own error is read
-/// for whether it was EPERM, by its raw error number: the kind of error also holds EACCES. Owner
-/// and write test are both about the real user, which is the user every process of this product
-/// runs as; the effective user is the same one. The build is for an iOS device or it is not: a
-/// build for an iOS device is a build for an iPhone or an iPad, and the same build where a Mac runs
-/// it, and it is neither the simulator's build nor Mac Catalyst's. The directory lies above this
-/// process's home or it does not: the home is `HOME` made real, kept for the process once it has
-/// been made, and a directory is above it when the home lies below the directory by path
-/// components; the home itself is not above it. The home is looked for only where ground 2 can use
-/// it: on a build for an iOS device, after a flush that failed with EPERM. The grounds:
+/// otherwise: a failure to ask is not proof that writing is forbidden. The flush's own error is
+/// read for whether it was EPERM, by its raw error number: the kind of error also holds EACCES.
+/// Owner and write test are both about the real user, which is the user every process of this
+/// product runs as; the effective user is the same one. The build is for an iOS device or it is
+/// not: a build for an iOS device is a build for an iPhone or an iPad, and the same build where a
+/// Mac runs it, and it is neither the simulator's build nor Mac Catalyst's. The directory lies
+/// above this process's home or it does not: the home is `HOME` made real, kept for the process
+/// once it has been made, and a directory is above it when the home lies below the directory by
+/// path components; the home itself is not above it. The home is looked for only where ground 2
+/// can use it: on a build for an iOS device, after a flush that failed with EPERM. The grounds:
 ///
 /// 1. Another account owns the directory, and the write test fails with EACCES or EROFS: the
 ///    permissions, or a read-only filesystem, keep this process out of a directory that is not its
@@ -109,21 +109,22 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///    (it refuses `/` to an Android application) and a filesystem that cannot flush a directory at
 ///    all (the system's root, for another program) are passed over alike. This is the ground the
 ///    walk always had.
-/// 2. The build is for an iOS device, the flush itself failed with EPERM, and the directory is above
-///    this process's home. Neither the owner nor the write test is part of this ground: their
-///    answers do not matter to it. It rests on an assumption: the system sets `HOME` to the
-///    container that it made for the application, and the application makes no name above it, so no
-///    name in a directory above the home is this process's, and a flush of one that the system
-///    refused has nothing to make durable. Nothing in the phone's application sets `HOME`. A `HOME` below a
-///    folder that this product made, or in which it makes a folder for a store, is outside the
-///    assumption. The ground never reaches the home or a folder in it.
+/// 2. The build is for an iOS device, the flush itself failed with EPERM, and the directory is
+///    above this process's home. Neither the owner nor the write test is part of this ground:
+///    their answers do not matter to it. It rests on an assumption: the system sets `HOME` to the
+///    container that it made for the application, and the application makes no name above it, so
+///    no name in a directory above the home is this process's, and a flush of one that the system
+///    refused has nothing to make durable. Nothing in the phone's application sets `HOME`. A
+///    `HOME` below a folder that this product made, or in which it makes a folder for a store, is
+///    outside the assumption. The ground never reaches the home or a folder in it.
 ///
-/// Off a device there is no second ground. No build off an iOS device runs in a sandbox that
-/// refuses with EPERM: macOS and Linux ship with none, and Android's policy answers EACCES, which
-/// ground 1 decides. The refusal of a directory by a sandbox does not show that this process cannot
-/// add a name to it (measured below), so a process that made its own home in a refused directory
-/// would lose the flush of a name it made. A refusal by a sandbox is reported there, unless ground 1
-/// applies, as it was before this part.
+/// Off a device there is no second ground. No shipped build off an iOS device runs in a sandbox
+/// that refuses with EPERM: macOS and Linux ship with none, and Android's policy answers EACCES,
+/// which ground 1 decides. Only a test of this crate does: its sandbox case runs a Mac test build
+/// under such a sandbox. The refusal of a directory by a sandbox does not show that this process
+/// cannot add a name to it (measured below), so a process that made its own home in a refused
+/// directory would lose the flush of a name it made. A refusal by a sandbox is reported there,
+/// unless ground 1 applies, as it was before this part.
 ///
 /// The two grounds as a table:
 ///
@@ -172,12 +173,13 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///
 /// Each ground rests on what is stated here, and no more is claimed. Under ground 1 the directory
 /// is another account's, and its permissions, or a read-only filesystem, keep this process out of
-/// it now. Ground 2 rests on its assumption, which is a condition and not an established fact: where
-/// `HOME` is the container that the system made, no name above it is this process's. Neither
-/// ground claims that a refusal lasts, or that a refused directory refuses every name in it.
+/// it now. Ground 2 rests on its assumption, which is a condition and not an established fact:
+/// where `HOME` is the container that the system made, no name above it is this process's.
+/// Neither ground claims that a refusal lasts, or that a refused directory refuses every name in
+/// it.
 ///
-/// Four reports are not cured here, and the step word of the pairing store's message says which
-/// one a device shows.
+/// Four reports are not cured here, and the step word of the pairing store's message, with the
+/// path and the build's number, says which one a device shows.
 ///
 /// 1. `inspect <folder>`: the sandbox refused the walk's look at a name deeper on the way. The walk
 ///    flushes, or passes over, the directory that holds a name, then looks at the name, then goes
@@ -191,9 +193,9 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///    cover the folder, because the home could not be made real or the folder is not above it. It
 ///    has the same words as the report before this part, and as report 2: the step word with the
 ///    path tells it from report 2, and the build's number tells it from the report before this
-///    part. Where the metadata of a folder down to the home is refused, the path resolver fails with
-///    EPERM (measured above); if that happens before any success was kept there is no home, and
-///    this report shows. A home kept earlier is not taken away by a later refused look.
+///    part. Where the metadata of a folder down to the home is refused, the path resolver fails
+///    with EPERM (measured above); if that happens before any success was kept there is no home,
+///    and this report shows. A home kept earlier is not taken away by a later refused look.
 ///
 /// The directory a store works in is not on the way: a failure there is always reported.
 #[cfg(unix)]
@@ -1368,12 +1370,17 @@ mod tests {
     const CHILD_DIRECTORIES: &str = "KR_FLUSH_HOME_CHILD_DIRECTORIES";
 
     /// Run by the home cases in a child process of this test program, which has the `HOME` that its
-    /// parent gave it and the process-wide memory of `real_home` to itself. In the mode `sequence` it
-    /// asks `real_home` three times, and makes the directory `HOME` names between the first call and
-    /// the second, and takes it away again before the third. Otherwise it flushes each directory of
-    /// its list with this crate's own flush, gives the flush's error (EPERM, made here where the
-    /// flush did not fail with it) to the whole answer for a build for an iOS device and for any
-    /// other build, and prints what each answered.
+    /// parent gave it and the process-wide memory of `real_home` to itself. In the mode `sequence`
+    /// it asks `real_home` three times, and makes the directory `HOME` names between the first call
+    /// and the second, and takes it away again before the third. Otherwise it flushes each
+    /// directory of its list with this crate's own flush and prints, for each, a `flush` line that
+    /// says whether that real flush failed with EPERM. It gives the whole answer, for a build for
+    /// an iOS device (a `device` line) and for any other build (an `other` line), the flush's
+    /// error where the flush failed with EPERM and an EPERM made here where it did not. A `public`
+    /// line says what `may_pass_over` itself answers to that error, which is the answer of this
+    /// test program's own build. An `io`, an `access` and a `numberless` line say what a build for
+    /// an iOS device answers to an error that is not EPERM: an input or output error, EACCES, and
+    /// a refusal that has no error number.
     #[cfg(unix)]
     #[test]
     #[ignore = "a child of the home cases"]
@@ -1518,7 +1525,10 @@ mod tests {
     /// The home is found by its real spelling. A child whose `HOME` is spelled through a link finds
     /// that the directories above the home, as the walk spells them, are above it: a build for an
     /// iOS device passes them over, whatever the write test says, and any other build reports them.
-    /// The home itself, what lies in it and what lies elsewhere are reported by both.
+    /// The home itself, what lies in it and what lies elsewhere are reported by both. The `public`
+    /// line is the same as the `other` line, because this test program is not a build for an iOS
+    /// device, and the `io`, `access` and `numberless` lines show that a build for an iOS device
+    /// reports the directories above the home when the error is not EPERM.
     #[cfg(unix)]
     #[test]
     fn a_device_build_finds_a_home_spelled_through_a_link_by_its_real_spelling() {
@@ -1624,8 +1634,8 @@ mod tests {
 
     /// The profile of a sandbox that lets a program do everything except read or write the
     /// directories `refused` themselves. `None` where a path cannot be written in the profile's
-    /// language without a doubt of its meaning: it is not text, or it holds a quote, a backslash or a
-    /// control character.
+    /// language without a doubt of its meaning: it is not text, or it holds a quote, a backslash or
+    /// a control character.
     #[cfg(target_os = "macos")]
     fn refusing(refused: &[&Path]) -> Option<String> {
         let named = refused
@@ -1644,8 +1654,8 @@ mod tests {
 
     /// Under the system's own sandbox, which refuses reading and writing of the first directory
     /// below the root on the scratch directory's path (`/private` on macOS) and of the scratch
-    /// directory itself, the flush of each fails with the system's EPERM. A child whose `HOME` is the
-    /// scratch directory's home, spelled through the links of the scratch directory's own path,
+    /// directory itself, the flush of each fails with the system's EPERM. A child whose `HOME` is
+    /// the scratch directory's home, spelled through the links of the scratch directory's own path,
     /// finds both above the home: a build for an iOS device passes them over, any other build
     /// reports them, and the home itself and what lies in it are reported by both. With the home
     /// elsewhere, both builds report both. One probe before the first child applies a profile that
