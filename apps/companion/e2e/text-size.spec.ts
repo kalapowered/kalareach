@@ -1193,12 +1193,12 @@ test.describe('a passing message', () => {
     // timer that waited for the person to read to the end would leave it on the screen for good. The
     // page's clock is moved on by the case, past the longest a message stays, and no time is waited.
     //
-    // The words overflow their box only with no file on the draft: the picked file's row comes into the
-    // composer a moment after the message, and with the file on the draft the card is held under the top
-    // bar as one line (the case above says why). Whether the row or the measure comes first is the speed
-    // of the runner, so the case does not hope for the order: it arranges the state, as the case above
-    // does. The card is held as a pointer holds it, the file is taken off the draft, and the card is
-    // measured once the composer is at rest.
+    // The words overflow their box only with no file on the draft: the picked file's row and its path come
+    // into the composer as the message does, and with the file on the draft the card is held under the top
+    // bar as one line (the case above says why). Whether they or the measure come first is the speed of
+    // the runner, so the case does not hope for the order: it arranges the state, as the case above does.
+    // The card is held as a pointer holds it, the file is taken off the draft, and the card is measured
+    // once the composer is at rest.
     //
     // A held message counts no time and its stay starts afresh when it is let go, so this long message has
     // the whole of `TOAST_CEILING_MS` left then, and the length of the arrangement takes nothing of it.
@@ -1238,11 +1238,30 @@ test.describe('a passing message', () => {
       await expect(toast, 'a held message is still there once the longest stay has gone by').toBeVisible()
       await expect(toast, 'and it is not on its way out').not.toHaveAttribute('data-leaving', 'true')
 
+      // The page sees the release in tasks of its own and sets the message's stay after them: the case waits
+      // until a timer of a second or more stands, as the stay is, and only then moves the clock.
+      await page.evaluate(() => {
+        const set = window.setTimeout.bind(window)
+        window.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+          if ((delay ?? 0) >= 1_000) {
+            window.setTimeout = set
+            Object.assign(window, { stayStands: true })
+          }
+          return set(handler, delay, ...args)
+        }) as typeof window.setTimeout
+      })
       await letGo()
+      await page.waitForFunction(() => Reflect.get(window, 'stayStands') === true)
       await page.clock.runFor(1_000)
       await expect(toast, 'it is still there a moment later').toBeVisible()
+      await expect(toast, 'and it is not on its way out').not.toHaveAttribute('data-leaving', 'true')
       await page.clock.runFor(TOAST_CEILING_MS)
-      await expect(toast, 'and gone once the longest a message stays has gone by').toHaveCount(0)
+      await expect(
+        page.locator('.toast:not([data-leaving="true"])'),
+        'and it is on its way out, or gone, once the longest a message stays has gone by'
+      ).toHaveCount(0)
+      await page.clock.runFor(1_000)
+      await expect(toast, 'and gone once its fade has ended').toHaveCount(0)
     })
 
     test(`keeps the notice of a file with a short name on a few lines at the largest size on ${surface}`, async ({
