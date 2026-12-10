@@ -1326,10 +1326,12 @@ async fn another_terminal_as_standard_input_cannot_answer_the_opening_of_setup()
     drop(other);
 }
 
-/// An interrupt at the opening ends the run, changes nothing and writes no record, and the host
-/// holds no invitation.
+/// An interrupt at the opening ends the run with a failure status, and the host holds no
+/// invitation: the pairing never started. The record is not looked at here, because every step but
+/// the pairing is skipped and nothing in this run could write one; that a stop at the opening
+/// writes no record is the case of `tests/setup.rs` whose steps have work to do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_interrupt_at_the_opening_of_setup_changes_nothing_and_writes_no_record() {
+async fn an_interrupt_at_the_opening_of_setup_ends_the_run_and_starts_no_pairing() {
     let host = Host::start().await;
     let mut terminal = host.setup_on_terminal(&[], None);
     terminal
@@ -1340,15 +1342,6 @@ async fn an_interrupt_at_the_opening_of_setup_changes_nothing_and_writes_no_reco
         panic!("an interrupt did not end setup: {}", terminal.output.text());
     };
     assert_ne!(code, 0, "an interrupt is not an answer: {printed}");
-    assert!(
-        !host
-            .temp
-            .paths()
-            .state_root()
-            .join(kr_cli::setup::plan::Record::FILE)
-            .exists(),
-        "an interrupt at the opening wrote a record"
-    );
     host.no_invitation_is_open("an interrupt does not answer the opening");
 }
 
