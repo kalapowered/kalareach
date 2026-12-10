@@ -899,3 +899,105 @@ async fn checked_clear_local_read_cannot_distinguish_a_devices_draft_from_a_miss
     assert_eq!(service.draft(&device, foreign.draft_id).unwrap(), foreign);
     owner.serving.abort();
 }
+
+/// A local caller that sends one of the daemon's three questions about an offered file is refused
+/// by name, with the question's own request number. A worker's answer is no request, so its
+/// refusal carries request number zero. The connection stays open after each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
+    use kr_protocol::ids::{OfferId, QuestionId, SessionId};
+    use kr_protocol::offer::{
+        OfferCloseAnswer, OfferCloseReason, OfferCloseRequest, OfferConfirmAnswer,
+        OfferConfirmRequest, OfferSourceAnswer, OfferSourceRequest, OfferStanding,
+    };
+    use kr_protocol::scalars::{Nullable, U64, Uuid};
+
+    let (temp, controller, _clock) = daemon().await;
+    let listener = bound(&temp);
+    let mut caller = Caller::negotiated(&temp, &controller, &listener, StreamKind::Control).await;
+    let offer_id = OfferId::new(Uuid::from_bytes([3; 16]));
+    let session_id = SessionId::new(Uuid::from_bytes([2; 16]));
+    let questions = [
+        (
+            ControlFrame::OfferSource(OfferSourceRequest {
+                request_id: RequestId::new(41),
+                offer_id,
+                session_id,
+            }),
+            41,
+            "offer_source",
+        ),
+        (
+            ControlFrame::OfferConfirm(OfferConfirmRequest {
+                request_id: RequestId::new(42),
+                offer_id,
+            }),
+            42,
+            "offer_confirm",
+        ),
+        (
+            ControlFrame::OfferClose(OfferCloseRequest {
+                request_id: RequestId::new(43),
+                offer_id,
+                reason: OfferCloseReason::Acknowledged,
+            }),
+            43,
+            "offer_close",
+        ),
+    ];
+    for (frame, number, name) in questions {
+        caller
+            .writer
+            .write_message(&frame)
+            .await
+            .expect("writes the question");
+        let ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Error(error),
+            ..
+        }) = caller.read().await
+        else {
+            panic!("{name} is refused");
+        };
+        assert_eq!(request_id, RequestId::new(number), "{name}");
+        assert_eq!(error.code, ErrorCode::UnsupportedSchema, "{name}");
+        assert!(error.message.starts_with(name), "{error:?}");
+    }
+    let answers = [
+        ControlFrame::OfferSourceAnswer(Box::new(OfferSourceAnswer {
+            request_id: RequestId::new(41),
+            question_id: QuestionId::new(Uuid::from_bytes([4; 16])),
+            parent_path: "/home/owner/work".to_owned(),
+            name: "report.pdf".to_owned(),
+            device: U64::new(7),
+            file_id: U64::new(9),
+            byte_len: U64::new(10),
+            modified_ms: Nullable::null(),
+        })),
+        ControlFrame::OfferConfirmAnswer(OfferConfirmAnswer {
+            request_id: RequestId::new(42),
+            standing: OfferStanding::StillOpen,
+        }),
+        ControlFrame::OfferCloseAnswer(OfferCloseAnswer {
+            request_id: RequestId::new(43),
+        }),
+    ];
+    for frame in answers {
+        caller
+            .writer
+            .write_message(&frame)
+            .await
+            .expect("writes the answer");
+        let ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Error(error),
+            ..
+        }) = caller.read().await
+        else {
+            panic!("an answer is refused");
+        };
+        assert_eq!(request_id, RequestId::new(0));
+        assert_eq!(error.code, ErrorCode::UnsupportedSchema);
+    }
+    caller.serving.abort();
+}

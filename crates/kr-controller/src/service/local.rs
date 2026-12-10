@@ -1413,6 +1413,37 @@ impl Controller {
                     }
                     continue;
                 }
+                // The daemon's three questions to a worker about an offered file. Each is a
+                // request, so a local caller that sends one is refused by name with the request's
+                // own identifier.
+                ControlFrame::OfferSource(request) if negotiated => error_reply(
+                    request.request_id,
+                    ErrorCode::UnsupportedSchema,
+                    "offer_source is a question the control daemon asks a worker: it is not served here",
+                ),
+                ControlFrame::OfferConfirm(request) if negotiated => error_reply(
+                    request.request_id,
+                    ErrorCode::UnsupportedSchema,
+                    "offer_confirm is a question the control daemon asks a worker: it is not served here",
+                ),
+                ControlFrame::OfferClose(request) if negotiated => error_reply(
+                    request.request_id,
+                    ErrorCode::UnsupportedSchema,
+                    "offer_close is a question the control daemon asks a worker: it is not served here",
+                ),
+                // The worker's three answers are no request, so the refusal carries no request
+                // number.
+                ControlFrame::OfferSourceAnswer(_)
+                | ControlFrame::OfferConfirmAnswer(_)
+                | ControlFrame::OfferCloseAnswer(_)
+                    if negotiated =>
+                {
+                    error_reply(
+                        RequestId::new(0),
+                        ErrorCode::UnsupportedSchema,
+                        "a worker's answer about an offered file is not taken on a local connection",
+                    )
+                }
                 _ => error_reply(
                     RequestId::new(0),
                     ErrorCode::UnsupportedSchema,

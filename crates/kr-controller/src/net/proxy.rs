@@ -869,6 +869,16 @@ async fn read_loop(
             // deadline the daemon accepted rather than this window, so nothing here uses it.
             ControlFrame::Event(ControlEvent::ActionWindowRenewed(_) | ControlEvent::Keepalive) => {
             }
+            // The daemon's questions about an offered file, and a worker's answers to them, travel
+            // on an offer connection and never on a proxy link. This loop only reads and holds no
+            // writer, so a question that arrives here, from a worker that asks nothing, cannot be
+            // refused on the link: the link ends, as it does for each of the answers.
+            ControlFrame::OfferSource(_)
+            | ControlFrame::OfferConfirm(_)
+            | ControlFrame::OfferClose(_)
+            | ControlFrame::OfferSourceAnswer(_)
+            | ControlFrame::OfferConfirmAnswer(_)
+            | ControlFrame::OfferCloseAnswer(_) => break,
             // A worker does not send a proxy anything else. Carrying on would mean deciding, frame
             // by frame, which of its messages to believe.
             _ => break,

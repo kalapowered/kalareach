@@ -291,6 +291,15 @@ fn setup_requires_negotiation_and_effective_management_on_the_pairing() {
     ));
 }
 
+/// The refusal a device is given for a question that belongs between the daemon and a worker,
+/// naming the frame.
+fn offer_frame_refusal(frame: &str) -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::UnsupportedSchema,
+        format!("{frame} is a question the control daemon asks a worker: it is not served here"),
+    )
+}
+
 impl RemoteConnection {
     fn pairing_caller(&self, decided: &Asked) -> super::super::owner::Caller {
         let permitted = &decided.decision.decided.permitted;
@@ -312,7 +321,9 @@ impl RemoteConnection {
     ///
     /// Returns `None` for a frame that does not belong on this ingress, which ends the connection:
     /// the union is closed so that a receiver can name what arrived, and naming it is only worth
-    /// anything if it then refuses it.
+    /// anything if it then refuses it. The daemon's three questions to a worker are the one
+    /// exception: each is a request, so each is refused with its own identifier and the connection
+    /// stays.
     pub async fn answer(
         &self,
         received: kr_transport::listener::ReceivedFrame,
@@ -383,12 +394,22 @@ impl RemoteConnection {
             | ControlFrame::DesktopChecks(_)
             | ControlFrame::DesktopChecksAnswer(_)
             | ControlFrame::InputLane(_)
-            | ControlFrame::InputLaneReady(_)
-            | ControlFrame::OfferSource(_)
-            | ControlFrame::OfferSourceAnswer(_)
-            | ControlFrame::OfferConfirm(_)
+            | ControlFrame::InputLaneReady(_) => return None,
+            // The daemon's three questions to a worker about an offered file. A device that sends
+            // one is refused by name, with the request's own identifier, and the connection stays.
+            ControlFrame::OfferSource(request) => {
+                failure(request.request_id, offer_frame_refusal("offer_source"))
+            }
+            ControlFrame::OfferConfirm(request) => {
+                failure(request.request_id, offer_frame_refusal("offer_confirm"))
+            }
+            ControlFrame::OfferClose(request) => {
+                failure(request.request_id, offer_frame_refusal("offer_close"))
+            }
+            // The worker's three answers are no request: nothing here is asked, so the connection
+            // that sends one ends.
+            ControlFrame::OfferSourceAnswer(_)
             | ControlFrame::OfferConfirmAnswer(_)
-            | ControlFrame::OfferClose(_)
             | ControlFrame::OfferCloseAnswer(_) => return None,
         };
         Some(Answered { frame, asked })

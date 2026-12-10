@@ -1118,6 +1118,104 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
     world.serving.abort();
 }
 
+/// The daemon's three questions to a worker about an offered file are refused to a device by name,
+/// each with its own request number, and the connection stays; a worker's three answers are no
+/// request, and a device that sends one has its connection ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_frames_of_an_offer_are_refused_to_a_device_by_name() {
+    use std::sync::Arc;
+
+    use kr_protocol::envelope::{ControlFrame, Outcome, Response};
+    use kr_protocol::error::ErrorCode;
+    use kr_protocol::ids::{OfferId, QuestionId};
+    use kr_protocol::offer::{
+        OfferCloseAnswer, OfferCloseReason, OfferCloseRequest, OfferConfirmAnswer,
+        OfferConfirmRequest, OfferSourceAnswer, OfferSourceRequest, OfferStanding,
+    };
+    use kr_protocol::scalars::U64;
+
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let recorded: fake::Recorded = Arc::default();
+    let world = fake::fake_worker(Some(Arc::clone(&recorded))).await;
+    let controller = &world.controller;
+    fake::acknowledged(controller, world.session_id);
+    let device = paired_with_every_right(controller, 9);
+    let connection = super::RemoteConnection::for_test(controller, device);
+    let offer_id = OfferId::new(Uuid::from_bytes([3; 16]));
+    let questions = [
+        (
+            ControlFrame::OfferSource(OfferSourceRequest {
+                request_id: RequestId::new(41),
+                offer_id,
+                session_id: world.session_id,
+            }),
+            41,
+            "offer_source",
+        ),
+        (
+            ControlFrame::OfferConfirm(OfferConfirmRequest {
+                request_id: RequestId::new(42),
+                offer_id,
+            }),
+            42,
+            "offer_confirm",
+        ),
+        (
+            ControlFrame::OfferClose(OfferCloseRequest {
+                request_id: RequestId::new(43),
+                offer_id,
+                reason: OfferCloseReason::Acknowledged,
+            }),
+            43,
+            "offer_close",
+        ),
+    ];
+    for (frame, number, name) in questions {
+        let answered = connection
+            .answer_now(frame)
+            .await
+            .unwrap_or_else(|| panic!("{name} is refused and the connection stays"));
+        let ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Error(error),
+            ..
+        }) = answered.frame
+        else {
+            panic!("{name} is answered with a refusal");
+        };
+        assert_eq!(request_id, RequestId::new(number), "{name}");
+        assert_eq!(error.code, ErrorCode::UnsupportedSchema, "{name}");
+        assert!(error.message.starts_with(name), "{error:?}");
+    }
+    let answers = [
+        ControlFrame::OfferSourceAnswer(Box::new(OfferSourceAnswer {
+            request_id: RequestId::new(41),
+            question_id: QuestionId::new(Uuid::from_bytes([4; 16])),
+            parent_path: "/home/owner/work".to_owned(),
+            name: "report.pdf".to_owned(),
+            device: U64::new(7),
+            file_id: U64::new(9),
+            byte_len: U64::new(10),
+            modified_ms: Nullable::null(),
+        })),
+        ControlFrame::OfferConfirmAnswer(OfferConfirmAnswer {
+            request_id: RequestId::new(42),
+            standing: OfferStanding::StillOpen,
+        }),
+        ControlFrame::OfferCloseAnswer(OfferCloseAnswer {
+            request_id: RequestId::new(43),
+        }),
+    ];
+    for frame in answers {
+        assert!(
+            connection.answer_now(frame).await.is_none(),
+            "a worker's answer from a device ends the connection"
+        );
+    }
+    world.serving.abort();
+}
+
 /// What a test's worker answers a forwarded read with, by the request; `None` refuses it.
 type Answers =
     std::sync::Arc<dyn Fn(&kr_protocol::envelope::Request) -> Option<ParamsValue> + Send + Sync>;
