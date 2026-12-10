@@ -263,8 +263,11 @@ pub const FORWARDED_ITEM_REACH: &str = "forwarded.item-reach/1";
 /// [`ControllerConnectionRole::Offer`].
 ///
 /// A control daemon sends the member, declares the role and sends the calls only to a worker that
-/// states this, and never sends the member when it is false: a worker that does not state it denies
-/// an unknown member of a frame, has no arm for a file item, and refuses the role.
+/// states this, and never sends the member when it is false. A worker built before files were
+/// offered denies an unknown member of a frame, reads no file item and does not know the role. A
+/// worker of this build knows each of them and binds the role, but until it states this it refuses
+/// a file item in the words of a host that cannot offer files and refuses each call as one it does
+/// not serve.
 pub const FORWARDED_OFFER: &str = "forwarded.offer/1";
 
 /// What a worker answers a method it does not list, whoever asks.

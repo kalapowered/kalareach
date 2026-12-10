@@ -498,15 +498,17 @@ impl ItemReach {
 
 impl Question {
     /// Whether a reader with this reach is shown the question: every question that is no item, and
-    /// an item only when the reach shows its form. An item that names no form is a link, as every
-    /// item of a worker built before files were offered is.
+    /// an item only when the reach shows its form. An item that carries no item member has no form,
+    /// and is shown to nobody.
     #[must_use]
     pub fn is_shown_with(&self, reach: ItemReach) -> bool {
         if !self.kind.is_gated() {
             return true;
         }
-        let form = self.item.0.as_ref().map_or(ItemForm::Link, QuietItem::form);
-        reach.shows(form)
+        self.item
+            .0
+            .as_ref()
+            .is_some_and(|item| reach.shows(item.form()))
     }
 }
 
@@ -651,7 +653,8 @@ pub enum ItemInput {
     },
     /// A file of this computer, by the path the command made absolute.
     File {
-        /// The path. The worker's own half opens it; no other part of the host does.
+        /// The path. The worker opens it, and so does the control daemon when it stages the copy
+        /// of an offer; no other part of the host does.
         path: String,
     },
 }
@@ -700,7 +703,8 @@ enum ItemInputWire {
     },
     /// A file of this computer, by the path the command made absolute.
     File {
-        /// The path. The worker's own half opens it; no other part of the host does.
+        /// The path. The worker opens it, and so does the control daemon when it stages the copy
+        /// of an offer; no other part of the host does.
         #[schemars(extend("maxLength" = 4096))]
         path: String,
     },
@@ -1896,6 +1900,17 @@ mod tests {
         };
         assert!(!name.is_present());
         assert_eq!(byte_len, U64::new(4096));
+    }
+
+    /// An item question that carries no item member has no form, so no reach shows it.
+    #[test]
+    fn an_item_with_no_item_member_is_shown_to_nobody() {
+        let mut bare = file_item_question(Some(SECRET_FILE_NAME));
+        bare.item = Nullable::null();
+        for (link, file) in [(false, false), (true, false), (false, true), (true, true)] {
+            let reach = ItemReach { link, file };
+            assert!(!bare.is_shown_with(reach), "{reach:?}");
+        }
     }
 
     /// A reader is shown an item only when its reach shows the item's form: a device that selected
