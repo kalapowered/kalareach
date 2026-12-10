@@ -2309,6 +2309,31 @@ fn yes_and_a_session_stop_before_the_pairing() {
     );
 }
 
+#[test]
+fn no_pairing_starts_under_yes_under_json_or_inside_a_session() {
+    // `--yes` and `--json` ask nobody, and the stand-in holds no attached command: nothing that
+    // issues an invitation ran.
+    for json in [false, true] {
+        let world = World::new();
+        let stand = Stand::new();
+        run_steps(&world.with_everything(), &yes(), &stand, json);
+        assert!(
+            stand.attached().is_empty(),
+            "json {json}: {:?}",
+            stand.attached()
+        );
+        assert_eq!(stand.asks(), 0, "json {json}");
+    }
+    // A run at the keyboard inside a session is asked once, at the opening, and issues nothing.
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.in_session = true;
+    let stand = Stand::new();
+    run_steps(&host, &asking(), &stand, false);
+    assert!(stand.attached().is_empty(), "{:?}", stand.attached());
+    assert_eq!(stand.asks(), 1, "only the opening asks");
+}
+
 /// The sentence that closes a run where the account step did not sign this computer in.
 const FROM_ANOTHER_NETWORK: &str =
     "To use your phone from another network, run `kr account sign-in`.";
