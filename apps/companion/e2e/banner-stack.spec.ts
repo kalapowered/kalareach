@@ -25,7 +25,11 @@ const PHONES = [
   { label: '320 by 568', width: 320, height: 568 }
 ] as const
 
-type Phone = (typeof PHONES)[number]
+interface Phone {
+  readonly label: string
+  readonly width: number
+  readonly height: number
+}
 
 /** The text sizes of the round's cases: the ordinary one, 150 per cent and the largest. */
 const SIZES = [
@@ -288,26 +292,33 @@ async function stackOf(page: Page) {
 // range and every control inside the stack, wherever the session can give it the room: at the ordinary
 // size on both phones always, and at 150 per cent where it fits in half of the session. Where it does
 // not (a limit, named in the output under BANNER-STACK-LIMIT) the stack is half of the session and the
-// first line of the first title is in view.
-for (const phone of PHONES) {
-  for (const [sizeName, size] of SIZES.slice(0, 2)) {
-    test(`the closed stack stands whole at rest on ${phone.label} at ${sizeName}`, async ({ page }) => {
-      await openWithNotices(page, phone, size)
-      const read = await stackOf(page)
-      const whole = read.natural <= read.pane / 2 + 1
-      console.log(
-        `BANNER-STACK-LIMIT ${phone.label} at ${sizeName}: the closed form is ${String(read.natural)} px, half of the session is ${String(read.pane / 2)} px, ${whole ? 'whole' : 'cut'}`
-      )
-      if (size === '100%') expect(whole, 'the closed form fits in half of the session at the ordinary size').toBe(true)
-      if (whole) {
-        expect(read.more, 'the scroll range of the stack').toBeLessThanOrEqual(1)
-        expect(read.outside, 'how far a control lies outside the stack').toBeLessThanOrEqual(1)
-      } else {
-        expect(Math.abs(read.height - read.pane / 2), "the stack's height against half of the session").toBeLessThanOrEqual(1)
-        expect(read.titleLineEnds ?? 99, "where the title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
-      }
-    })
-  }
+// first line of the first title is in view. Two more phones are read at 150 per cent so that the limit can
+// be stated for them: the same line, and the same structure asserted for either result.
+const OTHER_PHONES: readonly Phone[] = [
+  { label: '375 by 667', width: 375, height: 667 },
+  { label: '360 by 640', width: 360, height: 640 }
+]
+const CLOSED_FORMS = [
+  ...PHONES.flatMap((phone) => SIZES.slice(0, 2).map((size) => [phone, size] as const)),
+  ...OTHER_PHONES.map((phone) => [phone, SIZES[1]] as const)
+]
+for (const [phone, [sizeName, size]] of CLOSED_FORMS) {
+  test(`the closed stack stands whole at rest on ${phone.label} at ${sizeName}`, async ({ page }) => {
+    await openWithNotices(page, phone, size)
+    const read = await stackOf(page)
+    const whole = read.natural <= read.pane / 2 + 1
+    console.log(
+      `BANNER-STACK-LIMIT ${phone.label} at ${sizeName}: the closed form is ${String(read.natural)} px, half of the session is ${String(read.pane / 2)} px, ${whole ? 'whole' : 'cut'}`
+    )
+    if (size === '100%') expect(whole, 'the closed form fits in half of the session at the ordinary size').toBe(true)
+    if (whole) {
+      expect(read.more, 'the scroll range of the stack').toBeLessThanOrEqual(1)
+      expect(read.outside, 'how far a control lies outside the stack').toBeLessThanOrEqual(1)
+    } else {
+      expect(Math.abs(read.height - read.pane / 2), "the stack's height against half of the session").toBeLessThanOrEqual(1)
+      expect(read.titleLineEnds ?? 99, "where the title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
+    }
+  })
 }
 
 // At the largest text the first notice alone passes half of the session: the stack is half of the session
