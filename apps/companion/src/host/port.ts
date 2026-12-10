@@ -1716,8 +1716,8 @@ export interface LinkFacts {
 
 /**
  * Why this phone does not offer an item or does not open it. The first group is the address's own:
- * the item is drawn as plain text with no control that opens it. The second is the item's state on
- * the computer. The third is what an open can come to.
+ * the page says a sentence by kind, offers Dismiss and shows no address. The second is the item's
+ * state on the computer. The third is what an open can come to.
  */
 export type LinkRefusalKind =
   | 'not_https'
@@ -1741,13 +1741,9 @@ export type LinkRefusalKind =
   | 'hand_off_failed'
   | 'not_built'
 
-/**
- * A refusal. `text` is the address as plain text, present only for the refusals of the address's
- * own group; no command takes it back, so it opens nothing, and it is never drawn as a link.
- */
+/** A refusal. It carries its kind alone: a refused address never reaches the page in any form. */
 export interface LinkRefusal {
   readonly kind: LinkRefusalKind
-  readonly text?: string
 }
 
 /** What `linkItemView` answers. */
