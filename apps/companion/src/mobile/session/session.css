@@ -329,7 +329,7 @@
  * screen, and the ring of a control in the box is drawn inside the control, which the box's scrolling would cut at its
  * edges.
  */
-.m-session[data-pane='terminal'][data-composer='line'] .ms-compose:not(:empty) {
+.m-session[data-pane='terminal'][data-composer='line']:not([data-typing='program']) .ms-compose:not(:empty) {
   display: flex;
   flex-direction: column;
 }
