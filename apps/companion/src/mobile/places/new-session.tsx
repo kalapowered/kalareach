@@ -30,6 +30,8 @@ import { deviceStore, readRecord, writeRecord, type DurableStore } from '../mode
 import { minimumTarget, type Surface } from '../platform'
 import { ControlRow, Group } from '../settings/rows'
 
+import { sameConnection, type Connection } from './reach'
+
 import './new-session.css'
 
 /** The most folders the sheet offers besides the default folder. */
@@ -226,12 +228,6 @@ type Outcome =
   /** The person had left before anything was sent. */
   | { readonly kind: 'left' }
 
-/** What the sheet was opened under: the connection it names a computer of, and that connection's environment. */
-interface OpenedUnder {
-  readonly scope: string
-  readonly environmentId: string | null
-}
-
 /** The sheet that starts a session on the computer in use. */
 export function NewSessionSheet({
   open,
@@ -239,8 +235,7 @@ export function NewSessionSheet({
   computer,
   several,
   folders,
-  scope,
-  environmentId,
+  connection,
   mayStart,
   opener,
   onClose,
@@ -256,10 +251,12 @@ export function NewSessionSheet({
   readonly several: boolean
   /** The start folders of the listed sessions, newest first. */
   readonly folders: readonly string[]
-  /** The connection the computer in use is reached under (`connectionKey`): a change of it closes the sheet. */
-  readonly scope: string
-  /** The environment of that connection, which the request names; null where none is known. */
-  readonly environmentId: string | null
+  /**
+   * The connection the computer in use is reached under, the same parts that the place's lists are
+   * read under: the sheet keeps what it was opened under, and closes where this is another connection.
+   * Its environment is the one the request names; where none is known the host's own is used.
+   */
+  readonly connection: Connection
   /** Whether this phone may start a session on that computer now: where it may not, the sheet closes. */
   readonly mayStart: boolean
   /** The control that opened the sheet, which the focus goes back to as it closes (a touch browser gives a pressed button none). */
@@ -303,7 +300,7 @@ export function NewSessionSheet({
   }, [open])
 
   const [wasOpen, setWasOpen] = useState(open)
-  const [opened, setOpened] = useState<OpenedUnder | null>(() => (open ? { scope, environmentId } : null))
+  const [opened, setOpened] = useState<Connection | null>(() => (open ? connection : null))
   if (open !== wasOpen) {
     // Each opening starts on the newest folder, with the window as this phone last kept it, with
     // nothing said about an earlier start, and bound to the connection it was opened under.
@@ -312,20 +309,26 @@ export function NewSessionSheet({
       setChosen(folders[0] ?? null)
       setWindowOpen(readWindow(store))
       setFailure(null)
-      setOpened({ scope, environmentId })
+      setOpened(connection)
     }
+  } else if (open && opened !== null && opened.reference === null && connection.reference !== null) {
+    // The pairing named the computer after the sheet opened: the same connection, now with its name.
+    if (sameConnection(opened, connection)) setOpened(connection)
   }
 
   // What the connection is now, for an answer that comes after the sheet was rendered.
-  const now = useRef({ scope, mayStart })
+  const { connected, environmentId, reference } = connection
+  const now = useRef({ connected, environmentId, reference, mayStart })
   useLayoutEffect(() => {
-    now.current = { scope, mayStart }
+    now.current = { connected, environmentId, reference, mayStart }
   })
   // A sheet whose connection has changed, or whose right to start has gone, names a computer that is
   // not the one in use: it closes, and sends nothing.
   useLayoutEffect(() => {
-    if (open && opened !== null && (opened.scope !== scope || !mayStart)) onClose()
-  }, [open, opened, scope, mayStart, onClose])
+    if (open && opened !== null && (!mayStart || !sameConnection(opened, { connected, environmentId, reference }))) {
+      onClose()
+    }
+  }, [open, opened, connected, environmentId, reference, mayStart, onClose])
 
   // A folder that has left the list since it was chosen is no longer offered, and is not started in:
   // the default stands in its place.
@@ -335,8 +338,7 @@ export function NewSessionSheet({
     if (pressed.current) return
     // Compared once more at the press: a request goes only to the computer the sheet was opened for.
     const under = opened
-    const stands = (): boolean =>
-      under !== null && now.current.mayStart && now.current.scope === under.scope
+    const stands = (): boolean => under !== null && now.current.mayStart && sameConnection(under, now.current)
     if (under === null || !stands()) {
       onClose()
       return

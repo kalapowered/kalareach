@@ -557,8 +557,11 @@ export function MobileSessions({
         computer={inUseName}
         several={several}
         folders={folders}
-        scope={key}
-        environmentId={environmentId ?? null}
+        connection={{
+          connected: connected ?? null,
+          environmentId: environmentId ?? null,
+          reference: inUseHost?.reference ?? null
+        }}
         mayStart={mayStart}
         opener={opener}
         onClose={closeStart}

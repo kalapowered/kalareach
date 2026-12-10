@@ -32,6 +32,28 @@ export function connectionKey(
   return connected === true ? `host:${reference ?? ''}:${environmentId ?? ''}` : String(connected)
 }
 
+/** The parts of a connection, as a surface that is bound to one holds them. */
+export interface Connection {
+  readonly connected: boolean | null | undefined
+  readonly environmentId: string | null
+  /** Which computer is in use, or null before the pairing has said. */
+  readonly reference: string | null
+}
+
+/**
+ * Whether `now` is still the connection that `opened` was taken under: the same host reached, in the
+ * same environment, and the same computer. A computer that was not named when `opened` was taken and
+ * is named now is no other computer: the connection did not change, the pairing only said which it is.
+ */
+export function sameConnection(opened: Connection, now: Connection): boolean {
+  return (
+    opened.connected === true &&
+    now.connected === true &&
+    opened.environmentId === now.environmentId &&
+    (opened.reference === null || opened.reference === now.reference)
+  )
+}
+
 /** The newest read of a list under the connection there is. */
 export interface Read<T> {
   /** What the newest answer listed, or null before one has come for this connection. */
