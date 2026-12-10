@@ -119,12 +119,16 @@ async fn until_no_choice_is_under_way(companion: &Companion) {
         hold.release();
     }
     let handle = companion.app.handle().clone();
-    tokio::task::spawn_blocking(move || {
-        handle
-            .state::<companion_tauri::AppState>()
-            .under_the_choice_gate(|| ());
-    })
+    tokio::time::timeout(
+        TASK_ENDS_WITHIN,
+        tokio::task::spawn_blocking(move || {
+            handle
+                .state::<companion_tauri::AppState>()
+                .under_the_choice_gate(|| ());
+        }),
+    )
     .await
+    .expect("the gate is free within its bound once the choices are over")
     .expect("the gate is taken once the choices are over");
 }
 
@@ -1086,14 +1090,17 @@ async fn until_gone(task: tauri::async_runtime::JoinHandle<()>, name: &str) {
 }
 
 /// Ends what runs in `companion` as the end of a process does: first the task that decides, so that
-/// none begins; then the choice that is under way, and the task that keeps the connection. Each
-/// wait has a bound.
+/// none begins; then the choice that is under way and the blocking task of the decision, which the
+/// task that decides only waits for, and the task that keeps the connection. Each wait has a bound.
 async fn ended(companion: &Companion) {
     let state = companion.app.state::<companion_tauri::AppState>();
     if let Some(task) = state.takeup().end_task() {
         until_gone(task, "decision task").await;
     }
     until_no_choice_is_under_way(companion).await;
+    if let Some(task) = state.takeup().blocking_task() {
+        until_gone(task, "decision's blocking task").await;
+    }
     if let Some(task) = state.contact_owner().end_task() {
         until_gone(task, "keeper").await;
     }
@@ -1110,6 +1117,43 @@ async fn started_again(phone: &Phone) -> Companion {
         Arc::new(NoOwner),
         StubIntake::holding("", false),
     )
+}
+
+/// Ending the task that decides leaves the blocking part of a decision that is under way alive, and
+/// the suite joins that part itself: it is gone once the choice that holds it is let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_blocking_part_of_a_decision_outlives_the_task_that_waits_for_it_and_is_joined() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    until_no_choice_is_under_way(companion).await;
+
+    let mut hold = state.hold_the_choice_at(ChoicePoint::BeforeStart);
+    state.takeup().wake();
+    tokio::time::timeout(TAKEN_WITHIN, hold.reached())
+        .await
+        .expect("a decision reached the pause");
+    let task = state
+        .takeup()
+        .end_task()
+        .expect("the task that decides stands");
+    until_gone(task, "decision task").await;
+    let blocking = state
+        .takeup()
+        .blocking_task()
+        .expect("the decision's blocking task is kept");
+    assert!(
+        !blocking.inner().is_finished(),
+        "the blocking part outlives the task that waited for it"
+    );
+
+    hold.release();
+    until_gone(blocking, "decision's blocking task").await;
+    host.stop().await;
 }
 
 /// A forget ends the attempt that waits for the host, in the hold that removes the host's record:

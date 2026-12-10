@@ -76,6 +76,10 @@ pub struct Slot {
     /// The task that decides, kept so that a suite can end it.
     #[cfg(feature = "testing")]
     task: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// The blocking task of the last decision, kept so that a suite can join it: ending the task
+    /// that waits for it does not end it.
+    #[cfg(feature = "testing")]
+    blocking: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl Slot {
@@ -90,7 +94,19 @@ impl Slot {
             open: AtomicBool::new(false),
             #[cfg(feature = "testing")]
             task: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            blocking: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Gives the blocking task of the last decision back, so that a suite can wait until it is
+    /// gone: ending the task that decides ends only the task that waits for the blocking one.
+    #[cfg(feature = "testing")]
+    pub fn blocking_task(&self) -> Option<tauri::async_runtime::JoinHandle<()>> {
+        self.blocking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// Ends the task that decides, as the end of the application does, and gives its handle back, so
@@ -322,7 +338,7 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
         slot.wake.notified().await;
         loop {
             let number = slot.begun.fetch_add(1, Ordering::AcqRel) + 1;
-            let answer = decide(&app).await;
+            let answer = decide(slot, &app).await;
             // The words are in the connection's state before an asker hears that the decision
             // ended.
             tell(&app, &answer);
@@ -356,9 +372,27 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
 }
 
 /// One decision, on a thread that may wait for the choice gate.
-async fn decide<R: Runtime>(app: &AppHandle<R>) -> Answer {
+async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> Answer {
     let handle = app.clone();
-    match tauri::async_runtime::spawn_blocking(move || decide_blocking(&handle)).await {
+    let (told, heard) = tokio::sync::oneshot::channel();
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let _ = told.send(decide_blocking(&handle));
+    });
+    // The answer comes through the channel, so the task itself is not waited for here, and a suite
+    // that ends this task can still join the blocking one.
+    #[cfg(feature = "testing")]
+    {
+        *slot
+            .blocking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+    #[cfg(not(feature = "testing"))]
+    {
+        let _ = slot;
+        drop(task);
+    }
+    match heard.await {
         Ok(answer) => answer,
         Err(error) => {
             tracing::error!(%error, "the decision of which computer to use stopped part of the way");
