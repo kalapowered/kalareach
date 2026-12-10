@@ -241,6 +241,51 @@ impl Host {
     /// The copy stands in a folder of its own with the two programs a host needs beside it, so that
     /// it runs as the `kr` of an installation, and its home is a folder of this host's.
     fn setup_on_terminal(&self, queued: &[u8], input_from: Option<&Path>) -> OnTerminal {
+        let (installed, home, arguments) = self.setup_copy();
+        match input_from {
+            None => {
+                self.program_on_terminal(&installed, &arguments, &[("HOME", home.as_str())], queued)
+            }
+            Some(other) => {
+                // The shell opens the other terminal as standard input and runs `kr` in its place:
+                // the first terminal stays the controlling terminal and the program's output.
+                let mut run = vec![
+                    "-c",
+                    "tty=$1; shift; exec \"$@\" < \"$tty\"",
+                    "sh",
+                    other.to_str().expect("a path"),
+                    installed.to_str().expect("a path"),
+                ];
+                run.extend_from_slice(&arguments);
+                self.program_on_terminal(
+                    Path::new("/bin/sh"),
+                    &run,
+                    &[("HOME", home.as_str())],
+                    queued,
+                )
+            }
+        }
+    }
+
+    /// Runs the `kr setup` of a copy of this host's `kr`, as [`Self::setup_on_terminal`] does, with a
+    /// pipe as its standard input: the pseudo-terminal stays its controlling terminal and its output.
+    fn setup_on_terminal_with_piped_input(&self) -> OnTerminal {
+        let (installed, home, arguments) = self.setup_copy();
+        // The shell runs `kr` as the end of a pipeline, so that its standard input is the pipe that
+        // the first command of the pipeline writes to, and not a terminal.
+        let mut run = vec![
+            "-c",
+            "true | \"$@\"",
+            "sh",
+            installed.to_str().expect("a path"),
+        ];
+        run.extend_from_slice(&arguments);
+        self.program_on_terminal(Path::new("/bin/sh"), &run, &[("HOME", home.as_str())], &[])
+    }
+
+    /// The copy of this host's `kr` that a setup run starts, the home folder that it uses, and the
+    /// arguments of a run that skips every step but the pairing.
+    fn setup_copy(&self) -> (PathBuf, String, Vec<&'static str>) {
         let bin = self.temp.root().join("setup-bin");
         std::fs::create_dir_all(&bin).expect("a folder for the copy");
         let installed = copy_into(&kr(), &bin, "kr");
@@ -253,23 +298,8 @@ impl Host {
         for step in SETUP_STEPS_BUT_THE_PAIRING {
             arguments.extend(["--skip", step]);
         }
-        let home = home.to_str().expect("a path");
-        match input_from {
-            None => self.program_on_terminal(&installed, &arguments, &[("HOME", home)], queued),
-            Some(other) => {
-                // The shell opens the other terminal as standard input and runs `kr` in its place:
-                // the first terminal stays the controlling terminal and the program's output.
-                let mut run = vec![
-                    "-c",
-                    "tty=$1; shift; exec \"$@\" < \"$tty\"",
-                    "sh",
-                    other.to_str().expect("a path"),
-                    installed.to_str().expect("a path"),
-                ];
-                run.extend_from_slice(&arguments);
-                self.program_on_terminal(Path::new("/bin/sh"), &run, &[("HOME", home)], queued)
-            }
-        }
+        let home = home.to_str().expect("a path").to_owned();
+        (installed, home, arguments)
     }
 
     /// Runs `kr` on a pseudo-terminal of its own, below `depth` shells that each wait for the one
@@ -1320,4 +1350,47 @@ async fn an_interrupt_at_the_opening_of_setup_changes_nothing_and_writes_no_reco
         "an interrupt at the opening wrote a record"
     );
     host.no_invitation_is_open("an interrupt does not answer the opening");
+}
+
+/// The line that `kr setup` says just before it starts the pairing.
+const PAIRING_STARTS: &str = "Get the app on your phone";
+
+/// The words of the refusal that the guided pairing gives where its standard input or output is no
+/// terminal.
+const NO_TERMINAL_REFUSAL: &str = "kr pair guides the whole pairing at a terminal";
+
+/// How long a case gives the pairing that setup started to end on its own before it stops it.
+const PAIRING_SETTLES: Duration = Duration::from_secs(15);
+
+/// A run of `kr setup` whose standard input is a pipe and that has a controlling terminal accepts
+/// the opening's Enter from that terminal, and the pairing that it starts reads the same terminal:
+/// the pairing is not refused for a standard input that is no terminal. This host selects no
+/// rendezvous service, so the pairing that setup asks for ends at the host's refusal or waits for a
+/// device; either way it got past the terminal check, which a refusal for the standard input would not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pairing_that_setup_starts_reads_the_controlling_terminal_when_standard_input_is_a_pipe()
+ {
+    let host = Host::start().await;
+    let mut terminal = host.setup_on_terminal_with_piped_input();
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    terminal.type_keys(b"\n");
+    terminal
+        .output
+        .expect(PAIRING_STARTS, "setup goes on to the pairing");
+    let ended = terminal.ends_within(PAIRING_SETTLES).or_else(|| {
+        terminal.type_keys(&[INTERRUPT]);
+        terminal.ends_within(SETUP_STOPS_WITHIN)
+    });
+    let Some((_, printed)) = ended else {
+        panic!(
+            "setup did not end after the interrupt: {}",
+            terminal.output.text()
+        );
+    };
+    assert!(
+        !printed.contains(NO_TERMINAL_REFUSAL),
+        "the pairing refused the standard input of a run that has a controlling terminal: {printed}"
+    );
 }
