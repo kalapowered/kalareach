@@ -158,7 +158,7 @@ import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
 import { ask } from '../model/call'
 import { describeMode } from '../model/gestures'
-import { putBack, restOn, type Position } from '../model/keyboard'
+import { holdOnEdge, putBack, type Position } from '../model/keyboard'
 import { readHanded } from '../model/handover'
 import { admit, describeBytes, type Picked } from '../model/media'
 import { useChannelMessages } from '../../app/channel-messages'
@@ -173,9 +173,6 @@ type Pane = 'semantic' | 'terminal' | 'output'
 
 /** How long nothing about the keyboard or the page's pan has changed before the field's place is worked out once more. */
 const SETTLE_MS = 150
-
-/** The most, in pixels, that the field may lie from the keyboard's top before the lift is added to. */
-const LIFT_STOPS_WITHIN = 1
 
 /** One node as the phone holds it. */
 interface ReadNode {
@@ -968,22 +965,17 @@ export function MobileSession({
         typing.matches('textarea, input') &&
         typing.closest('.m-composer') !== null
       ) {
-        let more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
+        const more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
         // The foot of the composer's whole line rests on the keyboard's edge, not the foot of the field:
         // where the controls stand under the field they are what lies nearest the keyboard.
         const resting = typing.closest<HTMLElement>('.ms-composer-line') ?? typing
-        for (let pass = 0; pass < 4; pass += 1) {
-          // The keyboard's top edge, or the foot of the scrolling area when the keyboard is shorter
-          // than what lies under it (a suggestion bar over the tab bar): the field is not taken
-          // below what the area shows.
-          const off = restOn(resting, Math.min(edge - covered, scroller.getBoundingClientRect().bottom), scroller, moved)
-          // A field within a pixel of the edge is where it is meant to rest: WebKit keeps a scroll
-          // position in whole pixels, so some widths leave 0.94 px that no lift closes, and a lift
-          // added for it is added again at every run.
-          if (Math.abs(off) <= LIFT_STOPS_WITHIN || (off < 0 && more === 0)) break
-          more = Math.max(0, more + off)
-          element.style.setProperty('--lift-more', `${more}px`)
-        }
+        // The keyboard's top edge, or the foot of the scrolling area when the keyboard is shorter
+        // than what lies under it (a suggestion bar over the tab bar): the field is not taken
+        // below what the area shows. What a scroll cannot close, because the area's range ends
+        // a fraction short of the field's place (a whole-pixel engine), is closed by the lift.
+        holdOnEdge(resting, Math.min(edge - covered, scroller.getBoundingClientRect().bottom), scroller, moved, more, (lift) =>
+          element.style.setProperty('--lift-more', `${lift}px`)
+        )
       }
       // A keyboard takes some time to come up, and the platform pans the page and shrinks its
       // viewport in steps while it does: whatever was worked out in the middle of that is worked out

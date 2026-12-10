@@ -9,7 +9,9 @@
  * area is scrolled here by what the field is off its place by, by setting its position and never
  * by asking the field to scroll into view, which would pan the visual viewport again and have the
  * shell follow it. The composer's own scrolling is left alone: scrolling it would only move the
- * field up inside a box that clips it.
+ * field up inside a box that clips it. Where the area has no scroll left, the room under the field
+ * is added to, so that the field rests on the edge whatever heights, to a fraction of a pixel,
+ * stand above it.
  */
 
 /** How far, in pixels, a field may lie from its place before it is moved. */
@@ -45,6 +47,48 @@ export function restOn(field: HTMLElement, visibleBottom: number, area: HTMLElem
     off = field.getBoundingClientRect().bottom - visibleBottom
   }
   return off
+}
+
+/** How many times the field's rest is worked out in one go: a lift added in one pass may need a second to show. */
+const PASSES = 4
+
+/**
+ * The lift to hold under the composer once `restOn` has left the field `off` from the keyboard's edge
+ * while `more` is added already, or `null` where the field rests and the lift stays as it is.
+ *
+ * The scroll step of `restOn` closes what a whole-pixel engine drops from it, so what it leaves over
+ * the tolerance is what the area has no scroll left for: the area's range is a whole number of pixels
+ * and may end a fraction short of the field's place, whatever heights stand above the field. Room
+ * added under the field is what lengthens that range, so the lift is the one thing that closes it.
+ * The lift is taken back, never below nothing, where the field lies above the edge by more than the
+ * tolerance.
+ */
+export function liftFor(off: number, more: number): number | null {
+  if (Math.abs(off) <= TOLERANCE) return null
+  const next = Math.max(0, more + off)
+  return next === more ? null : next
+}
+
+/**
+ * Rests `field` on the keyboard's top edge: scrolls `area`, and adds to the lift (`setLift` is given
+ * the whole lift beyond the keyboard's own) where scrolling alone does not bring the field within the
+ * tolerance of the edge.
+ */
+export function holdOnEdge(
+  field: HTMLElement,
+  visibleBottom: number,
+  area: HTMLElement,
+  moved: Position,
+  more: number,
+  setLift: (more: number) => void
+): void {
+  let lift = more
+  for (let pass = 0; pass < PASSES; pass += 1) {
+    const next = liftFor(restOn(field, visibleBottom, area, moved), lift)
+    if (next === null) break
+    lift = next
+    setLift(lift)
+  }
 }
 
 /** Puts the area moved by `restOn` back where it was. */
