@@ -348,10 +348,12 @@ pub struct OfferCloseAnswer {
     pub request_id: RequestId,
 }
 
-/// Windows device names, which name a device rather than a file whatever directory they appear in.
+/// Windows device names, which name a device rather than a file whatever directory they appear in:
+/// the legacy devices and the two console devices, `CONIN$` and `CONOUT$`.
 const DEVICE_STEMS: &[&str] = &[
     "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
     "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    "conin$", "conout$",
 ];
 
 /// Characters the destination refuses in a name, and the two separators and the colon.
@@ -363,7 +365,8 @@ const REFUSED_MARKS: &[char] = &['/', '\\', ':', '<', '>', '"', '|', '?', '*'];
 /// line and paragraph separator characters, and every space that is not the plain space, are
 /// dropped. A slash, a backslash, a colon and the marks the destination refuses (`<`, `>`, `"`,
 /// `|`, `?`, `*`) become an underscore. A trailing dot or space is removed, and a device stem
-/// (`aux`, `com1`, as Windows reads them, up to the first dot) gets an underscore before it. A
+/// (`aux`, `com1`, `CONIN$`, as Windows reads them, up to the first dot) gets an underscore before
+/// it. A
 /// name cut to [`OFFER_NAME_MAX_BYTES`] bytes at a character boundary keeps an extension of at
 /// most [`OFFER_EXTENSION_MAX_BYTES`] bytes. A name that is empty, only dots or only spaces, or
 /// that still would not pass the destination's own name test, is [`OFFER_NAME_FALLBACK`].
@@ -659,6 +662,20 @@ mod tests {
         assert_eq!(cleaned("nul .txt"), "_nul .txt");
         assert_eq!(cleaned("com\u{00B9}.txt"), "_com\u{00B9}.txt");
         assert_eq!(cleaned("auxiliary.c"), "auxiliary.c");
+    }
+
+    /// The two console devices of Windows are devices in any letter case and with any extension,
+    /// and a longer name that only starts with one is a file.
+    #[test]
+    fn the_console_device_names_get_an_underscore_before_them() {
+        assert_eq!(cleaned("CONIN$"), "_CONIN$");
+        assert_eq!(cleaned("conout$"), "_conout$");
+        assert_eq!(cleaned("CoNiN$.txt"), "_CoNiN$.txt");
+        assert_eq!(cleaned("CONOUT$.tar.gz"), "_CONOUT$.tar.gz");
+        assert_eq!(cleaned("conin$ .txt"), "_conin$ .txt");
+        assert_eq!(cleaned("CONIN$1.txt"), "CONIN$1.txt");
+        assert_eq!(cleaned("conin"), "conin");
+        assert_eq!(cleaned("my CONIN$.txt"), "my CONIN$.txt");
     }
 
     #[test]
