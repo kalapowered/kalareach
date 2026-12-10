@@ -16,7 +16,7 @@ import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
-/** The two sizes of the brief: a common phone at the default text, the narrowest at the largest. */
+/** The two sizes the cases run at: a common phone at the default text, the narrowest at the largest. */
 const SIZES = [
   { screen: SCREENS[0], text: TEXTS[0] },
   { screen: SCREENS[1], text: TEXTS[1] }
@@ -125,7 +125,7 @@ for (const size of SIZES) {
       const question = page.getByRole('dialog', { name: 'Close this session?' })
       await expect(question).toBeVisible()
       await question.getByRole('button', { name: 'Cancel', exact: true }).click()
-      await expect(page.getByRole('dialog', { name: 'Close this session?' })).toHaveCount(0)
+      await expect(page.getByRole('dialog', { name: 'Close this session?' })).toHaveCount(0, { timeout: 3_000 })
       await expect(page.locator('.m-session')).toBeVisible()
     })
   })

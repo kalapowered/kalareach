@@ -123,9 +123,13 @@ describe('closing a session', () => {
     const { closes, onClosed } = draw()
     await ask()
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
-    await waitFor(() => {
-      expect(screen.queryByText('Close this session?')).toBeNull()
-    })
+    // The sheet leaves with its motion, which the cases wait for as the other sheets' do.
+    await waitFor(
+      () => {
+        expect(screen.queryByText('Close this session?')).toBeNull()
+      },
+      { timeout: 3000 }
+    )
     expect(closes).toHaveLength(0)
     expect(onClosed).not.toHaveBeenCalled()
     expect(screen.getByTestId('said').textContent).toBe('')

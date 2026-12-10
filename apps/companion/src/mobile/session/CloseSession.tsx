@@ -18,9 +18,6 @@ import './close-session.css'
 /** The room a control has, in points, at the least. */
 const LEAST_TARGET = 44
 
-/** What the sheet shows: nothing, the list of actions, or the question that closing asks first. */
-type Step = 'shut' | 'actions' | 'ask'
-
 /** The control for a session's actions, and the sheet it opens; nothing where closing is not held. */
 export function CloseSession({
   sessionId,
@@ -37,7 +34,10 @@ export function CloseSession({
   readonly onClosed: () => void
 }): ReactNode {
   const { port, say } = useApp()
-  const [step, setStep] = useState<Step>('shut')
+  const [open, setOpen] = useState(false)
+  // Whether the sheet shows the question that closing asks first, and not the list of actions. It
+  // keeps what it showed while the sheet leaves.
+  const [asking, setAsking] = useState(false)
   // The name of the computer the session runs on, read while the sheet is open.
   const [computer, setComputer] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
@@ -46,7 +46,6 @@ export function CloseSession({
   const opener = useRef<HTMLButtonElement | null>(null)
   const size = Math.max(LEAST_TARGET, target)
 
-  const open = step !== 'shut'
   useEffect(() => {
     if (!open) return
     let current = true
@@ -64,8 +63,7 @@ export function CloseSession({
   if (!holdsClose) return null
 
   const shut = (): void => {
-    setStep('shut')
-    setRefusal(null)
+    setOpen(false)
   }
 
   // Closes the session once: the session is read for its epoch and its number, which the close names.
@@ -115,7 +113,9 @@ export function CloseSession({
         aria-haspopup="dialog"
         data-testid="session-actions"
         onClick={() => {
-          setStep('actions')
+          setAsking(false)
+          setRefusal(null)
+          setOpen(true)
         }}
       >
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
@@ -126,12 +126,12 @@ export function CloseSession({
       </button>
       <Sheet
         open={open}
-        title={step === 'ask' ? 'Close this session?' : 'Session actions'}
-        closeLabel={step === 'ask' ? 'Dismiss the question' : 'Dismiss the actions'}
+        title={asking ? 'Close this session?' : 'Session actions'}
+        closeLabel={asking ? 'Dismiss the question' : 'Dismiss the actions'}
         returnTo={opener}
         onClose={shut}
         footer={
-          step === 'ask' ? (
+          asking ? (
             <div className="close-session-controls">
               <Button
                 tone="danger"
@@ -149,7 +149,7 @@ export function CloseSession({
           ) : undefined
         }
       >
-        {step === 'ask' ? (
+        {asking ? (
           <div className="close-session-body" aria-busy={closing}>
             <p data-testid="close-session-words">
               {`Its terminal on ${computer ?? 'this computer'} ends, and a program that runs in it stops.`}
@@ -167,7 +167,7 @@ export function CloseSession({
               style={{ minBlockSize: size }}
               data-testid="close-session-action"
               onClick={() => {
-                setStep('ask')
+                setAsking(true)
               }}
             >
               Close session
