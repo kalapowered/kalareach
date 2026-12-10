@@ -180,7 +180,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     }
     // The press is one attempt. Its answer or the time it may take ends it, whichever comes first,
     // and the other finds it ended and does nothing: nothing is sent again without the person.
-    const attempt: { ended: boolean; sent: boolean; timer: number | undefined } = {
+    const attempt: { ended: boolean; sent: boolean; timer: ReturnType<typeof setTimeout> | undefined } = {
       ended: false,
       sent: false,
       timer: undefined
@@ -188,12 +188,12 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     const end = (): boolean => {
       if (attempt.ended) return false
       attempt.ended = true
-      window.clearTimeout(attempt.timer)
+      clearTimeout(attempt.timer)
       pressed.current = false
       setClosing(false)
       return true
     }
-    attempt.timer = window.setTimeout(() => {
+    attempt.timer = setTimeout(() => {
       if (!end()) return
       if (!attempt.sent) {
         notClosed(NOT_CLOSED_WORDS)
