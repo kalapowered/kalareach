@@ -429,7 +429,10 @@ describe('the sheet that starts a session, where the connection changes under it
         return wait.promise.then(() => port.sessionCreate(...args))
       }
     }
-    const { rerender } = render(sheetOver(slow, HERE, vi.fn()))
+    // The connection names the environment that the stand-in host owns, as a paired computer's does:
+    // the host refuses a request for any other, and its refusal is not an answer that is not known.
+    const own: Connection = { ...HERE, environmentId: (await port.hostInfo()).environment_id }
+    const { rerender } = render(sheetOver(slow, own, vi.fn()))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
