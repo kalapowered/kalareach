@@ -7453,6 +7453,24 @@ mod offer_rows {
         assert!(renewed.life_ended(&after(121)));
         assert!(renewed.life_ended(&reading(BEGUN_AT + 121 * MINUTE, 1, 500)));
         assert!(renewed.life_ended(&reading(BEGUN_AT, 1, 500 + 121 * MINUTE)));
+
+        // The renewal stops at the ceiling, so a renewed row's idle ends are the ceilings and the
+        // tests above cannot tell which test ended it. A row whose idle ends stand past its
+        // ceilings is ended by the ceiling alone, on each clock.
+        let mut later = row.clone();
+        later.expires_at_ms = TimestampMs::new(BEGUN_AT + 130 * MINUTE);
+        if let Some(boot) = later.offer.as_mut().and_then(|offer| offer.boot.as_mut()) {
+            boot.expires_ms = 500 + 130 * MINUTE;
+        }
+        assert!(!later.life_ended(&after(119)));
+        assert!(
+            later.life_ended(&reading(BEGUN_AT + 121 * MINUTE, 1, 500)),
+            "the ceiling on the wall clock"
+        );
+        assert!(
+            later.life_ended(&reading(BEGUN_AT, 1, 500 + 121 * MINUTE)),
+            "the ceiling on the boot's counter"
+        );
     }
 
     #[test]
