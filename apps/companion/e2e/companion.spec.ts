@@ -2658,6 +2658,10 @@ test.describe('how the host presents a raw view', () => {
           await page.getByLabel('Type to the program').focus()
           await keyboard(page, where.covered)
         }
+        // The layout has settled where the tab's box is the same on two reads, two frames apart: a hit test at the
+        // centre of a box that is still moving finds what stood there a moment before. A box that rests and is
+        // covered stays a fault of the page, which the hit test finds.
+        await atRest(page, page.getByRole('tab', { name: 'Chat' }), 'the Chat tab')
         await expectChatInReach(page, target, where.height - where.covered)
       })
     }
