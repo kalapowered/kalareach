@@ -1726,14 +1726,46 @@ fn android_application() -> String {
         .to_owned()
 }
 
-/// The value of one attribute of an element's text, whatever order its attributes come in.
+/// The value of one attribute of an element's text, whatever order its attributes come in. The
+/// name must follow white space, and the value runs to the next double quote with nothing taken
+/// off it, so `domain="root "` is not `root`: the platform skips a rule written that way, and
+/// every comparison here is exact for the same reason.
 fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
     let prefix = format!("{name}=\"");
-    element.split_whitespace().find_map(|token| {
-        token
-            .strip_prefix(prefix.as_str())
-            .and_then(|rest| rest.split('"').next())
-    })
+    element
+        .match_indices(prefix.as_str())
+        .find(|(start, _)| element[..*start].ends_with(char::is_whitespace))
+        .and_then(|(start, _)| element[start + prefix.len()..].split('"').next())
+}
+
+/// The forms in a rules file that the cases' text reading could take for something else: a CDATA
+/// section holds text that is no element, a single quote or white space around an `=` writes an
+/// attribute that the reading does not find. The files are ours, so a form out of the ordinary is
+/// a fault of the file and not a form to read.
+fn unread_forms(document: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    if document.contains("<![CDATA[") {
+        found.push("a CDATA section".to_owned());
+    }
+    for tag in document
+        .split('<')
+        .skip(1)
+        .map(|tag| tag.split('>').next().unwrap_or_default())
+    {
+        if tag.contains('\'') {
+            found.push(format!("a single quote in <{tag}>"));
+        }
+        let letters: Vec<char> = tag.chars().collect();
+        let spaced = letters.iter().enumerate().any(|(at, letter)| {
+            *letter == '='
+                && ((at > 0 && letters[at - 1].is_whitespace())
+                    || letters.get(at + 1).is_some_and(|next| next.is_whitespace()))
+        });
+        if spaced {
+            found.push(format!("white space around an = in <{tag}>"));
+        }
+    }
+    found
 }
 
 /// The rules file that an attribute of the application names, read from the resources it points
@@ -1750,13 +1782,33 @@ fn android_rules(attribute_name: &str) -> String {
     )
 }
 
-/// What one section of a rules file holds, between its opening and closing tags.
-fn rules_section<'a>(document: &'a str, section: &str) -> &'a str {
+/// What one section of a rules file holds, between its opening and closing tags: only when the
+/// file holds exactly one section of that name, opened as `<section>` and closed as `</section>`,
+/// so a second section is never passed over.
+fn rules_section<'a>(document: &'a str, section: &str) -> Option<&'a str> {
+    let closing = format!("</{section}>");
+    if document.matches(&format!("<{section}")).count() != 1
+        || document.matches(&closing).count() != 1
+    {
+        return None;
+    }
     document
         .split(&format!("<{section}>"))
         .nth(1)
-        .and_then(|rest| rest.split(&format!("</{section}>")).next())
-        .unwrap_or_else(|| panic!("the rules have no <{section}> section"))
+        .and_then(|rest| rest.split(&closing).next())
+}
+
+/// The three sections of the application's rules, each as the name of its file, the file's text
+/// and the section's tag.
+fn android_rule_sections<'a>(
+    extraction: &'a str,
+    full_backup: &'a str,
+) -> [(&'static str, &'a str, &'static str); 3] {
+    [
+        ("data extraction rules", extraction, "cloud-backup"),
+        ("data extraction rules", extraction, "device-transfer"),
+        ("full backup rules", full_backup, "full-backup-content"),
+    ]
 }
 
 /// The text of each `<exclude>` element in a section's body, between its name and its closing `>`.
@@ -1807,9 +1859,11 @@ fn the_android_manifest_names_the_image_capture_action_so_take_a_photo_finds_the
 fn the_android_manifest_keeps_the_camera_photos_out_of_backup_and_device_transfer() {
     // Whether one section of a rules file keeps the Pictures folder of the external files out.
     let keeps_the_photos_out = |document: &str, section: &str| -> bool {
-        excludes(rules_section(document, section)).any(|element| {
-            attribute(element, "domain") == Some("external")
-                && matches!(attribute(element, "path"), Some("Pictures" | "."))
+        rules_section(document, section).is_some_and(|body| {
+            excludes(body).any(|element| {
+                attribute(element, "domain") == Some("external")
+                    && matches!(attribute(element, "path"), Some("Pictures" | "."))
+            })
         })
     };
     let extraction = android_rules("dataExtractionRules");
@@ -1879,13 +1933,13 @@ fn the_android_manifest_states_no_backup_and_names_both_rules_files() {
 fn each_section_of_the_android_rules_excludes_every_domain_whole() {
     let extraction = android_rules("dataExtractionRules");
     let full_backup = android_rules("fullBackupContent");
-    let sections = [
-        ("data extraction rules", &extraction, "cloud-backup"),
-        ("data extraction rules", &extraction, "device-transfer"),
-        ("full backup rules", &full_backup, "full-backup-content"),
-    ];
-    for (file, document, section) in sections {
+    for (file, document, section) in android_rule_sections(&extraction, &full_backup) {
         let body = rules_section(document, section);
+        assert!(
+            body.is_some(),
+            "the {file} do not hold the <{section}> section exactly once, so what a copy of that kind takes is not read"
+        );
+        let body = body.unwrap_or_default();
         for domain in ANDROID_BACKUP_DOMAINS {
             assert!(
                 excludes(body).any(|element| attribute(element, "domain") == Some(domain)
@@ -1893,6 +1947,32 @@ fn each_section_of_the_android_rules_excludes_every_domain_whole() {
                 "the {file} do not exclude the {domain} domain whole from {section}, so what the application keeps there can be copied off the phone"
             );
         }
+    }
+}
+
+/// The cases read the rules files as text, so a file is held to the forms that reading takes for
+/// what they are: no CDATA section, no single-quoted attribute, no white space around an `=`, and
+/// each section once. A file in another form fails here, in words that say so, and is written in
+/// the accepted form.
+#[test]
+fn the_android_rules_files_are_written_in_the_forms_the_cases_read() {
+    let extraction = android_rules("dataExtractionRules");
+    let full_backup = android_rules("fullBackupContent");
+    for (file, document) in [
+        ("data extraction rules", &extraction),
+        ("full backup rules", &full_backup),
+    ] {
+        let forms = unread_forms(document);
+        assert!(
+            forms.is_empty(),
+            "the {file} hold a form that is not accepted, because the cases would read it as something else: {forms:?}"
+        );
+    }
+    for (file, document, section) in android_rule_sections(&extraction, &full_backup) {
+        assert!(
+            rules_section(document, section).is_some(),
+            "the {file} do not hold the <{section}> section exactly once: this form is not accepted"
+        );
     }
 }
 
