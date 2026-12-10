@@ -2556,6 +2556,60 @@ test.describe('how the host presents a raw view', () => {
     })
   }
 
+  // KR-REQ-13.12: in every state of the terminal view one control that changes the view is in view and
+  // takes a finger: with the keyboard up, and on a window 320 by 480 with no keyboard, at the ordinary
+  // size, at 150 per cent and at the largest text, a hit test at the Chat tab's centre finds it, and a
+  // tap changes the view.
+  for (const { item: surface, size } of acrossSizes(['ios', 'android'] as const)) {
+    for (const where of [
+      { name: 'with the keyboard up', width: 320, height: 720, covered: 260 },
+      { name: 'on 320 by 480 with no keyboard', width: 320, height: 480, covered: 0 }
+    ]) {
+      test(`a finger can change the view ${where.name} on ${surface} at ${size.label}`, async ({ page }) => {
+        const target = surface === 'ios' ? 44 : 48
+        await withTextSize(page, size.percent)
+        await page.setViewportSize({ width: where.width, height: where.height })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+        if (where.covered > 0) {
+          // A keyboard stands only for a text field: here the program's own, once the person has taken control.
+          await takeControl(page)
+          await page.getByLabel('Type to the program').focus()
+          await keyboard(page, where.covered)
+        }
+        const control = page.getByRole('tab', { name: 'Chat' })
+        // A person scrolls the session to bring the control above the keyboard: the page's own scroll
+        // only brings it into the window, which a keyboard covers the foot of.
+        await control.evaluate((node) => {
+          node.scrollIntoView({ block: 'center' })
+        })
+        const box = await control.boundingBox()
+        expect(box, 'the control is drawn').not.toBeNull()
+        expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+        expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+        const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+        const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+        expect(y, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
+        const found = await page.evaluate(
+          ([px, py]) => {
+            const hit = document.elementFromPoint(px, py)
+            return {
+              control: (hit?.closest('[role="tab"]')?.textContent ?? '').trim() === 'Chat',
+              at: hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
+            }
+          },
+          [x, y] as const
+        )
+        expect(found.control, `what a hit test at its centre finds: ${found.at}, the centre at ${String(Math.round(y))}`).toBe(true)
+        await control.click()
+        await expect(control).toHaveAttribute('aria-selected', 'true')
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+      })
+    }
+  }
+
   // KR-REQ-13.12: the control that opens the tray stands outside the keys that scroll, so it is whole
   // in view at the narrowest phone at the ordinary size, at 150 per cent and at the largest text; the
   // first and the last key are reached by scrolling the row, and a hit test at each one's centre finds
