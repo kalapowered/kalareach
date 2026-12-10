@@ -442,8 +442,7 @@ impl Surface for Console {
     fn act(&self, call: &Call) -> Ran {
         // At a terminal what the command prints is held back, and setup's own short line says what
         // was done; `--yes` and `--json` keep what the command writes.
-        // The sign-in's own lines say where to open the page, which the person acts on.
-        let streams = if self.yes || matches!(call, Call::AccountSignIn) {
+        let streams = if self.yes {
             Streams::Summary
         } else {
             Streams::Held

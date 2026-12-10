@@ -31,8 +31,6 @@ use kr_shell_integration::host::startup::HomeLayout;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Event {
     Said(String),
-    /// A line that a command of this program wrote on the terminal as it ran.
-    Printed(String),
     Ran(Call),
     Asked(String),
     Attached(Call),
@@ -69,10 +67,8 @@ struct Stand {
     waited: Cell<Duration>,
     /// Where the stand-in's clock started.
     started: Instant,
-    /// The lines that the sign-in command writes on the terminal. A command run through `act`
-    /// shows them as written; a command run through `invoke` has its output captured, and they are
-    /// lost.
-    sign_in_prints: Vec<&'static str>,
+    /// Whether the sign-in command could open a browser page: its document says so.
+    browser: bool,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -97,6 +93,9 @@ fn account_document(name: &str) -> Ran {
         output: text.as_bytes().to_vec(),
     }
 }
+
+/// The address that the stand-in's sign-in command gives.
+const SIGN_IN_ADDRESS: &str = "https://account.example/sign-in?code=1";
 
 /// What the real command of `call` prints for the person: its own summary lines and, for the skill
 /// install, its change lines and the step that is the person's. A run at a terminal holds these
@@ -130,13 +129,13 @@ impl Stand {
             account_reads: Cell::new(0),
             waited: Cell::new(Duration::ZERO),
             started: Instant::now(),
-            sign_in_prints: Vec::new(),
+            browser: true,
         }
     }
 
-    /// A stand-in whose sign-in command writes these lines on the terminal.
-    fn sign_in_printing(mut self, lines: &[&'static str]) -> Self {
-        self.sign_in_prints = lines.to_vec();
+    /// A stand-in whose sign-in command could open no browser page.
+    fn without_a_browser(mut self) -> Self {
+        self.browser = false;
         self
     }
 
@@ -499,20 +498,19 @@ impl Surface for Stand {
 
     fn act(&self, call: &Call) -> Ran {
         let ran = self.invoke(call);
-        // The sign-in's own lines reach the terminal as the command writes them.
-        if *call == Call::AccountSignIn {
-            let mut events = self.events.borrow_mut();
-            for line in &self.sign_in_prints {
-                events.push(Event::Printed((*line).to_owned()));
-            }
-            return ran;
-        }
-        // Any other command prints what the real one prints, and a run at a terminal holds it back:
-        // it is given as the command's output, and shown only if the product shows it.
-        Ran {
-            output: summary_of(call).into_bytes(),
-            ..ran
-        }
+        // The sign-in command prints its document. Any other command prints what the real one
+        // prints. A run at a terminal holds it back: it is given as the command's output, and shown
+        // only if the product shows it.
+        let output = if *call == Call::AccountSignIn && ran.ok {
+            format!(
+                r#"{{"ok":true,"opened":{},"authorise_url":"{SIGN_IN_ADDRESS}","redirect_address":"127.0.0.1:8765","expires_at_ms":1}}"#,
+                self.browser
+            )
+            .into_bytes()
+        } else {
+            summary_of(call).into_bytes()
+        };
+        Ran { output, ..ran }
     }
 
     fn show(&self, printed: &[u8]) {
@@ -1053,7 +1051,7 @@ fn call_argument_lists_are_fixed() {
         (Call::Pair, "pair"),
         (Call::DeviceList, "device list --json"),
         (Call::AccountShow, "account show --json"),
-        (Call::AccountSignIn, "account sign-in"),
+        (Call::AccountSignIn, "account sign-in --json"),
         (Call::Restart, "host restart"),
         (Call::PowerShow, "host power --json"),
         (Call::PowerMains, "host power --set mains_only"),
@@ -1099,7 +1097,7 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "skill install --agent codex --scope user",
             // The sign-in reads where it stands, starts the sign-in, and reads until it stands.
             "account show --json",
-            "account sign-in",
+            "account sign-in --json",
             "account show --json",
             // The pairing reads whether a device is paired, then starts.
             "device list --json",
@@ -2970,21 +2968,11 @@ fn the_sign_in_is_read_again_where_a_sign_in_started_and_nowhere_else() {
 }
 
 #[test]
-fn the_wait_sentence_stands_after_the_sign_in_lines_and_before_the_pairing_in_every_combination() {
+fn the_wait_sentence_stands_after_the_sign_in_and_before_the_pairing_in_every_combination() {
     let world = World::new();
     for (desktop, remote) in [(true, false), (false, false), (true, true), (false, true)] {
-        // What the command writes: the address to open, and where there is no display or the shell
-        // is remote, the sentence with the port forward.
-        let address = "Open https://account.example/sign-in?code=1 to sign in.";
-        let forward =
-            "On a host with no display, forward the port: ssh -L 8765:127.0.0.1:8765 host";
-        let printed: &[&'static str] = if !desktop || remote {
-            &[address, forward]
-        } else {
-            &[address]
-        };
         for (plan, pairing) in [(asking(), true), (skipping(&["pair"]), false)] {
-            let stand = Stand::new().sign_in_printing(printed);
+            let stand = Stand::new();
             let mut host = linux(&world, desktop, false);
             host.machine.remote = remote;
             execute(&host, &plan, &stand, &mut Record::default());
@@ -2993,21 +2981,35 @@ fn the_wait_sentence_stands_after_the_sign_in_lines_and_before_the_pairing_in_ev
                 .iter()
                 .position(|event| *event == Event::Ran(Call::AccountSignIn))
                 .expect("the sign-in ran");
-            // Every line that the command writes stands on the terminal, whole and in order.
-            let shown: Vec<&str> = events
+            // The command's own lines are held back: the person sees setup's sentence and no
+            // address of the command's, because a page opened. The forward sentence is said once
+            // where there is no display or the shell is remote, and before the command runs.
+            let forwards: Vec<usize> = events
                 .iter()
-                .filter_map(|event| match event {
-                    Event::Printed(line) => Some(line.as_str()),
-                    _ => None,
+                .enumerate()
+                .filter(|(_, event)| {
+                    matches!(event, Event::Said(line) if line.contains("forward the port"))
                 })
+                .map(|(place, _)| place)
                 .collect();
-            assert_eq!(shown, printed, "desktop {desktop}, remote {remote}");
-            let last_printed = events
-                .iter()
-                .rposition(|event| matches!(event, Event::Printed(_)))
-                .expect("a printed line");
-            // The wait sentence is said once, after the command's own lines, and no come-back
-            // line is said before the sign-in starts.
+            assert_eq!(
+                forwards.len(),
+                usize::from(!desktop || remote),
+                "desktop {desktop}, remote {remote}"
+            );
+            assert!(
+                forwards.iter().all(|place| *place < started),
+                "desktop {desktop}, remote {remote}"
+            );
+            assert!(
+                events.iter().all(|event| !matches!(
+                    event,
+                    Event::Said(line) if line.contains(SIGN_IN_ADDRESS)
+                )),
+                "desktop {desktop}, remote {remote}"
+            );
+            // The wait sentence is said once, after the command ran, and no come-back line is said
+            // before the sign-in starts.
             let sentences: Vec<usize> = events
                 .iter()
                 .enumerate()
@@ -3015,10 +3017,7 @@ fn the_wait_sentence_stands_after_the_sign_in_lines_and_before_the_pairing_in_ev
                 .map(|(place, _)| place)
                 .collect();
             assert_eq!(sentences.len(), 1, "desktop {desktop}, remote {remote}");
-            assert!(
-                started < last_printed && last_printed < sentences[0],
-                "desktop {desktop}, remote {remote}"
-            );
+            assert!(started < sentences[0], "desktop {desktop}, remote {remote}");
             assert!(
                 !events.iter().any(|event| matches!(
                     event,
@@ -3044,6 +3043,33 @@ fn the_wait_sentence_stands_after_the_sign_in_lines_and_before_the_pairing_in_ev
             }
         }
     }
+}
+
+#[test]
+fn where_no_browser_could_open_setup_says_the_address_that_the_command_gives() {
+    let world = World::new();
+    let stand = Stand::new().without_a_browser();
+    execute(
+        &linux(&world, false, false),
+        &only(&[Step::Account], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let said = stand.said();
+    // The address comes first, and the one sentence after it; the page that opened is never named.
+    let address = said
+        .iter()
+        .position(|line| line.ends_with(SIGN_IN_ADDRESS))
+        .expect("the address");
+    assert!(
+        said[address].starts_with("Open this address in a browser"),
+        "{said:?}"
+    );
+    assert_eq!(said[address + 1], "Setup goes on when you are signed in.");
+    assert!(
+        said.iter().all(|line| !line.contains("page that opened")),
+        "{said:?}"
+    );
 }
 
 #[test]
