@@ -2853,13 +2853,22 @@ pub(crate) fn open_host_path(
 /// happen for a path that arrived as text and is checked rather than assumed. On Windows only a
 /// path on a local drive is taken, and a name that holds a separator or a colon is refused: see
 /// [`one_name`] and [`local_drive`].
-fn split_host_path(path: &str) -> Result<(PathBuf, Vec<&str>), OpenRefusal> {
-    if path.contains('\0') {
+///
+/// A text that ends in a separator, or in a `.` name, is written as a folder's path and is refused
+/// as a folder before anything is opened. [`Path::components`] drops both endings, so it would
+/// otherwise hand back the file that the text names as a folder, where the system itself opens
+/// `/folder/file/` and `/folder/file/.` only as folders.
+fn split_host_path(text: &str) -> Result<(PathBuf, Vec<&str>), OpenRefusal> {
+    if text.contains('\0') {
         return Err(OpenRefusal::NotFullPath);
     }
-    let path = Path::new(path);
+    let path = Path::new(text);
     if !path.is_absolute() {
         return Err(OpenRefusal::NotFullPath);
+    }
+    let last_part = text.rsplit(std::path::is_separator).next().unwrap_or("");
+    if last_part.is_empty() || last_part == "." {
+        return Err(OpenRefusal::Directory);
     }
     let mut root = PathBuf::new();
     let mut names = Vec::new();
