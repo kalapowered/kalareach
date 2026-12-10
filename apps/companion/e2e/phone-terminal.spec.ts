@@ -798,12 +798,13 @@ test.describe('the status row', () => {
         expect(seen.lacking, 'the part of the control that no finger reaches').toBeLessThanOrEqual(1)
         expect(seen.found, 'a hit test at the control finds it').toBe(true)
       }
+      // The reason stands whole in the tray while it stands: the composition that ends after this is an input
+      // that reaches the program, and an input that goes ends the words of one that did not.
+      await page.getByRole('button', { name: 'More keys and options' }).click()
+      await expect(page.getByTestId('terminal-unsent')).toHaveText(
+        'That paste did not reach the program: it is longer than one input can carry.'
+      )
     })
-    // The reason stands whole in the tray.
-    await page.getByRole('button', { name: 'More keys and options' }).click()
-    await expect(page.getByTestId('terminal-unsent')).toHaveText(
-      'That paste did not reach the program: it is longer than one input can carry.'
-    )
   })
 })
 
