@@ -186,6 +186,23 @@ impl Host {
             .expect("runs kr")
     }
 
+    /// Proves on the host that no invitation is open. The host offers one invitation at a time and
+    /// refuses a second as already on offer, so a first-owner invitation that it issues now shows
+    /// that nothing was open before; the invitation is withdrawn again.
+    fn no_invitation_is_open(&self, because: &str) {
+        let terminal = self.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+        let (succeeded, printed) = terminal.finish();
+        assert!(
+            succeeded && !printed.contains("already offering"),
+            "an invitation was open on the host ({because}): {printed}"
+        );
+        let cancelled = self.kr_json(&["pair", "cancel", &invitation_in(&printed), "--json"]);
+        assert_eq!(
+            cancelled["status"]["consumed"]["reason"], "cancelled",
+            "{cancelled}"
+        );
+    }
+
     /// Runs `kr` on plain pipes and reads what it printed as JSON.
     fn kr_json(&self, arguments: &[&str]) -> Value {
         let output = self.kr(arguments);
@@ -622,6 +639,7 @@ async fn the_first_owner_is_not_confirmed_without_a_terminal() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    host.no_invitation_is_open("no terminal");
 }
 
 /// KR-REQ-10.53: a terminal inside a KalaReach session is not where the first owner is
@@ -637,10 +655,7 @@ async fn the_first_owner_is_not_confirmed_inside_a_session() {
         let (succeeded, printed) = terminal.finish();
         assert!(!succeeded, "{printed}");
         assert!(printed.contains(&format!("{variable} is set")), "{printed}");
-        assert!(
-            !printed.contains("Type pair"),
-            "nothing was asked: {printed}"
-        );
+        host.no_invitation_is_open(&format!("{variable} is set"));
     }
 }
 
@@ -654,10 +669,16 @@ async fn the_first_owner_is_not_confirmed_where_membership_is_unknown() {
     let (succeeded, printed) = terminal.finish();
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be established"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    // The descriptor that nobody can read is taken away again, so that a first-owner invitation
+    // can be asked of the host: what it shows is that the refused run issued none.
+    std::fs::remove_file(
+        host.temp
+            .environment()
+            .descriptors_dir()
+            .join("00000000-0000-4000-8000-000000000002.kr"),
+    )
+    .expect("takes the unreadable descriptor away");
+    host.no_invitation_is_open("the descriptor could not be read");
 }
 
 /// KR-REQ-10.53: an environment whose identity cannot be read may hold sessions nobody can ask
@@ -681,10 +702,17 @@ async fn the_first_owner_is_not_confirmed_where_an_environment_cannot_be_read() 
     let (succeeded, printed) = terminal.finish();
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be identified"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    // The environment without an identity is taken away again, so that a first-owner invitation
+    // can be asked of the host: what it shows is that the refused run issued none.
+    std::fs::remove_dir(
+        host.temp
+            .paths()
+            .state_root()
+            .join("environments")
+            .join("unidentified"),
+    )
+    .expect("takes the environment without an identity away");
+    host.no_invitation_is_open("the environment could not be identified");
 }
 
 /// KR-REQ-10.53: with a session live, a terminal outside it is still where the first owner is
@@ -730,7 +758,7 @@ async fn the_first_owner_is_not_confirmed_by_a_session_that_hides_its_variables(
         "{shown}"
     );
     assert!(!shown.contains("kr ended 0"), "{shown}");
-    assert!(!shown.contains("Type pair"), "nothing was asked: {shown}");
+    host.no_invitation_is_open("the run inside the session was refused");
 }
 
 /// KR-REQ-10.53: where a live session's worker cannot establish whether `kr` is one of its own, the
@@ -745,10 +773,7 @@ async fn the_first_owner_is_not_confirmed_where_a_worker_cannot_establish_member
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be established"), "{printed}");
     assert!(printed.contains("could not be established"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    host.no_invitation_is_open("the worker could not establish membership");
 }
 
 /// A host with no owner pairs its first owner before anything else: an invitation for a guest is
@@ -774,6 +799,7 @@ async fn the_guided_pairing_is_not_started_without_a_terminal() {
     let output = host.kr(&["pair", "--direct"]);
     let said = String::from_utf8_lossy(&output.stderr);
     assert_eq!(host.pending_confirmations().await, 0, "{said}");
+    host.no_invitation_is_open("no terminal");
     assert_eq!(output.status.code(), Some(6), "{said}");
     for subcommand in ["kr pair invite", "kr pair status", "kr pair confirm"] {
         assert!(said.contains(subcommand), "{subcommand} is named: {said}");
@@ -793,6 +819,7 @@ async fn the_guided_pairing_has_no_json_form() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(host.pending_confirmations().await, 0);
+    host.no_invitation_is_open("--json");
 }
 
 /// The guided pairing is not started inside a KalaReach session: with `KR_SESSION` or
@@ -812,10 +839,7 @@ async fn the_guided_pairing_is_not_started_inside_a_session() {
             0,
             "nothing reached the host: {printed}"
         );
-        assert!(
-            !printed.contains("Type pair"),
-            "nothing was asked: {printed}"
-        );
+        host.no_invitation_is_open(&format!("{variable} is set"));
         assert_eq!(code, 8, "{printed}");
         assert!(printed.contains(&format!("{variable} is set")), "{printed}");
     }
@@ -943,9 +967,7 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     let _ = second.writer.write_all(b"y\r");
     let _ = second.writer.flush();
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(60)
-        && matches!(second.child.try_wait(), Ok(None))
-        && !second.output.text().contains("Type pair")
+    while started.elapsed() < Duration::from_secs(60) && matches!(second.child.try_wait(), Ok(None))
     {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -977,10 +999,6 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     );
     let (code, printed) = second.finish_with_code();
     assert_eq!(code, 8, "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
 
     let cancelled = host.kr_json(&["pair", "cancel", &invitation, "--json"]);
     assert_eq!(
@@ -989,6 +1007,9 @@ async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     );
     let (code, printed) = first.finish_with_code();
     assert_eq!(code, 10, "{printed}");
+    // The refused second run issued nothing of its own: with the first run's invitation withdrawn,
+    // the host holds no invitation.
+    host.no_invitation_is_open("the second run was refused");
 }
 
 /// How long the command is given to end against a host that answers late: the bound on a read

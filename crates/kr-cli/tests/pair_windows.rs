@@ -160,67 +160,21 @@ impl Host {
     /// The environment `kr` runs with: this host's directories on top of the platform's own, and
     /// never a session or attachment identifier of this test's own.
     fn environment(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-        // The process's own variables as the system holds them: a name or value that is not text is
-        // handed on as it is, where reading them as text would stop this test on it.
-        let mut environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
-            .filter(|(name, _)| name != "KR_SESSION" && name != "KR_ATTACHMENT")
-            .collect();
-        environment.push((
-            "KR_RUNTIME_DIR".into(),
-            self.temp.paths().runtime_root().into(),
-        ));
-        environment.push(("KR_STATE_DIR".into(), self.temp.paths().state_root().into()));
-        environment
-    }
-
-    /// The root of the system drive, which exists, is readable, and is not the build tree.
-    fn system_drive_root(&self) -> std::ffi::OsString {
-        std::env::var_os("SystemDrive").map_or_else(
-            || std::ffi::OsString::from(r"C:\"),
-            |drive| {
-                let mut root = drive;
-                root.push(r"\");
-                root
-            },
+        environment_of(
+            self.temp.paths().runtime_root(),
+            self.temp.paths().state_root(),
         )
     }
 
     /// Runs `kr` on a pseudo-console of its own, which is its controlling terminal, with `extra` set
     /// on top of the host environment.
     fn on_console(&self, arguments: &[&str], extra: &[(&str, &str)]) -> OnConsole {
-        let pty = native_pty_system()
-            .openpty(PtySize {
-                rows: 40,
-                cols: 200,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .expect("opens a console");
-        let mut command = CommandBuilder::new(kr());
-        command.args(arguments);
-        command.env_clear();
-        for (name, value) in self.environment() {
-            command.env(name, value);
-        }
-        command.env("TERM", "xterm-256color");
-        for (name, value) in extra {
-            command.env(name, value);
-        }
-        command.cwd(self.system_drive_root());
-        let child = pty.slave.spawn_command(command).expect("starts kr");
-        drop(pty.slave);
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
-            Arc::new(Mutex::new(pty.master.take_writer().expect("a writer")));
-        let output = ConsoleOutput::collect(
-            pty.master.try_clone_reader().expect("a reader"),
-            Arc::clone(&writer),
-        );
-        OnConsole {
-            child,
-            output,
-            _writer: writer,
-            _master: pty.master,
-        }
+        on_console_with(self.environment(), arguments, extra)
+    }
+
+    /// Proves on the host that no invitation is open: see [`no_invitation_is_open_with`].
+    fn no_invitation_is_open(&self, because: &str) {
+        no_invitation_is_open_with(self.environment(), because);
     }
 
     /// Writes an unreadable file where a session descriptor would be, so a guard that reads the
@@ -240,7 +194,7 @@ impl Host {
     /// through could leave it waiting there for someone to type: past the deadline it is stopped
     /// and the test fails rather than waiting for good.
     fn kr(&self, arguments: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
-        let cwd = self.system_drive_root();
+        let cwd = system_drive_root();
         let mut command = std::process::Command::new(kr());
         command.args(arguments).env_clear().envs(self.environment());
         for (name, value) in extra {
@@ -276,6 +230,117 @@ impl Host {
             stderr: stderr.finish(),
         }
     }
+}
+
+/// The environment `kr` runs with for a host whose directories are `runtime_root` and `state_root`:
+/// the platform's own on top of which the host's directories stand, and never a session or
+/// attachment identifier of this test's own.
+fn environment_of(
+    runtime_root: &Path,
+    state_root: &Path,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    // The process's own variables as the system holds them: a name or value that is not text is
+    // handed on as it is, where reading them as text would stop this test on it.
+    let mut environment: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os()
+        .filter(|(name, _)| name != "KR_SESSION" && name != "KR_ATTACHMENT")
+        .collect();
+    environment.push(("KR_RUNTIME_DIR".into(), runtime_root.into()));
+    environment.push(("KR_STATE_DIR".into(), state_root.into()));
+    environment
+}
+
+/// The root of the system drive, which exists, is readable, and is not the build tree.
+fn system_drive_root() -> std::ffi::OsString {
+    std::env::var_os("SystemDrive").map_or_else(
+        || std::ffi::OsString::from(r"C:\"),
+        |drive| {
+            let mut root = drive;
+            root.push(r"\");
+            root
+        },
+    )
+}
+
+/// Runs `kr` on a pseudo-console of its own, which is its controlling terminal, with the
+/// environment `environment` and `extra` set on top of it.
+fn on_console_with(
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    arguments: &[&str],
+    extra: &[(&str, &str)],
+) -> OnConsole {
+    let pty = native_pty_system()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 200,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("opens a console");
+    let mut command = CommandBuilder::new(kr());
+    command.args(arguments);
+    command.env_clear();
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    command.env("TERM", "xterm-256color");
+    for (name, value) in extra {
+        command.env(name, value);
+    }
+    command.cwd(system_drive_root());
+    let child = pty.slave.spawn_command(command).expect("starts kr");
+    drop(pty.slave);
+    let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+        Arc::new(Mutex::new(pty.master.take_writer().expect("a writer")));
+    let output = ConsoleOutput::collect(
+        pty.master.try_clone_reader().expect("a reader"),
+        Arc::clone(&writer),
+    );
+    OnConsole {
+        child,
+        output,
+        _writer: writer,
+        _master: pty.master,
+    }
+}
+
+/// Proves on the host that no invitation is open. The host offers one invitation at a time and
+/// refuses a second as already on offer, so a first-owner invitation that it issues now, at a
+/// console outside every session, shows that nothing was open before; the invitation is withdrawn
+/// again. The host is the one whose directories `environment` holds.
+fn no_invitation_is_open_with(
+    environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    because: &str,
+) {
+    let console = on_console_with(
+        environment.clone(),
+        &["pair", "invite", "--owner", "--direct"],
+        &[],
+    );
+    let (succeeded, printed) = console.finish("kr pair confirm ");
+    assert!(
+        succeeded && !printed.contains("already offering"),
+        "an invitation was open on the host ({because}): {printed}"
+    );
+    let invitation = printed
+        .split("kr pair confirm ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .expect("the invitation's identity")
+        .to_owned();
+    let cancelled = std::process::Command::new(kr())
+        .args(["pair", "cancel", &invitation, "--json"])
+        .env_clear()
+        .envs(environment)
+        .current_dir(system_drive_root())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("runs kr");
+    assert!(
+        cancelled.status.success()
+            && String::from_utf8_lossy(&cancelled.stdout).contains("cancelled"),
+        "the invitation is withdrawn: {}",
+        String::from_utf8_lossy(&cancelled.stdout)
+    );
 }
 
 /// Everything a pipe from `kr` has carried, read on a thread of its own so a full pipe never holds
@@ -354,6 +419,7 @@ async fn the_first_owner_is_not_confirmed_without_a_terminal() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    host.no_invitation_is_open("no console");
 }
 
 /// `kr` running on a pseudo-console of its own.
@@ -530,10 +596,7 @@ async fn the_first_owner_is_not_confirmed_inside_a_session() {
         let (succeeded, printed) = console.finish(&format!("{variable} is set"));
         assert!(!succeeded, "{printed}");
         assert!(printed.contains(&format!("{variable} is set")), "{printed}");
-        assert!(
-            !printed.contains("Type pair"),
-            "nothing was asked: {printed}"
-        );
+        host.no_invitation_is_open(&format!("{variable} is set"));
     }
 }
 
@@ -547,10 +610,16 @@ async fn the_first_owner_is_not_confirmed_where_membership_is_unknown() {
     let (succeeded, printed) = console.finish("cannot be established");
     assert!(!succeeded, "{printed}");
     assert!(printed.contains("cannot be established"), "{printed}");
-    assert!(
-        !printed.contains("Type pair"),
-        "nothing was asked: {printed}"
-    );
+    // The descriptor that nobody can read is taken away again, so that a first-owner invitation
+    // can be asked of the host: what it shows is that the refused run issued none.
+    std::fs::remove_file(
+        host.temp
+            .environment()
+            .descriptors_dir()
+            .join("00000000-0000-4000-8000-000000000002.kr"),
+    )
+    .expect("takes the unreadable descriptor away");
+    host.no_invitation_is_open("the descriptor could not be read");
 }
 
 impl WorkerHost {
@@ -619,11 +688,20 @@ async fn the_first_owner_is_not_confirmed_in_a_real_workers_session_without_its_
         seen.contains(&format!("this process is inside session {session_id}")),
         "the session's worker recognised kr as its own: {seen}"
     );
-    assert!(!seen.contains("Type pair"), "nothing was asked: {seen}");
     assert!(
         seen.contains("KR-refused") && !seen.contains("KR-accepted"),
         "and kr refused: {seen}"
     );
+    // The refused run issued nothing: a console outside the session is given an invitation.
+    let outside = environment_of(
+        host.tree.paths().runtime_root(),
+        host.tree.paths().state_root(),
+    );
+    tokio::task::spawn_blocking(move || {
+        no_invitation_is_open_with(outside, "the run inside the worker's session was refused");
+    })
+    .await
+    .expect("the host is asked for an invitation");
 
     terminal
         .type_line(&format!(
