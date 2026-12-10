@@ -412,10 +412,10 @@ impl Record {
     }
 
     /// Keeps the record where this run changed something that it records and the record holds
-    /// something that the one this run read, `read`, did not. A run in which no step ran by a yes,
-    /// or one that has nothing new to keep, writes nothing, not even the directory: `acted` says
-    /// whether a step ran (see [`acted`]). A record that a newer `kr` wrote, or that is too large
-    /// to read, is never replaced.
+    /// something that the one this run read, `read`, did not. A run in which no step changed
+    /// anything, or one that has nothing new to keep, writes nothing, not even the directory:
+    /// `acted` says whether a step changed something (see [`acted`]). A record that a newer `kr`
+    /// wrote, or that is too large to read, is never replaced.
     ///
     /// # Errors
     ///
