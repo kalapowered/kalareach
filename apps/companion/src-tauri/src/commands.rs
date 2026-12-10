@@ -667,6 +667,19 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
     // was shown is only compared with the newest uncertain send recorded on this device, and the
     // actions asked about are the ones recorded there.
     ("question_answer", &[Method::ActionRead]),
+    // A quiet item that asks this phone to open an address is read again on the computer by each of
+    // its three commands. The open, after the platform took the address, and the dismissal end it
+    // by the narrow cancel: these two are the only commands of the page that cancel a question,
+    // and the dismissal refuses every question that is not an item.
+    ("link_item_view", &[Method::QuestionRead]),
+    (
+        "link_item_open",
+        &[Method::QuestionRead, Method::QuestionCancel],
+    ),
+    (
+        "link_item_dismiss",
+        &[Method::QuestionRead, Method::QuestionCancel],
+    ),
     // An upload is cancelled after the host's record of it is read, and one that the host has
     // published is not cancelled: the page names the upload by the key it chose.
     (

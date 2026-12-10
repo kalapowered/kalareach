@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use companion_tauri::commands::{NAMED_COMMANDS, NATIVE_METHODS};
+use companion_tauri::commands::{NAMED_COMMANDS, NATIVE_METHODS, SESSION_BOUND_COMMANDS};
 
 fn crate_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1923,6 +1923,43 @@ fn a_floor_the_scan_cannot_read_stops_it() {
     assert_eq!(found.len(), 1);
     let (line, platform, value) = &found[0];
     declared("project.pbxproj", *line, *platform, value);
+}
+
+/// A quiet item is ended by the narrow cancel, and only the commands of the item perform it: no
+/// other command of the page cancels a question, whether it names the method or performs it
+/// natively. Each of the three is bound to the link of the session it names.
+#[test]
+fn only_the_link_item_commands_cancel_a_question_and_each_is_bound_to_its_session() {
+    use kr_protocol::method::Method;
+
+    let cancelling: Vec<&str> = NAMED_COMMANDS
+        .iter()
+        .filter(|(_, method)| *method == Some(Method::QuestionCancel))
+        .map(|(command, _)| *command)
+        .chain(
+            NATIVE_METHODS
+                .iter()
+                .filter(|(_, methods)| methods.contains(&Method::QuestionCancel))
+                .map(|(command, _)| *command),
+        )
+        .collect();
+    assert_eq!(
+        cancelling,
+        ["link_item_open", "link_item_dismiss"],
+        "only an open and a dismissal of a quiet item cancel a question"
+    );
+    for command in ["link_item_view", "link_item_open", "link_item_dismiss"] {
+        assert!(
+            SESSION_BOUND_COMMANDS.contains(&command),
+            "{command} is bound to the link of its session"
+        );
+        assert!(
+            NAMED_COMMANDS
+                .iter()
+                .any(|(name, method)| *name == command && method.is_none()),
+            "{command} names no method of its own: it performs the methods it lists natively"
+        );
+    }
 }
 
 /// A deployment target written on one line is a form the scan does not read, so it stops the scan.
