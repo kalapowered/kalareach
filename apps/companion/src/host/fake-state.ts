@@ -1672,6 +1672,34 @@ export class ScriptedRecords {
     })
   }
 
+  /**
+   * Raises the quiet item that asks this phone to open a link in a session, under `key`. The host serves
+   * no line of its own for it, and the phone draws it from the facts of the item's question.
+   */
+  raiseQuietItem(sessionId: string, key: string): void {
+    const { nowMs } = this.#ids
+    this.#revision += 1
+    this.#attention.push({
+      key: `attention.quiet_item|~${key}`,
+      rule: 'attention.quiet_item',
+      source: 'host_events',
+      level: 'notable',
+      session_id: sessionId,
+      summary: null,
+      trusted: true,
+      routing: 'owner_policy',
+      occurrences: '1',
+      first_seen_ms: String(nowMs - 30_000),
+      last_seen_ms: String(nowMs - 30_000),
+      notification: 'delivered',
+      awaiting_delivery: false,
+      acknowledged: false,
+      uncertain: false,
+      revision: String(this.#revision),
+      automation: null
+    })
+  }
+
   /** The first item `rule` raised, as the host holds it now. */
   attentionItem(rule: AttentionItem['rule']): AttentionItem {
     const item = this.#attention.find((each) => each.rule === rule)
