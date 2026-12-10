@@ -30,6 +30,9 @@
  * only where the block fits; where it does not, it and the refusal take one default look. The focus
  * never opens on an allowing answer.
  *
+ * A quiet item that asks this phone to open a link has a body of its own (`link-item.tsx`) in the same
+ * sheet: one item, the host with its domain marked, and the one guarded answer, Open.
+ *
  * An answer takes a press only when the room the person sees shows it whole with what it needs, and
  * when what it stands in has stood still (`press.ts`, `settle.ts`); a press that is refused sends
  * nothing, now or later, and the block says so in a line of its own. While a field of the request has
@@ -47,6 +50,7 @@ import { QuestionRequests } from '../../views/Questions'
 import { chooseEmphasis } from '../approval-emphasis/choose'
 import type { CardFacts } from './cards'
 import { useBlockFit } from './fit'
+import { LinkRequest } from './link-item'
 import { useKeptAnswerLocks, type LockBook, type LockState } from './locks'
 import { refusalsOf, usePressGuard, type RefusedLine } from './press'
 import { seenRoom } from './room'
@@ -255,6 +259,8 @@ export function AnswerSheet({
   const shown = facts ?? last
   const sessionId = shown?.entry.row.item.session_id ?? null
   const key = shown === null ? null : keyOf(shown)
+  // A quiet item that asks this phone to open a link has a body of its own (`link-item.tsx`).
+  const isLink = shown?.entry.row.item.rule === 'attention.quiet_item'
 
   // How many times the sheet has been opened. A reopen while the sheet is still leaving keeps the same
   // request and the same answers, so it has to be counted here: the clock of the answers never carries
@@ -351,44 +357,62 @@ export function AnswerSheet({
       {shown !== null && sessionId !== null && key !== null ? (
         // The body that is leaving cannot be reached.
         <div inert={facts === null}>
-          <Request
-            // One request at a time, and none carried over from the item before it.
-            key={key}
-            facts={shown}
-            open={facts !== null}
-            opens={opens}
-            sessionId={sessionId}
-            itemKey={key}
-            computer={shown.computerKey}
-            book={book}
-            lead={lead}
-            answers={answers}
-            pair={pair}
-            lineSlot={lineSlot}
-            askedBy={askedBy}
-            onClose={onClose}
-            onAnswered={onAnswered}
-            onOpenTerminal={onOpenTerminal}
-          />
-          {/* What is not an answer goes by with the request. */}
-          <button
-            type="button"
-            className="text-link nu-open"
-            disabled={facts === null}
-            onClick={() => {
-              onClose()
-              // The request is answered in the terminal, so where the session has no agent bound the footer asks
-              // for the terminal; where one is bound, the session opens as every session does, on the
-              // conversation, which holds the way to the terminal.
-              if (onOpenTerminal !== undefined && sessions.get(sessionId).agent.binding === null) {
-                onOpenTerminal(sessionId)
-              } else {
-                onOpenSession(sessionId)
-              }
-            }}
-          >
-            Open the session
-          </button>
+          {isLink ? (
+            <LinkRequest
+              // One item at a time, and none carried over from the item before it.
+              key={key}
+              open={facts !== null}
+              opens={opens}
+              sessionId={sessionId}
+              answers={answers}
+              pair={pair}
+              lineSlot={lineSlot}
+              onClose={onClose}
+              onAnswered={onAnswered}
+            />
+          ) : (
+            <Request
+              // One request at a time, and none carried over from the item before it.
+              key={key}
+              facts={shown}
+              open={facts !== null}
+              opens={opens}
+              sessionId={sessionId}
+              itemKey={key}
+              computer={shown.computerKey}
+              book={book}
+              lead={lead}
+              answers={answers}
+              pair={pair}
+              lineSlot={lineSlot}
+              askedBy={askedBy}
+              onClose={onClose}
+              onAnswered={onAnswered}
+              onOpenTerminal={onOpenTerminal}
+            />
+          )}
+          {/* What is not an answer goes by with the request. A link's sheet holds the item alone: a
+              second control that reads "Open" there would stand beside the answer it guards. */}
+          {isLink ? null : (
+            <button
+              type="button"
+              className="text-link nu-open"
+              disabled={facts === null}
+              onClick={() => {
+                onClose()
+                // The request is answered in the terminal, so where the session has no agent bound the footer asks
+                // for the terminal; where one is bound, the session opens as every session does, on the
+                // conversation, which holds the way to the terminal.
+                if (onOpenTerminal !== undefined && sessions.get(sessionId).agent.binding === null) {
+                  onOpenTerminal(sessionId)
+                } else {
+                  onOpenSession(sessionId)
+                }
+              }}
+            >
+              Open the session
+            </button>
+          )}
         </div>
       ) : null}
     </Sheet>
@@ -528,7 +552,7 @@ function Request({
   )
   const { guard, line: refusedLine } = usePressGuard({
     request: held,
-    asksApproval,
+    kind,
     takes: takesAnswer,
     onRefused: refused,
     canOpenTerminal: onOpenTerminal !== undefined
@@ -702,7 +726,7 @@ function Request({
         ? null
         : createPortal(
             <>
-              {refusalsOf(asksApproval, terminal !== undefined).map((each) => (
+              {refusalsOf(kind, terminal !== undefined).map((each) => (
                 <p key={each.words} className="nu-foot-line-unseen" aria-hidden="true" inert>
                   <RefusalWords line={each} terminal={terminal} unseen />
                 </p>

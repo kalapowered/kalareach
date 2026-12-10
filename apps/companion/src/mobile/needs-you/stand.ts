@@ -53,6 +53,25 @@ export function useRoomChanges(): number {
   return changes
 }
 
+/**
+ * How many times the application has come back to the foreground: each time the page becomes visible
+ * again after it was hidden. A press that began while the application was away, or as it returned, is
+ * not an answer to what the person was reading before they left.
+ */
+export function useForegroundReturns(): number {
+  const [returns, setReturns] = useState(0)
+  useEffect(() => {
+    const back = () => {
+      if (document.visibilityState === 'visible') setReturns((count) => count + 1)
+    }
+    document.addEventListener('visibilitychange', back)
+    return () => {
+      document.removeEventListener('visibilitychange', back)
+    }
+  }, [])
+  return returns
+}
+
 /** The document's font size as it resolves now. */
 function documentTextSize(): string {
   return getComputedStyle(document.documentElement).fontSize

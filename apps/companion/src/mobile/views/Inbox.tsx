@@ -492,7 +492,7 @@ export function Inbox({
       void (async () => {
         const visit = await takeIntoUse(entry)
         if (visit === null) return
-        if (entry.row.actionable) {
+        if (entry.row.actionable || isQuietItem(entry.row.item)) {
           opener.current = button
           reviewed.current = row
           inbox.current = area

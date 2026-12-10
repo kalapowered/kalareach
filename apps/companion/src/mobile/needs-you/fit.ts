@@ -50,7 +50,9 @@ function floorOf(sheet: HTMLElement): number {
  * `floorOf` is the least it keeps then.
  */
 function firstLineEnd(sheet: HTMLElement): number | null {
-  const heading = sheet.querySelector<HTMLElement>('[data-testid="approval"] h3, [data-testid="question-text"]')
+  const heading = sheet.querySelector<HTMLElement>(
+    '[data-testid="approval"] h3, [data-testid="question-text"], [data-testid="link-host"]'
+  )
   if (heading === null) return null
   const range = document.createRange()
   range.selectNodeContents(heading)
