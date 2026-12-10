@@ -4947,7 +4947,7 @@ fn write_snapshot_row(transaction: &Transaction<'_>, row: &SnapshotRow) -> rusql
             offer.map(|offer| uuid_sql(offer.session_id.get())),
             offer.map(|offer| uuid_sql(offer.offer_id)),
             offer.map(|offer| uuid_sql(offer.question_id.get())),
-            boot.map(|life| as_i64(life.epoch.get())),
+            boot.map(|life| identity_sql(life.epoch.get())),
             boot.map(|life| as_i64(life.expires_ms)),
             offer.map(|offer| as_i64(offer.ceiling_at_ms.get())),
             boot.map(|life| as_i64(life.ceiling_ms)),
@@ -4974,7 +4974,7 @@ fn read_offer(row: &rusqlite::Row<'_>) -> RowResult<Option<OfferRow>> {
     let boot_ceiling: Option<i64> = row.get(26)?;
     let boot = match (epoch, expires, boot_ceiling) {
         (Some(epoch), Some(expires), Some(ceiling)) => Some(BootLife {
-            epoch: BootEpoch::new(from_i64(epoch)),
+            epoch: BootEpoch::new(identity_from_sql(epoch)),
             expires_ms: from_i64(expires),
             ceiling_ms: from_i64(ceiling),
         }),
@@ -5200,9 +5200,11 @@ const fn from_i64(value: i64) -> u64 {
 }
 
 /// Stores a value that is compared for equality as a signed integer without losing a bit: a
-/// filesystem identity, or the binding revision a draft was written under.
+/// filesystem identity, the boot an offered file's snapshot was made in, or the binding revision a
+/// draft was written under.
 ///
-/// A device number or an inode uses the whole `u64` range, and a binding revision may too, so the
+/// A device number, an inode and a boot's identity use the whole `u64` range, and a binding
+/// revision may too, so the
 /// saturating conversion counts use for byte lengths would turn a valid value into `i64::MAX` and
 /// make it compare unequal after a restart, or equal to another value. The reinterpretation
 /// round-trips exactly.
@@ -7491,6 +7493,47 @@ mod offer_rows {
             closed.offer,
             Some(facts),
             "the row keeps what it was made for"
+        );
+    }
+
+    /// A boot identity above the largest signed number, which about half of all boots have.
+    const HIGH_BOOT: u64 = 0xF1E2_D3C4_B5A6_9788;
+
+    #[test]
+    fn a_boot_identity_with_its_highest_bit_set_is_stored_and_read_back_whole() {
+        assert!(HIGH_BOOT > i64::MAX as u64);
+        let mut store = Store::in_memory(environment()).expect("opens");
+        let at = reading(BEGUN_AT, HIGH_BOOT, 500);
+        reserve(&mut store, &a_row(1, 1, 10, &at), &at).expect("reserves");
+        let row = store.snapshot(transfer(1)).expect("reads").expect("a row");
+        let life = row
+            .offer
+            .as_ref()
+            .and_then(|offer| offer.boot)
+            .expect("a life on the boot's counter");
+        assert_eq!(life.epoch, BootEpoch::new(HIGH_BOOT));
+        assert_eq!(life.expires_ms, 500 + 15 * MINUTE);
+        assert_eq!(life.ceiling_ms, 500 + 120 * MINUTE);
+
+        // The row read back ends on the counter of its own boot, with the wall clock set back.
+        assert!(!row.life_ended(&reading(BEGUN_AT, HIGH_BOOT, 500 + 14 * MINUTE)));
+        assert!(row.life_ended(&reading(BEGUN_AT, HIGH_BOOT, 500 + 16 * MINUTE)));
+        assert!(
+            !row.life_ended(&reading(BEGUN_AT, HIGH_BOOT - 1, 500 + 16 * MINUTE)),
+            "another boot with a high identity is not this boot"
+        );
+        // A chunk renews it in its own boot.
+        let renewed = row
+            .renewed_life(&reading(
+                BEGUN_AT + 14 * MINUTE,
+                HIGH_BOOT,
+                500 + 14 * MINUTE,
+            ))
+            .expect("the row's own boot renews it");
+        assert_eq!(renewed.expires_boot_ms, 500 + 29 * MINUTE);
+        assert_eq!(
+            row.renewed_life(&reading(BEGUN_AT, HIGH_BOOT - 1, 500)),
+            None
         );
     }
 

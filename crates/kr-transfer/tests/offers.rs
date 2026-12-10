@@ -674,6 +674,57 @@ fn a_step_back_of_the_wall_clock_lengthens_nothing() {
     );
 }
 
+/// A boot identity above the largest signed number, which about half of all boots have.
+const HIGH_BOOT: u64 = 0xF1E2_D3C4_B5A6_9788;
+
+/// A harness that reads as the high boot, from before its first begin.
+fn harness_in_the_high_boot() -> Harness {
+    let harness = harness_with_a_small_cap();
+    harness.clock.set_boot(HIGH_BOOT, 0);
+    harness
+}
+
+#[test]
+fn a_step_back_of_the_wall_clock_lengthens_nothing_in_a_boot_whose_identity_has_its_top_bit_set() {
+    let harness = harness_in_the_high_boot();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let begun = begun(&harness, &mut offer);
+    harness.clock.set(START_MS - 10 * MINUTE);
+    harness.clock.advance_boot_only(14 * MINUTE);
+    assert!(
+        chunk(&harness, begun.transfer_id, 0).is_ok(),
+        "fourteen minutes on the counter have not ended it"
+    );
+    harness.clock.advance_boot_only(16 * MINUTE);
+    assert!(
+        chunk(&harness, begun.transfer_id, 0).is_err(),
+        "the boot's counter says thirty minutes have passed since the begin"
+    );
+}
+
+#[test]
+fn a_chunk_renews_the_life_in_a_boot_whose_identity_has_its_top_bit_set() {
+    let harness = harness_in_the_high_boot();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let begun = begun(&harness, &mut offer);
+    assert_eq!(
+        u64::try_from(facts(&harness, begun.transfer_id).expires_at_ms).expect("positive"),
+        START_MS + 15 * MINUTE
+    );
+    harness.clock.advance(14 * MINUTE);
+    assert!(chunk(&harness, begun.transfer_id, 0).is_ok(), "minute 14");
+    assert_eq!(
+        u64::try_from(facts(&harness, begun.transfer_id).expires_at_ms).expect("positive"),
+        START_MS + 29 * MINUTE,
+        "the chunk gave fifteen minutes more"
+    );
+    harness.clock.advance(14 * MINUTE);
+    assert!(
+        chunk(&harness, begun.transfer_id, 0).is_ok(),
+        "minute 28, past the first end"
+    );
+}
+
 #[test]
 fn a_row_of_another_boot_ends_by_its_wall_time_and_is_never_renewed() {
     let harness = harness_with_a_small_cap();
