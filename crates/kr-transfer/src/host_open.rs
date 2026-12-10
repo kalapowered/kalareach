@@ -535,6 +535,52 @@ mod tests {
         until("the refusing jobs' end", || gate.standing() == 0).await;
     }
 
+    #[tokio::test]
+    async fn a_path_that_ends_in_a_separator_is_refused_as_a_folder_before_any_open() {
+        let (_held, base) = folder();
+        std::fs::write(base.join("file.txt"), b"x").expect("a file");
+        let separator = std::path::MAIN_SEPARATOR_STR;
+        let file = format!("{}{separator}file.txt", base.display());
+        let gate = Gate::default();
+        // The file is there, and the text names it as a folder: none of these opens it.
+        for path in [
+            format!("{file}{separator}"),
+            format!("{file}{separator}{separator}"),
+            format!("{file}{separator}.{separator}"),
+        ] {
+            assert_eq!(
+                refused_text(&gate, &path).await,
+                Some(OpenRefusal::Directory),
+                "{path:?} should be refused as a folder"
+            );
+        }
+        // Named without the ending, the same file opens.
+        assert_eq!(refused_text(&gate, &file).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_path_that_ends_in_a_dot_name_is_refused_as_a_folder_before_any_open() {
+        let (_held, base) = folder();
+        std::fs::write(base.join("file.txt"), b"x").expect("a file");
+        let separator = std::path::MAIN_SEPARATOR_STR;
+        let file = format!("{}{separator}file.txt", base.display());
+        let gate = Gate::default();
+        for path in [
+            format!("{file}{separator}."),
+            format!("{}{separator}.", base.display()),
+        ] {
+            assert_eq!(
+                refused_text(&gate, &path).await,
+                Some(OpenRefusal::Directory),
+                "{path:?} should be refused as a folder"
+            );
+        }
+        // A name that only starts with a dot is a name, and opens.
+        std::fs::write(base.join(".hidden"), b"x").expect("a file");
+        let hidden = format!("{}{separator}.hidden", base.display());
+        assert_eq!(refused_text(&gate, &hidden).await, None);
+    }
+
     // The forms of a Windows path that cannot be held to one name or to a local drive. This case
     // runs on the hosted Windows job alone: no job of the build host can run it.
     #[cfg(windows)]
