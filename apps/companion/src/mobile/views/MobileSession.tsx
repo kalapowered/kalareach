@@ -146,6 +146,7 @@ import { SessionImagesPanel } from '../components/session-images'
 import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
+import { CloseSession } from '../session/CloseSession'
 import { useCompositionGuard } from '../session/composition-guard'
 import { fitField } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
@@ -1713,19 +1714,27 @@ export function MobileSession({
           />
         )}
         </BannerStack>
-        <Segmented
-          label="Session view"
-          value={pane}
-          onChange={(next) => {
-            remember()
-            setPane(next)
-          }}
-          options={[
-            { value: 'semantic', label: 'Conversation' },
-            { value: 'terminal', label: 'Terminal' },
-            { value: 'output', label: 'Output' }
-          ]}
-        />
+        <div className="ms-pane-bar">
+          <Segmented
+            label="Session view"
+            value={pane}
+            onChange={(next) => {
+              remember()
+              setPane(next)
+            }}
+            options={[
+              { value: 'semantic', label: 'Conversation' },
+              { value: 'terminal', label: 'Terminal' },
+              { value: 'output', label: 'Output' }
+            ]}
+          />
+          <CloseSession
+            sessionId={sessionId}
+            holdsClose={rights?.includes('session.close') === true}
+            target={target}
+            onClosed={onBack}
+          />
+        </div>
       </div>
 
       <div className="m-pane" ref={paneRef} tabIndex={-1} onScroll={remember}>

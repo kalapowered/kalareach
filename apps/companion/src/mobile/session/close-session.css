@@ -1,0 +1,36 @@
+/*
+ * The session screen's pane row and the sheet that closes a session. The control for the session's
+ * actions stands at the trailing end of the row that holds the view switch, so that it costs the
+ * screen no line of its own.
+ */
+
+.ms-pane-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2, 8px);
+  min-inline-size: 0;
+}
+
+/* The view switch takes what the control leaves. */
+.ms-pane-bar > :first-child {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+.ms-pane-bar > .icon-btn {
+  flex: 0 0 auto;
+}
+
+.close-session-body {
+  display: grid;
+  gap: var(--gap-3, 12px);
+}
+
+.close-session-body > p {
+  margin: 0;
+}
+
+.close-session-controls {
+  display: grid;
+  gap: var(--gap-2, 8px);
+}
