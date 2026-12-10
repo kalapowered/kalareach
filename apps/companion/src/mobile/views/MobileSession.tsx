@@ -1289,8 +1289,12 @@ export function MobileSession({
     }
   })
 
-  const mine = lifecycle.state.submissions.filter((submission) =>
-    isForSession(submission.localId, sessionId)
+  // One list for as long as the submissions and the session stand, so that what is drawn from it is not drawn again for
+  // a render that changed neither (a key typed in the composer).
+  const { submissions } = lifecycle.state
+  const mine = useMemo(
+    () => submissions.filter((submission) => isForSession(submission.localId, sessionId)),
+    [submissions, sessionId]
   )
   // A send the host had held that did not come to be done is said once; a refusal at the press is said by
   // the passing message of the send path.

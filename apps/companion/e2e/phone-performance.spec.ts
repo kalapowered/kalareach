@@ -8,7 +8,8 @@
  * (a heading, emphasis, a link, a list and a code block each), 'Show earlier' is pressed until the
  * stream draws its 400, and entries keep arriving in every frame while the keys are typed. Each key
  * is timed from its event's own time stamp to the start of the second animation frame after it:
- * the frame that follows the one that presented the key's effect.
+ * the frame that follows the one that presented the key's effect. A second case types the same keys over
+ * the same window where no entry arrives, which is what a key costs the rows that are already drawn.
  *
  * The figure is a recording. A bound on elapsed time would judge the machine the run happens on as
  * much as the interface, so the case asserts conditions only: the window holds 400 rows of formatted
@@ -92,9 +93,8 @@ function framePeriod(page: Page): Promise<number> {
   )
 }
 
-test('a key reaches the composer while formatted text streams over a full window of 400 rows', async ({ page }) => {
-  test.setTimeout(180_000)
-  const engine = test.info().project.name
+/** Opens the phone's page with its history read, and the window drawing all the 400 rows it can, at the end. */
+async function openFullWindow(page: Page): Promise<void> {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await expect(page.getByTestId('mobile-conversation')).toBeVisible()
@@ -119,7 +119,14 @@ test('a key reaches the composer while formatted text streams over a full window
     pane.scrollTop = pane.scrollHeight
   })
   await expect(page.locator('.m-stream .m-node')).toHaveCount(WINDOW)
+}
 
+/**
+ * Types the keys into the composer and records the median of their timings. The host is given `perFrame` entries in
+ * every frame until the last key has been timed; none where the window stands still.
+ */
+async function typeKeys(page: Page, perFrame: number): Promise<void> {
+  const engine = test.info().project.name
   const period = await framePeriod(page)
 
   // The keys are timed in the page; the stream is given entries in every frame until the last key has been timed.
@@ -162,7 +169,7 @@ test('a key reaches the composer while formatted text streams over a full window
       )
       requestAnimationFrame(tick)
     },
-    { session: SESSION, perFrame: PER_FRAME }
+    { session: SESSION, perFrame }
   )
 
   const composer = page.getByLabel('Message this session')
@@ -184,11 +191,28 @@ test('a key reaches the composer while formatted text streams over a full window
   expect(await composer.inputValue(), 'every key reached the composer, in order').toBe(KEYS)
   expect(read.times.length, 'every key was timed').toBe(KEYS.length)
   expect(read.names.join(''), 'the keys were seen in the order they were typed').toBe(KEYS)
-  expect(read.sent, 'the host was given entries while the keys were typed').toBeGreaterThan(0)
-  expect(read.after, 'the stream advanced on the screen between the first key and the last key timed').toBeGreaterThan(read.before)
+  if (perFrame > 0) {
+    expect(read.sent, 'the host was given entries while the keys were typed').toBeGreaterThan(0)
+    expect(read.after, 'the stream advanced on the screen between the first key and the last key timed').toBeGreaterThan(read.before)
+  } else {
+    expect(read.sent, 'the host was given no entry while the keys were typed').toBe(0)
+  }
 
   const middle = median(read.times)
-  const line = `performance: phone ${engine}: ${String(KEYS.length)} keys, median ${middle.toFixed(1)} ms, idle frame ${period.toFixed(1)} ms (${(middle / period).toFixed(1)} frames), stream ${String(read.before)} to ${String(read.after)} of ${String(read.sent)} given`
+  const how = perFrame > 0 ? 'streaming' : 'still'
+  const line = `performance: phone ${engine} ${how}: ${String(KEYS.length)} keys, median ${middle.toFixed(1)} ms, idle frame ${period.toFixed(1)} ms (${(middle / period).toFixed(1)} frames), stream ${String(read.before)} to ${String(read.after)} of ${String(read.sent)} given`
   console.log(line)
-  await test.info().attach('phone-key-timing', { body: line, contentType: 'text/plain' })
+  await test.info().attach(`phone-key-timing-${how}`, { body: line, contentType: 'text/plain' })
+}
+
+test('a key reaches the composer while formatted text streams over a full window of 400 rows', async ({ page }) => {
+  test.setTimeout(180_000)
+  await openFullWindow(page)
+  await typeKeys(page, PER_FRAME)
+})
+
+test('a key reaches the composer over a full window of 400 rows that stands still', async ({ page }) => {
+  test.setTimeout(180_000)
+  await openFullWindow(page)
+  await typeKeys(page, 0)
 })

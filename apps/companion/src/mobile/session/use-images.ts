@@ -8,7 +8,7 @@
  * A refused import is kept as its own words, under the address, until the person asks again.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { failureMessage, type HostPort } from '../../host/port'
 
@@ -100,6 +100,8 @@ export function useImages(port: Pick<HostPort, 'importRemoteImage'>, opening: st
     [port]
   )
 
-  const now = within(held, opening)
-  return { urls: now.urls, failures: now.failures, importImage }
+  const { urls, failures } = within(held, opening)
+  // One object for as long as nothing in it changed, so that the rows that hold it are not drawn again for a render that
+  // changed none of it.
+  return useMemo(() => ({ urls, failures, importImage }), [urls, failures, importImage])
 }

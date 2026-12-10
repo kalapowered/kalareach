@@ -9,6 +9,7 @@
  */
 
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -38,14 +39,36 @@ import { useImages, type Images } from './use-images'
 import { useReaderPlace } from './use-place'
 import './stream.css'
 
-/** What the renderer needs of the stream: a link opens through the host, an image is imported only when asked for. */
-function contextOf(openLink: (url: string) => void, images: Images): MarkdownContext {
-  return {
-    openLink,
-    importImage: images.importImage,
-    importedImages: images.urls,
-    importFailures: images.failures
-  }
+/** What the image maps hold for a text with no image in it: nothing, and the same nothing each time. */
+const NO_IMAGES: ReadonlyMap<string, string> = new Map()
+
+/**
+ * The words of an entry as Markdown. They are drawn again only where the text changes, or where the image maps do and
+ * the text holds an image: the renderer reads the maps for an image and for nothing else, and every image is written
+ * with `![`. A row that is drawn again for another reason (a key typed in the composer, a row opened elsewhere) keeps
+ * the elements it had instead of reading the text once more.
+ */
+function Markdown({
+  text,
+  openLink,
+  images
+}: {
+  readonly text: string
+  readonly openLink: (url: string) => void
+  readonly images: Images
+}): ReactNode {
+  const { importImage } = images
+  const pictured = text.includes('![')
+  const urls = pictured ? images.urls : NO_IMAGES
+  const failures = pictured ? images.failures : NO_IMAGES
+  return useMemo(
+    () => {
+      // What the renderer needs of the stream: a link opens through the host, an image is imported only when asked for.
+      const context: MarkdownContext = { openLink, importImage, importedImages: urls, importFailures: failures }
+      return renderMarkdown(text, context)
+    },
+    [text, openLink, importImage, urls, failures]
+  )
 }
 
 /** What a row gives the sheet: the words of the entry it shows, as they are when the person asks for all of them. */
@@ -178,19 +201,37 @@ export function Stream({
     if (showsNew && !typed.current) control.current?.setAttribute('data-fade', '')
   }, [showsNew])
   // What the person opens or shuts holds their place first: the row grows or shrinks under them, and the end does not
-  // pull the view away from what they asked to read.
-  const kept: Keeper = {
-    ...keeper,
-    toggle: (key) => {
-      hold()
-      keeper.toggle(key)
-    }
-  }
-  const showAll = (from: HTMLElement, words: Held) => {
-    opener.current = from
-    setSnapshot({ ...words, opening: standing })
-    setSheetOpen(true)
-  }
+  // pull the view away from what they asked to read. The keeper that the rows get changes only where the keeper does, so
+  // that a row is not drawn again for a render that changed nothing of it; `hold` is read when it is called.
+  const holding = useRef(hold)
+  useLayoutEffect(() => {
+    holding.current = hold
+  })
+  const kept: Keeper = useMemo(
+    () => ({
+      ...keeper,
+      toggle: (key) => {
+        holding.current()
+        keeper.toggle(key)
+      }
+    }),
+    [keeper]
+  )
+  const showAll = useCallback(
+    (from: HTMLElement, words: Held) => {
+      opener.current = from
+      setSnapshot({ ...words, opening: standing })
+      setSheetOpen(true)
+    },
+    [standing]
+  )
+  const faded = useCallback((id: string) => {
+    setFading((current) => {
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
+  }, [])
   return (
     <>
       <div className="m-stream" data-testid="mobile-conversation" ref={root}>
@@ -238,13 +279,7 @@ export function Stream({
                 images={images}
                 showAll={showAll}
                 fading={fading.has(row.id)}
-                faded={() => {
-                  setFading((current) => {
-                    const next = new Set(current)
-                    next.delete(row.id)
-                    return next
-                  })
-                }}
+                faded={faded}
               />
             ))}
       </div>
@@ -271,7 +306,7 @@ export function Stream({
               stylesheet's `.m-node .md-link`, and the pane's measure and press of its messages) reach a link here. */}
           <div className="m-sheet-text m-node" data-testid="stream-sheet">
             {copy === null ? null : copy.markdown ? (
-              renderMarkdown(copy.text, contextOf(openLink, images))
+              <Markdown text={copy.text} openLink={openLink} images={images} />
             ) : (
               <p className="m-pre">{copy.text}</p>
             )}
@@ -289,7 +324,11 @@ function SheetWords({ gone, children }: { readonly gone: () => void; readonly ch
   return children
 }
 
-function RowView({
+/**
+ * One row. It is drawn again only where something it shows changed: its own words and phase, the keeper, the image
+ * maps, and nothing else, so a key typed in the composer draws no row.
+ */
+const RowView = memo(function RowView({
   row,
   keeper,
   openLink,
@@ -305,11 +344,12 @@ function RowView({
   readonly showAll: (from: HTMLElement, words: Held) => void
   /** Whether the row is the person's own and first stands here, so that it fades in. */
   readonly fading: boolean
-  readonly faded: () => void
+  /** Said with the row's identity once its fade has ended. */
+  readonly faded: (id: string) => void
 }): ReactNode {
   if (row.kind === 'own') return <OwnRowView row={row} keeper={keeper} showAll={showAll} fading={fading} faded={faded} />
   return <HostRowView row={row} keeper={keeper} openLink={openLink} images={images} showAll={showAll} />
-}
+})
 
 /**
  * What the person sent from here, and what became of it. The row says what the phone has been told and no
@@ -326,12 +366,18 @@ function OwnRowView({
   readonly keeper: Keeper
   readonly showAll: (from: HTMLElement, words: Held) => void
   readonly fading: boolean
-  readonly faded: () => void
+  readonly faded: (id: string) => void
 }): ReactNode {
   const words = phaseWords(row.phase)
   return (
     <div className="m-own" data-row="own" data-own="" data-id={row.id} data-phase={row.phase}>
-      <div className="m-own-bubble" data-fresh={fading ? '' : undefined} onAnimationEnd={faded}>
+      <div
+        className="m-own-bubble"
+        data-fresh={fading ? '' : undefined}
+        onAnimationEnd={() => {
+          faded(row.id)
+        }}
+      >
         <span className="visually-hidden">You: </span>
         {row.text === '' ? (
           <p className="m-pre">Sent with files.</p>
@@ -387,7 +433,7 @@ function HostRowView({
             }}
           >
             <div className="m-text">
-              {renderMarkdown(row.text, contextOf(openLink, images))}
+              <Markdown text={row.text} openLink={openLink} images={images} />
             </div>
           </Clipped>
           <Omitted bytes={row.omitted} />
