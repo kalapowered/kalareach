@@ -1674,6 +1674,11 @@ export function MobileSession({
           aria-label={`${presented.sentence} Show all of it.`}
           aria-expanded={trayOpen}
           aria-controls={trayOpen ? trayId : undefined}
+          // The press takes no focus, as the press on 'More keys and options' takes none: the program's field
+          // keeps it, and the keyboard stays up.
+          onMouseDown={(event) => {
+            event.preventDefault()
+          }}
           onClick={() => {
             if (trayOpen) {
               showSentence()

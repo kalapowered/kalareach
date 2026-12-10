@@ -2564,6 +2564,60 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
   })
 
+  // The tray is opened by the control of the keys and by the host's statement above them. A press on either takes no
+  // focus from the program's field: the focus stays, the software keyboard stays up, and the tray offers to hide it.
+  for (const opener of [
+    { name: 'the control of the keys', find: () => screen.getByRole('button', { name: 'More keys and options' }) },
+    { name: 'the host’s statement', find: () => screen.getByTestId('terminal-presentation') }
+  ]) {
+    it(`keeps the program's focus and its keyboard where ${opener.name} opens the tray`, async () => {
+      const { port, controls } = fakeHost()
+      const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+      const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: Element
+      ) {
+        if (this.classList.contains('m-shell')) return DOMRect.fromRect({ x: 0, y: 0, width: 390, height: 800 })
+        return this.classList.contains('m-session')
+          ? DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 610 })
+          : new DOMRect()
+      })
+      const root = document.documentElement
+      try {
+        const person = await onTerminal(port)
+        await takeControl(person, controls)
+        const more = screen.getByRole('button', { name: 'More keys and options' })
+        // The tray stands open from `onTerminal`: shut it, so that the opener has the tray to open.
+        await person.click(more)
+        expect(more).toHaveAttribute('aria-expanded', 'false')
+        act(() => {
+          root.style.setProperty('--keyboard', '300px')
+        })
+        await waitFor(() => {
+          expect(document.querySelector('.m-session')).toHaveAttribute('data-keyboard')
+        })
+        const field = programKeyboard()
+        if (field === null) throw new Error('no program keyboard')
+        act(() => {
+          field.focus()
+        })
+        expect(field).toHaveFocus()
+        await person.click(opener.find())
+        await waitFor(() => {
+          expect(more).toHaveAttribute('aria-expanded', 'true')
+        })
+        expect(field).toHaveFocus()
+        expect(document.querySelector('.m-session')).toHaveAttribute('data-keyboard')
+        expect(screen.getByRole('button', { name: 'Hide keyboard' })).toBeInTheDocument()
+      } finally {
+        rects.mockRestore()
+        root.style.removeProperty('--keyboard')
+        if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
+        else Object.defineProperty(window, 'innerHeight', window800)
+      }
+    })
+  }
+
   it('keeps its controls in keyboard order: the keys, the tray control, the switch and the program keyboard', async () => {
     const { port, controls } = fakeHost()
     const person = await onTerminal(port)
