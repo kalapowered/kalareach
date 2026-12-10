@@ -1892,7 +1892,13 @@ async fn a_choice_that_could_not_be_read_at_the_start_is_unknown_and_no_route_is
     let refused = companion
         .call(
             "session_images",
-            json!({ "session_id": "00000000-0000-4000-8000-000000000001", "after": null }),
+            json!({
+                "params": {
+                    "session_id": "00000000-0000-4000-8000-000000000001",
+                    "after": null
+                },
+                "opening": "screen",
+            }),
         )
         .expect_err("the command is refused");
     assert!(
