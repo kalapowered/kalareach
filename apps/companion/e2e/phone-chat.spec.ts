@@ -1365,6 +1365,8 @@ for (const screen of SCREENS) {
       // notice that is put into the list instead has no box here to be found in. Only an agent that asks for approvals in its
       // terminal (Claude Code's) has the notice, so the session's agent is that one, and the host has no record of answering.
       await page.evaluate((session) => {
+        // The agent is Claude Code, whose approvals are asked in its terminal, and the host has no record of the approval capability.
+        window.krTestHost?.records.useChannel(session)
         window.krTestHost?.records.withoutCapability(session, 'agent.approval')
         window.krTestHost?.records.useChannel(session)
       }, SESSION)
