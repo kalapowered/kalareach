@@ -731,26 +731,47 @@ test.describe('the links and the controls of a message in the pane', () => {
           content: `.m-node p { margin-block: 0; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - start + 6))}px; }`
         })
         const short = ['https://example.org/short-above', 'https://example.org/short-below']
-        await expect
-          .poll(
-            () =>
-              page.evaluate(
-                ({ hrefs, label }) => {
-                  const box = Array.from(document.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent?.trim() === label)?.getBoundingClientRect()
-                  return hrefs.map((href) => {
-                    const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${href}"]`)
-                    const rect = link?.getBoundingClientRect()
-                    const style = link?.style
-                    const room = (parseFloat(style?.getPropertyValue('--md-link-left') ?? '') || 0) + (parseFloat(style?.getPropertyValue('--md-link-right') ?? '') || 0)
-                    // The link takes room, and its box reaches the control's both across and down.
-                    return room > 0 && rect !== undefined && box !== undefined && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top
-                  })
-                },
-                { hrefs: short, label: 'Load this image' }
-              ),
-            'the short links take room beside their words and their boxes reach the control: the case is vacuous where they do not'
-          )
-          .toEqual([true, true])
+        try {
+          await expect
+            .poll(
+              () =>
+                page.evaluate(
+                  ({ hrefs, label }) => {
+                    const box = Array.from(document.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent?.trim() === label)?.getBoundingClientRect()
+                    return hrefs.map((href) => {
+                      const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${href}"]`)
+                      const rect = link?.getBoundingClientRect()
+                      const style = link?.style
+                      const room = (parseFloat(style?.getPropertyValue('--md-link-left') ?? '') || 0) + (parseFloat(style?.getPropertyValue('--md-link-right') ?? '') || 0)
+                      // The link takes room, and its box reaches the control's both across and down.
+                      return room > 0 && rect !== undefined && box !== undefined && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top
+                    })
+                  },
+                  { hrefs: short, label: 'Load this image' }
+                ),
+              'the short links take room beside their words and their boxes reach the control: the case is vacuous where they do not'
+            )
+            .toEqual([true, true])
+        } catch (error) {
+          // Where each box lies, so that a premise that fails says why.
+          const where = await page.evaluate(() => {
+            const at = (element: Element | null | undefined): string => {
+              if (!element) return '-'
+              const rect = element.getBoundingClientRect()
+              return `${rect.left.toFixed(1)},${rect.top.toFixed(1)} ${rect.width.toFixed(1)}x${rect.height.toFixed(1)}`
+            }
+            const placeholder = document.querySelector('.md-image-placeholder')
+            const faint = placeholder?.querySelector('.faint')
+            const range = document.createRange()
+            if (faint) range.selectNodeContents(faint)
+            const lines = faint ? new Set(Array.from(range.getClientRects(), (line) => Math.round(line.top))).size : 0
+            const links = Array.from(document.querySelectorAll<HTMLElement>('.m-node .md-link[title*="short-"]'))
+            const room = (link: HTMLElement): string => `${link.style.getPropertyValue('--md-link-left') || '0'}/${link.style.getPropertyValue('--md-link-right') || '0'}`
+            return `placeholder ${at(placeholder)}; faint ${at(faint)} on ${String(lines)} lines; control ${at(placeholder?.querySelector('button'))}; links ${links.map((link) => `${at(link)} room ${room(link)}`).join(' | ')}`
+          })
+          console.log(`short links ${surface} ${size}: ${where}`)
+          throw error
+        }
         for (const side of ['top', 'bottom'] as const) {
           for (const inside of [1, 2, 3]) {
             const box = await control.boundingBox()
