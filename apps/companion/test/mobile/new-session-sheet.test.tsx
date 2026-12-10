@@ -7,17 +7,27 @@
  */
 
 import type { SessionCreateParams } from '@kalareach/protocol'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort, HostRow } from '../../src/host/port'
-import { MOST_FOLDERS, NOT_KNOWN, NOT_STARTED, WINDOW_KEY, startFolders } from '../../src/mobile/places/new-session'
+import {
+  ANSWER_BOUND_MS,
+  MOST_FOLDERS,
+  NOT_KNOWN,
+  NOT_STARTED,
+  NO_ANSWER,
+  NO_WINDOW,
+  WINDOW_KEY,
+  startFolders
+} from '../../src/mobile/places/new-session'
 import { MobileSessions } from './with-reader'
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
   localStorage.clear()
 })
@@ -82,7 +92,7 @@ function place(
   port: HostPort,
   on: {
     onOpen?: (sessionId: string) => void
-    onOpenStarted?: (sessionId: string) => void
+    onOpenStarted?: (sessionId: string, windowOpened: boolean) => void
     onOpenComputers?: () => void
   } = {}
 ): void {
@@ -107,6 +117,30 @@ async function openSheet(): Promise<HTMLElement> {
 
 const START = { name: 'Start' } as const
 const WINDOW = { name: 'Open a terminal window on the computer' } as const
+
+/** Takes the clock in hand: the page's timers, so that the wait for an answer is the case's to pass. */
+function takeTheClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+}
+
+/** Lets what a press started run, with the clock in hand and no time passing. */
+async function flush(): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0)
+  })
+}
+
+/** Lets time pass on the case's clock, and what is then due run. */
+async function pass(milliseconds: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds)
+  })
+}
+
+/** The passing messages that say `words`: a message is both drawn and announced, so there may be two. */
+function said(words: string | RegExp): HTMLElement[] {
+  return screen.queryAllByText(words)
+}
 
 /** The names of the choices under `Start in`, in order. */
 function choiceNames(dialog: HTMLElement): (string | null)[] {
@@ -186,7 +220,7 @@ describe('the sheet that starts a session from the phone', () => {
     })
   })
 
-  it('offers the home folder, chosen first, then the distinct folders of the listed sessions', async () => {
+  it('offers the distinct folders of the listed sessions, the newest chosen first, and the default folder last', async () => {
     const { port } = fakeHost()
     const first = await firstSession(port)
     place(
@@ -202,7 +236,7 @@ describe('the sheet that starts a session from the phone', () => {
       ])
     )
     const dialog = await openSheet()
-    expect(choiceNames(dialog)).toEqual(['Home folder', 'extras', 'notes', 'tools', 'site', 'kalareach'])
+    expect(choiceNames(dialog)).toEqual(['extras', 'notes', 'tools', 'site', 'kalareach', 'Default folder'])
     const radios = within(dialog).getAllByRole('radio')
     expect(radios.map((radio) => (radio as HTMLInputElement).checked)).toEqual([
       true,
@@ -212,13 +246,21 @@ describe('the sheet that starts a session from the phone', () => {
       false,
       false
     ])
-    // The home folder's path is the host's own, and the sheet does not know it: its row is its name.
-    expect(radios[0]?.closest('label')?.textContent).toBe('Home folder')
+    // The default folder's path is the host's own, and the sheet does not know it: its row is its name.
+    expect(radios[5]?.closest('label')?.textContent).toBe('Default folder')
     // A folder says its last name, and under it the whole path.
     expect(within(dialog).getByText('/Users/rs/work/extras')).toBeInTheDocument()
-    expect(radios[1]).toHaveAccessibleDescription('/Users/rs/work/extras')
+    expect(radios[0]).toHaveAccessibleDescription('/Users/rs/work/extras')
     // Nobody types a path.
     expect(within(dialog).queryByRole('textbox')).toBeNull()
+  })
+
+  it('offers only the default folder, chosen, where the list holds no folder', async () => {
+    const { port } = fakeHost()
+    place(listing(port, []))
+    const dialog = await openSheet()
+    expect(choiceNames(dialog)).toEqual(['Default folder'])
+    expect(within(dialog).getByRole('radio', { name: 'Default folder' })).toBeChecked()
   })
 
   it('cuts a long path in the middle and keeps the whole of it on the row', async () => {
@@ -236,20 +278,24 @@ describe('the sheet that starts a session from the phone', () => {
     expect(radio.closest('label')).toHaveAttribute('title', long)
   })
 
-  it('chooses one folder at a time, and a new opening starts on the home folder again', async () => {
+  it('chooses one folder at a time, and a new opening starts on the newest folder again', async () => {
     const { port } = fakeHost()
     const first = await firstSession(port)
     place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]))
     const dialog = await openSheet()
+    expect(within(dialog).getByRole('radio', { name: 'site' })).toBeChecked()
     await userEvent.click(within(dialog).getByRole('radio', { name: 'docs' }))
     expect(within(dialog).getByRole('radio', { name: 'docs' })).toBeChecked()
-    expect(within(dialog).getByRole('radio', { name: 'Home folder' })).not.toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: 'site' })).not.toBeChecked()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Default folder' }))
+    expect(within(dialog).getByRole('radio', { name: 'Default folder' })).toBeChecked()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'docs' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Close new session' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     }, { timeout: 3000 })
     const again = await openSheet()
-    expect(within(again).getByRole('radio', { name: 'Home folder' })).toBeChecked()
+    expect(within(again).getByRole('radio', { name: 'site' })).toBeChecked()
     expect(within(again).getByRole('radio', { name: 'docs' })).not.toBeChecked()
   })
 
@@ -279,23 +325,24 @@ describe('the sheet that starts a session from the phone', () => {
     expect(within(last).getByRole('switch', WINDOW)).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('asks the host for a session in the home folder, with no window, and opens the new session', async () => {
+  it('asks the host for a session in the default folder, with no window, and opens the new session', async () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('managed', 'default')
-    const opened: string[] = []
+    const opened: [string, boolean][] = []
     const listOpened: string[] = []
-    place(port, {
+    place(listing(port, []), {
       onOpen: (sessionId) => {
         listOpened.push(sessionId)
       },
-      onOpenStarted: (sessionId) => {
-        opened.push(sessionId)
+      onOpenStarted: (sessionId, windowOpened) => {
+        opened.push([sessionId, windowOpened])
       }
     })
     const dialog = await openSheet()
     await userEvent.click(within(dialog).getByRole('button', START))
+    // The route is told that the switch for a window was off at the press.
     await waitFor(() => {
-      expect(opened).toEqual(['8a7b6c50-22bb-4c3d-8e4f-000000000204'])
+      expect(opened).toEqual([['8a7b6c50-22bb-4c3d-8e4f-000000000204', false]])
     })
     // The start opens the session as a started one: the list's own way into a session is not used.
     expect(listOpened).toEqual([])
@@ -309,13 +356,22 @@ describe('the sheet that starts a session from the phone', () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('native_compat', 'host_configuration')
     const first = await firstSession(port)
-    place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]))
+    const opened: [string, boolean][] = []
+    place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]), {
+      onOpenStarted: (sessionId, windowOpened) => {
+        opened.push([sessionId, windowOpened])
+      }
+    })
     const dialog = await openSheet()
     await userEvent.click(within(dialog).getByRole('radio', { name: 'docs' }))
     await userEvent.click(within(dialog).getByRole('switch', WINDOW))
     await userEvent.click(within(dialog).getByRole('button', START))
     await waitFor(() => {
       expect(controls.sessionCreates).toHaveLength(1)
+    })
+    // The route is told that the switch for a window was on at the press, as the request carried it.
+    await waitFor(() => {
+      expect(opened.map(([, windowOpened]) => windowOpened)).toEqual([true])
     })
     expect(controls.sessionCreates[0]).toEqual(
       await sentParams(port, {
@@ -347,8 +403,14 @@ describe('the sheet that starts a session from the phone', () => {
     })
     const dialog = await openSheet()
     const start = within(dialog).getByRole('button', START)
-    await userEvent.click(start)
+    // Both presses reach the button before it has rendered as disabled, so only the sheet's own guard
+    // can stop the second.
+    act(() => {
+      start.click()
+      start.click()
+    })
     expect(await within(dialog).findByRole('button', { name: 'Starting…' })).toBeDisabled()
+    expect(within(dialog).getByTestId('new-session-sheet')).toHaveAttribute('data-busy', 'true')
     await waitFor(() => {
       expect(calls).toHaveLength(1)
     })
@@ -370,29 +432,39 @@ describe('the sheet that starts a session from the phone', () => {
     expect(controls.sessionCreates).toHaveLength(1)
   })
 
-  it('keeps the sheet and says the host’s reason where the host refuses, and Start is ready again', async () => {
+  it('keeps the sheet and says the reason that the host’s receipt carries, and Start is ready again', async () => {
+    const { port, controls } = fakeHost()
+    controls.withCreateAnswer('refused')
+    const opened: string[] = []
+    place(port, {
+      onOpenStarted: (sessionId) => {
+        opened.push(sessionId)
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    // The reason is the receipt's own, not the line that says only that the host refused.
+    expect(banner.parentElement).toHaveTextContent('This computer is at its limit of sessions.')
+    expect(banner.parentElement).not.toHaveTextContent('The host refused that.')
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(opened).toEqual([])
+  })
+
+  it('says that the host refused where the receipt carries no reason', async () => {
     const { port } = fakeHost()
     const refused: Answer = {
-      receipt: { state: 'refused' },
+      receipt: { state: 'refused', error: null },
       action_id: null,
       value: null
     } as unknown as Answer
-    const opened: string[] = []
-    place(
-      { ...port, sessionCreate: () => Promise.resolve(refused) },
-      {
-        onOpenStarted: (sessionId) => {
-          opened.push(sessionId)
-        }
-      }
-    )
+    place({ ...port, sessionCreate: () => Promise.resolve(refused) })
     const dialog = await openSheet()
     await userEvent.click(within(dialog).getByRole('button', START))
     const banner = await within(dialog).findByText(NOT_STARTED)
     expect(banner.parentElement).toHaveTextContent('The host refused that.')
     expect(within(dialog).getByRole('button', START)).toBeEnabled()
-    expect(dialog).toHaveAttribute('data-open', 'true')
-    expect(opened).toEqual([])
   })
 
   it('says the host’s own words where the request is refused outright', async () => {
@@ -408,9 +480,10 @@ describe('the sheet that starts a session from the phone', () => {
     expect(dialog).toHaveAttribute('data-open', 'true')
   })
 
-  it('says it is not known whether a session started, and reads the list again', async () => {
+  it('closes the sheet where it is not known whether a session started, says so once, and reads the list again', async () => {
     const { port } = fakeHost()
     let reads = 0
+    let creates = 0
     const unknown: Answer = { receipt: null, action_id: 'action-9', value: null }
     const opened: string[] = []
     place(
@@ -420,7 +493,10 @@ describe('the sheet that starts a session from the phone', () => {
           reads += 1
           return port.sessionList(...args)
         },
-        sessionCreate: () => Promise.resolve(unknown)
+        sessionCreate: () => {
+          creates += 1
+          return Promise.resolve(unknown)
+        }
       },
       {
         onOpenStarted: (sessionId) => {
@@ -431,14 +507,319 @@ describe('the sheet that starts a session from the phone', () => {
     const dialog = await openSheet()
     const before = reads
     await userEvent.click(within(dialog).getByRole('button', START))
-    const banner = await within(dialog).findByText(NOT_STARTED)
-    expect(banner.parentElement).toHaveTextContent(NOT_KNOWN)
-    expect(NOT_KNOWN).toBe('It is not known whether it started. The list shows it if it did.')
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+    // The fact is one passing message, short; the heading of a refusal is never shown for it.
+    expect(NOT_KNOWN).toBe('Not known whether the session started. The list shows it if it did.')
+    expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
+    expect(screen.queryByText(NOT_STARTED)).toBeNull()
     await waitFor(() => {
       expect(reads).toBeGreaterThan(before)
     })
+    expect(opened).toEqual([])
+    // Nothing on the screen offers a second request for what may be a first that arrived.
+    await waitFor(
+      () => {
+        expect(screen.queryByRole('dialog')).toBeNull()
+      },
+      { timeout: 3000 }
+    )
+    expect(screen.queryByRole('button', START)).toBeNull()
+    expect(creates).toBe(1)
+  })
+
+  it('closes the sheet the same way where the host says the outcome is unknown, or the answer is lost on the way', async () => {
+    const { port } = fakeHost()
+    const lost = Object.assign(new Error('The host did not say what became of it.'), {
+      code: 'OUTCOME_UNKNOWN',
+      retry: 'outcome_unknown'
+    })
+    const failures: Error[] = [lost, new TypeError('Failed to fetch')]
+    for (const failure of failures) {
+      let creates = 0
+      place({
+        ...port,
+        sessionCreate: () => {
+          creates += 1
+          return Promise.reject(failure)
+        }
+      })
+      const dialog = await openSheet()
+      await userEvent.click(within(dialog).getByRole('button', START))
+      await waitFor(() => {
+        expect(dialog).toHaveAttribute('data-open', 'false')
+      })
+      expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
+      expect(screen.queryByText(NOT_STARTED)).toBeNull()
+      expect(creates).toBe(1)
+      cleanup()
+    }
+  })
+
+  it('stops waiting 20 seconds after the press: the outcome is not known, and a late answer is only said', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const gate = deferred()
+    const opened: string[] = []
+    place(
+      {
+        ...port,
+        sessionCreate: (...args: Parameters<HostPort['sessionCreate']>) =>
+          gate.promise.then(() => port.sessionCreate(...args))
+      },
+      {
+        onOpenStarted: (sessionId) => {
+          opened.push(sessionId)
+        }
+      }
+    )
+    const dialog = await openSheet()
+    takeTheClock()
+    act(() => {
+      fireEvent.click(within(dialog).getByRole('button', START))
+    })
+    await flush()
+    expect(within(dialog).getByRole('button', { name: 'Starting…' })).toBeDisabled()
+    expect(ANSWER_BOUND_MS).toBe(20_000)
+    await pass(ANSWER_BOUND_MS - 1)
+    expect(within(dialog).getByRole('button', { name: 'Starting…' }), 'still waiting 1 ms short').toBeDisabled()
+    expect(said(NOT_KNOWN)).toHaveLength(0)
+
+    await pass(1)
+    expect(dialog, 'the sheet gave up and closed').toHaveAttribute('data-open', 'false')
+    expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
+    expect(screen.queryByText(NOT_STARTED)).toBeNull()
+
+    // The host answers at last: the session is made, the screen does not move, and one message says it.
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await flush()
+    expect(said(/^Session \d+ started\.$/).length).toBeGreaterThan(0)
+    expect(opened).toEqual([])
+    expect(controls.sessionCreates).toHaveLength(1)
+  })
+
+  it('says the host’s refusal that comes after the sheet gave up, and moves nothing', async () => {
+    const { port } = fakeHost()
+    const gate = deferred()
+    const refused: Answer = {
+      receipt: { state: 'refused', error: { code: 'SESSION_LIMIT', message: 'No room for another session.', retry: 'no_retry' } },
+      action_id: null,
+      value: null
+    } as unknown as Answer
+    const opened: string[] = []
+    place(
+      { ...port, sessionCreate: () => gate.promise.then(() => refused) },
+      {
+        onOpenStarted: (sessionId) => {
+          opened.push(sessionId)
+        }
+      }
+    )
+    const dialog = await openSheet()
+    takeTheClock()
+    act(() => {
+      fireEvent.click(within(dialog).getByRole('button', START))
+    })
+    await flush()
+    await pass(ANSWER_BOUND_MS)
+    expect(dialog).toHaveAttribute('data-open', 'false')
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await flush()
+    expect(said('No room for another session.').length).toBeGreaterThan(0)
+    expect(opened).toEqual([])
+  })
+
+  it('says that the computer did not answer where nothing was sent, keeps the sheet, and sends nothing later', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const gate = deferred()
+    let holding = false
+    const opened: string[] = []
+    place(
+      {
+        ...port,
+        hostInfo: () => (holding ? gate.promise.then(() => port.hostInfo()) : port.hostInfo())
+      },
+      {
+        onOpenStarted: (sessionId) => {
+          opened.push(sessionId)
+        }
+      }
+    )
+    const dialog = await openSheet()
+    holding = true
+    takeTheClock()
+    act(() => {
+      fireEvent.click(within(dialog).getByRole('button', START))
+    })
+    await flush()
+    await pass(ANSWER_BOUND_MS)
+    expect(within(dialog).getByText(NOT_STARTED).parentElement).toHaveTextContent(NO_ANSWER)
     expect(within(dialog).getByRole('button', START)).toBeEnabled()
     expect(dialog).toHaveAttribute('data-open', 'true')
+
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await flush()
+    expect(controls.sessionCreates, 'the wait is over: the late answer of the host sends nothing').toHaveLength(0)
     expect(opened).toEqual([])
+  })
+
+  it('closes and sends nothing where the computer in use changes while the sheet is open', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    place(port)
+    const dialog = await openSheet()
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('new-session-computer')).toHaveTextContent('On studio')
+    })
+    act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: LAPTOP.reference, name: 'laptop' })
+      controls.setPairing({ hosts: [{ ...STUDIO, in_use: false }, { ...LAPTOP, in_use: true }] })
+    })
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+    expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('closes and sends nothing where the right to start goes while the sheet is open', async () => {
+    const { port, controls } = fakeHost()
+    place(port)
+    const dialog = await openSheet()
+    act(() => {
+      controls.setRights(['session.view'])
+    })
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+    expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('sends nothing where the computer changes while the host is asked about itself', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    const gate = deferred()
+    let holding = false
+    place({
+      ...port,
+      hostInfo: () => (holding ? gate.promise.then(() => port.hostInfo()) : port.hostInfo())
+    })
+    const dialog = await openSheet()
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('new-session-computer')).toHaveTextContent('On studio')
+    })
+    holding = true
+    await userEvent.click(within(dialog).getByRole('button', START))
+    act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: LAPTOP.reference, name: 'laptop' })
+      controls.setPairing({ hosts: [{ ...STUDIO, in_use: false }, { ...LAPTOP, in_use: true }] })
+    })
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(controls.sessionCreates, 'the request names a computer that is no longer the one in use').toHaveLength(0)
+  })
+
+  it('says the session that started after the person left, and opens nothing', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    const gate = deferred()
+    let asked = 0
+    const opened: string[] = []
+    place(
+      {
+        ...port,
+        sessionCreate: (...args: Parameters<HostPort['sessionCreate']>) => {
+          asked += 1
+          return gate.promise.then(() => port.sessionCreate(...args))
+        }
+      },
+      {
+        onOpenStarted: (sessionId) => {
+          opened.push(sessionId)
+        }
+      }
+    )
+    const dialog = await openSheet()
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('new-session-computer')).toHaveTextContent('On studio')
+    })
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await waitFor(() => {
+      expect(asked).toBe(1)
+    })
+    // The person goes to another computer while the host is still making the session.
+    act(() => {
+      controls.setHostInUse({ kind: 'paired', reference: LAPTOP.reference, name: 'laptop' })
+      controls.setPairing({ hosts: [{ ...STUDIO, in_use: false }, { ...LAPTOP, in_use: true }] })
+    })
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await waitFor(() => {
+      expect(said(/^Session \d+ started\.$/).length).toBeGreaterThan(0)
+    })
+    expect(opened, 'the screen did not move').toEqual([])
+  })
+
+  it('opens the session and says that the window did not open, where the host made it without one', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    controls.withCreateAnswer('window_failed')
+    const opened: string[] = []
+    place(port, {
+      onOpenStarted: (sessionId) => {
+        opened.push(sessionId)
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('switch', WINDOW))
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await waitFor(() => {
+      expect(opened).toHaveLength(1)
+    })
+    await waitFor(() => {
+      expect(said(NO_WINDOW).length).toBeGreaterThan(0)
+    })
+    expect(NO_WINDOW).toBe('The terminal window did not open on the computer.')
+  })
+
+  it('gives the focus back to the control that opened the sheet, which a touch browser did not focus', async () => {
+    const { port } = fakeHost()
+    place(port)
+    const control = await screen.findByTestId('new-session-control')
+    // A press that gives its button no focus, as touch Safari does.
+    fireEvent.click(control)
+    const dialog = await screen.findByRole('dialog', { name: 'New session' })
+    expect(control).not.toHaveFocus()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close new session' }))
+    await waitFor(
+      () => {
+        expect(control).toHaveFocus()
+      },
+      { timeout: 3000 }
+    )
   })
 })
