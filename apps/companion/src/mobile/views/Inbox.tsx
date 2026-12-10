@@ -129,6 +129,7 @@ export function Inbox({
   const sends = useMemo<SendLocks>(
     () => ({
       has: (sessionId, id) => book.has('kept', sessionId, id),
+      onItsWay: (sessionId, id) => book.stateOf('kept', sessionId, id) === 'sending',
       lock: (sessionId, id) => {
         book.lock('kept', sessionId, sessionId, id)
       },
@@ -137,7 +138,11 @@ export function Inbox({
       },
       taken: (sessionId, id) => {
         book.keptSent(sessionId, id)
-      }
+      },
+      unsure: (sessionId, id) => {
+        book.keptUnsure(sessionId, id)
+      },
+      unsureSends: () => book.unsureSends().map((each) => ({ sessionId: each.session, questionId: each.id }))
     }),
     [book]
   )

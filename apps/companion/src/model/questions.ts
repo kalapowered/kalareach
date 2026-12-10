@@ -163,6 +163,13 @@ export function landedWords(taken: string, refused: string | null): string {
 export const HELD_WORDS =
   'An earlier send of your answer ended with an outcome the host could not establish. Nothing was sent now. Press Send again to send this answer as a new send that names it.'
 
+/**
+ * What stands on a kept answer whose last send ended with nothing known of it. The copy can be
+ * discarded; to send it again the list is opened anew, so that the earlier send is read and named.
+ */
+export const KEPT_UNSURE_WORDS =
+  'Not known if it was sent. Discard it, or open this list again to send it checked.'
+
 /** Where a kept answer's question stands, in words that claim only what the worker said. */
 export function standingWords(standing: Standing): string {
   switch (standing.standing) {

@@ -252,6 +252,26 @@ export class LockBook {
       }
     }
   }
+
+  /**
+   * The send of a kept answer ended with nothing known of what became of it. Nothing says the host
+   * took it, so its request stays locked as unsure, and the send stays held as unsure too, until a
+   * read of the kept answers that begins after this one has checked the session.
+   */
+  keptUnsure(session: string, id: string): void {
+    for (const held of this.#held.values()) {
+      if (held.session !== session || held.id !== id) continue
+      if (held.kind === 'question' && held.state === 'kept') this.#set(held, { state: 'unsure' })
+      if (held.kind === 'kept' && held.state === 'sending') this.#set(held, { state: 'unsure' })
+    }
+  }
+
+  /** The sends of kept answers whose outcome is unknown and that no read has freed since. */
+  unsureSends(): readonly { readonly session: string; readonly id: string }[] {
+    return [...this.#held.values()]
+      .filter((each) => each.kind === 'kept' && each.state === 'unsure')
+      .map((each) => ({ session: each.session, id: each.id }))
+  }
 }
 
 const books = new WeakMap<HostPort, LockBook>()

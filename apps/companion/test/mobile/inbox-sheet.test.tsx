@@ -25,6 +25,7 @@ import { QUESTION_SELECT } from '../../src/host/fake-questions'
 import type { HostInbox, HostPort, HostRow } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { KEPT_UNSURE_WORDS } from '../../src/model/questions'
 
 afterEach(() => {
   cleanup()
@@ -151,6 +152,8 @@ function scripted({
     holdsAnswer: false,
     /** An answer to the question fails and the host cannot say what became of it. */
     questionUnknown: false,
+    /** The send of a kept answer fails and the host cannot say what became of it. */
+    keptUnknown: false,
     /** The host still lists the question that was answered, as it does until its next read. */
     questionStale: false,
     /** The question is revised as the answer reaches the host, so the host refuses it. */
@@ -225,6 +228,16 @@ function scripted({
     questionSendKept: async (which) => {
       sentKept.push(which.questionId)
       if (gate !== null) await gate
+      if (state.keptUnknown) {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- native code's refusal is data
+        throw receivedFailure({
+          code: 'OUTCOME_UNKNOWN',
+          message: 'The host could not confirm what became of the answer',
+          user_action: 'none',
+          retry: 'outcome_unknown',
+          outcome: 'unknown'
+        })
+      }
       return sendKept(which)
     },
     sessionAgents: async (sessionId, opening) => {
@@ -1216,6 +1229,63 @@ describe('the locks of the sheet', () => {
     const choice = within(back).getByRole<HTMLInputElement>('radio', { name: 'main' })
     expect(choice.disabled || (choice.closest('fieldset')?.disabled ?? false)).toBe(false)
     expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBeNull()
+  })
+
+  // The send of a kept answer ended with nothing known of it: the sheet never says that the host took
+  // the answer, the question stays locked as unsure, the copy can still be discarded, and a sheet that
+  // opens later reads the session and frees the send, which then names the earlier one.
+  it('keeps_a_question_locked_as_unsure_after_a_kept_send_of_unknown_outcome_and_lets_the_copy_go', async () => {
+    const { port, state, controls, sentKept } = scripted()
+    const question = await openQuestion(port)
+    await userEvent.click(within(question).getByRole('radio', { name: 'main' }))
+    act(() => {
+      controls.questions.setReachable(false)
+    })
+    await userEvent.click(inFoot().getByRole('button', { name: 'Send answer' }))
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="kept-answers-summary"]')).not.toBeNull()
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    act(() => {
+      controls.questions.setReachable(true)
+    })
+    state.keptUnknown = true
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const kept = await screen.findByRole('dialog')
+    await userEvent.click(await within(kept).findByRole('button', { name: 'Send it now' }))
+    await waitFor(() => {
+      expect(sentKept).toHaveLength(1)
+    })
+    // The row says that nothing is known; the send is held and the copy is not.
+    await waitFor(() => {
+      expect(within(kept).getByTestId('kept-answer-standing').textContent).toBe(KEPT_UNSURE_WORDS)
+    })
+    expect(within(kept).getByRole('button', { name: 'Send it now' })).toBeDisabled()
+    expect(within(kept).getByRole('button', { name: 'Discard' })).toBeEnabled()
+    await userEvent.click(within(kept).getByRole('button', { name: 'Send it now' }))
+    expect(sentKept).toHaveLength(1)
+
+    // The question is locked as unsure, and no line says that the host took the answer.
+    await userEvent.click(within(kept).getByRole('button', { name: /^Close/ }))
+    await sheetGone()
+    await userEvent.click(await screen.findByRole('button', { name: QUESTION_CARD }))
+    const again = await screen.findByTestId('question')
+    const radio = within(again).getByRole<HTMLInputElement>('radio', { name: 'main' })
+    expect(radio.disabled || (radio.closest('fieldset')?.disabled ?? false)).toBe(true)
+    expect(screen.queryByTestId('needs-you-locked')?.textContent ?? null).toBe(MAY_HAVE_ARRIVED)
+    expect(screen.queryByText(HOST_TOOK)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await sheetGone()
+
+    // A sheet that opens later reads the session, and the send is offered again.
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    const later = await screen.findByRole('dialog')
+    await waitFor(() => {
+      expect(within(later).getByRole('button', { name: 'Send it now' })).toBeEnabled()
+    })
+    expect(sentKept).toHaveLength(1)
   })
 })
 

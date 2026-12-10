@@ -16,7 +16,13 @@ import { AppProvider, type Place } from '../src/app/state'
 import { FakeHostError, fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { QUESTION_CONFIRM, QUESTION_SELECT } from '../src/host/fake-questions'
-import { earlierWords, keptRefusalWords, landedWords, refusalWords } from '../src/model/questions'
+import {
+  earlierWords,
+  KEPT_UNSURE_WORDS,
+  keptRefusalWords,
+  landedWords,
+  refusalWords
+} from '../src/model/questions'
 import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
@@ -397,6 +403,16 @@ describe('an answer whose send failed', () => {
         expect(screen.queryByText(/The host store is full\./)).toBeNull()
         await settle()
         expect(screen.getByRole('button', { name: 'Send it now' })).toBeDisabled()
+        // The row says that nothing is known, and the copy can still be discarded: a local way out.
+        expect(screen.getByTestId('kept-answer-standing')).toHaveTextContent(KEPT_UNSURE_WORDS)
+        expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
+        // The next press sends nothing.
+        await person.click(screen.getByRole('button', { name: 'Send it now' }))
+        await settle()
+        await person.click(screen.getByRole('button', { name: 'Discard' }))
+        await waitFor(() => {
+          expect(screen.queryByTestId('kept-answer')).toBeNull()
+        })
       } else {
         expect(await screen.findByText(/The host store is full\./)).toBeInTheDocument()
         expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()

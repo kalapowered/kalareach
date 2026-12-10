@@ -49,6 +49,7 @@ import {
   offersSomethingElse,
   refusalWords,
   HELD_WORDS,
+  KEPT_UNSURE_WORDS,
   standingWords,
   typedWords,
   type Form
@@ -659,7 +660,9 @@ function KeptRow({
   kept,
   settled,
   where,
-  busy,
+  sendHeld,
+  discardHeld,
+  unsure,
   onSend,
   onDismiss
 }: {
@@ -667,7 +670,12 @@ function KeptRow({
   readonly settled: SettledAnswer | null
   /** The session it was given in, as a person names it, or null when it cannot be named now. */
   readonly where: ReactNode
-  readonly busy: boolean
+  /** Whether a send is held: on its way, or of unknown outcome and not yet freed. */
+  readonly sendHeld: boolean
+  /** Whether the copy is held still: a send of it is on its way. A copy can be discarded otherwise. */
+  readonly discardHeld: boolean
+  /** Whether nothing is known of what became of the last send. */
+  readonly unsure: boolean
   readonly onSend: () => void
   readonly onDismiss: () => void
 }): ReactNode {
@@ -703,20 +711,22 @@ function KeptRow({
         took the answer. A copy is kept here.
       </p>
       <p className="small muted" data-testid="kept-answer-standing">
-        {settled === null
-          ? 'This session has not been checked since. This device has sent nothing since.'
-          : standingWords(settled)}
+        {unsure
+          ? KEPT_UNSURE_WORDS
+          : settled === null
+            ? 'This session has not been checked since. This device has sent nothing since.'
+            : standingWords(settled)}
       </p>
       <div className="row wrap">
         {settled?.standing === 'offered' ? (
-          <CommitButton data-testid="kept-answer-send" disabled={busy} onCommit={onSend}>
+          <CommitButton data-testid="kept-answer-send" disabled={sendHeld} onCommit={onSend}>
             Send it now
           </CommitButton>
         ) : null}
         <CommitButton
           tone="quiet"
           data-testid="kept-answer-dismiss"
-          disabled={busy}
+          disabled={discardHeld}
           onCommit={onDismiss}
         >
           Discard
@@ -728,11 +738,21 @@ function KeptRow({
 
 /** Where the sends of kept answers that are on their way are held, outside the rows that draw them. */
 export interface SendLocks {
+  /** Whether the send is held: on its way, or of unknown outcome and not yet freed. */
   readonly has: (sessionId: string, questionId: string) => boolean
+  /** Whether the send is on its way. The copy cannot be discarded then, and can be after `unsure`. */
+  readonly onItsWay: (sessionId: string, questionId: string) => boolean
   readonly lock: (sessionId: string, questionId: string) => void
   readonly unlock: (sessionId: string, questionId: string) => void
   /** The host took the kept answer: its question stays locked as taken until a read drops it. */
   readonly taken: (sessionId: string, questionId: string) => void
+  /**
+   * Nothing is known of what became of the send. Its question stays locked as unsure, and never as
+   * taken, and the send stays held until a view that opens later has read the session.
+   */
+  readonly unsure: (sessionId: string, questionId: string) => void
+  /** The sends of unknown outcome that are held now. */
+  readonly unsureSends: () => readonly { readonly sessionId: string; readonly questionId: string }[]
 }
 
 /**
@@ -769,6 +789,13 @@ export function KeptAnswers({
   const [busy, setBusy] = useState<string | null>(null)
   // The kept answers whose send is of unknown outcome and that no read has dropped since.
   const [unsure, setUnsure] = useState<ReadonlySet<string>>(() => new Set())
+  // The sends of unknown outcome that the window held before this view opened (the phone's sheet
+  // closes and opens again; the window keeps them). A read of this view that has checked their
+  // session frees them: it names the earlier send, and the next send names it too.
+  const earlier = useRef<readonly { readonly sessionId: string; readonly questionId: string }[] | null>(
+    null
+  )
+  earlier.current ??= sends?.unsureSends() ?? []
   const reads = useRef<Watch | null>(null)
   const again = useRef<() => void>(() => undefined)
 
@@ -802,6 +829,14 @@ export function KeptAnswers({
                 for (const each of standing) next.set(each.draft.question_id, each)
                 return next
               })
+              const read = new Set(standing.map((each) => each.draft.question_id))
+              const freed = (earlier.current ?? []).filter(
+                (each) => each.sessionId === session && read.has(each.questionId)
+              )
+              for (const each of freed) sends?.unlock(each.sessionId, each.questionId)
+              if (freed.length > 0) {
+                earlier.current = (earlier.current ?? []).filter((each) => !freed.includes(each))
+              }
             } catch {
               // Not checked: a session that cannot be reached says nothing, and nothing is retired.
             }
@@ -812,7 +847,7 @@ export function KeptAnswers({
         if (!current()) return
         setFailure(failureMessage(error))
       })
-  }, [port, sessionId])
+  }, [port, sessionId, sends])
 
   useEffect(() => {
     const cadence = readOnCadence(load, KEPT_READ_CADENCE_MS)
@@ -898,10 +933,20 @@ export function KeptAnswers({
           kept={each}
           settled={settled.get(each.question_id) ?? null}
           where={named.get(each.session_id) ?? null}
-          busy={
+          sendHeld={
             busy === each.question_id ||
             unsure.has(each.question_id) ||
             (sends?.has(each.session_id, each.question_id) ?? false)
+          }
+          // The copy is a local way out: it can be discarded while the send is of unknown outcome,
+          // and not while a send of it is on its way.
+          discardHeld={
+            busy === each.question_id || (sends?.onItsWay(each.session_id, each.question_id) ?? false)
+          }
+          unsure={
+            unsure.has(each.question_id) ||
+            ((sends?.has(each.session_id, each.question_id) ?? false) &&
+              !(sends?.onItsWay(each.session_id, each.question_id) ?? false))
           }
           onSend={() => {
             setBusy(each.question_id)
@@ -944,6 +989,8 @@ export function KeptAnswers({
                 if (outcomeOf(error, true) === 'unknown') {
                   unclear = true
                   setUnsure((held) => new Set(held).add(each.question_id))
+                  // The window's lock says that nothing is known, and never that the host took it.
+                  sends?.unsure(each.session_id, each.question_id)
                   say(UNKNOWN_OUTCOME_WORDS, 'danger')
                   return
                 }
@@ -951,9 +998,9 @@ export function KeptAnswers({
               })
               .finally(() => {
                 setBusy(null)
-                // The phone's sheet holds a send until a read drops it: the lock of a taken answer.
-                if (unclear) sends?.taken(each.session_id, each.question_id)
-                else sends?.unlock(each.session_id, each.question_id)
+                // The phone's sheet keeps the hold of a send of unknown outcome; every other send
+                // is released here.
+                if (!unclear) sends?.unlock(each.session_id, each.question_id)
                 keptChanged()
               })
           }}
