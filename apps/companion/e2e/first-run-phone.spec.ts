@@ -7,7 +7,7 @@
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
-import { overrunning } from './layout'
+import { brokenAddress, brokenWords, overrunning } from './layout'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -86,6 +86,40 @@ async function reachedByScroll(page: Page, control: Locator): Promise<boolean> {
   })
 }
 
+/** The camera's refusal, shown under the text: the scripted host answers the scan with a denial. */
+async function showCameraRefusal(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.krTestHost?.setIntake('camera', {
+      invitation: null,
+      failure: 'camera_denied',
+      cleared: false,
+      declined: false,
+      cancelled: false
+    })
+  })
+  await page.getByRole('button', { name: 'Scan code', exact: true }).click()
+  await expect(page.getByTestId('paste-failure')).toBeVisible()
+}
+
+/**
+ * What a small phone holds of the first screen, with whatever stands under its text: one measured
+ * root, no line past the screen, the address broken after its slash first, no word of the steps cut
+ * that would fit, and each control reached by the page's own scroll with a hit at its centre.
+ */
+async function expectSmallPhoneWhole(page: Page, name: string): Promise<void> {
+  await picture(page, name)
+  await expect(page.locator('.first-run-page'), 'one root is measured').toHaveCount(1)
+  expect(await overrunning(page, '.first-run-page'), 'no line passes the screen').toEqual([])
+  expect(await brokenAddress(page, '[data-testid="setup-guide-address"]'), 'the address breaks after its slash').toEqual(
+    []
+  )
+  expect(await brokenWords(page, '.first-run-steps'), 'no word of the steps is cut that would fit').toEqual([])
+  for (const control of ['Scan code', 'Enter code']) {
+    const button = page.getByRole('button', { name: control, exact: true })
+    expect(await reachedByScroll(page, button), `${control} is reached by the page's scroll`).toBe(true)
+  }
+}
+
 for (const surface of ['ios', 'android'] as const) {
   for (const [size, ratio] of [
     ['the default text size', 1],
@@ -117,26 +151,20 @@ for (const surface of ['ios', 'android'] as const) {
         const steps = page.getByTestId('install-steps').getByRole('listitem')
         await expect(steps).toHaveCount(3)
         await expect(page.getByTestId('setup-guide-address')).toHaveText('reach.kala.to/tester')
-        await picture(page, `pair-small-${label}`)
-        expect(await overrunning(page, '.first-run-page'), 'no line passes the screen').toEqual([])
-        for (const name of ['Scan code', 'Enter code']) {
-          const control = page.getByRole('button', { name, exact: true })
-          expect(await reachedByScroll(page, control), `${name} is reached by the page's scroll`).toBe(true)
-        }
+        await expectSmallPhoneWhole(page, `pair-small-${label}`)
+      })
+
+      test('holds the same on a small phone with the camera refusal shown and its details open', async ({
+        page
+      }) => {
+        await page.setViewportSize({ width: 320, height: 568 })
+        await showCameraRefusal(page)
+        await page.getByText('Details', { exact: true }).click()
+        await expectSmallPhoneWhole(page, `pair-small-refusal-${label}`)
       })
 
       test('gives the way to the settings and the long words a finger of room', async ({ page }) => {
-        await page.evaluate(() => {
-          window.krTestHost?.setIntake('camera', {
-            invitation: null,
-            failure: 'camera_denied',
-            cleared: false,
-            declined: false,
-            cancelled: false
-          })
-        })
-        await page.getByRole('button', { name: 'Scan code', exact: true }).click()
-        await expect(page.getByTestId('paste-failure')).toBeVisible()
+        await showCameraRefusal(page)
         await expectFingerTall(page.getByRole('button', { name: 'Open Settings', exact: true }), surface, 'Open Settings')
         await expectFingerTall(page.getByText('Details', { exact: true }), surface, 'Details')
       })

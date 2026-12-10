@@ -14,7 +14,7 @@ import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { underPointer } from './hover'
-import { overrunning } from './layout'
+import { brokenAddress, overrunning } from './layout'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -77,6 +77,15 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(guide.getByTestId('setup-guide-address')).toHaveText('reach.kala.to/tester')
         await expect(page.getByTestId('device-name')).toContainText('This phone appears as')
         await page.locator('.pairing-column').screenshot({ path: shot(`entry-${label}`) })
+        expect(await overrunning(page, '.pairing-column'), 'nothing runs past the screen').toEqual([])
+      })
+
+      test('breaks the setup guide address after its slash first, and never past the screen of a small phone', async ({
+        page
+      }) => {
+        await page.setViewportSize({ width: 320, height: 568 })
+        await expect(page.getByTestId('setup-guide-address')).toHaveCount(1)
+        expect(await brokenAddress(page, '[data-testid="setup-guide-address"]')).toEqual([])
         expect(await overrunning(page, '.pairing-column'), 'nothing runs past the screen').toEqual([])
       })
 

@@ -165,3 +165,63 @@ export function brokenWords(page: Page, roots: string): Promise<string[]> {
     return found
   }, roots)
 }
+
+/**
+ * What is wrong with how an address with slashes is broken across lines, for the one element that
+ * `selector` selects: a line ends first after a slash, and inside a part (the characters up to and
+ * with a slash) only where that part alone is wider than the box that lays the address out; and no
+ * character is drawn past the screen. Empty when all of this holds. A part is read character by
+ * character, so that a break inside a word shows even when no box of an element tells of it.
+ */
+export function brokenAddress(page: Page, selector: string): Promise<string[]> {
+  return page.evaluate((query) => {
+    const roots = Array.from(document.querySelectorAll(query))
+    const [root] = roots
+    if (roots.length !== 1 || root === undefined) return [`${roots.length} elements match ${query}, not one`]
+    // The box that lays the address out: the nearest one that is not part of a line of text.
+    let container: Element | null = root.parentElement
+    while (container !== null && getComputedStyle(container).display === 'inline') container = container.parentElement
+    if (container === null) return ['the address has no box that lays it out']
+    const own = getComputedStyle(container)
+    const room =
+      container.getBoundingClientRect().width - parseFloat(own.paddingLeft) - parseFloat(own.paddingRight)
+    const drawn: { text: string; line: number; left: number; right: number }[] = []
+    let line = 0
+    let before: DOMRect | null = null
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+    for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+      const text = node.textContent ?? ''
+      for (let at = 0; at < text.length; at += 1) {
+        const range = document.createRange()
+        range.setStart(node, at)
+        range.setEnd(node, at + 1)
+        const box = range.getClientRects().item(0)
+        if (box === null || box.width === 0) continue
+        // A character drawn lower than the one before it, by more than half its height, starts a line.
+        if (before !== null && box.top - before.top > box.height / 2) line += 1
+        before = box
+        drawn.push({ text: text.charAt(at), line, left: box.left, right: box.right })
+      }
+    }
+    if (drawn.length === 0) return ['the address draws no text']
+    const found: string[] = []
+    const parts: (typeof drawn)[] = [[]]
+    for (const one of drawn) {
+      parts[parts.length - 1]?.push(one)
+      if (one.text === '/') parts.push([])
+    }
+    for (const part of parts) {
+      if (new Set(part.map((one) => one.line)).size < 2) continue
+      const whole = part.reduce((sum, one) => sum + (one.right - one.left), 0)
+      if (whole <= room) {
+        found.push(
+          `${part.map((one) => one.text).join('')}: cut although ${whole.toFixed(0)} px fits in ${room.toFixed(0)}`
+        )
+      }
+    }
+    for (const one of drawn) {
+      if (one.left < -0.5 || one.right > window.innerWidth + 0.5) found.push(`${one.text}: past the screen`)
+    }
+    return found
+  }, selector)
+}
