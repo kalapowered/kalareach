@@ -2521,7 +2521,8 @@ test.describe('how the host presents a raw view', () => {
         await withTextSize(page, size.percent)
         await page.setViewportSize({ width: where.width, height: where.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
-        // The terminal is the first pane. On a window this short its pane collapses the tab row, so no tab is pressed here.
+        // The session opens on the chat where the host serves one, and its switch row stands in both views at every height.
+        await page.getByRole('tab', { name: 'Terminal' }).click()
         await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
         await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         if (where.covered > 0) {
