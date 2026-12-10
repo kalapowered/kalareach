@@ -18,8 +18,7 @@ const NOTHING: StatusFacts = {
   ended: null,
   presentation: null,
   unsent: null,
-  waiting: null,
-  typing: false
+  waiting: null
 }
 
 describe('the status line', () => {
@@ -36,8 +35,7 @@ describe('the status line', () => {
       ended: 'ended',
       presentation: 'presentation',
       unsent: 'unsent',
-      waiting: 'waiting',
-      typing: false
+      waiting: 'waiting'
     }
     // Each fact in turn stops holding, in the order it is read: the next one is then the line.
     expect(statusLineOf(all)?.tier).toBe('lost')
@@ -45,22 +43,25 @@ describe('the status line', () => {
     expect(statusLineOf({ ...all, lost: null, limit: null })?.tier).toBe('cannot-type')
     expect(statusLineOf({ ...all, lost: null, limit: null, cannotType: null })?.tier).toBe('ended')
     const rest = { ...all, lost: null, limit: null, cannotType: null, ended: null }
-    expect(statusLineOf(rest)?.tier).toBe('waiting')
-    expect(statusLineOf({ ...rest, waiting: null })?.tier).toBe('presentation')
-    expect(statusLineOf({ ...rest, waiting: null, presentation: null })?.tier).toBe('unsent')
+    expect(statusLineOf(rest)?.tier).toBe('unsent')
+    expect(statusLineOf({ ...rest, unsent: null })?.tier).toBe('waiting')
+    expect(statusLineOf({ ...rest, unsent: null, waiting: null })?.tier).toBe('presentation')
   })
 
-  it('puts input that was not sent above the presentation while the program’s field has the focus', () => {
+  it('puts input that was not sent above the presentation and above a held message', () => {
     const both = { ...NOTHING, presentation: 'shown in a window', unsent: 'That key was not sent.' }
-    expect(statusLineOf(both)?.tier).toBe('presentation')
-    expect(statusLineOf({ ...both, typing: true })?.tier).toBe('unsent')
+    expect(statusLineOf(both)?.tier).toBe('unsent')
+    expect(statusLineOf({ ...both, unsent: null })?.tier).toBe('presentation')
+    const held = { ...both, waiting: 'Your message is not sent yet.' }
+    expect(statusLineOf(held)?.tier).toBe('unsent')
+    expect(statusLineOf({ ...held, unsent: null })?.tier).toBe('waiting')
   })
 
-  it('puts a held message above how the view is presented, with or without the program’s field', () => {
-    const held = { ...NOTHING, presentation: 'shown in a window', waiting: 'Your message is not sent yet.' }
-    expect(statusLineOf(held)?.tier).toBe('waiting')
-    expect(statusLineOf({ ...held, typing: true })?.tier).toBe('waiting')
-    expect(statusLineOf({ ...held, waiting: null })?.tier).toBe('presentation')
+  it('leaves what ends or blocks typing above the refusal', () => {
+    const refused = { ...NOTHING, unsent: 'That key was not sent.' }
+    expect(statusLineOf({ ...refused, lost: 'Trying to reach your computer.' })?.tier).toBe('lost')
+    expect(statusLineOf({ ...refused, limit: 'No room.' })?.tier).toBe('limit')
+    expect(statusLineOf({ ...refused, ended: 'Control ended.' })?.tier).toBe('ended')
   })
 
   it('says that the phone is trying to reach the computer since the time it first saw the loss, and no more', () => {

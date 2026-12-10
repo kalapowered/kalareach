@@ -1,8 +1,10 @@
 /**
  * The terminal view's one status line. Several facts can have something to say about the view; the
  * line says the first that holds, in a fixed order, so a person reads the most important one and the
- * rest wait in the tray. While the program's field has the focus, input that did not reach the
- * program stands above how the view is presented: the person who types needs to know that first.
+ * rest wait in the tray. Input that did not reach the program stands above a held message and above how
+ * the view is presented, whether or not the program's field has the focus (a row key is refused with no
+ * field in use too): the person who types needs to know that first. Only what ends or blocks typing
+ * stands above it.
  * What a person is composing is not a fact of this line: it stands beside it and changes nothing in it.
  */
 
@@ -22,8 +24,6 @@ export interface StatusFacts {
   readonly unsent: string | null
   /** A message that is held, or whose outcome nobody knows, which stands in the conversation. */
   readonly waiting: string | null
-  /** Whether the program's field has the focus. */
-  readonly typing: boolean
 }
 
 export type StatusTier = 'lost' | 'limit' | 'cannot-type' | 'ended' | 'unsent' | 'presentation' | 'waiting'
@@ -34,12 +34,11 @@ export interface StatusLine {
 }
 
 /**
- * The tiers in the order they are read, and the order while the program's field has the focus. A held
- * message comes before how the view is presented, which only advises: a person who types to the
- * program needs to know where an earlier message stands first.
+ * The tiers in the order they are read. A refusal comes before a held message, which comes before how the
+ * view is presented, which only advises: a person who types to the program needs to know what did not
+ * reach it first, then where an earlier message stands.
  */
-const ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'waiting', 'presentation', 'unsent']
-const TYPING_ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'unsent', 'waiting', 'presentation']
+const ORDER: readonly StatusTier[] = ['lost', 'limit', 'cannot-type', 'ended', 'unsent', 'waiting', 'presentation']
 
 function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
   switch (tier) {
@@ -62,7 +61,7 @@ function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
 
 /** The line that the facts give: the first tier that holds, or null where nothing needs saying. */
 export function statusLineOf(facts: StatusFacts): StatusLine | null {
-  for (const tier of facts.typing ? TYPING_ORDER : ORDER) {
+  for (const tier of ORDER) {
     const words = wordsOf(facts, tier)
     if (words !== null && words !== '') return { tier, words }
   }

@@ -2247,6 +2247,52 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
   })
 
+  it('says why a row key did not reach the program with no focus in the field, above the statement, once, until a key that goes', async () => {
+    const { port, controls } = fakeHost()
+    controls.presentTerminal('viewport', 'size_mismatch')
+    controls.holdTerminalViews()
+    controls.holdTerminalMoves()
+    const person = await onTerminal(port, { terminalShows: false })
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    })
+    act(() => {
+      controls.terminalViews[0]?.attach()
+    })
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Escape' })).toBeEnabled()
+    })
+    await waitFor(() => {
+      expect(document.querySelector('.ms-thin')).toHaveAttribute('data-tier', 'presentation')
+    })
+    const field = programKeyboard()
+    if (field === null) throw new Error('no program keyboard')
+    expect(field, 'the program’s field has no focus').not.toHaveFocus()
+    // A key of the row is refused while the view waits for the session's screen: its words stand in the line, above the statement.
+    await person.click(screen.getByRole('button', { name: 'Escape' }))
+    await waitFor(() => {
+      expect(document.querySelector('.ms-thin')).toHaveAttribute('data-tier', 'unsent')
+    })
+    const refused = /That key did not reach the program[^.]*\./.exec(document.querySelector('.ms-thin')?.textContent ?? '')?.[0]
+    if (refused === undefined) throw new Error('the line does not hold the refusal')
+    expect(field, 'the program’s field still has no focus').not.toHaveFocus()
+    const regionsHolding = (words: string): number =>
+      Array.from(document.querySelectorAll('[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])')).filter(
+        (region) => (region.textContent ?? '').includes(words)
+      ).length
+    expect(regionsHolding(refused), 'the words are in one live region, the line').toBe(1)
+    // The statement comes back after the next key that goes.
+    act(() => {
+      controls.terminalViews[0]?.show()
+    })
+    await person.click(screen.getByRole('button', { name: 'Escape' }))
+    await waitFor(() => {
+      expect(document.querySelector('.ms-thin')).toHaveAttribute('data-tier', 'presentation')
+    })
+    expect(screen.queryByText(refused)).toBeNull()
+  })
+
   it('shows three compositions beside the status line and changes nothing in its live region', async () => {
     const { port, controls } = fakeHost()
     controls.presentTerminal('viewport', 'size_mismatch')

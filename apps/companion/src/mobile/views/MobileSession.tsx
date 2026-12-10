@@ -1669,8 +1669,7 @@ export function MobileSession({
           ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
           presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
           unsent: typingToProgram ? unsent : null,
-          waiting: waitingWords,
-          typing: inProgram
+          waiting: waitingWords
         })
   // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
   // share) the line stands at the foot of the body, in the same place for the person.
