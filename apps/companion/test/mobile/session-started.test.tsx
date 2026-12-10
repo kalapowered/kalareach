@@ -335,7 +335,10 @@ describe('the mark that the shell keeps for a started session', () => {
     await person.click(screen.getByRole('button', { name: 'Settings' }))
     const sheet = await screen.findByRole('dialog', { name: 'Settings' })
     await person.click(within(sheet).getByTestId('settings-account'))
-    await person.click(await screen.findByRole('button', { name: 'Back' }))
+    // The top bar comes first in the page, and its control is the first that names the way back.
+    const [back] = await screen.findAllByRole('button', { name: 'Back' }, WAIT)
+    if (back === undefined) throw new Error('The account page has no way back.')
+    await person.click(back)
     await waitFor(() => {
       expect(controls.terminalViews.length).toBeGreaterThan(1)
     }, WAIT)
