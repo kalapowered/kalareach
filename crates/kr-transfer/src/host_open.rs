@@ -661,6 +661,31 @@ mod tests {
         assert_eq!(at_the_name.err(), Some(OpenRefusal::Denied));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_root_the_system_will_not_let_the_process_reach_is_refused_for_permission() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let (_held, base) = folder();
+        let inner = base.join("closed").join("inner");
+        std::fs::create_dir_all(&inner).expect("folders");
+        // An account that may read everything cannot show a refusal.
+        if std::fs::metadata(&inner).expect("a reading").uid() == 0 {
+            eprintln!("skipped: this account may read every file");
+            return;
+        }
+        let mode = |bits: u32| {
+            std::fs::set_permissions(base.join("closed"), std::fs::Permissions::from_mode(bits))
+                .expect("a mode of the case's own folder");
+        };
+        // The root is the folder beneath one that nobody may search.
+        mode(0o000);
+        let answer = crate::authority::open_host_root(&inner);
+        // Put back what the case closed, so the folder can be removed.
+        mode(0o700);
+        assert_eq!(answer.err(), Some(OpenRefusal::Denied));
+    }
+
     #[tokio::test]
     async fn a_file_with_no_usable_modification_time_is_refused() {
         let (_held, base) = folder();
