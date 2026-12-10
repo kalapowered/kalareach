@@ -1529,11 +1529,16 @@ mod tests {
 
         let without = read(false);
         let bytes = kr_cbor::to_canonical_vec(&without).expect("encodes");
-        let earlier: Earlier =
-            kr_cbor::from_canonical_slice(&bytes, &limits).expect("an earlier worker reads it");
+        let earlier = kr_cbor::from_canonical_slice::<Earlier>(&bytes, &limits);
+        assert!(
+            earlier.is_ok(),
+            "an earlier worker reads a frame that does not say the member: {earlier:?}"
+        );
         assert_eq!(
-            kr_cbor::to_canonical_vec(&earlier).expect("encodes"),
-            bytes,
+            earlier
+                .ok()
+                .and_then(|earlier| kr_cbor::to_canonical_vec(&earlier).ok()),
+            Some(bytes.clone()),
             "false, no member: the bytes are those of an earlier frame"
         );
         let decoded: super::ForwardedRequest =
