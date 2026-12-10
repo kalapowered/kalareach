@@ -117,6 +117,9 @@ struct SentFrame {
     /// The releases the frame holds back because the index that decides them cannot be read: it
     /// carries nothing of them, and a report that lists one of them is not news.
     withheld: BTreeSet<ReleaseKey>,
+    /// Where the snapshot the frame was made from stood among the module's snapshots, as the round
+    /// that took the frame recorded it; nought until then.
+    epoch: u64,
 }
 
 #[derive(Debug)]
@@ -135,9 +138,14 @@ struct Member {
     accepted: Option<Accepted>,
     in_flight: bool,
     /// The newest frame sent this member that held releases back. The member is owed a round
-    /// until an accepted report names a whole frame at or above it: whatever became of the
-    /// answer to the partial frame, the set it was sent is not the whole set.
+    /// until an accepted report names a whole frame at or above it that was made from a snapshot
+    /// no older than the newest partial one: whatever became of the answer to the partial frame,
+    /// the set it was sent is not the whole set.
     partial_sent: Option<FrameId>,
+    /// Where the newest partial snapshot sent this member stood among the module's snapshots.
+    /// A whole frame made from an earlier one was computed before that snapshot found what it
+    /// found, and does not end the need.
+    partial_epoch: u64,
 }
 
 impl Member {
@@ -150,6 +158,7 @@ impl Member {
             accepted: None,
             in_flight: false,
             partial_sent: None,
+            partial_epoch: 0,
         }
     }
 
@@ -174,6 +183,7 @@ impl Member {
             frame,
             covered,
             withheld,
+            epoch: 0,
         });
         while self.sent.len() > KEPT_FRAMES {
             self.sent.pop_front();
@@ -434,6 +444,25 @@ impl WorkerBridge {
         frame
     }
 
+    /// Records, for a frame just taken, where the snapshot it was made from stood among the
+    /// module's snapshots (`epoch`): a whole frame ends the need that a partial one made only if
+    /// its snapshot is no older than the newest partial one's. The check that a computation's
+    /// result is whole is made where the computation ends, and a frame is taken after it: a
+    /// partial computation can end and send its frame between the two.
+    pub fn note_epoch(&self, session_id: SessionId, frame: FrameId, epoch: u64) {
+        let mut members = self.members();
+        let Some(member) = members.members.get_mut(&session_id) else {
+            return;
+        };
+        let Some(sent) = member.sent.iter_mut().find(|sent| sent.frame == frame) else {
+            return;
+        };
+        sent.epoch = epoch;
+        if !sent.withheld.is_empty() {
+            member.partial_epoch = member.partial_epoch.max(epoch);
+        }
+    }
+
     /// Counts one frame taken for a member, for this host's own tests.
     #[cfg(feature = "testing")]
     fn count_frame(&self, whole: bool) {
@@ -490,16 +519,21 @@ impl WorkerBridge {
             .iter()
             .all(|key| sent.covered.contains(key) || sent.withheld.contains(key));
         let reconciled_at = covered.then(|| sent.frame.revision.get());
-        let (frame, whole) = (sent.frame, sent.withheld.is_empty());
+        let (frame, whole, epoch) = (sent.frame, sent.withheld.is_empty(), sent.epoch);
         member.accepted = Some(Accepted {
             report,
             reconciled_at,
             used: uses,
         });
-        // An accepted report that names a whole frame at or above the newest partial one sent
-        // ends the need that frame made; nothing short of that does.
-        if whole && member.partial_sent.is_some_and(|held| frame >= held) {
+        // An accepted report that names a whole frame at or above the newest partial one sent,
+        // made from a snapshot no older than that partial one's, ends the need that frame made;
+        // nothing short of that does.
+        if whole
+            && epoch >= member.partial_epoch
+            && member.partial_sent.is_some_and(|held| frame >= held)
+        {
             member.partial_sent = None;
+            member.partial_epoch = 0;
         }
         members.uses = uses;
         if covered {

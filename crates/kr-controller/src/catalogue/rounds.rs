@@ -224,6 +224,8 @@ impl Controller {
             snapshot.covered(),
             snapshot.withheld.clone(),
         );
+        self.plugin_bridge
+            .note_epoch(session_id, frame, snapshot.epoch);
         let environment_id = self.paths.environment_id();
         match snapshot.parts(environment_id, frame) {
             Ok(parts) => parts,
@@ -270,6 +272,8 @@ impl Controller {
             snapshot.covered(),
             snapshot.withheld.clone(),
         )?;
+        self.plugin_bridge
+            .note_epoch(session_id, frame, snapshot.epoch);
         let parts = match snapshot.parts(self.paths.environment_id(), frame) {
             Ok(parts) => parts,
             Err(why) => {
@@ -377,7 +381,8 @@ impl Controller {
     pub(crate) async fn refreshed_view(&self, for_answer: bool) -> LiveView {
         // One bound from entry covers the whole read: the wait for the catalogue, the rounds and
         // the wait for rounds already out.
-        let deadline = tokio::time::Instant::now() + WORKER_EXCHANGE;
+        let entered = tokio::time::Instant::now();
+        let deadline = entered + WORKER_EXCHANGE;
         let mark = self.plugin_bridge.mark();
         let Ok(revision) = self.catalogue.admission_revision_within(deadline).await else {
             return LiveView {
@@ -387,14 +392,21 @@ impl Controller {
                 admissions: None,
             };
         };
-        let asked: Vec<SessionId> = self
+        let mut asked: Vec<SessionId> = self
             .plugin_bridge
             .recorded_members()
             .into_iter()
             .filter(|session_id| !self.plugin_bridge.in_flight(*session_id))
             .collect();
+        // The one computation is bounded by the read's own deadline. Where it fails, no round
+        // starts from it: a round that finds no snapshot given computes one of its own, with a
+        // deadline of its own, and a fault that lasts would cost every member a computation.
         let snapshot = if for_answer || !asked.is_empty() {
-            self.current_snapshot(tokio::time::Instant::now()).await
+            let computed = self.current_snapshot(entered).await;
+            if computed.is_none() {
+                asked.clear();
+            }
+            computed
         } else {
             None
         };

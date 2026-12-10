@@ -67,6 +67,11 @@ pub struct Snapshot {
     pub withheld: BTreeSet<ReleaseKey>,
     /// Each catalogue whose index could not be read, once.
     pub unread: Vec<UnreadIndex>,
+    /// Where the computation stood among the module's snapshots when the module recorded it: a
+    /// snapshot that holds a release back moves the count on and takes the new value, and a whole
+    /// one takes the count it began at. A whole snapshot with a lower number than a partial one
+    /// was computed before that one, and says nothing of what the partial one found.
+    pub epoch: u64,
 }
 
 /// One installation the admissions leave out, and why.
@@ -142,6 +147,7 @@ impl Snapshot {
             left_out: Vec::new(),
             withheld: BTreeSet::new(),
             unread: Vec::new(),
+            epoch: 0,
         }
     }
 
@@ -403,6 +409,7 @@ pub fn wire(
             })
             .collect(),
         unread: admissions.unread.clone(),
+        epoch: 0,
     }
 }
 
