@@ -6,14 +6,15 @@
  * only where its text did.
  */
 
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { InputState } from '../../src/model/receipts'
+import type { Where } from '../../src/mobile/model/where'
 import type { Aim, OwnSend } from '../../src/mobile/model/stream'
 import { Stream } from '../../src/mobile/session/Stream'
 import { useStreamKeeper } from '../../src/mobile/session/stream-keeper'
@@ -42,7 +43,9 @@ const HISTORY = 450
 /** The rows the window draws at most. */
 const WINDOW = 400
 
-function Screen(): ReactNode {
+type Answers = ReturnType<typeof useApp>['sessionAnswers']
+
+function Screen({ where }: { readonly where?: Where }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
@@ -51,9 +54,19 @@ function Screen(): ReactNode {
       surface="ios"
       lifecycle={lifecycle}
       connected={true}
+      where={where}
       onBack={() => undefined}
     />
   )
+}
+
+/** Hands the window's answers of the host to the case, which posts one as the bar's read of the session does. */
+function Hand({ onAnswers }: { readonly onAnswers: (answers: Answers) => void }): ReactNode {
+  const { sessionAnswers } = useApp()
+  useEffect(() => {
+    onAnswers(sessionAnswers)
+  }, [sessionAnswers, onAnswers])
+  return null
 }
 
 /** The sends of this device, drawn alone: a conversation with no row of the host's. */
@@ -154,6 +167,53 @@ describe('the words that a send says of itself, in every phase', () => {
     )
     expect(screen.getAllByText('Sent to the agent’s queue.')).toHaveLength(1)
     expect(screen.queryByText('Queued for the agent')).toBeNull()
+  })
+})
+
+describe('the line that says where the session is', () => {
+  const listed: Where = { title: 'Work', application: 'Old program', folder: 'project', computer: null }
+
+  it('names the application that the host says is in front now, and not the one the list knew', async () => {
+    const { port } = fakeHost()
+    const read = await port.sessionRead({ session_id: SESSION })
+    let hand: Answers | null = null
+    render(
+      <AppProvider port={port}>
+        <Screen where={listed} />
+        <Hand
+          onAnswers={(answers) => {
+            hand = answers
+          }}
+        />
+      </AppProvider>
+    )
+    expect(await screen.findByText('Old program · project')).toBeInTheDocument()
+    act(() => {
+      hand?.post(SESSION, { askedAt: Date.now(), read: { ...read, session: { ...read.session, state: 'live', application: 'New program' } } })
+    })
+    expect(await screen.findByText('New program · project')).toBeInTheDocument()
+    expect(screen.queryByText('Old program · project')).toBeNull()
+  })
+
+  it('drops the application where the host says there is none in front', async () => {
+    const { port } = fakeHost()
+    const read = await port.sessionRead({ session_id: SESSION })
+    let hand: Answers | null = null
+    render(
+      <AppProvider port={port}>
+        <Screen where={listed} />
+        <Hand
+          onAnswers={(answers) => {
+            hand = answers
+          }}
+        />
+      </AppProvider>
+    )
+    expect(await screen.findByText('Old program · project')).toBeInTheDocument()
+    act(() => {
+      hand?.post(SESSION, { askedAt: Date.now(), read: { ...read, session: { ...read.session, state: 'closed', application: null } } })
+    })
+    expect(await screen.findByText('project')).toBeInTheDocument()
   })
 })
 

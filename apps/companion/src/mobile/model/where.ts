@@ -19,6 +19,15 @@ export interface Where {
   readonly computer: string | null
 }
 
+/**
+ * What the list knew, with the application that the host says is in front now: a program started in the session after
+ * the list was read has its rows under its own name. Where the host has said nothing yet the list's name stands.
+ */
+export function whereNow(where: Where | undefined, application: string | null | undefined): Where | undefined {
+  if (where === undefined || application === undefined) return where
+  return { ...where, application }
+}
+
 /** The words of a session that no place named. */
 const UNNAMED = 'Session'
 
