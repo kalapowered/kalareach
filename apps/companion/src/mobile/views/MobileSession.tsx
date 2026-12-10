@@ -786,12 +786,14 @@ export function MobileSession({
   // once, with the call that a press of the switch makes: when the terminal view is ready and this
   // phone may type. The first try spends the mark, whatever comes of it. So does the person's move to
   // another pane, the end of the first view or the screen's leaving before the view was ready, and
-  // so do ten seconds after the first drawing. The route is told each time, so that a place restored
-  // later opens without the mark. Nothing asks again after a refusal, after the view attaches again
-  // or after control is given back. This take does not check who holds the input: it can end
-  // another holder's only where a second device opened this session and took control within the
-  // seconds that the mark lasts.
+  // so do ten seconds after the first drawing: a timer tells the shell, and the take itself tests
+  // the deadline against the clock, which goes on while the application is held and a timer may not.
+  // The route is told each time, so that a place restored later opens without the mark. Nothing asks
+  // again after a refusal, after the view attaches again or after control is given back. This take
+  // does not check who holds the input: it can end another holder's only where a second device
+  // opened this session and took control within the seconds that the mark lasts.
   const startMark = useRef(startedHere)
+  const [markDeadlineMs] = useState(() => Date.now() + START_MARK_LIFE_MS)
   const spendMark = useCallback(() => {
     if (!startMark.current) return
     startMark.current = false
@@ -807,8 +809,10 @@ export function MobileSession({
     }
     if (!viewReady || !canControl) return
     spendMark()
+    // A mark past its deadline is spent with no take, however late its timer runs.
+    if (Date.now() >= markDeadlineMs) return
     takeControl()
-  }, [pane, viewEnded, viewReady, canControl, takeControl, spendMark])
+  }, [pane, viewEnded, viewReady, canControl, takeControl, spendMark, markDeadlineMs])
   const screenOpen = useRef(false)
   useEffect(() => {
     screenOpen.current = true
