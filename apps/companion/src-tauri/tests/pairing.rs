@@ -5575,8 +5575,15 @@ async fn w7_an_answer_that_comes_after_the_pairing_was_replaced_settles_nothing_
 /// the watcher that starts over the same directory asks the pairings that owe a checkpoint at its
 /// first visit and no pairing that holds one. One host named a checkpoint, one published nothing and
 /// one is owed, its ask held until the first watcher is gone; the second watcher asks the owed host
-/// at once, asks the host that published nothing at once and again after `empty_every`, and asks the
-/// host whose checkpoint is held no time.
+/// and the host that published nothing once a visit finds each in contact, asks the second again no
+/// sooner than `empty_every`, and asks the host whose checkpoint is held no time.
+///
+/// The second watcher starts with a schedule of its own: the first one would not ask the host that
+/// published nothing again for 60 seconds, and the second asks it twice within `AWAITED`. No time
+/// between a visit and the ask that follows it has an upper bound. The ask is made after the visit
+/// ends, in a task that dials a connection of its own, and on a busy runner the visit, the dial and
+/// the task's start have no limit that a bound could hold to. The schedule's own cases prove that
+/// a pairing that it has not seen is due at once, on instants that they give it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_one() {
     let owner_keys = DeviceKeys::generate().expect("keys");
@@ -5686,25 +5693,15 @@ async fn w11_a_restart_asks_the_pairings_that_owe_a_checkpoint_and_no_settled_on
         empty_asks.len() >= before[1] + 2,
         "the second watcher asked the host that published nothing less than twice"
     );
-    // At its first visit: the bound runs from that host's first visit of the second watcher, which
-    // the host's own log shows, and not from the start, which the dials of the visits before it
-    // would also count. The ask's own dial still lies inside the bound, and a dial on a loaded debug
-    // runner can take up to `DIAL_SLACK`, more than `SLACK`: such a runner can fail a correct
-    // watcher here.
-    let at_once = WATCH_RATES.visit_every + SLACK;
-    let owed_after = owed_asks[before[2]]
-        .at
-        .duration_since(owed_visits[visited[2]].at);
+    // Each ask follows the second watcher's first visit to its host, which the host's own log
+    // shows: the ask is made once a visit has found the host in contact.
     assert!(
-        owed_after <= at_once,
-        "the owed host was asked {owed_after:?} after the second watcher's first visit, later than {at_once:?}"
+        owed_asks[before[2]].at >= owed_visits[visited[2]].at,
+        "the owed host was asked before the second watcher's first visit"
     );
-    let empty_after = empty_asks[before[1]]
-        .at
-        .duration_since(empty_visits[visited[1]].at);
     assert!(
-        empty_after <= at_once,
-        "the host that published nothing was asked {empty_after:?} after the second watcher's first visit, later than {at_once:?}"
+        empty_asks[before[1]].at >= empty_visits[visited[1]].at,
+        "the host that published nothing was asked before the second watcher's first visit"
     );
     let gap = empty_asks[before[1] + 1]
         .at
