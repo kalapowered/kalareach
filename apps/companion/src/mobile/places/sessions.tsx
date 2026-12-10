@@ -145,6 +145,7 @@ function NoSessions({
 export function MobileSessions({
   surface,
   onOpen,
+  onOpenStarted,
   onOpenVoice,
   onOpenDrafts,
   onOpenComputers,
@@ -153,6 +154,8 @@ export function MobileSessions({
 }: {
   readonly surface: Surface
   readonly onOpen: (sessionId: string, grantId?: string | null) => void
+  /** Opens the screen of a session that this phone has just started, on its terminal. */
+  readonly onOpenStarted: (sessionId: string) => void
   /** Opens the voice screen. Absent while no host is reached, when there is no one to talk to. */
   readonly onOpenVoice?: () => void
   /** Opens the list of kept drafts, which is shown only while there are some. */
@@ -545,7 +548,7 @@ export function MobileSessions({
         folders={folders}
         onClose={closeStart}
         onOpenComputers={onOpenComputers}
-        onOpen={onOpen}
+        onStarted={onOpenStarted}
         onUnknown={listed.reload}
       />
     </div>

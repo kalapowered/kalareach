@@ -253,6 +253,7 @@ export function MobileSession({
   lifecycle,
   connected,
   initialPane,
+  startedHere = false,
   onOpenKept,
   onBack
 }: {
@@ -267,6 +268,11 @@ export function MobileSession({
    * terminal opens if it is not.
    */
   readonly initialPane?: Pane
+  /**
+   * Whether this opening is the one that follows this phone's own applied start. The screen then
+   * takes control once, as a press of the switch does. It is read at the first drawing only.
+   */
+  readonly startedHere?: boolean
   /** Opens the list of kept drafts, where the shell has one. */
   readonly onOpenKept?: () => void
   /** Goes back to the list of sessions. */
@@ -765,6 +771,22 @@ export function MobileSession({
   useEffect(() => {
     if (controlling && rights !== null && !rights.includes('terminal.input')) lookAround()
   }, [controlling, rights, lookAround])
+  // A session that this phone has just started takes control once, with the call that a press of the
+  // switch makes: when the terminal view is ready and this phone may type. The first try spends the
+  // mark, whatever comes of it, and so does the person's move to another pane before it. Nothing
+  // asks again after a refusal, after the view attaches again or after control is given back.
+  const startMark = useRef(startedHere)
+  const viewReady = control !== null
+  useEffect(() => {
+    if (!startMark.current) return
+    if (pane !== 'terminal') {
+      startMark.current = false
+      return
+    }
+    if (!viewReady || !canControl) return
+    startMark.current = false
+    takeControl()
+  }, [pane, viewReady, canControl, takeControl])
   // While the view controls the program, the field's place holds the program's keyboard.
   const typingToProgram = pane === 'terminal' && controlling && canControl
 

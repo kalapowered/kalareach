@@ -65,6 +65,11 @@ interface Place {
   readonly grantId?: string
   /** The pane the session opens on, where the way into it names one. */
   readonly pane?: 'terminal'
+  /**
+   * Set on the one opening that follows this phone's own applied start. The session screen takes
+   * control once for it. It lives in memory with the place: no other way into a session sets it.
+   */
+  readonly startedHere?: boolean
   readonly settings?: boolean
   /** The voice screen, over the sessions list: opened from it, and left the way a session is. */
   readonly voice?: boolean
@@ -259,6 +264,9 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const openTerminal = useCallback((sessionId: string) => {
     setPlace({ tab: 'sessions', sessionId, pane: 'terminal' })
   }, [])
+  const openStarted = useCallback((sessionId: string) => {
+    setPlace({ tab: 'sessions', sessionId, pane: 'terminal', startedHere: true })
+  }, [])
   const openSession = useCallback((sessionId: string, grantId?: string | null) => {
     setPlace(
       grantId === undefined || grantId === null
@@ -409,6 +417,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
             <MobileSessions
               surface={resolved}
               onOpen={openSession}
+              onOpenStarted={openStarted}
               onOpenVoice={connection?.connected === true ? openVoice : undefined}
               onOpenDrafts={openDrafts}
               onOpenComputers={openComputers}
@@ -423,6 +432,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               sessionId={place.sessionId}
               grantId={place.grantId ?? null}
               initialPane={place.pane}
+              startedHere={place.startedHere === true}
               surface={resolved}
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}

@@ -80,13 +80,18 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 function place(
   port: HostPort,
-  on: { onOpen?: (sessionId: string) => void; onOpenComputers?: () => void } = {}
+  on: {
+    onOpen?: (sessionId: string) => void
+    onOpenStarted?: (sessionId: string) => void
+    onOpenComputers?: () => void
+  } = {}
 ): void {
   render(
     <AppProvider port={port}>
       <MobileSessions
         surface="ios"
         onOpen={on.onOpen ?? (() => undefined)}
+        onOpenStarted={on.onOpenStarted ?? (() => undefined)}
         onOpenComputers={on.onOpenComputers ?? (() => undefined)}
         connected
       />
@@ -278,8 +283,12 @@ describe('the sheet that starts a session from the phone', () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('managed', 'default')
     const opened: string[] = []
+    const listOpened: string[] = []
     place(port, {
       onOpen: (sessionId) => {
+        listOpened.push(sessionId)
+      },
+      onOpenStarted: (sessionId) => {
         opened.push(sessionId)
       }
     })
@@ -288,6 +297,8 @@ describe('the sheet that starts a session from the phone', () => {
     await waitFor(() => {
       expect(opened).toEqual(['8a7b6c50-22bb-4c3d-8e4f-000000000204'])
     })
+    // The start opens the session as a started one: the list's own way into a session is not used.
+    expect(listOpened).toEqual([])
     expect(controls.sessionCreates).toEqual([await sentParams(port, {})])
     await waitFor(() => {
       expect(dialog).toHaveAttribute('data-open', 'false')
@@ -330,7 +341,7 @@ describe('the sheet that starts a session from the phone', () => {
     }
     const opened: string[] = []
     place(held, {
-      onOpen: (sessionId) => {
+      onOpenStarted: (sessionId) => {
         opened.push(sessionId)
       }
     })
@@ -370,7 +381,7 @@ describe('the sheet that starts a session from the phone', () => {
     place(
       { ...port, sessionCreate: () => Promise.resolve(refused) },
       {
-        onOpen: (sessionId) => {
+        onOpenStarted: (sessionId) => {
           opened.push(sessionId)
         }
       }
@@ -412,7 +423,7 @@ describe('the sheet that starts a session from the phone', () => {
         sessionCreate: () => Promise.resolve(unknown)
       },
       {
-        onOpen: (sessionId) => {
+        onOpenStarted: (sessionId) => {
           opened.push(sessionId)
         }
       }
