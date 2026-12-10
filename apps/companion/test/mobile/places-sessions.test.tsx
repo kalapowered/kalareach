@@ -444,3 +444,80 @@ describe('the sessions place of a phone', () => {
     })
   })
 })
+
+describe('the way to start a session in the sessions place', () => {
+  /** The control at the end of the place, which the empty list's own button shares its name with. */
+  const control = (): HTMLElement | null => screen.queryByTestId('new-session-control')
+
+  it('shows the control where a computer is reached and the right to create a session is held', async () => {
+    const { port } = fakeHost()
+    showConnected(port, true)
+    await screen.findAllByTestId('status-pill')
+    const found = await screen.findByTestId('new-session-control')
+    expect(found).toHaveAccessibleName('New session')
+    expect(found.tagName).toBe('BUTTON')
+  })
+
+  it('shows no control where the device holds no right to create a session', async () => {
+    const { port, controls } = fakeHost()
+    controls.setRights(['session.view'])
+    showConnected(port, true)
+    await screen.findAllByTestId('status-pill')
+    expect(control()).toBeNull()
+  })
+
+  it('shows no control where no computer is reached', async () => {
+    const { port } = fakeHost()
+    showConnected(port, false)
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(control()).toBeNull()
+  })
+
+  it('shows no control before the connection says what rights it holds', async () => {
+    const { port } = fakeHost()
+    render(
+      <AppProvider port={{ ...port, watchConnection: () => () => undefined }}>
+        <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} connected />
+      </AppProvider>
+    )
+    await screen.findAllByTestId('status-pill')
+    expect(control()).toBeNull()
+  })
+
+  it('says, in an empty list, that there are none, then offers the button, then the terminal', async () => {
+    const { port } = fakeHost()
+    showConnected(listing(port, []), true)
+    const first = await screen.findByText('No sessions yet.')
+    const empty = first.parentElement
+    if (empty === null) throw new Error('the empty list stands in a box')
+    const [none, start, terminal] = Array.from(empty.children)
+    expect(none).toHaveTextContent('No sessions yet.')
+    expect(within(start as HTMLElement).getByRole('button', { name: 'New session' })).toBeInTheDocument()
+    expect(terminal).toHaveTextContent('Or type kr in a terminal on your computer.')
+    expect(terminal?.querySelector('code')).toHaveTextContent('kr')
+    expect(empty.children).toHaveLength(3)
+  })
+
+  it('keeps the old line, with no button, in an empty list where a session cannot be started', async () => {
+    const { port, controls } = fakeHost()
+    controls.setRights(['session.view'])
+    showConnected(listing(port, []), true)
+    const first = await screen.findByText('No sessions yet.')
+    const empty = first.parentElement
+    if (empty === null) throw new Error('the empty list stands in a box')
+    expect(within(empty).queryByRole('button')).toBeNull()
+    expect(empty).toHaveTextContent('Type kr in a terminal on your computer.')
+    expect(empty).not.toHaveTextContent('Or type')
+  })
+
+  it('opens the sheet from the control and from the empty list’s button', async () => {
+    const { port } = fakeHost()
+    showConnected(listing(port, []), true)
+    const [bar, empty] = await screen.findAllByRole('button', { name: 'New session' })
+    if (bar === undefined || empty === undefined) throw new Error('the place has both')
+    await userEvent.click(empty)
+    expect(await screen.findByRole('dialog', { name: 'New session' })).toHaveAttribute('data-open', 'true')
+  })
+})
