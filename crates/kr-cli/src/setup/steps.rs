@@ -140,7 +140,7 @@ impl Call {
             Self::Pair => vec!["pair"],
             Self::DeviceList => vec!["device", "list", "--json"],
             Self::AccountShow => vec!["account", "show", "--json"],
-            Self::AccountSignIn => vec!["account", "sign-in"],
+            Self::AccountSignIn => vec!["account", "sign-in", "--json"],
             Self::Restart => vec!["host", "restart"],
             Self::PowerShow => vec!["host", "power", "--json"],
             Self::PowerMains => vec!["host", "power", "--set", "mains_only"],
@@ -1244,9 +1244,12 @@ fn no_host_yet() -> Outcome {
 const SIGN_IN_BOUND: Duration = Duration::from_secs(10 * 60);
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
 
-/// What setup says once the sign-in is started and it waits.
+/// What setup says once the sign-in is started and a browser page opened.
 const SIGN_IN_WAIT: &str =
     "Sign in on the browser page that opened. Setup goes on when you are signed in.";
+
+/// What setup says where no browser page opened, after the address that the person opens.
+const SIGN_IN_GOES_ON: &str = "Setup goes on when you are signed in.";
 
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
 /// only for a person who can answer, and never for a computer that is signed in. It waits for the
@@ -1305,13 +1308,56 @@ fn account(
     if !host.machine.desktop || host.machine.remote {
         surface.say(&no_display_sentence());
     }
-    // The command asks the host's daemon, opens the browser detached, prints where to open the
-    // page and ends. It reads nothing from the terminal, so it runs as any command that changes
-    // something does: its input closed, its lines on the terminal, and the bound of a command. The
-    // daemon holds the sign-in open: where the command did not finish, a sign-in may be open
-    // anyway, so the state is read either way.
-    let started = run_action(surface, &Call::AccountSignIn).ok;
-    wait_for_the_sign_in(surface, results, started)
+    // The command asks the host's daemon, opens the browser detached, prints a document that says
+    // whether the page opened and where it is, and ends. It reads nothing from the terminal, so it
+    // runs as any command that changes something does: its input closed, its output held, and the
+    // bound of a command. Setup says the one line that the person needs. The daemon holds the
+    // sign-in open: where the command did not finish, a sign-in may be open anyway, so the state is
+    // read either way.
+    let ran = run_action(surface, &Call::AccountSignIn);
+    wait_for_the_sign_in(surface, results, ran.ok.then(|| page_of(&ran)))
+}
+
+/// What the sign-in command says of the page that the person signs in on.
+#[derive(Deserialize)]
+struct SignInDocument {
+    opened: bool,
+    authorise_url: String,
+}
+
+/// What the person does to sign in.
+enum Page {
+    /// A browser page opened.
+    Opened,
+    /// No browser could be opened: the person opens this address.
+    Address(String),
+    /// The command ended with success and said something that is not its document.
+    Unknown,
+}
+
+/// What the sign-in command, which ended with success, said of the page.
+fn page_of(ran: &Ran) -> Page {
+    match serde_json::from_slice::<SignInDocument>(&ran.output) {
+        Ok(document) if document.opened => Page::Opened,
+        Ok(document) => Page::Address(document.authorise_url),
+        Err(_) => Page::Unknown,
+    }
+}
+
+/// Says what the person does to sign in, and that setup goes on after it. The page that opened is
+/// named only where one opened; where none could open, the address that the command gives is.
+fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
+    match page {
+        Page::Opened => surface.say(&Shown::said(SIGN_IN_WAIT)),
+        Page::Address(address) => {
+            surface.show(
+                format!("Open this address in a browser to sign this computer in: {address}")
+                    .as_bytes(),
+            );
+            surface.say(&Shown::said(SIGN_IN_GOES_ON));
+        }
+        Page::Unknown => surface.say(&Shown::said(SIGN_IN_GOES_ON)),
+    }
 }
 
 /// Whether the sign-in step starts a sign-in in this run, by the conditions that [`account`] checks
@@ -1363,21 +1409,21 @@ const fn is_open(reading: Standing) -> bool {
 
 /// Reads where the sign-in stands until it stands, until it has ended without a sign-in, or until
 /// [`SIGN_IN_BOUND`] has passed. What the last read says is the step's outcome, and its words say
-/// what the person does next. `started` is whether the sign-in command ended with success: the
-/// sentence that asks the person to sign in is said where it did, or where the state shows a
+/// what the person does next. `page` is what the sign-in command said, where it ended with success:
+/// the sentence that asks the person to sign in is said where it did, or where the state shows a
 /// sign-in that is open.
 fn wait_for_the_sign_in(
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
-    started: bool,
+    page: Option<Page>,
 ) -> Outcome {
     let begun = surface.now();
     let mut said = false;
     loop {
         let reading = standing(&surface.invoke(&Call::AccountShow));
         let open = is_open(reading);
-        if (started || open) && !said {
-            surface.say(&Shown::said(SIGN_IN_WAIT));
+        if (page.is_some() || open) && !said {
+            say_how_to_sign_in(surface, page.as_ref().unwrap_or(&Page::Unknown));
             said = true;
         }
         if !open || surface.now().saturating_duration_since(begun) >= SIGN_IN_BOUND {
