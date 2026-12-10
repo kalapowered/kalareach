@@ -2362,6 +2362,15 @@ pub mod testing {
                 .and_then(|record| record.read.as_ref().map(|read| read.serial()))
         }
 
+        /// Ends the task that keeps the connection of the choice in force, as the end of the
+        /// application does, and gives its handle back, so that a suite can wait until the task is
+        /// gone. The choice's record stays as it is.
+        pub fn end_task(&self) -> Option<tauri::async_runtime::JoinHandle<()>> {
+            let task = self.lock().task.take()?.into_inner();
+            task.abort();
+            Some(task)
+        }
+
         /// Whether the record of `host` holds a read or a retained connection.
         #[must_use]
         pub fn holds_resources_of(&self, host: kr_protocol::ids::DeviceId) -> bool {

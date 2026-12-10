@@ -982,9 +982,35 @@ async fn until_no_attempt_stands(companion: &Companion, within: Duration) -> boo
     .is_ok()
 }
 
+/// How long a task of the first application is given to end.
+const TASK_ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Waits until `task` is gone, for at most [`TASK_ENDS_WITHIN`].
+async fn until_gone(task: tauri::async_runtime::JoinHandle<()>, name: &str) {
+    let _ended = tokio::time::timeout(TASK_ENDS_WITHIN, task)
+        .await
+        .unwrap_or_else(|_| panic!("the {name} of the first application ended within its bound"));
+}
+
+/// Ends what runs in `companion` as the end of a process does: first the task that decides, so that
+/// none begins; then the choice that is under way, and the task that keeps the connection. Each
+/// wait has a bound.
+async fn ended(companion: &Companion) {
+    let state = companion.app.state::<companion_tauri::AppState>();
+    if let Some(task) = state.takeup().end_task() {
+        until_gone(task, "decision task").await;
+    }
+    until_no_choice_is_under_way(companion).await;
+    if let Some(task) = state.contact_owner().end_task() {
+        until_gone(task, "keeper").await;
+    }
+}
+
 /// The application started again over the records of `phone`, as a launch after the first
-/// application ended.
-fn started_again(phone: &Phone) -> Companion {
+/// application ended: its decision task and its keeper are ended and joined first, so no task of
+/// the first application stands beside the second.
+async fn started_again(phone: &Phone) -> Companion {
+    ended(&phone.companion).await;
     Companion::start(
         phone.data.path(),
         support::parts(Arc::clone(&phone.secrets), Arc::clone(&phone.room)),
@@ -1041,7 +1067,7 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
         .expect("the host in use is forgotten");
     assert_eq!(in_use(companion), None);
 
-    let restarted = started_again(&phone);
+    let restarted = started_again(&phone).await;
     companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
     until_no_choice_is_under_way(&restarted).await;
     assert!(
@@ -1151,7 +1177,7 @@ async fn a_stop_after_the_first_write_takes_nothing_in_any_decision_or_start() {
     until_no_choice_is_under_way(companion).await;
     assert_eq!(in_use(companion), None, "no decision takes the pairing");
 
-    let restarted = started_again(&phone);
+    let restarted = started_again(&phone).await;
     companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
     until_no_choice_is_under_way(&restarted).await;
     assert_eq!(in_use(&restarted), None, "no start takes the pairing");
@@ -1202,7 +1228,7 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
     );
 
     std::fs::remove_dir(&blocked).expect("the place is free");
-    let restarted = started_again(&phone);
+    let restarted = started_again(&phone).await;
     assert!(
         until_no_attempt_stands(&restarted, TAKEN_WITHIN).await,
         "the start ends the stopped attempt"
@@ -2118,7 +2144,7 @@ async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_a
         _ => panic!("the file holds a state"),
     }
 
-    let restarted = started_again(&phone);
+    let restarted = started_again(&phone).await;
     companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
     assert_eq!(
         until_in_use(&restarted, TAKEN_WITHIN).await,

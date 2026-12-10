@@ -71,6 +71,9 @@ pub struct Slot {
     ended: watch::Sender<u64>,
     /// Whether the task that decides runs.
     open: AtomicBool,
+    /// The task that decides, kept so that a suite can end it.
+    #[cfg(feature = "testing")]
+    task: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl Slot {
@@ -83,7 +86,24 @@ impl Slot {
             begun: AtomicU64::new(0),
             ended: watch::channel(0).0,
             open: AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            task: std::sync::Mutex::new(None),
         }
+    }
+
+    /// Ends the task that decides, as the end of the application does, and gives its handle back, so
+    /// that a suite can wait until the task is gone. No decision begins after this, and a return
+    /// is answered at once.
+    #[cfg(feature = "testing")]
+    pub fn end_task(&self) -> Option<tauri::async_runtime::JoinHandle<()>> {
+        let task = self
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        task.abort();
+        self.open.store(false, Ordering::Release);
+        Some(task)
     }
 
     /// Asks for a decision. It reads nothing and takes no lock, and wakes that arrive together are
@@ -143,7 +163,18 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>) {
     let slot = Arc::clone(app.state::<AppState>().takeup());
     slot.open.store(true, Ordering::Release);
     let app = app.clone();
-    tauri::async_runtime::spawn(async move { run(&slot, app).await });
+    #[cfg(feature = "testing")]
+    let kept = Arc::clone(&slot);
+    let task = tauri::async_runtime::spawn(async move { run(&slot, app).await });
+    #[cfg(feature = "testing")]
+    {
+        *kept
+            .task
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
+    }
+    #[cfg(not(feature = "testing"))]
+    drop(task);
 }
 
 /// What one decision came to.
