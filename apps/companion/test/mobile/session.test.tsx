@@ -2159,7 +2159,10 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
             return chain.join(' < ')
           })
           .join(' | ')
-      expect(screen.getAllByText(refused), `the words stand once; they stand at: ${placesOf()}`).toHaveLength(1)
+      // The tray stands open after `onTerminal` and holds the same words whole, beside the line's: the page says them
+      // once outside it.
+      const outsideTray = screen.getAllByText(refused).filter((node) => node.closest('.ms-tray') === null)
+      expect(outsideTray, `the words stand once outside the tray; they stand at: ${placesOf()}`).toHaveLength(1)
       // The release of the refused press is taken and writes nothing: the words stay.
       fireEvent.keyUp(keyboard, { key: 'q', code: 'KeyQ' })
       await act(async () => {
@@ -2238,8 +2241,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
             return chain.join(' < ')
           })
           .join(' | ')
-      expect(screen.getAllByText(refused), `the words stand once; they stand at: ${placesOf()}`).toHaveLength(1)
-      await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+      // The tray stands open after `onTerminal` and holds the same words whole, beside the line's: the page says them
+      // once outside it, and the tray holds them once.
+      expect(screen.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'true')
+      const stands = screen.getAllByText(refused)
+      const outsideTray = stands.filter((node) => node.closest('.ms-tray') === null)
+      expect(outsideTray, `the words stand once outside the tray; they stand at: ${placesOf()}`).toHaveLength(1)
+      expect(stands.filter((node) => node.closest('.ms-tray') !== null)).toHaveLength(1)
       expect(screen.getByTestId('terminal-unsent')).toHaveTextContent(refused)
       expect(liveRegionsHolding(refused), 'the words are in one live region, the line, and not in the tray').toBe(1)
     })
