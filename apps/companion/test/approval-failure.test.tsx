@@ -65,8 +65,8 @@ function Spied({
   return <>{children(pin)}</>
 }
 
-/** A host this device is paired with, whose answer to an approval fails as `known` says. */
-function failing(known: 'refused' | 'not_sent' | 'unknown'): {
+/** A host this device is paired with, whose reply to the answer of an approval is `reply`. */
+function replying(reply: () => ReturnType<HostPort['approvalRespond']>): {
   readonly port: HostPort
   readonly asked: string[]
   readonly inspected: { count: number }
@@ -84,12 +84,28 @@ function failing(known: 'refused' | 'not_sent' | 'unknown'): {
       },
       approvalRespond: (params) => {
         asked.push(params.option_id)
-        return Promise.reject(new FakeHostError('PERMISSION_DENIED', WORDS, known).toPayload())
+        return reply()
       }
     },
     asked,
     inspected
   }
+}
+
+/** A host whose answer to an approval fails as `known` says: the one member that differs. */
+function failing(known: 'refused' | 'not_sent' | 'unknown') {
+  return replying(() => Promise.reject(new FakeHostError('PERMISSION_DENIED', WORDS, known).toPayload()))
+}
+
+/**
+ * A host whose reply to an answer is an answer that holds only the action's identifier, as the
+ * native side gives a reply that was lost (`lost`) and the worker's own word that it cannot say
+ * (not `lost`): nothing says what became of the answer, and it is not a failure.
+ */
+function replyingNothing(lost: boolean) {
+  return replying(() =>
+    Promise.resolve({ receipt: null, value: null, action_id: 'action-1', answer_lost: lost })
+  )
 }
 
 /** Lets every answer that is on its way reach the page: a macrotask passes after every microtask. */
@@ -137,6 +153,29 @@ describe("an approval in the phone's sheet whose answer failed", () => {
       expect(asked).toEqual(['approved'])
     })
   }
+
+  for (const lost of [true, false]) {
+    it(`settles the request as unsure where the reply is an answer with only an action, ${lost ? 'lost' : 'the worker cannot say'}`, async () => {
+      const { port, asked } = replyingNothing(lost)
+      const calls: string[] = []
+      render(
+        <AppProvider port={port}>
+          <Spied calls={calls}>{(pin) => <ApprovalRequests sessionId={SESSION_MAIN} pin={pin} />}</Spied>
+          <Said />
+        </AppProvider>
+      )
+      const approval = await screen.findByTestId('approval')
+      await waitFor(() => {
+        for (const each of decisions(approval)) expect(each).toBeEnabled()
+      })
+      await userEvent.click(within(approval).getByRole('button', { name: 'Allow once' }))
+      await waitFor(() => {
+        expect(calls).toHaveLength(1)
+      })
+      expect(calls).toEqual(['settled unsure'])
+      expect(asked).toEqual(['approved'])
+    })
+  }
 })
 
 describe("an approval in the desktop's list whose answer failed", () => {
@@ -175,11 +214,57 @@ describe("an approval in the desktop's list whose answer failed", () => {
           (each) => each.getAttribute('data-resource') === approval.getAttribute('data-resource')
         )
         expect(same, 'the request is still listed').toBeDefined()
-        if (same !== undefined) for (const each of decisions(same)) expect(each).toBeDisabled()
+        if (same !== undefined) {
+          for (const each of decisions(same)) expect(each).toBeDisabled()
+          // The next press sends nothing.
+          await userEvent.click(within(same).getByRole('button', { name: 'Allow once' }))
+          await settle()
+        }
       } else {
         expect(screen.getByTestId('said')).toHaveTextContent(WORDS)
         await settle()
         for (const each of decisions(approval)) expect(each).toBeEnabled()
+      }
+      expect(asked).toHaveLength(1)
+    })
+  }
+
+  // The native side gives a lost reply, and the worker's own word that it cannot say, as an answer
+  // that holds only the action: the request locks as it does for a failure of which nothing is known.
+  for (const lost of [true, false]) {
+    it(`keeps the request locked through the next read and sends no second answer where the reply is an answer with only an action, ${lost ? 'lost' : 'the worker cannot say'}`, async () => {
+      const { port, asked, inspected } = replyingNothing(lost)
+      render(
+        <AppProvider port={port}>
+          <ApprovalRequests sessionId={SESSION_MAIN} />
+          <Said />
+        </AppProvider>
+      )
+      const approval = (await screen.findAllByTestId('approval')).at(0)
+      expect(approval, 'a request is drawn').toBeDefined()
+      if (approval === undefined) return
+      await waitFor(() => {
+        for (const each of decisions(approval)) expect(each).toBeEnabled()
+      })
+      await userEvent.click(within(approval).getByRole('button', { name: 'Allow once' }))
+      await waitFor(() => {
+        expect(asked).toHaveLength(1)
+      })
+      // The answer left a read behind it; the request is still listed by it, and still locked.
+      const after = inspected.count
+      await waitFor(() => {
+        expect(inspected.count).toBeGreaterThan(after)
+      })
+      await settle()
+      const same = (await screen.findAllByTestId('approval')).find(
+        (each) => each.getAttribute('data-resource') === approval.getAttribute('data-resource')
+      )
+      expect(same, 'the request is still listed').toBeDefined()
+      if (same !== undefined) {
+        for (const each of decisions(same)) expect(each).toBeDisabled()
+        // The next press sends nothing.
+        await userEvent.click(within(same).getByRole('button', { name: 'Allow once' }))
+        await settle()
       }
       expect(asked).toHaveLength(1)
     })

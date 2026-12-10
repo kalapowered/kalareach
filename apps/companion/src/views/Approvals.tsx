@@ -493,6 +493,13 @@ export function ApprovalRequests({
   const answer = (request: Waiting, decision: OfferedDecision) => {
     setAnswering(request.resource.resource_id)
     const attempt = pin?.lock(request.resource.resource_id)
+    // The answer may have arrived and nothing says so: the request stays locked, on the phone's
+    // sheet and on a list alike, until a read no longer lists it. It holds whether the host's
+    // reply came as a failure or as an answer that carries no outcome.
+    const holdUnsure = (id: string, action?: string) => {
+      pin?.settled(id, 'unsure', attempt, action)
+      if (pin === undefined) setUnsure((held) => new Set(held).add(id))
+    }
     ask(() =>
       port.approvalRespond({
         target: targetOf(sessionId, request.resource.application_instance_id, request.facts.binding),
@@ -507,7 +514,7 @@ export function ApprovalRequests({
         const state = answeredState(settled)
         const id = request.resource.resource_id
         if (NOT_TAKEN.has(state)) pin?.refused(id, attempt)
-        else if (state === 'unknown') pin?.settled(id, 'unsure', attempt, settled.action_id ?? undefined)
+        else if (state === 'unknown') holdUnsure(id, settled.action_id ?? undefined)
         else if (state === 'applied') pin?.settled(id, 'taken', attempt)
         else if (settled.action_id !== null) pin?.followed(id, settled.action_id, attempt)
         // The completion feedback waits for the host: what it answered, not what the network did.
@@ -527,10 +534,8 @@ export function ApprovalRequests({
         // the request. Only the computer's refusal, or proof that nothing was sent, frees it.
         const id = request.resource.resource_id
         const unknown = outcomeOf(error, true) === 'unknown'
-        if (unknown) {
-          pin?.settled(id, 'unsure', attempt)
-          if (pin === undefined) setUnsure((held) => new Set(held).add(id))
-        } else pin?.unlock(id, attempt)
+        if (unknown) holdUnsure(id)
+        else pin?.unlock(id, attempt)
         say(unknown ? UNKNOWN_OUTCOME_WORDS : failureMessage(error), 'danger')
       })
       .finally(() => {

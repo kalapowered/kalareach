@@ -43,7 +43,13 @@ import {
   unresolved,
   wasRefused
 } from '../src/model/receipts'
-import { type ControlState, evaluate, isRendered, visibilityOf } from '../src/model/controls'
+import {
+  type ControlState,
+  evaluate,
+  HELD_CONTROL_WORDS,
+  isRendered,
+  visibilityOf
+} from '../src/model/controls'
 import { leftBlankOnPhone, stretchesOf, styleOf } from '../src/terminal/cells'
 import { copiedText, drawableText, placedCursor, placedPieces, REPLACEMENT } from '../src/terminal/frame'
 import {
@@ -485,7 +491,8 @@ function emptyControlState(): ControlState {
     rights: null,
     bindingState: null,
     presentNodes: new Set(),
-    flags: new Map()
+    flags: new Map(),
+    held: new Set()
   }
 }
 
@@ -529,6 +536,30 @@ describe('declarative controls', () => {
       expect(visibility.enabled).toBe(false)
       expect(visibility.disabledReason).toMatch(/cannot tell/)
     }
+  })
+
+  it('shows a control whose last press left nothing known, and does not enable it', () => {
+    const control = {
+      id: 'c1',
+      revision: '1',
+      label: 'Do the thing',
+      accessible_description: 'Do the thing',
+      action_id: 'thing'
+    }
+    expect(visibilityOf(control, emptyControlState())).toEqual({
+      kind: 'shown',
+      enabled: true,
+      disabledReason: null
+    })
+    expect(visibilityOf(control, { ...emptyControlState(), held: new Set(['c1']) })).toEqual({
+      kind: 'shown',
+      enabled: false,
+      disabledReason: HELD_CONTROL_WORDS
+    })
+    // Another control of the same view stays as it was.
+    expect(
+      visibilityOf({ ...control, id: 'c2' }, { ...emptyControlState(), held: new Set(['c1']) })
+    ).toEqual({ kind: 'shown', enabled: true, disabledReason: null })
   })
 
   it('uses the published operator names, so a real control evaluates', () => {

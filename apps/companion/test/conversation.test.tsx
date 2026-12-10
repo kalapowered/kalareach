@@ -805,7 +805,11 @@ describe("a package's control invokes its action on the session's worker (KR-REQ
       if (known === 'unknown') {
         expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeTruthy()
         expect(screen.queryByText(/This device may not do that\./)).toBeNull()
-        // The second press calls nothing: the control stays held for the life of the view.
+        // The second press calls nothing: the control stays held for the life of the view, and it
+        // cannot be pressed.
+        await waitFor(() => {
+          expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+        })
         await person.click(screen.getByRole('button', { name: 'Refresh' }))
         await nextFrame()
         expect(calls).toHaveLength(1)
@@ -817,6 +821,45 @@ describe("a package's control invokes its action on the session's worker (KR-REQ
           expect(calls).toHaveLength(2)
         })
       }
+    })
+  }
+
+  // The native side gives a lost reply, and the worker's own word that it cannot say, as an answer
+  // that holds only the action's identifier, and not as a failure: the control is held as it is
+  // after a failure of which nothing is known, and it cannot be pressed.
+  for (const lost of [true, false]) {
+    it(`holds the control where the reply is an answer with only an action, ${lost ? 'lost' : 'the worker cannot say'}`, async () => {
+      const { port, controls } = fakeHost()
+      const calls: PluginActionInvokeParams[] = []
+      openConversation({
+        ...port,
+        pluginActionInvoke: (params) => {
+          calls.push(params)
+          return Promise.resolve({ receipt: null, value: null, action_id: 'action-1', answer_lost: lost })
+        }
+      })
+      await waitFor(() => {
+        expect(shown()).toEqual(HISTORY)
+      })
+      act(() => {
+        controls.appendNode(controlsNode())
+      })
+      await nextFrame()
+      const person = userEvent.setup()
+
+      await person.click(await screen.findByRole('button', { name: 'Refresh' }))
+      await waitFor(() => {
+        expect(calls).toHaveLength(1)
+      })
+      expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeTruthy()
+      // The control cannot be pressed, and a press sends nothing; the other control is as it was.
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+      })
+      await person.click(screen.getByRole('button', { name: 'Refresh' }))
+      await nextFrame()
+      expect(calls).toHaveLength(1)
+      expect(screen.getByRole('button', { name: 'Rename' })).toBeEnabled()
     })
   }
 

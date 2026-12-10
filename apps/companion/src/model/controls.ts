@@ -26,6 +26,11 @@ export interface ControlState {
   readonly presentNodes: ReadonlySet<string>
   /** Presentation flags the client has been told about. */
   readonly flags: ReadonlyMap<string, boolean>
+  /**
+   * The controls whose last press left nothing known of what it did. An action has no fence on the
+   * host, so such a control cannot be pressed again from this view.
+   */
+  readonly held: ReadonlySet<string>
 }
 
 /** The facts a control's visibility is decided from, as this device has been told them. */
@@ -42,6 +47,8 @@ export interface ControlFacts {
   readonly presentNodes: ReadonlySet<string>
   /** Whether this client is a small screen. */
   readonly compact: boolean
+  /** The controls whose last press left nothing known of what it did. */
+  readonly held: ReadonlySet<string>
 }
 
 /**
@@ -65,7 +72,8 @@ export function controlStateOf(facts: ControlFacts): ControlState {
     rights: facts.rights === null ? null : new Set(facts.rights),
     bindingState: facts.bindingState,
     presentNodes: facts.presentNodes,
-    flags
+    flags,
+    held: facts.held
   }
 }
 
@@ -175,6 +183,12 @@ export interface Control {
   readonly enabled_when?: Predicate
 }
 
+/**
+ * What a control says while its last press left nothing known of what it did: the one way on.
+ * An action has no fence on the host, so pressing it again could run it twice.
+ */
+export const HELD_CONTROL_WORDS = 'Not known what it did. Check that before pressing again.'
+
 /** Decides what to do with one control. */
 export function visibilityOf(control: Control, state: ControlState): Visibility {
   const visible = control.visible_when
@@ -183,6 +197,9 @@ export function visibilityOf(control: Control, state: ControlState): Visibility 
   if (visible === 'false') return { kind: 'hidden', because: 'its condition is not met' }
   if (visible === 'unknown') {
     return { kind: 'hidden', because: 'this client does not know whether its condition is met' }
+  }
+  if (state.held.has(control.id)) {
+    return { kind: 'shown', enabled: false, disabledReason: HELD_CONTROL_WORDS }
   }
   const enabled = control.enabled_when ? evaluate(control.enabled_when, state) : ('true' as Truth)
   return {

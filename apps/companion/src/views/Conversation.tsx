@@ -394,6 +394,11 @@ export function Conversation({
     return connected ? drafted : connectionLost(drafted)
   }, [connected, draft, currentTarget])
 
+  // The controls whose last press left nothing known of what it did, whether the host's reply came
+  // as a failure or as an answer that carries no outcome. An action has no fence on the host, so
+  // such a control is not pressed again from this view: the host may have run it.
+  const [heldControls, setHeldControls] = useState<ReadonlySet<string>>(() => new Set())
+
   // What a control's visibility is decided from: every fact this device has been told.
   const controlState: ControlState = useMemo(
     () =>
@@ -404,9 +409,10 @@ export function Conversation({
           waitingOnPerson === null ? null : bindingStateOf(agent.binding, waitingOnPerson),
         waitingOnPerson,
         presentNodes: new Set(state.conversation.nodes.map((item) => item.id)),
-        compact: false
+        compact: false,
+        held: heldControls
       }),
-    [agent.capabilities, agent.binding, rights, waitingOnPerson, state.conversation.nodes]
+    [agent.capabilities, agent.binding, rights, waitingOnPerson, state.conversation.nodes, heldControls]
   )
 
   const send = useCallback(
@@ -773,9 +779,6 @@ export function Conversation({
     [port, update, say]
   )
 
-  // The controls whose last press failed so that nothing is known of what it did. An action has no
-  // fence on the host, so such a control is not pressed again from this view: the host may have run it.
-  const unsureControls = useRef(new Set<string>())
   const invoke = useCallback(
     (control: Control, under: DrawnUnder | null, input: string | null) => {
       const call = invocationOf(control, sessionId, live, agent.binding, under, input)
@@ -783,26 +786,33 @@ export function Conversation({
         say(call.because, 'danger')
         return
       }
-      if (unsureControls.current.has(control.id)) {
+      if (heldControls.has(control.id)) {
         say(UNKNOWN_OUTCOME_WORDS, 'danger')
         return
+      }
+      const hold = () => {
+        setHeldControls((held) => new Set(held).add(control.id))
+        say(UNKNOWN_OUTCOME_WORDS, 'danger')
       }
       // The request leaves with the call, and not before: a refusal to build it above left nothing.
       port
         .pluginActionInvoke(call.params)
         .then((result) => {
+          if (answeredState(result) === 'unknown') {
+            hold()
+            return
+          }
           say(outcomeMessage(control.label, result), outcomeTone(result))
         })
         .catch((error: unknown) => {
           if (outcomeOf(error, true) === 'unknown') {
-            unsureControls.current.add(control.id)
-            say(UNKNOWN_OUTCOME_WORDS, 'danger')
+            hold()
             return
           }
           say(failureMessage(error), 'danger')
         })
     },
-    [port, sessionId, live, agent.binding, say]
+    [port, sessionId, live, agent.binding, heldControls, say]
   )
 
   /**

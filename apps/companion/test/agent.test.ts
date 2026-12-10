@@ -489,7 +489,8 @@ describe('the control state, from what the worker said (KR-REQ-11.48)', () => {
     bindingState: 'upstream_busy',
     waitingOnPerson: true,
     presentNodes: new Set(['n-1']),
-    compact: false
+    compact: false,
+    held: new Set<string>()
   }
 
   it('answers each fact it was told, and only those', () => {
