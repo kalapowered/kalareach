@@ -1707,6 +1707,65 @@ fn without_comments(document: &str) -> String {
     declared
 }
 
+/// Where the Android application's manifest and resources are.
+fn android_main() -> PathBuf {
+    crate_root().join("gen/android/app/src/main")
+}
+
+/// The opening tag of the manifest's `<application>` element, with its attributes.
+fn android_application() -> String {
+    let manifest = without_comments(
+        &std::fs::read_to_string(android_main().join("AndroidManifest.xml"))
+            .expect("the application's manifest can be read"),
+    );
+    manifest
+        .split("<application")
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .expect("the manifest declares the application")
+        .to_owned()
+}
+
+/// The value of one attribute of an element's text, whatever order its attributes come in.
+fn attribute<'a>(element: &'a str, name: &str) -> Option<&'a str> {
+    let prefix = format!("{name}=\"");
+    element.split_whitespace().find_map(|token| {
+        token
+            .strip_prefix(prefix.as_str())
+            .and_then(|rest| rest.split('"').next())
+    })
+}
+
+/// The rules file that an attribute of the application names, read from the resources it points
+/// at, with its comments taken out.
+fn android_rules(attribute_name: &str) -> String {
+    let application = android_application();
+    let name = attribute(&application, &format!("android:{attribute_name}"))
+        .and_then(|value| value.strip_prefix("@xml/"))
+        .unwrap_or_else(|| panic!("the application declares no android:{attribute_name}"));
+    let file = android_main().join("res/xml").join(format!("{name}.xml"));
+    without_comments(
+        &std::fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("{} could not be read: {error}", file.display())),
+    )
+}
+
+/// What one section of a rules file holds, between its opening and closing tags.
+fn rules_section<'a>(document: &'a str, section: &str) -> &'a str {
+    document
+        .split(&format!("<{section}>"))
+        .nth(1)
+        .and_then(|rest| rest.split(&format!("</{section}>")).next())
+        .unwrap_or_else(|| panic!("the rules have no <{section}> section"))
+}
+
+/// The text of each `<exclude>` element in a section's body, between its name and its closing `>`.
+fn excludes(body: &str) -> impl Iterator<Item = &str> {
+    body.split("<exclude")
+        .skip(1)
+        .map(|element| element.split('>').next().unwrap_or_default())
+}
+
 /// KR-REQ-13.17: "Take a photo" opens the camera on Android. The page's file input asks for the
 /// camera, and the WebView's file chooser opens it only after it finds an application that answers
 /// the image-capture action. The application targets Android 11 or later, where an application sees
@@ -1742,57 +1801,110 @@ fn the_android_manifest_names_the_image_capture_action_so_take_a_photo_finds_the
 /// camera path makes a file in the application's Pictures folder under its external files before the
 /// camera opens, and Auto Backup and a device transfer copy that folder unless the application's
 /// rules leave it out. The manifest names both rules files (Android 12 and later read the first,
-/// earlier versions the second), and each excludes the folder in every copy it governs.
+/// earlier versions the second), and each keeps the folder out in every copy it governs: by
+/// excluding it, or by excluding the external files whole, which hold it.
 #[test]
 fn the_android_manifest_keeps_the_camera_photos_out_of_backup_and_device_transfer() {
-    let root = crate_root().join("gen/android/app/src/main");
-    let manifest = without_comments(
-        &std::fs::read_to_string(root.join("AndroidManifest.xml"))
-            .expect("the application's manifest can be read"),
-    );
-    let application = manifest
-        .split("<application")
-        .nth(1)
-        .and_then(|rest| rest.split('>').next())
-        .expect("the manifest declares the application");
-    // The rules file an attribute of the application names, read from the resources it points at.
-    let rules = |attribute: &str| -> String {
-        let name = application
-            .split(&format!("android:{attribute}=\"@xml/"))
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .unwrap_or_else(|| panic!("the application declares no android:{attribute}"));
-        let file = root.join("res/xml").join(format!("{name}.xml"));
-        without_comments(
-            &std::fs::read_to_string(&file)
-                .unwrap_or_else(|error| panic!("{} could not be read: {error}", file.display())),
-        )
+    // Whether one section of a rules file keeps the Pictures folder of the external files out.
+    let keeps_the_photos_out = |document: &str, section: &str| -> bool {
+        excludes(rules_section(document, section)).any(|element| {
+            attribute(element, "domain") == Some("external")
+                && matches!(attribute(element, "path"), Some("Pictures" | "."))
+        })
     };
-    // Whether one section of a rules file holds an `<exclude>` of the Pictures folder of the
-    // external files, whatever order its attributes come in.
-    let excludes_the_photos = |document: &str, section: &str| -> bool {
-        document
-            .split(&format!("<{section}>"))
-            .nth(1)
-            .and_then(|rest| rest.split(&format!("</{section}>")).next())
-            .is_some_and(|body| {
-                body.split("<exclude").skip(1).any(|element| {
-                    let element = element.split('>').next().unwrap_or_default();
-                    element.contains("domain=\"external\"") && element.contains("path=\"Pictures\"")
-                })
-            })
-    };
-    let extraction = rules("dataExtractionRules");
+    let extraction = android_rules("dataExtractionRules");
     for section in ["cloud-backup", "device-transfer"] {
         assert!(
-            excludes_the_photos(&extraction, section),
+            keeps_the_photos_out(&extraction, section),
             "the data extraction rules do not exclude the external Pictures folder from {section}, so a photo taken for an attachment can be copied off the phone"
         );
     }
     assert!(
-        excludes_the_photos(&rules("fullBackupContent"), "full-backup-content"),
+        keeps_the_photos_out(&android_rules("fullBackupContent"), "full-backup-content"),
         "the full backup rules do not exclude the external Pictures folder, so a photo taken for an attachment can be copied off the phone"
     );
+}
+
+/// The domains that a backup or a transfer reads an application's data from, as the platform
+/// names them (https://developer.android.com/guide/topics/data/autobackup#xml-include-exclude):
+/// the application's data directory, its files, databases and shared preferences, its external
+/// files, and the same four in device-protected storage. The data directory's own rule does not
+/// reach the other domains, because each domain is read from its own directory.
+const ANDROID_BACKUP_DOMAINS: [&str; 9] = [
+    "root",
+    "file",
+    "database",
+    "sharedpref",
+    "external",
+    "device_root",
+    "device_file",
+    "device_database",
+    "device_sharedpref",
+];
+
+/// Nothing of what the application keeps goes into a cloud backup or onto another phone: what it
+/// holds of the person's pairings is bound to this phone's keys and is of no use, or harm, on
+/// another, and the rest is the person's own text. The manifest states that the application takes
+/// no backup, and still names both rules files, because on some makers' phones that statement does
+/// not stop a transfer between phones, which Android 12 and later govern by the data extraction
+/// rules.
+#[test]
+fn the_android_manifest_states_no_backup_and_names_both_rules_files() {
+    let application = android_application();
+    assert_eq!(
+        attribute(&application, "android:allowBackup"),
+        Some("false"),
+        "the application does not state that it takes no backup"
+    );
+    for (attribute_name, rules) in [
+        ("dataExtractionRules", "data_extraction_rules"),
+        ("fullBackupContent", "backup_rules"),
+    ] {
+        assert_eq!(
+            attribute(&application, &format!("android:{attribute_name}")),
+            Some(format!("@xml/{rules}").as_str()),
+            "the application does not name its {rules} file"
+        );
+        assert!(
+            !android_rules(attribute_name).is_empty(),
+            "the {rules} file is empty"
+        );
+    }
+}
+
+/// Each section of each rules file excludes each domain whole, so no copy of any kind, on any
+/// version, takes a file of the application's. A section that is missing is a copy with no rules,
+/// which takes everything, so it is held to the same rule.
+#[test]
+fn each_section_of_the_android_rules_excludes_every_domain_whole() {
+    let extraction = android_rules("dataExtractionRules");
+    let full_backup = android_rules("fullBackupContent");
+    let sections = [
+        ("data extraction rules", &extraction, "cloud-backup"),
+        ("data extraction rules", &extraction, "device-transfer"),
+        ("full backup rules", &full_backup, "full-backup-content"),
+    ];
+    for (file, document, section) in sections {
+        let body = rules_section(document, section);
+        for domain in ANDROID_BACKUP_DOMAINS {
+            assert!(
+                excludes(body).any(|element| attribute(element, "domain") == Some(domain)
+                    && attribute(element, "path") == Some(".")),
+                "the {file} do not exclude the {domain} domain whole from {section}, so what the application keeps there can be copied off the phone"
+            );
+        }
+    }
+}
+
+/// An include names a path for a copy to take, so no rules file includes anything.
+#[test]
+fn no_android_rules_file_includes_anything() {
+    for attribute_name in ["dataExtractionRules", "fullBackupContent"] {
+        assert!(
+            !android_rules(attribute_name).contains("<include"),
+            "the {attribute_name} file includes a path, so a copy takes it"
+        );
+    }
 }
 
 /// The scan reads each way a file can write a floor, so a floor written another way is held to the
