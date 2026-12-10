@@ -538,7 +538,12 @@ describe("the phone's lists show their newest read", () => {
     })
     unmount()
 
-    const refused = watched({ code: 'RESOURCE_UNAVAILABLE', message: 'Gone.', user_action: 'retry' })
+    const refused = watched({
+      code: 'RESOURCE_UNAVAILABLE',
+      message: 'Gone.',
+      user_action: 'retry',
+      outcome: 'refused'
+    })
     await settle(() => {
       late.reject(refused.value)
     })
@@ -640,7 +645,12 @@ describe("the phone's lists show their newest read", () => {
     })
     unmount()
 
-    const refused = watched({ code: 'RESOURCE_UNAVAILABLE', message: 'Gone.', user_action: 'retry' })
+    const refused = watched({
+      code: 'RESOURCE_UNAVAILABLE',
+      message: 'Gone.',
+      user_action: 'retry',
+      outcome: 'refused'
+    })
     await settle(() => {
       late.reject(refused.value)
     })

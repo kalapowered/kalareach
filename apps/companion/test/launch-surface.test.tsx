@@ -548,7 +548,8 @@ describe('what a read is taken to say', () => {
               failed({
                 code: 'INTERNAL',
                 message: 'The shell did not register the listener.',
-                user_action: 'retry'
+                user_action: 'retry',
+                outcome: 'not_sent'
               })
               return () => undefined
             }

@@ -469,7 +469,9 @@ describe('the semantic view', () => {
             new Promise((resolve, reject) => {
               finish = () => {
                 if (succeeds) resolve(port.attachmentUpload(path, subject))
-                else reject({ code: 'STORAGE_UNAVAILABLE', message: 'Full.', user_action: 'retry' })
+                else {
+                  reject({ code: 'STORAGE_UNAVAILABLE', message: 'Full.', user_action: 'retry', outcome: 'refused' })
+                }
               }
             })
         }}
@@ -612,7 +614,8 @@ describe('the session view reads once it is listening (KR-REQ-13.02)', () => {
           ? Promise.reject({
               code: 'INTERNAL',
               message: 'The shell did not register the listener.',
-              user_action: 'retry'
+              user_action: 'retry',
+              outcome: 'not_sent'
             })
           : port.onConnection(listener)
     })

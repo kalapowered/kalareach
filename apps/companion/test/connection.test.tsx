@@ -125,7 +125,8 @@ describe('nothing is claimed about the connection before a first answer (KR-REQ-
             failed({
               code: 'INTERNAL',
               message: 'The backend did not answer.',
-              user_action: 'retry'
+              user_action: 'retry',
+              outcome: 'unknown'
             })
             return () => undefined
           }

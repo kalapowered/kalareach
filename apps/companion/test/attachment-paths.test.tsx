@@ -379,7 +379,7 @@ describe('a request for a path on a screen that has to read its session first', 
 
   it('says in its own words that the session could not be read, and can be tried again', async () => {
     const { person } = await pending(() =>
-      Promise.reject({ code: 'UPSTREAM_UNAVAILABLE', message: 'the host did not answer' })
+      Promise.reject({ code: 'UPSTREAM_UNAVAILABLE', message: 'the host did not answer', outcome: 'unknown' })
     )
 
     await person.click(screen.getByRole('button', { name: 'Get its path' }))
