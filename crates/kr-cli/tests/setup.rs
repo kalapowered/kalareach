@@ -4260,10 +4260,9 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
 /// The prompt that the opening ends with.
 const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
 
-/// The lines of the opening for the step that chooses how the host starts and for the step that
-/// joins the network.
-const START_CHOICE_LINE: &str =
-    "  - choose how KalaReach starts (on its own, not as a system service)";
+/// The line of the opening for the choice of how the host starts, where the list has no start line
+/// beside it (a start line covers the choice), and the line for the step that joins the network.
+const START_CHOICE_LINE: &str = "  - let KalaReach start on its own (not as a system service)";
 const NETWORK_LINE: &str = "  - join the network, so that your phone can reach this computer";
 
 /// Runs the whole of `plan` on `host` against `stand`, and gives the lines that the run said before
@@ -4306,7 +4305,6 @@ fn the_opening_of_a_mac_with_a_battery_and_both_agents() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
-            START_CHOICE_LINE,
             NETWORK_LINE,
             "  - start KalaReach now, and each time you sign in",
             "  - keep this computer awake while an agent works (mains power only)",
@@ -4328,7 +4326,6 @@ fn the_opening_of_a_linux_desktop_with_no_battery_and_one_agent() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
-            START_CHOICE_LINE,
             NETWORK_LINE,
             "  - start KalaReach now, and each time you sign in",
             "  - connect Codex (adds KalaReach's hooks to its settings)",
@@ -4348,7 +4345,6 @@ fn the_opening_of_a_linux_server_where_the_boot_start_applies() {
         [
             "KalaReach setup will:",
             "  - put kr on your search path and into your shell",
-            START_CHOICE_LINE,
             NETWORK_LINE,
             "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
             "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
@@ -4385,11 +4381,42 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
         said,
         [
             "KalaReach setup will:",
-            START_CHOICE_LINE,
             NETWORK_LINE,
             "  - start KalaReach now",
             "  - pair your phone (it can then control this computer's terminals)",
         ]
+    );
+}
+
+#[test]
+fn the_opening_names_the_choice_of_the_start_only_where_no_start_line_covers_it() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
+    let stand = Stand::new().already(&["shell", "claude-code", "codex", "daemon", "signed-in"]);
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert_eq!(
+        said,
+        [
+            "KalaReach setup will:",
+            START_CHOICE_LINE,
+            "  - pair your phone (it can then control this computer's terminals)",
+        ]
+    );
+    // The same choice, with a start line in the list, has no line of its own.
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().already(&["shell", "claude-code", "codex", "signed-in"]);
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert!(
+        said.iter().any(|line| line.contains("start KalaReach now")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().all(|line| line != START_CHOICE_LINE),
+        "the start line covers the choice: {said:?}"
     );
 }
 
@@ -4551,14 +4578,17 @@ fn the_run_takes_exactly_the_steps_that_the_opening_lists_under_each_skip() {
         };
         let calls = stand.calls();
         let attached = stand.attached();
+        // A start line covers the choice of how the host starts; the choice has a line of its own
+        // only where the list has no start line.
+        let start_line = listed("start KalaReach");
         let work = [
             (
                 "search path",
                 calls.contains(&Call::ShellInstall) || world.zshrc().exists(),
             ),
             (
-                "choose how KalaReach starts",
-                calls.contains(&Call::StartupStandalone),
+                "let KalaReach start on its own",
+                calls.contains(&Call::StartupStandalone) && !start_line,
             ),
             ("join the network", calls.contains(&Call::NetworkJoin)),
             ("start KalaReach now", calls.contains(&Call::Restart)),

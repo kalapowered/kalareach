@@ -79,7 +79,10 @@ fn account_line(signs_in: bool, pairs: bool) -> Option<&'static str> {
 
 /// What the course takes, one line for each step that changes something, in the order of the steps.
 /// The match over the steps names every step, so a step added to the run cannot be taken without a
-/// line here: the run takes exactly the steps that this list names.
+/// line here: the run takes exactly the steps that this list names. The choice of how the host
+/// starts is covered by the start line wherever the list has one (the run starts the host now, at
+/// sign-in or at boot); the list names the choice by a line of its own only where it is taken with no
+/// start line beside it.
 fn lines(course: &Course) -> Vec<&'static str> {
     let mut said = Said::default();
     for step in Step::ALL.into_iter().filter(|step| course.takes(*step)) {
@@ -100,17 +103,18 @@ fn lines(course: &Course) -> Vec<&'static str> {
             Step::Pair => said.pairs = true,
         }
     }
+    let start = start_line(said.now, said.at_sign_in, said.at_boot);
     let mut lines = Vec::new();
     if said.path {
         lines.push("put kr on your search path and into your shell");
     }
-    if said.startup {
-        lines.push("choose how KalaReach starts (on its own, not as a system service)");
+    if said.startup && start.is_none() {
+        lines.push("let KalaReach start on its own (not as a system service)");
     }
     if said.network {
         lines.push("join the network, so that your phone can reach this computer");
     }
-    lines.extend(start_line(said.now, said.at_sign_in, said.at_boot));
+    lines.extend(start);
     if said.power {
         lines.push("keep this computer awake while an agent works (mains power only)");
     }
