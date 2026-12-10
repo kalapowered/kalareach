@@ -2182,7 +2182,8 @@ fn a_failed_sign_in_says_the_sentence_of_its_failure_and_shows_no_raw_document()
         "kr account sign-in",
         r#"{"ok":false,"code":"unreachable","message":"the account service did not answer","exit_code":1}"#,
         "",
-    );
+    )
+    .holding("daemon");
     execute(
         &host,
         &only(&[Step::Account], false),
@@ -3353,7 +3354,7 @@ fn the_wait_sentence_stands_after_the_sign_in_and_before_the_pairing_in_every_co
 #[test]
 fn where_no_browser_could_open_setup_says_the_address_that_the_command_gives() {
     let world = World::new();
-    let stand = Stand::new().without_a_browser();
+    let stand = Stand::new().without_a_browser().holding("daemon");
     execute(
         &linux(&world, false, false),
         &only(&[Step::Account], false),
@@ -3383,7 +3384,7 @@ fn the_sign_in_names_the_case_of_no_display_only_there_and_explains_nothing_befo
     // A desktop reached over a remote shell has the sentence too: its browser would open on the
     // screen of the computer, not where the person is.
     for (desktop, remote) in [(true, false), (false, false), (true, true), (false, true)] {
-        let stand = Stand::new();
+        let stand = Stand::new().holding("daemon");
         let mut host = linux(&world, desktop, false);
         host.machine.remote = remote;
         execute(
@@ -5344,11 +5345,13 @@ fn the_sign_in_is_waited_for_and_the_pairing_starts_only_after_it_stands() {
 #[test]
 fn the_sign_in_line_is_said_before_the_first_read_of_the_wait() {
     let world = World::new();
-    let stand = Stand::new().account_says(vec![
-        account_document("signed_out"),
-        account_document("waiting_for_browser"),
-        account_document("signed_in"),
-    ]);
+    let stand = Stand::new()
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+            account_document("signed_in"),
+        ])
+        .holding("daemon");
     let mut host = world.with_everything();
     host.machine.desktop = true;
     execute(
