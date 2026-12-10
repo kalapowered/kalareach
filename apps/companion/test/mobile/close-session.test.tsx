@@ -2,8 +2,8 @@
  * Closing a session from the phone.
  *
  * The session's bar carries `Session actions` where this device may close a session. Its sheet holds
- * one action, `Close session`, which asks first; the close is one call, and an applied one leads back
- * to the list with a message in passing.
+ * one action, `Close session`, which asks first; the close is one call made under the opening of the
+ * session screen, and an applied one leads back to the list with a message in passing.
  */
 
 import { useLayoutEffect, type ReactNode } from 'react'
@@ -14,16 +14,21 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 
+/** The session that an agent runs in, and the one that holds no agent. */
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SESSION_WITHOUT_AGENT = '8a7b6c50-22bb-4c3d-8e4f-000000000103'
 const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 const OPENING = 'opening-one'
+const UNANSWERED_MS = 20_000
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
 })
 
 type Host = ReturnType<typeof fakeHost>
 type Port = Host['port']
+type Closed = Awaited<ReturnType<Port['sessionClose']>>
 
 /** The message in passing, as the application holds it. */
 function Said(): ReactNode {
@@ -34,22 +39,47 @@ function Said(): ReactNode {
 /** The session screen's opening, as the screen holds it and as the host stand-in does. */
 function Opened({
   host,
+  session,
   token,
   grantId
 }: {
   readonly host: Host
+  readonly session: string
   readonly token: string
   readonly grantId: string | null
 }): ReactNode {
   const { openings } = useApp()
   useLayoutEffect(() => {
-    void host.port.openSession({ sessionId: SESSION, grantId, opening: token })
-    openings.begin(SESSION, token, grantId, Date.now())
+    void host.port.openSession({ sessionId: session, grantId, opening: token })
+    openings.begin(session, token, grantId, Date.now())
     return () => {
-      openings.end(SESSION, token)
+      openings.end(session, token)
     }
-  }, [host, openings, token, grantId])
+  }, [host, openings, session, token, grantId])
   return null
+}
+
+/** Two controls that stand for the person leaving the session and for the screen opening it again. */
+function Moves({ session }: { readonly session: string }): ReactNode {
+  const { openings } = useApp()
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="leave"
+        onClick={() => {
+          openings.end(session, OPENING)
+        }}
+      />
+      <button
+        type="button"
+        data-testid="reopen"
+        onClick={() => {
+          openings.begin(session, 'opening-two', null, Date.now())
+        }}
+      />
+    </>
+  )
 }
 
 /**
@@ -59,7 +89,10 @@ function Opened({
 function draw(
   given: {
     readonly holdsClose?: boolean
+    readonly session?: string
     readonly close?: Port['sessionClose']
+    /** Changes what the host answers to the close. */
+    readonly answer?: (done: Closed) => Closed
     /** Whether this device is a phone paired with the computer, which serves a close only on an opening. */
     readonly phone?: boolean
     readonly grantId?: string | null
@@ -71,37 +104,83 @@ function draw(
   readonly closes: unknown[]
   readonly sent: (string | undefined)[]
   readonly onClosed: ReturnType<typeof vi.fn>
+  /** Holds the next reads of the session, or the next close, until the returned function is called. */
+  readonly hold: (which: 'read' | 'close') => () => void
 } {
   const host = fakeHost()
   if (given.phone === true) host.controls.reachAsPhone()
+  const session = given.session ?? SESSION
   const closes: unknown[] = []
   const sent: (string | undefined)[] = []
+  const gates: { read: Promise<void> | null; close: Promise<void> | null } = { read: null, close: null }
   const onClosed = vi.fn()
   const port: Port = {
     ...host.port,
-    sessionClose: (params, subject, opening) => {
+    sessionRead: async (params) => {
+      if (gates.read !== null) await gates.read
+      return host.port.sessionRead(params)
+    },
+    sessionClose: async (params, subject, opening) => {
       closes.push(params)
       sent.push(opening)
-      return (given.close ?? host.port.sessionClose)(
+      if (gates.close !== null) await gates.close
+      const done = await (given.close ?? host.port.sessionClose)(
         params,
         subject,
         given.leavesOpeningOut === true ? undefined : opening
       )
+      return given.answer === undefined ? done : given.answer(done)
     }
   }
   render(
     <AppProvider port={port}>
-      <Opened host={host} token={OPENING} grantId={given.grantId ?? null} />
+      <Opened host={host} session={session} token={OPENING} grantId={given.grantId ?? null} />
       <CloseSession
-        sessionId={SESSION}
+        sessionId={session}
         holdsClose={given.holdsClose ?? true}
         target={44}
         onClosed={onClosed}
       />
+      <Moves session={session} />
       <Said />
     </AppProvider>
   )
-  return { host, closes, sent, onClosed }
+  const hold = (which: 'read' | 'close'): (() => void) => {
+    let release: () => void = () => undefined
+    gates[which] = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return release
+  }
+  return { host, closes, sent, onClosed, hold }
+}
+
+/**
+ * Takes the timer that bounds a close's wait, so that a case runs it when it chooses and no other
+ * timer is held back.
+ */
+function bounded(): { readonly fire: () => void; readonly armed: () => number } {
+  const real = globalThis.setTimeout
+  const waiting: (() => void)[] = []
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+    callback: () => void,
+    delay?: number,
+    ...rest: unknown[]
+  ) => {
+    if (delay === UNANSWERED_MS) {
+      waiting.push(callback)
+      return 0
+    }
+    return real.call(globalThis, callback, delay, ...rest)
+  }) as unknown as typeof setTimeout)
+  return {
+    fire: () => {
+      act(() => {
+        waiting.shift()?.()
+      })
+    },
+    armed: () => waiting.length
+  }
 }
 
 /** Opens the sheet of actions and presses its action, which asks. */
@@ -110,6 +189,9 @@ async function ask(): Promise<void> {
   fireEvent.click(await screen.findByRole('button', { name: 'Close session' }))
   await screen.findByText('Close this session?')
 }
+
+/** What the question says, once the pairing and the session it names have been read. */
+const WORDS = (): string => screen.getByTestId('close-session-words').textContent ?? ''
 
 describe('the control for a session’s actions', () => {
   it('is not there where this device does not hold the right to close a session', () => {
@@ -128,21 +210,29 @@ describe('the control for a session’s actions', () => {
   })
 })
 
-describe('closing a session', () => {
-  it('asks first, naming the computer, and calls nothing until it is told to', async () => {
+describe('the question closing asks', () => {
+  it('asks first, naming the computer and the agent that stops, and calls nothing until it is told to', async () => {
     const { host, closes } = draw()
     const view = await host.port.pairingView()
     const computer = view.hosts.find((each) => each.in_use)?.name
     expect(computer).toBeTruthy()
     await ask()
     await waitFor(() => {
-      expect(screen.getByTestId('close-session-words').textContent).toBe(
-        `Its terminal on ${computer ?? ''} ends, and a program that runs in it stops.`
-      )
+      expect(WORDS()).toBe(`Its terminal on ${computer ?? ''} ends. Claude Code stops, and its work ends.`)
     })
     expect(screen.getByRole('button', { name: 'Close session' }).className).toContain('btn-danger')
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
     expect(closes).toHaveLength(0)
+  })
+
+  it('says a program stops where no agent is bound to the session', async () => {
+    const { host } = draw({ session: SESSION_WITHOUT_AGENT })
+    const view = await host.port.pairingView()
+    const computer = view.hosts.find((each) => each.in_use)?.name
+    await ask()
+    await waitFor(() => {
+      expect(WORDS()).toBe(`Its terminal on ${computer ?? ''} ends. A program that runs in it stops.`)
+    })
   })
 
   it('calls the computer “the computer” under a share, and never names the computer in use', async () => {
@@ -152,15 +242,23 @@ describe('closing a session', () => {
     expect(inUse).toBeTruthy()
     await ask()
     await waitFor(() => {
-      expect(screen.getByTestId('close-session-words').textContent).toBe(
-        'Its terminal on the computer ends, and a program that runs in it stops.'
-      )
+      expect(WORDS()).toBe('Its terminal on the computer ends. Claude Code stops, and its work ends.')
     })
     // The pairing is read while the sheet is open; it is no name for a share's computer.
-    expect(screen.getByTestId('close-session-words').textContent).not.toContain(inUse ?? '')
+    expect(WORDS()).not.toContain(inUse ?? '')
     expect(closes).toHaveLength(0)
   })
 
+  it('puts the focus on Cancel as the question takes the place of the control that was pressed', async () => {
+    draw()
+    await ask()
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    })
+  })
+})
+
+describe('closing a session', () => {
   it('makes one close call under the screen’s opening, leads back and says the session’s number', async () => {
     const { host, closes, sent, onClosed } = draw()
     const read = await host.port.sessionRead({ session_id: SESSION })
@@ -202,6 +300,23 @@ describe('closing a session', () => {
     expect(onClosed).not.toHaveBeenCalled()
   })
 
+  it('is served over the computer’s own screen with no opening, which is how the stand-in tells the two apart', async () => {
+    const owner = fakeHost()
+    const read = await owner.port.sessionRead({ session_id: SESSION })
+    const subject = { sessionId: SESSION, sessionEpoch: read.session.session_epoch }
+    const served = await owner.port.sessionClose({ session_id: SESSION }, subject)
+    expect(served.receipt?.state).toBe('applied')
+    const phone = fakeHost()
+    phone.controls.reachAsPhone()
+    const refusal = await Promise.resolve()
+      .then(() => phone.port.sessionClose({ session_id: SESSION }, subject))
+      .then(
+        () => null,
+        (failure: unknown) => failure
+      )
+    expect(refusal).toMatchObject({ code: 'INVALID_ARGUMENT' })
+  })
+
   it('calls nothing when it is cancelled', async () => {
     const { closes, onClosed } = draw()
     await ask()
@@ -217,7 +332,9 @@ describe('closing a session', () => {
     expect(onClosed).not.toHaveBeenCalled()
     expect(screen.getByTestId('said').textContent).toBe('')
   })
+})
 
+describe('when the host does not apply the close', () => {
   it('says the host’s reason in the sheet, which stays, when the host refuses', async () => {
     const { closes, onClosed } = draw({
       close: () =>
@@ -230,5 +347,201 @@ describe('closing a session', () => {
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
     expect(screen.getByText('Close this session?')).toBeTruthy()
+  })
+
+  it('says the reason in the receipt of a refused close, with one way on', async () => {
+    const { onClosed } = draw({
+      answer: (done) =>
+        ({
+          ...done,
+          receipt: {
+            ...done.receipt,
+            state: 'refused',
+            error: { code: 'PERMISSION_DENIED', message: 'a share holds this session' }
+          }
+        }) as unknown as Closed
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toBe('A share holds this session. Cancel keeps the session.')
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(screen.getByText('Close this session?')).toBeTruthy()
+  })
+
+  it('says the host’s own words, and one way on, where its receipt gives no reason', async () => {
+    draw({
+      answer: (done) =>
+        ({ ...done, receipt: { ...done.receipt, state: 'refused', error: null } }) as unknown as Closed
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toBe('The host refused that. Cancel keeps the session.')
+  })
+})
+
+describe('a close that is on its way', () => {
+  it('holds the sheet: neither its dismissal, the escape key nor Cancel takes it away', async () => {
+    const { hold, onClosed } = draw()
+    await ask()
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true)
+    })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss the question' }))
+    // Longer than the sheet's own leaving takes.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500))
+    })
+    expect(screen.getByText('Close this session?')).toBeTruthy()
+    expect(onClosed).not.toHaveBeenCalled()
+    // The answer comes, and the sheet is held no longer.
+    release()
+    await waitFor(() => {
+      expect(onClosed).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  it('starts afresh when the screen opens the session again', async () => {
+    draw()
+    await ask()
+    act(() => {
+      fireEvent.click(screen.getByTestId('reopen'))
+    })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    // The list of actions, and not the question that the earlier opening asked.
+    expect(await screen.findByRole('button', { name: 'Close session' })).toBeTruthy()
+    expect(screen.queryByText('Close this session?')).toBeNull()
+  })
+
+  it('sends nothing, says so once and leads nowhere where the screen is left while the session is read', async () => {
+    const { hold, closes, onClosed } = draw()
+    await ask()
+    const release = hold('read')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    fireEvent.click(screen.getByTestId('leave'))
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('Not closed. The screen was left.')
+    })
+    expect(closes).toHaveLength(0)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('says it was closed, once, and leads nowhere where the screen is left before the host answers', async () => {
+    const { host, hold, closes, onClosed } = draw()
+    const read = await host.port.sessionRead({ session_id: SESSION })
+    await ask()
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    fireEvent.click(screen.getByTestId('leave'))
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
+    })
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('says why it was refused, once, and leads nowhere where the screen is left before the host answers', async () => {
+    const { hold, closes, onClosed } = draw({
+      answer: (done) =>
+        ({
+          ...done,
+          receipt: {
+            ...done.receipt,
+            state: 'refused',
+            error: { code: 'PERMISSION_DENIED', message: 'a share holds this session' }
+          }
+        }) as unknown as Closed
+    })
+    await ask()
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    fireEvent.click(screen.getByTestId('leave'))
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('A share holds this session. Cancel keeps the session.')
+    })
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+})
+
+describe('a close that is never answered', () => {
+  it('is unknown after twenty seconds: the sheet goes, one message says so, and nothing is sent again', async () => {
+    const wait = bounded()
+    const { hold, closes, onClosed } = draw()
+    await ask()
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    expect(wait.armed()).toBe(1)
+    wait.fire()
+    await waitFor(
+      () => {
+        expect(screen.queryByText('Close this session?')).toBeNull()
+      },
+      { timeout: 3000 }
+    )
+    expect(screen.getByTestId('said').textContent).toBe(
+      'Not known whether the session closed. The list shows it.'
+    )
+    expect(closes).toHaveLength(1)
+    // An answer that comes late changes nothing: it is not said again, and it leads nowhere.
+    release()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+    expect(screen.getByTestId('said').textContent).toBe(
+      'Not known whether the session closed. The list shows it.'
+    )
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
+  it('sends nothing where it is the read of the session that is never answered', async () => {
+    const wait = bounded()
+    const { hold, closes, onClosed } = draw()
+    await ask()
+    const release = hold('read')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    expect(wait.armed()).toBe(1)
+    wait.fire()
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toBe('Not closed. Try again.')
+    // The read answers late: nothing is sent, and the sheet is open to a press again.
+    release()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+    expect(closes).toHaveLength(0)
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(screen.getByTestId('close-session-confirm').hasAttribute('disabled')).toBe(false)
+  })
+
+  it('is no wait at all for a close the host answers: the time limit finds the press ended and says nothing', async () => {
+    const wait = bounded()
+    const { onClosed } = draw()
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(onClosed).toHaveBeenCalledTimes(1)
+    })
+    // The oldest of the timers held is the press's own (a message in passing may hold one too).
+    expect(wait.armed()).toBeGreaterThan(0)
+    wait.fire()
+    expect(screen.getByTestId('said').textContent).toMatch(/^Session \d+ closed\.$/)
+    expect(onClosed).toHaveBeenCalledTimes(1)
   })
 })
