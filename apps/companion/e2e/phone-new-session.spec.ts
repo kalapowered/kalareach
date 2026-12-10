@@ -147,6 +147,40 @@ for (const surface of ['ios', 'android'] as const) {
 }
 
 for (const surface of ['ios', 'android'] as const) {
+  test(`keeps a row's words apart from its edge and from its check, the default text at 390 by 844, ${surface}`, async ({
+    page
+  }) => {
+    await openPlace(page, surface, SIZES[0])
+    await openSheet(page)
+    const sheet = page.getByTestId('new-session-sheet')
+    // A choice: its words stand in from the row's edge by the inset, and the check stands off them.
+    const choice = await sheet.locator('.ns-choice').first().evaluate((row) => {
+      const style = getComputedStyle(row)
+      const edge = row.getBoundingClientRect()
+      const words = row.querySelector('.ms-row-text')?.getBoundingClientRect()
+      const check = row.querySelector('.ns-check')?.getBoundingClientRect()
+      return {
+        paddingStart: Number.parseFloat(style.paddingInlineStart),
+        paddingEnd: Number.parseFloat(style.paddingInlineEnd),
+        gap: Number.parseFloat(style.columnGap),
+        wordsFromEdge: words === undefined ? Number.NaN : words.left - edge.left,
+        wordsFromCheck: words === undefined || check === undefined ? Number.NaN : check.left - words.right
+      }
+    })
+    expect(choice.paddingStart, 'a row has an inset at its start').toBeGreaterThan(0)
+    expect(choice.paddingEnd, 'a row has an inset at its end').toBeGreaterThan(0)
+    expect(choice.gap, 'a row has a gap between its words and its check').toBeGreaterThan(0)
+    expect(choice.wordsFromEdge, 'the words stand in from the row’s edge by the inset').toBeCloseTo(choice.paddingStart, 0)
+    expect(choice.wordsFromCheck, 'the check stands off the words by the gap').toBeCloseTo(choice.gap, 0)
+    // The switch's row keeps the same inset.
+    const inset = await page
+      .getByTestId('new-session-window')
+      .evaluate((row) => Number.parseFloat(getComputedStyle(row).paddingInlineStart))
+    expect(inset, 'the switch row has an inset at its start').toBeGreaterThan(0)
+  })
+}
+
+for (const surface of ['ios', 'android'] as const) {
   test(`opens the new session's screen after a start, ${surface}`, async ({ page }) => {
     await openPlace(page, surface, SIZES[0])
     await page.evaluate(() => {
