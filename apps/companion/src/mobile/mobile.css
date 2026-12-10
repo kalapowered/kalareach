@@ -831,11 +831,15 @@
  * holds. The composer takes what it needs of the rest and the conversation all that is left, which
  * it scrolls within. Where the screen cannot hold both, the body scrolls rather than cut either: the
  * place does not scroll, so the top bar stays at the top and the foot where it is, as under the terminal.
+ * The body is never given less than its switch row, so the foot cannot take the room that the row stands in:
+ * the foot's one part that is as tall as its words, the reasons box, has a bound of its own (session.css).
  */
 .m-session[data-pane='semantic'] {
   --stream-floor: calc(3 * var(--stream-size) * var(--stream-leading));
   --view-floor: var(--stream-floor);
-  grid-template-rows: minmax(0, 1fr) auto;
+  /* The switch row: its target, the control's padding and border, the space under it, and a little over. */
+  --switch-room: calc(var(--target) + 8px + var(--gap-2) + 6px);
+  grid-template-rows: minmax(var(--switch-room), 1fr) auto;
 }
 
 .m-main:has(> .m-session[data-pane='semantic']) {

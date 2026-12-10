@@ -313,13 +313,15 @@
 }
 
 /*
- * In the terminal view's short form the group above the field's line is its own box, with a bound of a figure of
- * the touch target's size, which scrolls inside itself. The words are whole at every text size and are reached by
- * scrolling, never cut; the field's line and the state of the newest send stand under the box at their own height. A
- * scroll that reaches the box's end does not carry on into the screen, and the ring of a control in the box is drawn
+ * In the short form, under the terminal and under the conversation, the group above the field's line is its own box,
+ * with a bound of a figure of the touch target's size, which scrolls inside itself. The words are whole at every text
+ * size and are reached by scrolling, never cut; the field's line and the state of the newest send stand under the box
+ * at their own height. Without the bound a reason is as tall as its words are many, and at the largest text it is
+ * taller than the window: the foot would take all of it and the switch row and the notices would lie under the reason.
+ * A scroll that reaches the box's end does not carry on into the screen, and the ring of a control in the box is drawn
  * inside the control, which the box's scrolling would cut at its edges.
  */
-.m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above {
+.m-session:is([data-pane='terminal'], [data-pane='semantic'])[data-composer='line'] .ms-compose > .ms-compose-above {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
@@ -337,16 +339,16 @@
  * the bound is the one above.
  */
 @media (min-height: 800px) {
-  .m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above {
+  .m-session:is([data-pane='terminal'], [data-pane='semantic'])[data-composer='line'] .ms-compose > .ms-compose-above {
     max-block-size: calc(var(--target) * 3);
   }
 }
 
-.m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above:empty {
+.m-session:is([data-pane='terminal'], [data-pane='semantic'])[data-composer='line'] .ms-compose > .ms-compose-above:empty {
   display: none;
 }
 
-.m-session[data-pane='terminal'][data-composer='line'] .ms-compose-above .btn:focus-visible {
+.m-session:is([data-pane='terminal'], [data-pane='semantic'])[data-composer='line'] .ms-compose-above .btn:focus-visible {
   outline-offset: -2px;
 }
 
