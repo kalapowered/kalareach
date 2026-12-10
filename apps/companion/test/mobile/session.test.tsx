@@ -267,7 +267,8 @@ describe("the phone's session view keeps each read to its own session", () => {
             Promise.reject({
               code: 'RESOURCE_UNAVAILABLE',
               message: 'This host cannot be contacted right now.',
-              user_action: 'retry'
+              user_action: 'retry',
+              outcome: 'refused'
             })
         }}
       >
@@ -318,7 +319,12 @@ describe("the phone's session view keeps each read to its own session", () => {
         port={{
           ...port,
           agentSnapshot: () =>
-            Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: '', user_action: 'retry' })
+            Promise.reject({
+              code: 'RESOURCE_UNAVAILABLE',
+              message: '',
+              user_action: 'retry',
+              outcome: 'refused'
+            })
         }}
       >
         <OnSession sessionId={SESSION_MAIN} />
@@ -417,7 +423,8 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         Promise.reject({
           code: 'OUTCOME_UNKNOWN',
           message: 'The host did not say what became of it.',
-          user_action: 'ask'
+          user_action: 'ask',
+          outcome: 'unknown'
         })
     }
     const field = await sendOn(uncertain, 'ls')
@@ -438,7 +445,8 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
           code: 'RESOURCE_UNAVAILABLE',
           message: 'The host cannot take that now.',
           user_action: 'retry',
-          retry: 'transient'
+          retry: 'transient',
+          outcome: 'refused'
         })
     }
     const field = await sendOn(forNow, 'ls')
@@ -458,7 +466,8 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
           code: 'A_CODE_FROM_A_NEWER_HOST',
           message: 'The host did not say what became of it.',
           user_action: 'ask',
-          retry: 'outcome_unknown'
+          retry: 'outcome_unknown',
+          outcome: 'unknown'
         })
     }
     const field = await sendOn(uncertain, 'ls')

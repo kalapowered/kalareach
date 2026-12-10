@@ -739,7 +739,12 @@ describe('local feedback and the receipt (KR-REQ-13.05)', () => {
     const silent: HostPort = {
       ...port,
       sessionRead: () =>
-        Promise.reject({ code: 'UNAVAILABLE', message: 'The host did not answer.', user_action: 'retry' })
+        Promise.reject({
+          code: 'UNAVAILABLE',
+          message: 'The host did not answer.',
+          user_action: 'retry',
+          outcome: 'unknown'
+        })
     }
     render(
       <AppProvider port={silent}>
@@ -839,7 +844,8 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
         Promise.reject({
           code: 'OUTCOME_UNKNOWN',
           message: 'The host did not say what became of it.',
-          user_action: 'ask'
+          user_action: 'ask',
+          outcome: 'unknown'
         })
     }
     render(

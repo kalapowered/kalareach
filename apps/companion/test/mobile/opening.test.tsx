@@ -487,7 +487,11 @@ describe('an answer that comes after the screen opened the session again', () =>
           new Promise((resolve, reject) => {
             waiting.push((how) => {
               if (how === 'refused') {
-                reject({ code: 'PERMISSION_DENIED', message: 'This share may not prompt.' })
+                reject({
+                  code: 'PERMISSION_DENIED',
+                  message: 'This share may not prompt.',
+                  outcome: 'refused'
+                })
               } else {
                 void port.composerSubmit(params, opening).then(resolve, reject)
               }
@@ -590,7 +594,11 @@ describe('what a refused read does to what was read', () => {
         ...port,
         agentSnapshot: (params, opening) =>
           refusing
-            ? Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: 'The link failed as it closed.' })
+            ? Promise.reject({
+                code: 'RESOURCE_UNAVAILABLE',
+                message: 'The link failed as it closed.',
+                outcome: 'refused'
+              })
             : port.agentSnapshot(params, opening)
       })
     )
@@ -620,7 +628,11 @@ describe('what a refused read does to what was read', () => {
       ...port,
       sessionAgents: (sessionId, opening) => {
         if (opening !== undefined && opening === known.first && refusing) {
-          return Promise.reject({ code: 'RESOURCE_UNAVAILABLE', message: 'The link failed as it closed.' })
+          return Promise.reject({
+            code: 'RESOURCE_UNAVAILABLE',
+            message: 'The link failed as it closed.',
+            outcome: 'refused'
+          })
         }
         // The second opening's own read does not answer, so nothing it read can replace the refusal.
         if (known.first !== undefined && opening !== known.first) return new Promise(() => undefined)
