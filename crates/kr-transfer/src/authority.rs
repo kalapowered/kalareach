@@ -2812,8 +2812,9 @@ pub(crate) fn open_host_path(
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     no_wait(&mut options);
-    let file = open_object_as_noting(&here, leaf, "", &options)
-        .map_err(|(escape, kind)| refusal_of(&escape, kind, true))?;
+    let file = open_object_as_noting(&here, leaf, "", &options).map_err(|(escape, kind)| {
+        refusal_after_failed_open(&here, leaf, refusal_of(&escape, kind, true))
+    })?;
     // One reading of the handle gives the kind and every fact, so what is returned is one moment of
     // one file.
     let metadata = file.metadata().map_err(|_| OpenRefusal::Failed)?;
@@ -2937,6 +2938,27 @@ fn refusal_of(escape: &Escape, kind: Option<std::io::ErrorKind>, last_name: bool
         },
         _ => OpenRefusal::Failed,
     }
+}
+
+/// Says what a last name is that would not open and was read as another failure.
+///
+/// A socket does not open at all (the platform says no device stands behind it), and a device with
+/// nothing behind it fails the same way. Neither is another failure: each is an object that is not
+/// a regular file. The directory is asked about the name without following it, with no second open
+/// that could wait. Whichever the name holds by the time it is asked, the open failed: this
+/// chooses the words, never the outcome.
+fn refusal_after_failed_open(directory: &Dir, name: &str, refusal: OpenRefusal) -> OpenRefusal {
+    if refusal != OpenRefusal::Failed {
+        return refusal;
+    }
+    let Ok(metadata) = directory.symlink_metadata(name) else {
+        return refusal;
+    };
+    let kind = metadata.file_type();
+    if kind.is_file() || kind.is_symlink() {
+        return refusal;
+    }
+    refusal_for_kind(&kind)
 }
 
 /// Says why an opened object is not a regular file.
