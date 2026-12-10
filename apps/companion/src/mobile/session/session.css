@@ -321,6 +321,17 @@
   overscroll-behavior-y: contain;
 }
 
+/*
+ * Where the window is tall, room is not short and the box is not what gives way: it has three targets, which holds a
+ * reason and the control that is the way past it whole at the ordinary text size, with no scroll. Below that height
+ * the bound is the one above.
+ */
+@media (min-height: 800px) {
+  .m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above {
+    max-block-size: calc(var(--target) * 3);
+  }
+}
+
 .m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above:empty {
   display: none;
 }

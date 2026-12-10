@@ -3228,6 +3228,34 @@ test.describe("the phone's room for its terminal", () => {
     }
   }
 
+  // On a tall window room is not short, so the reasons box does not cut the way past: at 390 by 844 at the ordinary
+  // text size a reason and 'I checked; send anyway' stand whole in the box with no scroll of it.
+  for (const surface of ['ios', 'android'] as const) {
+    test(`shows a reason and the way past it whole with no scroll at 390×844 with text at 100% on ${surface}`, async ({
+      page
+    }) => {
+      await withUnconfirmedAction(page, SESSION_MAIN)
+      await withTextSize(page, '100%')
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      const release = page.getByRole('button', { name: 'I checked; send anyway' })
+      await expect(release).toBeVisible()
+      expect(await hiddenPart(release), 'the way past the reason is whole in view with no scroll of the box').toBeLessThanOrEqual(1)
+      const box = await page.locator('.ms-compose-above').evaluate((node) => ({
+        shown: node.clientHeight,
+        held: node.scrollHeight,
+        scrolled: node.scrollTop
+      }))
+      console.log(
+        `REASONS-BOX ${test.info().project.name}, ${surface}, 390x844, text at 100%: shows ${String(box.shown)} px of ${String(box.held)} px`
+      )
+      expect(box.held - box.shown, 'the box shows all that it holds').toBeLessThanOrEqual(1)
+      expect(box.scrolled, 'nothing has scrolled the box').toBe(0)
+    })
+  }
+
   // The parts of the foot give way in an order: the reasons box first, then the terminal's rows, down to one row. The
   // field's line, the key row and the state line keep the height of their content and never overlap, and each lies inside
   // the foot and the window. Both without an action held back and with one (the state line and the reasons then stand).
