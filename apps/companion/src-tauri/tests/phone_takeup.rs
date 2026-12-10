@@ -384,6 +384,7 @@ async fn the_reads_of_the_records_keep_their_answers_apart() {
     std::fs::create_dir(&file).expect("a directory stands in its place");
     assert!(matches!(device.use_read(), UseRead::Unreadable(_)));
     std::fs::remove_dir(&file).expect("the place is free");
+    the_first_start_wrote_its_file(phone.data.path());
     assert!(
         device.host_in_use().expect("the records read").is_none(),
         "no host is in use before a pairing"
@@ -706,14 +707,19 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
     host.stop().await;
 }
 
-/// A host that is forgotten and paired with again is a new pairing: it is taken up once.
+/// A host that is forgotten and paired with again is a new pairing, under another identity that the
+/// host gives this device: it is taken up once. The host keeps its side of the first pairing, so the
+/// second is made with the records' own functions.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
-    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let first = list_without_an_application(data.path(), &host, "Studio");
+    let phone = phone_on(data, &host);
     let companion = &phone.companion;
-    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
@@ -724,7 +730,15 @@ async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
         .expect("the host is forgotten");
     assert_eq!(in_use(companion), None, "none is in use after the forget");
 
-    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    let mut again = first;
+    again.device_id = DeviceId::new(kr_ipc::new_uuid());
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(again)
+        .expect("the host is paired with again");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),

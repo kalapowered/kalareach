@@ -1546,7 +1546,6 @@ async fn resuming_the_host_in_use_is_told_once_with_its_host() {
         Arc::new(NoOwner),
         StubIntake::holding("", false),
     );
-    companion.told_everything().await;
     let before = companion.told_connection().len();
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     connection(companion, true).await;
