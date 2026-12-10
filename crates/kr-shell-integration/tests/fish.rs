@@ -502,6 +502,20 @@ fn a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word() {
     shellpkg::a_launch_of_command_is_refused_where_an_abbreviation_holds_a_quoted_word(FISH);
 }
 
+/// KR-REQ-23.54
+#[test]
+#[ignore = "drives this tree's built Fish package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_launch_of_command_starts_the_program_where_a_function_has_its_name() {
+    shellpkg::a_launch_of_command_starts_the_program_where_a_function_has_its_name(FISH);
+}
+
+/// KR-REQ-23.54
+#[test]
+#[ignore = "drives this tree's built Fish package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn fish_takes_no_function_named_command() {
+    shellpkg::fish_takes_no_function_named_command(FISH);
+}
+
 /// KR-REQ-13.11
 #[test]
 #[ignore = "drives this tree's built Fish package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]

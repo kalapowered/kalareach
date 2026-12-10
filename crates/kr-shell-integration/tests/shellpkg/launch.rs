@@ -852,6 +852,110 @@ pub fn a_launch_of_command_is_refused_where_the_builtin_is_off(kind: ShellKind) 
     );
 }
 
+/// KR-REQ-23.54: a launch of `command` starts the program, and is not refused, where the person has
+/// wrapped the program in a function of the same name (and, in Bash and Zsh, an alias of it).
+///
+/// A person who wraps an agent in a function is the reason a launch says `command`: the builtin
+/// starts the program and skips the function. The check asks the first word's tables and no later
+/// word's, so it must not turn that person away.
+pub fn a_launch_of_command_starts_the_program_where_a_function_has_its_name(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_starts_the_program_where_a_function_has_its_name",
+        || {
+            let package = Package::built(kind);
+            let mut session = Session::start(&package);
+            session.first_prompt();
+            session.forget_events();
+            assert!(session.answered("kr-ready"));
+
+            let home = std::fs::canonicalize(session.home()).expect("the session's home");
+            let bin = home.join("kr-wrapped-bin");
+            std::fs::create_dir_all(&bin).expect("a folder for the program");
+            kr_ipc::testing::place_script(&bin.join("kr-wrapped"), ARGUMENT_PRINTER);
+            let definitions = if kind == ShellKind::Fish {
+                format!(
+                    "set -gx PATH '{}' $PATH && function kr-wrapped; printf '%s%s\\n' \
+                     'kr-wrapper-' 'ran'; end",
+                    told(&bin)
+                )
+            } else {
+                format!(
+                    "export PATH='{}':\"$PATH\" && kr-wrapped() {{ printf '%s%s\\n' \
+                     'kr-wrapper-' 'ran'; }} && alias kr-wrapped=\"printf '%s%s\\n' \
+                     'kr-alias-' 'ran'\"",
+                    told(&bin)
+                )
+            };
+            let line = format!("{definitions} && {}", print_assembled(kind, "kr-defined"));
+            assert!(
+                session.run(&line, "kr-defined"),
+                "the shell did not take the function:\n{}",
+                session.terminal_output()
+            );
+
+            let before = session.written();
+            let decision = launch_vector(
+                &mut session,
+                ["command", "kr-wrapped", "--one", "two"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                84,
+                0xc7,
+            );
+            assert!(
+                matches!(decision, LaunchDecision::Accepted(_)),
+                "a function of the program's name refused a launch of command: {decision:?}"
+            );
+            session.nudge();
+            session.expect_event("command_accepted", |event| {
+                matches!(event, BridgeEvent::CommandAccepted(_))
+            });
+            assert!(
+                session
+                    .drew_after(before, "<--one><two>", REPLY)
+                    .was_drawn(),
+                "the launch did not start the program:\n{}",
+                session.terminal_output()
+            );
+            assert!(
+                !session.terminal_output().contains("kr-wrapper-ran")
+                    && !session.terminal_output().contains("kr-alias-ran"),
+                "the function or the alias ran in the place of the program:\n{}",
+                session.terminal_output()
+            );
+        },
+    );
+}
+
+/// KR-REQ-23.54: Fish takes no function named `command`, which is why its reader asks no function
+/// table.
+///
+/// The word is reserved. The reader's refusal of a function would have no first word to protect if
+/// Fish took one, so the case pins the rule the reader depends on.
+pub fn fish_takes_no_function_named_command(kind: ShellKind) {
+    in_each_locale(kind, "fish_takes_no_function_named_command", || {
+        let package = Package::built(kind);
+        let mut session = Session::start(&package);
+        session.first_prompt();
+        session.forget_events();
+        assert!(session.answered("kr-ready"));
+
+        let line = "function command; end; functions -q command; and printf '%s%s\\n' 'kr-fn-' \
+                    'yes'; or printf '%s%s\\n' 'kr-fn-' 'no'";
+        assert!(
+            session.run(line, "kr-fn-no"),
+            "the shell took a function named command:\n{}",
+            session.terminal_output()
+        );
+        assert!(
+            !session.terminal_output().contains("kr-fn-yes"),
+            "the shell took a function named command:\n{}",
+            session.terminal_output()
+        );
+    });
+}
+
 /// KR-REQ-23.54: in Zsh a launch of `command` is refused where the person has hashed the program's
 /// name to a file by hand, and installs nothing. The entry the shell makes for itself when it finds
 /// a program on the search path is no reason to refuse.
