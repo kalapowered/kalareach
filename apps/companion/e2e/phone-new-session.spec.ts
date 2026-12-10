@@ -115,7 +115,11 @@ for (const surface of ['ios', 'android'] as const) {
       const sheet = page.getByTestId('new-session-sheet')
       await expect(sheet).toBeVisible()
       await expect(page.getByRole('radiogroup', { name: 'Start in' })).toBeVisible()
-      await expect(page.getByRole('radio', { name: 'Home folder' })).toBeChecked()
+      // The newest folder is chosen at first, and the default folder stands last: it is chosen only
+      // where the list holds no folder.
+      const radios = page.getByRole('radiogroup', { name: 'Start in' }).getByRole('radio')
+      await expect(radios.last()).toHaveAccessibleName('Default folder')
+      await expect(radios.first()).toBeChecked()
 
       // Every choice, the switch and Start are whole in the screen, or the sheet's own scroll brings
       // them in, and a touch at the centre of each reaches it.
@@ -149,6 +153,10 @@ for (const surface of ['ios', 'android'] as const) {
       window.krTestHost?.withDefaultShell('managed', 'default')
     })
     await openSheet(page)
+    // The folder that is chosen at first: the path on its row, or none for the default folder.
+    const chosen = await page
+      .getByRole('radio', { checked: true })
+      .evaluate((radio) => radio.closest('label')?.getAttribute('title') ?? null)
     await page.getByRole('button', { name: 'Start' }).click()
 
     await expect(page.locator('.m-session')).toBeVisible()
@@ -156,8 +164,96 @@ for (const surface of ['ios', 'android'] as const) {
     const sent = await page.evaluate(() =>
       (window.krTestHost?.sessionCreates ?? []).map((each) => ({ cwd: each.cwd, presentation: each.presentation }))
     )
-    // The first choice is the home folder, which sends no folder, and the switch is off at first.
-    expect(sent).toEqual([{ cwd: null, presentation: 'invisible' }])
+    // The request carries the folder that was chosen, and the switch is off at first.
+    expect(sent).toEqual([{ cwd: chosen, presentation: 'invisible' }])
+  })
+
+  test(`closes the sheet and says so once where it is not known whether a session started, ${surface}`, async ({
+    page
+  }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.withDefaultShell('managed', 'default')
+      window.krTestHost?.withCreateAnswer('unknown')
+    })
+    await openSheet(page)
+    await page.getByRole('button', { name: 'Start' }).click()
+
+    await expect(page.getByTestId('sheet')).toHaveCount(0)
+    await expect(
+      page.locator('.toast-text', { hasText: 'Not known whether the session started. The list shows it if it did.' })
+    ).toBeVisible()
+    await expect(page.getByText('The session was not started')).toHaveCount(0)
+    await expect(page.locator('.m-session')).toHaveCount(0)
+    const asked = await page.evaluate(() => window.krTestHost?.sessionCreates.length)
+    expect(asked, 'the one request was the only one').toBe(1)
+  })
+
+  test(`says the reason that the host's receipt carries after a refusal, ${surface}`, async ({ page }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.withDefaultShell('managed', 'default')
+      window.krTestHost?.withCreateAnswer('refused')
+    })
+    await openSheet(page)
+    await page.getByRole('button', { name: 'Start' }).click()
+
+    const sheet = page.getByTestId('new-session-sheet')
+    await expect(sheet.getByText('The session was not started')).toBeVisible()
+    await expect(sheet).toContainText('This computer is at its limit of sessions.')
+    await expect(sheet).not.toContainText('The host refused that.')
+    await expect(page.getByRole('button', { name: 'Start' })).toBeEnabled()
+    await expect(page.locator('.m-session')).toHaveCount(0)
+  })
+
+  test(`opens the session and says that the terminal window did not open, ${surface}`, async ({ page }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.withDefaultShell('managed', 'default')
+      window.krTestHost?.withCreateAnswer('window_failed')
+    })
+    await openSheet(page)
+    await page.getByRole('switch', { name: 'Open a terminal window on the computer' }).click()
+    await page.getByRole('button', { name: 'Start' }).click()
+
+    await expect(page.locator('.m-session')).toBeVisible()
+    await expect(
+      page.locator('.toast-text', { hasText: 'The terminal window did not open on the computer.' })
+    ).toBeVisible()
+  })
+
+  test(`cannot be dragged away while its start is out, ${surface}`, async ({ page }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.withDefaultShell('managed', 'default')
+      window.krTestHost?.withCreateAnswer('held')
+    })
+    await openSheet(page)
+    const sheet = page.getByTestId('sheet')
+    const before = await sheet.boundingBox()
+    await page.getByRole('button', { name: 'Start' }).click()
+    await expect(page.getByRole('button', { name: 'Starting…' })).toBeDisabled()
+
+    // A drag down from the grip, far enough to dismiss the sheet when it may be dismissed.
+    const grip = await page.getByTestId('sheet-grip').boundingBox()
+    if (grip === null || before === null) throw new Error('the sheet and its grip are on the screen')
+    const x = grip.x + grip.width / 2
+    const y = grip.y + grip.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + 300, { steps: 12 })
+    await page.mouse.up()
+    await settled(page)
+
+    const after = await sheet.boundingBox()
+    expect(Math.abs((after?.y ?? Number.NaN) - before.y), 'the sheet did not move').toBeLessThan(1)
+    await expect(sheet).toHaveAttribute('data-open', 'true')
+
+    // The host answers at last: the sheet closes into the new session.
+    await page.evaluate(() => {
+      window.krTestHost?.answerHeldCreates()
+    })
+    await expect(page.locator('.m-session')).toBeVisible()
   })
 
   for (const size of SIZES) {
