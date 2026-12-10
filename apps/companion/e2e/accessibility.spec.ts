@@ -705,11 +705,12 @@ test.describe('the links and the controls of a message in the pane', () => {
         const control = page.getByRole('button', { name: 'Load this image' })
         await control.scrollIntoViewIfNeeded()
         const first = await control.boundingBox()
-        const pane = await paneBox(page)
+        // The paragraphs start where the words of the row start, which is not where its box does.
+        const start = await page.evaluate(() => document.querySelector('.m-node p')?.getBoundingClientRect().left ?? 0)
         if (!first) throw new Error('the control has no box')
         // The short links lie over and under the control's own width, with no gap between the paragraphs: their boxes reach the control's.
         await page.addStyleTag({
-          content: `.m-node p { margin-block: 0; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - pane.left + 6))}px; }`
+          content: `.m-node p { margin-block: 0; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - start + 6))}px; }`
         })
         const short = ['https://example.org/short-above', 'https://example.org/short-below']
         await expect
@@ -1102,8 +1103,9 @@ test.describe('the box of a link in a message', () => {
     test(`opens the link whose words end at the pane's right edge, from its middle and from 2 px inside its end, on ${surface}`, async ({ page }) => {
       await pressPage(page, surface, { only: [...EDGES[1][2]], style: justifiedAt(AT_END) })
       const words = await wordsOf(page, AT_END)
-      const pane = await paneBox(page)
-      expect(pane.right - words.right, 'the gap between the words’ end and the pane’s right edge').toBeLessThan(1)
+      const row = await rowBox(page)
+      // The row's box takes the bubble's padding, so its edge lies a little past the words and nearer than half the least size.
+      expect(row.right - words.right, 'the gap between the words’ end and the row’s right edge').toBeLessThan(FINGER[surface] / 2)
       for (const [where, x] of [
         ['the middle', words.x],
         ['2 px inside the end', words.right - 2]
@@ -1430,7 +1432,7 @@ test.describe('a tap on the plain text near a link of a message', () => {
       // A next press outside the pane ends a held press, and the pane's record with it.
       await pen('mousePressed', after.y)
       expect(await pressedLooks(page), 'the pressed look of a second pen press').toBe(1)
-      const pane = await paneBox(page)
+      const pane = await rowBox(page)
       await page.mouse.move(pane.left + 10, pane.top / 2)
       await page.mouse.down()
       expect(await pressedLooks(page), 'the pressed look after a next press outside the pane').toBe(0)
@@ -1560,7 +1562,7 @@ test.describe('a tap on the plain text near a link of a message', () => {
       await wordsOf(page, LAST)
       await endWithRoom(page, LAST, EDGE_ROOM)
       const words = await wordsNow(page, LAST)
-      const pane = await paneBox(page)
+      const pane = await rowBox(page)
       // Points below the pane's bottom edge at which the page's hit test names something outside the pane: the grid's gap between
       // the pane and the row below it.
       const gap: number[] = []
@@ -2007,13 +2009,17 @@ const ORDER_TWO = 'https://example.org/order-2'
 const ORDER = [`[first](${ORDER_ONE})\u200A\u2060[second](${ORDER_TWO})`]
 
 /** The pane's own client box as the page lays it out now: what holds content and can be tapped, with no scroll bar's strip. */
-async function paneBox(page: Page): Promise<{ left: number; top: number; right: number; bottom: number }> {
+async function rowBox(page: Page): Promise<{ left: number; top: number; right: number; bottom: number }> {
   return page.evaluate(() => {
     const pane = document.querySelector('.m-pane') as HTMLElement
     const box = pane.getBoundingClientRect()
-    const left = box.left + pane.clientLeft
     const top = box.top + pane.clientTop
-    return { left, top, right: left + pane.clientWidth, bottom: top + pane.clientHeight }
+    // The sides are those of the box that cuts a message: it takes the bubble's own padding, and a link's view in the row ends there.
+    // A bubble's border and padding lie between the pane's edge and the words, so the pane's own sides are not the edge of a row.
+    const row = pane.querySelector('.m-node[data-row="message"] .m-clip')?.getBoundingClientRect()
+    const left = row?.left ?? box.left + pane.clientLeft
+    const right = row?.right ?? left + pane.clientWidth
+    return { left, top, right, bottom: top + pane.clientHeight }
   })
 }
 
@@ -2186,7 +2192,7 @@ const extentsOf = (area: Area): string => `row ${String(area.width)} px, column 
  * click names an element the browser decides, and the look at the click is that link or none.
  */
 async function areaOf(page: Page, href: string, words: Words, size: number): Promise<Area> {
-  const pane = await paneBox(page)
+  const pane = await rowBox(page)
   const different: string[] = []
   const unlike: string[] = []
   const conflicts: string[] = []
@@ -2433,7 +2439,7 @@ async function areaOf(page: Page, href: string, words: Words, size: number): Pro
  * opened unlike each other, as text. Every point gets a tap and every tap gets the browser's click: none is left out.
  */
 async function missedInRing(page: Page, words: Words, size: number, href: string): Promise<string[]> {
-  const pane = await paneBox(page)
+  const pane = await rowBox(page)
   const missed: string[] = []
   for (const point of ringPoints(words, pane, size)) {
     const made = await tapAndRead(page, point.x, point.y)
@@ -2472,7 +2478,7 @@ test.describe('the area in which a tap opens a link', () => {
         const area = await areaOf(page, MIDDLE_LINK, words, FINGER[surface])
         test.info().annotations.push({ type: 'area', description: `middle ${surface} ${size}: ${extentsOf(area)} (least ${String(FINGER[surface])}), ${String(area.taps)} taps` })
         expect.soft(Math.min(area.width, area.height), `the area’s least side, measured by taps that open (taps near the ends: ${area.edges.join(' ')})`).toBeGreaterThanOrEqual(FINGER[surface])
-        expectReach(area, words, await paneBox(page), FINGER[surface])
+        expectReach(area, words, await rowBox(page), FINGER[surface])
         expectArea(area)
       })
 
@@ -2485,10 +2491,11 @@ test.describe('the area in which a tap opens a link', () => {
             ...(where === 'at the end of a line' ? { style: justifiedAt(href) } : {})
           })
           const words = await wordsOf(page, href)
-          const pane = await paneBox(page)
+          const pane = await rowBox(page)
           const size = FINGER[surface]
           const room = where === 'at the end of a line' ? pane.right - words.right : words.left - pane.left
-          expect(room, `the room the pane gives beside the words ${where}`).toBeLessThan(2)
+          // The row's box takes the bubble's padding: the words lie nearer to its edge than half the least size, so the edge cuts one side.
+          expect(room, `the room the row gives beside the words ${where}`).toBeLessThan(size / 2)
           const missed = await missedInRing(page, words, size, href)
           expect(missed, 'points of the least size, held inside the pane, that opened no link').toEqual([])
           const area = await areaOf(page, href, words, size)
@@ -2517,7 +2524,7 @@ test.describe('the area in which a tap opens a link', () => {
         const words = await wordsOf(page, LAST)
         await endWithRoom(page, LAST, EDGE_ROOM)
         const settled = await wordsNow(page, LAST)
-        const pane = await paneBox(page)
+        const pane = await rowBox(page)
         const size = FINGER[surface]
         expect(settled.top, 'the last line has not moved up when the pane is scrolled to its end and back by the room below it').toBeGreaterThanOrEqual(words.top - 1)
         // Where the area reaches below the words (the words are shorter than the least size) the pane's bottom cuts it.
@@ -2560,7 +2567,7 @@ test.describe('the area in which a tap opens a link', () => {
         }, apart / 2)
         const first = await wordsNow(page, 'https://example.org/close-1', -1)
         const second = await wordsNow(page, 'https://example.org/close-2')
-        const pane = await paneBox(page)
+        const pane = await rowBox(page)
         expect(first.top, 'the first link’s words stand in the pane').toBeGreaterThanOrEqual(pane.top)
         expect(second.bottom, 'the second link’s words stand in the pane').toBeLessThanOrEqual(pane.bottom)
         const wrong: string[] = []
@@ -2774,7 +2781,7 @@ async function wordsOutside(page: Page, href: string, edge: 'top' | 'bottom' | '
         requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve(read() === first))))
       })
   )
-  const box = await paneBox(page)
+  const box = await rowBox(page)
   const at = edge === 'top' ? box.top : edge === 'bottom' ? box.bottom : box.left
   const view = page.viewportSize()
   if (edge === 'bottom') expect(at, 'the pane’s bottom edge against the screen’s bottom').toBeLessThanOrEqual(view?.height ?? 0)
