@@ -143,8 +143,8 @@ of every directory above it, nearest first, opens the folder, reads the same cha
 opened before the admission and the start lock, and starts the shell in the folder it opened, never
 in one that has since taken its name. If the folder does not open, if its chain differs from the
 expected one, or if the worker cannot read its own chain to the top, the create ends with a reason
-of its own and no shell starts. A remount gives new numbers, so a start after one is refused as
-changed. With an expected start the worker never falls back to the home folder, and it reports the
+of its own and no shell starts. A remount can give a folder new numbers; a start after one is then
+refused as changed. With an expected start the worker never falls back to the home folder, and it reports the
 chain it read from the folder it opened. A move of a folder above the start after that reading is
 not seen: the shell starts in the folder it opened, wherever its parents now stand. The chain ends
 at the root of the worker's own process. On Linux a second view of that root, a mount of it that
@@ -152,7 +152,9 @@ lies below it or inside another view of it, stops the climb, and the worker read
 system that names a mount by its device alone cannot tell such a view from the root when its parent
 has the root's identity, and reads it as the top; that layout needs the right to mount, and the host
 and the worker read the same chain of the same objects from it. A create with no
-expected start is unchanged. A Windows worker cannot hold a start to a chain, so it refuses a create
+expected start is unchanged. A reader of an older release refuses a launch or a report that
+carries a chain, so the member is additive only because a chain is sent where a create carried an
+expected start, to a worker of this release. A Windows worker cannot hold a start to a chain, so it refuses a create
 that carries one.
 
 ## Where it is kept, and privacy mode

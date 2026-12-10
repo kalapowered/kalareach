@@ -229,10 +229,12 @@ impl Pty {
         if self.slave.is_none() {
             return Err(running());
         }
-        // A start held to a chain reads no directory by its name after the open, takes no other
-        // directory in the place of the one named, and is refused before the admission, before the
-        // start lock and before any process of the session exists when what it opened is not what
-        // the chain says. A start that is held to none is read as it always was.
+        // A start held to a chain reads no directory by its name after the open, but one: the climb
+        // opens the root of the process by the name `/`, once, to learn the root's identity. It
+        // takes no other directory in the place of the one named, and is refused before the
+        // admission, before the start lock and before any process of the session exists when what
+        // it opened is not what the chain says. A start that is held to none is read as it always
+        // was.
         #[cfg(unix)]
         let (reads, start_chain) = match &self.expected_start {
             Some(expected) => {

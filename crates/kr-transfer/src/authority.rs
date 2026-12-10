@@ -499,8 +499,10 @@ pub const MAX_CLIMB: usize = 256;
 pub enum ChainStop {
     /// The directory's own identity cannot be read.
     NothingOpens,
-    /// The climb above the directory stopped before the top: a step above it failed, or the climb
-    /// made as many parents as it goes up.
+    /// The climb above the directory stopped before the top: the identity of the root could not be
+    /// read, a step above the directory failed, a step could not say whether it reached the top (a
+    /// second view of the root, or a mount that could not be read), or the climb made as many
+    /// parents as it goes up.
     ClimbStopped,
 }
 
@@ -4171,6 +4173,9 @@ mod tests {
                 climbed.expect_err("the step above the parent cannot be made"),
                 ChainStop::ClimbStopped
             );
+        } else {
+            // Said where the run can be read: a process that searches any directory proves nothing.
+            eprintln!("skipped: a mode stops nothing for this account");
         }
     }
 

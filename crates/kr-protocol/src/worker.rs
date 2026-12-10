@@ -296,7 +296,8 @@ impl GenerationRefusal {
 /// number that the host's file system reports for it, as this boot numbers them.
 ///
 /// The numbers are compared and never an authority: the worker compares each one with what it
-/// reads from the directory it opened. A remount gives a directory new numbers.
+/// reads from the directory it opened. A remount can give a directory new numbers; a start after
+/// one is then refused as changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartDirectoryIdentity {
@@ -394,8 +395,13 @@ pub struct WorkerLaunchSpec {
     /// Absent from the wire when absent. A worker that is given a chain opens the directory,
     /// reads the same chain from what it opened, and starts no root shell when the two differ,
     /// when it cannot read its own or when the directory does not open; a worker that is given
-    /// none starts in the directory the create named and reads nothing above it. The whole list
-    /// travels and never a digest of it, so the worker compares each identity in its place.
+    /// none starts in the directory the create named, or in the home folder when that folder is not
+    /// there, and reads nothing above it. The whole list travels and never a digest of it, so the
+    /// worker compares each identity in its place.
+    ///
+    /// A reader of an older release refuses a specification that carries it, so the member is
+    /// additive only because the daemon sends it where a launch carried a chain, to a worker of
+    /// this release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_chain: Option<Vec<StartDirectoryIdentity>>,
 }
@@ -515,7 +521,9 @@ pub struct WorkerReady {
     /// process existed.
     ///
     /// Absent from the wire when absent: a worker that was given no chain to compare reads none,
-    /// and a report without it is a start that was not held to a chain.
+    /// and a report without it is a start that was not held to a chain. A reader of an older
+    /// release refuses a report that carries it, so the member is additive only because a worker
+    /// states it after a launch that carried a chain, to the daemon of its own release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_chain: Option<Vec<StartDirectoryIdentity>>,
 }
