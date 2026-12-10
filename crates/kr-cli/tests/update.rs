@@ -7188,7 +7188,9 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         );
     }
 
-    // The earlier release writes 5 but reads through 6.
+    // And so does the release before this one, which writes the journal at version 5 and reads
+    // version 6 through: the journal is put back at version 6 before the rollback, and the rollback
+    // takes it as it is, so it says nothing of the limit.
     {
         let (host, _one, _two, archive) = host_to_update_between(
             without(Some((5, Some(6)))),
@@ -7197,9 +7199,16 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         .await;
         let (output, said) = host.kr_json(&["host", "update", "--archive", &archive, "--json"]);
         assert!(output.status.success(), "kr host update: {said}");
+        put_the_transfers_journal_of_the_daemon_back(&host, 6);
         let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
         assert!(output.status.success(), "kr host rollback: {said}");
         assert_eq!(said["draft_limit"], false, "{said}");
+        let journal = kr_transfer::staging::StagingArea::store_path(&host.tree.environment());
+        assert_eq!(
+            journal_reads(&journal, "SELECT CAST(version AS TEXT) FROM schema_version"),
+            "6",
+            "the rollback took the journal as it was"
+        );
     }
 }
 
