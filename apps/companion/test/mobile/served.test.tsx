@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement, type ReactNode } from 'react'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { foldServed, NOTHING_SERVED, type ServedRecord } from '../../src/mobile/session/served'
 import {
@@ -75,6 +75,8 @@ interface Call {
 
 interface Scripted {
   readonly port: HostPort
+  /** The host's own controls: the connection is lost and restored through them, as the screen hears it. */
+  readonly controls: FakeHostControls
   readonly calls: Call[]
   /** The answers of the calls that wait, to settle by hand, oldest first. */
   readonly held: ((state: 'absent' | 'served') => void)[]
@@ -106,7 +108,7 @@ function scriptedHost(script: (nth: number) => Way): Scripted {
       })
     }
   }
-  return { port, calls, held }
+  return { port, controls: base.controls, calls, held }
 }
 
 interface Props {
@@ -246,5 +248,60 @@ describe('the read of the host’s conversation service', () => {
     expect(host.calls).toHaveLength(SERVED_FAST_READS + 1)
     await advance(FAST_MS)
     expect(host.calls).toHaveLength(SERVED_FAST_READS + 2)
+  })
+
+  it('reads once when contact is restored after the fast reads are spent, and is back at the fast pace', async () => {
+    const host = scriptedHost(() => 'absent')
+    mount(host, { gate: gate('one'), signature: 'a' })
+    await advance(FAST_MS * (SERVED_FAST_READS - 1))
+    expect(host.calls).toHaveLength(SERVED_FAST_READS)
+    // The fast reads are spent: a fast pace later there is no read yet, for the steady pace is 15 s.
+    await advance(FAST_MS)
+    expect(host.calls, 'reads once the fast reads are spent, a fast pace on').toHaveLength(SERVED_FAST_READS)
+    // The loss of contact reads nothing: it is the contact restored that does.
+    await act(async () => {
+      host.controls.setConnected(false)
+      await Promise.resolve()
+    })
+    await advance(0)
+    expect(host.calls, 'reads at the loss of contact').toHaveLength(SERVED_FAST_READS)
+    await act(async () => {
+      host.controls.setConnected(true)
+      await Promise.resolve()
+    })
+    await advance(0)
+    expect(host.calls, 'reads at once when contact is restored').toHaveLength(SERVED_FAST_READS + 1)
+    await advance(FAST_MS - 1)
+    expect(host.calls, 'reads before the fast pace after contact was restored').toHaveLength(SERVED_FAST_READS + 1)
+    await advance(1)
+    expect(host.calls, 'reads at the fast pace after contact was restored').toHaveLength(SERVED_FAST_READS + 2)
+  })
+
+  it('reads once when the page is shown again after the fast reads are spent, and is back at the fast pace', async () => {
+    const host = scriptedHost(() => 'absent')
+    mount(host, { gate: gate('one'), signature: 'a' })
+    await advance(FAST_MS * (SERVED_FAST_READS - 1))
+    expect(host.calls).toHaveLength(SERVED_FAST_READS)
+    await advance(FAST_MS)
+    expect(host.calls, 'reads once the fast reads are spent, a fast pace on').toHaveLength(SERVED_FAST_READS)
+    // The page goes to the background and a steady pace passes: a hidden page reads nothing.
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+    await advance(SERVED_STEADY_MS)
+    expect(host.calls, 'reads while the page is hidden').toHaveLength(SERVED_FAST_READS)
+    visibility.mockReturnValue('visible')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+    await advance(0)
+    expect(host.calls, 'reads at once when the page is shown again').toHaveLength(SERVED_FAST_READS + 1)
+    await advance(FAST_MS - 1)
+    expect(host.calls, 'reads before the fast pace after the page was shown again').toHaveLength(SERVED_FAST_READS + 1)
+    await advance(1)
+    expect(host.calls, 'reads at the fast pace after the page was shown again').toHaveLength(SERVED_FAST_READS + 2)
   })
 })
