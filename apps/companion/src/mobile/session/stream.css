@@ -168,6 +168,24 @@
   max-block-size: calc(40 * 1lh);
 }
 
+/*
+ * The box that cuts a message is also the box that limits where a tap on a link's room is weighed: the page
+ * takes the view of a link from the boxes that clip it. A box that hugs the text would take the room that a
+ * finger needs round the words of a link on the first or the last line, or at the start of a line. So the
+ * box is drawn with the bubble's own padding at the sides and half the least size above and below, and its
+ * margin takes the room back: nothing in the row moves.
+ */
+.m-node[data-row='message'] .m-clip {
+  --clip-room: max(var(--gap-3), calc(var(--target) / 2));
+  margin: calc(-1 * var(--clip-room)) calc(-1 * var(--gap-4));
+  padding: var(--clip-room) var(--gap-4);
+  max-block-size: calc(12 * 1lh + 2 * var(--clip-room));
+}
+
+.m-node[data-row='message'] .m-clip[data-more] {
+  max-block-size: calc(40 * 1lh + 2 * var(--clip-room));
+}
+
 .m-pre {
   margin: 0;
   white-space: pre-wrap;

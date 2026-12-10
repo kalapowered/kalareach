@@ -414,6 +414,7 @@ function Clipped({
   readonly children: ReactNode
 }): ReactNode {
   const box: RefObject<HTMLDivElement | null> = useRef(null)
+  const text: RefObject<HTMLDivElement | null> = useRef(null)
   const controls: RefObject<HTMLDivElement | null> = useRef(null)
   // Set when the person shuts the row: its controls are then brought back into view, since the row has shrunk.
   const closing = useRef(false)
@@ -421,9 +422,14 @@ function Clipped({
   const [cut, setCut] = useState(false)
   useLayoutEffect(() => {
     const element = box.current
-    if (element === null) return
+    const inner = text.current
+    if (element === null || inner === null) return
+    // The box that cuts may be padded (see `.m-clip` in the stylesheet), so the room for the words is what it holds less its padding.
     const measure = () => {
-      setCut(element.scrollHeight > element.clientHeight + 1)
+      const style = getComputedStyle(element)
+      const padding = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0)
+      const room = element.clientHeight - padding
+      setCut(inner.offsetHeight > room + 1)
     }
     measure()
     if (!more && closing.current) {
@@ -439,6 +445,7 @@ function Clipped({
     }
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     watch?.observe(element)
+    watch?.observe(inner)
     return () => {
       watch?.disconnect()
     }
@@ -446,7 +453,7 @@ function Clipped({
   return (
     <>
       <div className="m-clip" data-more={more ? '' : undefined} ref={box}>
-        {children}
+        <div ref={text}>{children}</div>
       </div>
       {cut || more ? (
         <div className="m-clip-controls" ref={controls}>

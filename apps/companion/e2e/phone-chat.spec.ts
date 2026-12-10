@@ -96,8 +96,15 @@ test('cuts a long message at twelve lines, opens it in place and holds all of it
   const clip = row.locator('.m-clip')
   await expect(row.getByRole('button', { name: 'Show more' })).toBeVisible({ timeout: READ })
 
+  // The box that cuts is padded for a finger's room (the stylesheet says why): the words' room is its height less the padding.
   const lines = async (): Promise<{ height: number; line: number }> =>
-    clip.evaluate((element) => ({ height: element.clientHeight, line: Number.parseFloat(getComputedStyle(element).lineHeight) }))
+    clip.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return {
+        height: element.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom),
+        line: Number.parseFloat(style.lineHeight)
+      }
+    })
   const cut = await lines()
   expect(cut.height, 'twelve lines at most').toBeLessThanOrEqual(12 * cut.line + 1)
   await expect(row.getByText('1,500 bytes of this entry were not carried.')).toBeVisible()
