@@ -1190,8 +1190,13 @@ admissions of every other enrolment and sends them to its workers, and holds bac
 that index would decide: no package is made from one, and no state but the one end below;
 `plugin.list` shows its installations as not whole (or as disabled, or as not allowed, where the
 host's own records say so) and shows no revocation, the answer and the companion name the cause
-(the command line's text form says only that the installation is not whole in this host's store),
-and the doctor says it once for the catalogue. The host keeps sending a round at each pass while the
+(the command line's text and JSON forms say only that the installation is not whole in this host's
+store), and the doctor says it once for the catalogue. This isolates an index, not a record: where an
+enrolment's own record cannot be read, a marked tester enrolment is not honoured and its releases
+get the empty cap and the end, but the plan stops whole where the enrolment is the owner's, or a
+seeded one in a build with no tester set (its record is read to look the index up), and for one
+unreadable installation row of any environment: no worker is sent a round while it lasts, and an
+unrelated disable waits too. That is a named limit. The host keeps sending a round at each pass while the
 index stays unreadable, and the whole set follows at the first pass after it can be read, at the
 same admission revision: that needs a computation that succeeds, a frame that fits the package
 limit and an exchange that the worker answers, so it is no deadline. While the cache serves a whole
@@ -1207,10 +1212,13 @@ fails its check before admission is left out as incomplete and holds nothing bac
 that only it declares is refused and the same action keeps that refusal; a new action after the
 repair is judged again: this is a named limit. *The states:* for a withheld release nothing a
 binding may do is lifted and nothing is granted. Its only state is the empty cap and the end, and
-only where the host's own records decide it with no entry of the index: the person's disable, an
-installation removed while a binding still holds its release, the allowlist's exclusion, and a build
-that does not honour the enrolment. A revocation, a cap that is not empty and the end of a release
-that the tester pin does not hold need the entry, and nothing of them is sent; a narrowing needs no
+only where the host's own records and the build's pin decide it with no entry of the index: the
+person's disable, an installation removed while a binding still holds its release, the allowlist's
+exclusion, and an identity that differs from the pin (another package, version or manifest digest
+needs no entry). A build that does not honour the enrolment reads no index of it, so none of its
+releases is withheld: each gets the empty cap and the end whatever state its index is in. A release
+that is the pinned one and whose build records cannot be shown is held back with its index, as is a
+revocation or a cap that is not empty: nothing of them is sent; a narrowing needs no
 entry, but a state needs a revocation, so it is not sent either; and a stricter revocation policy
 does not reach a withheld release before the repair. The states of the readable enrolments are made
 as a whole round makes them, and can restore a grant or lift a restriction as a whole round does;
