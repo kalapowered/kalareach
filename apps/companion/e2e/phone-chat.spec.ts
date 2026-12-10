@@ -1311,7 +1311,8 @@ test('puts the focus on the first row when the last Show earlier is pressed by a
   await open(page)
   // The session already holds some entries of its own: the rows of the whole conversation are those and the hundred.
   const own = await page.locator('.m-stream .m-node').count()
-  const firstOwn = (await page.locator('.m-stream [data-row]').first().innerText()).trim()
+  // The text content is what toContainText compares: innerText puts a line break between block parts that the content does not hold.
+  const firstOwn = ((await page.locator('.m-stream [data-row]').first().textContent()) ?? '').trim()
   await sayMany(page, 100)
   await expect(page.getByText('Entry 100 said.')).toBeVisible({ timeout: READ })
   const earlier = page.getByRole('button', { name: 'Show earlier' })
