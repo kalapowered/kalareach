@@ -2417,7 +2417,13 @@ export function MobileSession({
                   presented={presented}
                   sentenceRef={sentenceRef}
                   keyboardUp={keyboardUp}
-                  onHideKeyboard={leaveField}
+                  onHideKeyboard={() => {
+                    // A person who lowers the keyboard wants to read the terminal: the tray goes with it, and the
+                    // focus rests on the pane, so a screen reader and a hardware keyboard keep a place and no keyboard comes back.
+                    leaveField()
+                    setTrayOpen(false)
+                    paneRef.current?.focus({ preventScroll: true })
+                  }}
                   onOutput={() => {
                     remember()
                     setTrayOpen(false)

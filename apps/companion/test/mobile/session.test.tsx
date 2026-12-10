@@ -2844,7 +2844,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
 
   // The tray's first control while a keyboard is up. It is pressed here as a click with no press before it, so that the
   // press itself gives the control no focus to take from the field: the field leaves the focus only by the control's own act.
-  it('lowers the keyboard from the tray: the field gives up the focus, the program gets nothing and the tray closes', async () => {
+  it('lowers the keyboard from the tray: the field gives up the focus, the tray closes, the pane takes the focus and the program gets nothing', async () => {
     const { port, controls } = fakeHost()
     const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
@@ -2875,14 +2875,23 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       expect(field).toHaveFocus()
       const before = programInputs(controls).length
+      const pane = screen.getByTestId('mobile-terminal').closest<HTMLElement>('.m-pane')
+      if (pane === null) throw new Error('no pane')
+      const focusPane = vi.spyOn(pane, 'focus')
 
       fireEvent.click(screen.getByRole('button', { name: 'Hide keyboard' }))
       await afterTask()
+      // The field gives up the focus, so the keyboard goes.
       expect(field).not.toHaveFocus()
       expect(document.activeElement?.matches('textarea, input')).not.toBe(true)
-      expect(programInputs(controls)).toHaveLength(before)
+      // The tray closes.
       expect(more).toHaveAttribute('aria-expanded', 'false')
       expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
+      // The pane holds the focus, taken with no scroll, so a screen reader and a hardware keyboard keep a place.
+      expect(focusPane).toHaveBeenCalledWith({ preventScroll: true })
+      expect(document.activeElement).toBe(pane)
+      // Nothing went to the program.
+      expect(programInputs(controls)).toHaveLength(before)
     } finally {
       rects.mockRestore()
       root.style.removeProperty('--keyboard')
