@@ -4166,6 +4166,131 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
 }
 
 #[test]
+fn the_opening_has_no_sign_in_line_where_the_computer_is_signed_in_already() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().holding("daemon").holding("signed-in");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert!(
+        said.iter()
+            .all(|line| !line.contains("sign this computer in")),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|line| line.contains("pair your phone")),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_later_run_with_nothing_to_do_shows_no_list_and_asks_for_no_enter() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let stand = Stand::new()
+        .already(&[
+            "shell",
+            "startup",
+            "claude-code",
+            "codex",
+            "daemon",
+            "signed-in",
+        ])
+        .holding("paired");
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    assert_eq!(stand.asks(), 0);
+    assert!(
+        stand
+            .said()
+            .iter()
+            .all(|line| !line.contains("KalaReach setup will")),
+        "{:?}",
+        stand.said()
+    );
+}
+
+#[test]
+fn the_opening_has_no_sign_in_and_no_pairing_line_inside_a_session() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.in_session = true;
+    let stand = Stand::new().holding("daemon");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert!(
+        said.iter().all(
+            |line| !line.contains("sign this computer in") && !line.contains("pair your phone")
+        ),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn the_opening_has_a_line_for_the_sign_in_and_for_the_pairing_exactly_where_the_run_does_them() {
+    // Four starting points, each with a daemon: signed in or not, inside a session or not.
+    for (signed_in, in_session) in [(false, false), (true, false), (false, true), (true, true)] {
+        let world = World::new();
+        let mut host = world.with_everything();
+        host.in_session = in_session;
+        let stand = if signed_in {
+            Stand::new().holding("daemon").holding("signed-in")
+        } else {
+            Stand::new().holding("daemon")
+        };
+        let _completion = run_steps(&host, &asking(), &stand, false);
+        let said = stand.said();
+        let listed = |words: &str| {
+            said.iter()
+                .any(|line| line.starts_with("  - ") && line.contains(words))
+        };
+        assert_eq!(
+            listed("sign this computer in"),
+            stand.calls().contains(&Call::AccountSignIn),
+            "signed in {signed_in}, in a session {in_session}: {said:?}"
+        );
+        assert_eq!(
+            listed("pair your phone"),
+            stand.attached().contains(&Call::Pair),
+            "signed in {signed_in}, in a session {in_session}: {said:?}"
+        );
+    }
+}
+
+#[test]
+fn the_opening_has_no_boot_start_where_the_boot_start_or_lingering_is_skipped() {
+    for skipped in ["boot", "linger"] {
+        let world = World::new();
+        let host = world.with_everything();
+        let stand = Stand::new().holding("keys-directory");
+        let said = said_before_the_first_prompt(&host, &skipping(&[skipped]), &stand);
+        assert!(
+            said.iter()
+                .all(|line| !line.contains("this computer starts")),
+            "{skipped}: {said:?}"
+        );
+        assert!(
+            said.contains(&"  - start KalaReach now".to_owned()),
+            "{skipped}: {said:?}"
+        );
+    }
+}
+
+#[test]
+fn the_opening_names_the_start_at_sign_in_and_the_start_at_boot_where_the_run_does_both() {
+    let world = World::new();
+    let host = linux(&world, true, false);
+    let stand = Stand::new().holding("keys-directory");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert!(
+        said.contains(
+            &"  - start KalaReach now, each time you sign in, and each time this computer starts (your user services then start at boot)"
+                .to_owned()
+        ),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn a_run_with_yes_says_no_opening_and_waits_for_nothing() {
     let world = World::new();
     let stand = Stand::new();

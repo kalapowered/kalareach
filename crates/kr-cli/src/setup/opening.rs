@@ -10,8 +10,8 @@ use kr_client::shown::Shown;
 
 use super::plan::{Plan, Record, Step};
 use super::steps::{
-    Agent, Host, Surface, agents_to_connect, devices_paired, path_has_work, shell_has_work,
-    turned_off,
+    Agent, Host, Surface, agents_to_connect, pairing_has_work, path_has_work, shell_has_work,
+    sign_in_has_work, turned_off,
 };
 use super::{login, start};
 
@@ -24,19 +24,24 @@ const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
 /// What setup says when the person stops at the opening, or when the opening cannot be answered.
 pub const STOPPED: &str = "Nothing was changed. Run kr setup when you are ready; kr setup --help names each step's own command.";
 
-/// The start line: what starts KalaReach, and when. The boot start stands in place of the start at
-/// sign-in where it applies.
+/// The start line: what starts KalaReach, and when. Each of the three that the run does is in it.
 fn start_line(now: bool, at_sign_in: bool, at_boot: bool) -> Option<&'static str> {
-    match (now, at_boot, at_sign_in) {
-        (true, true, _) => Some(
+    match (now, at_sign_in, at_boot) {
+        (true, true, true) => Some(
+            "start KalaReach now, each time you sign in, and each time this computer starts (your user services then start at boot)",
+        ),
+        (true, false, true) => Some(
             "start KalaReach now, and each time this computer starts (your user services then start at boot)",
         ),
-        (true, false, true) => Some("start KalaReach now, and each time you sign in"),
-        (true, false, false) => Some("start KalaReach now"),
-        (false, true, _) => Some(
+        (false, true, true) => Some(
+            "start KalaReach each time you sign in, and each time this computer starts (your user services then start at boot)",
+        ),
+        (false, false, true) => Some(
             "start KalaReach each time this computer starts (your user services then start at boot)",
         ),
-        (false, false, true) => Some("start KalaReach each time you sign in"),
+        (true, true, false) => Some("start KalaReach now, and each time you sign in"),
+        (true, false, false) => Some("start KalaReach now"),
+        (false, true, false) => Some("start KalaReach each time you sign in"),
         (false, false, false) => None,
     }
 }
@@ -80,7 +85,9 @@ fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Ve
     let daemon = start::daemon_answers(host, surface);
     let now = runs(Step::Start) && !daemon;
     let at_sign_in = runs(Step::Login) && login::login_item_has_work(host, surface);
-    let at_boot = (runs(Step::Boot) || runs(Step::Linger)) && login::boot_has_work(host, surface);
+    // The host starts at boot only with both of its steps: the boot start itself, and lingering,
+    // which lets the user services run before anyone signs in.
+    let at_boot = runs(Step::Boot) && runs(Step::Linger) && login::boot_has_work(host, surface);
     lines.extend(start_line(now, at_sign_in, at_boot));
     if runs(Step::Power) && login::keep_awake_has_work(host, surface) {
         lines.push("keep this computer awake while an agent works (mains power only)");
@@ -88,13 +95,13 @@ fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Ve
     if runs(Step::Agents) {
         lines.extend(agents_line(&agents_to_connect(host, surface)));
     }
-    // The pairing runs only where no device is paired. Nothing is read of the devices where no
-    // daemon answers: a host that is not running has no list to read here, and the step reads it.
-    let paired = daemon && devices_paired(surface) == Some(true);
-    lines.extend(account_line(
-        !plan.skips(Step::Account),
-        !plan.skips(Step::Pair) && !paired,
-    ));
+    // The sign-in and the pairing are in the list only where the run does them: each step's own
+    // conditions decide, and the account is read once, here, where the daemon answers. Nothing is
+    // read of the devices where no daemon answers: a host that is not running has no list to read.
+    let starting = runs(Step::Start);
+    let signs_in = runs(Step::Account) && sign_in_has_work(host, surface, daemon, starting);
+    let pairs = runs(Step::Pair) && pairing_has_work(host, surface, daemon, starting);
+    lines.extend(account_line(signs_in, pairs));
     lines
 }
 
