@@ -40646,7 +40646,7 @@
           "type": "array"
         },
         "refuses_shadowed_command": {
-          "description": "Whether the session's shell bridge refuses a launch of the word `command` that a function\nor an alias of its shell would change, so that a launch of this kind starts the program it\nnames or nothing. False where the bridge does not state the check, and where the session has\nno managed bridge. It is absent from the wire when false, so an answer reads as one of a\nworker that has no such member.",
+          "description": "Whether the session's shell bridge asks the shell's own tables before it installs a launch of\nthe word `command`, and refuses the launch where a function, an alias, an abbreviation, a\ndisabled or replaced `command` builtin or (in Zsh) a hash entry made by hand would change\nwhat runs. The tables are read once, at the empty primary prompt, before the line is\ninstalled. A launch can still meet code of the person's own shell that runs after that read\nand before the program (a Zsh `zle-line-finish`, `zshaddhistory` or `preexec` function, a\nBash DEBUG trap, a Fish `fish_preexec` handler), a Bash hash entry made by hand, and a\nprogram that is not found (the shell's not-found handler); none of these is checked. A\nreader that states no check still receives a `command` launch (PowerShell writes the\napplication's own path instead). False where the bridge does not state the check, and where\nthe session has no managed bridge. It is absent from the wire when false, so an answer reads\nas one of a worker that has no such member.",
           "type": "boolean"
         },
         "session_id": {
