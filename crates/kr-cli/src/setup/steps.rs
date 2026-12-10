@@ -624,7 +624,8 @@ fn run_step(
         Step::Start => start::start_daemon(host, surface, go),
         Step::Login => login::login_item(host, surface, go),
         // The boot start is read from the host's start, which makes the host's identity where none
-        // is recorded: that read is not made before a yes, and nothing has started yet.
+        // is recorded: where none is, neither the course nor this step reads it until a start in
+        // this run has made one, and nothing has started yet.
         Step::Boot if nothing_started(host, results) => {
             surface.say(&Shown::said(
                 "the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
