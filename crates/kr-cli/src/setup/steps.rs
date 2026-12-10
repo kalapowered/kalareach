@@ -6,6 +6,7 @@
 //! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kr_client::services::account::{ACCOUNT_ORIGIN, RELAY_LEASE_SCOPE};
 use kr_client::shown;
@@ -210,6 +211,10 @@ pub trait Surface {
     /// its line ending, or nothing where the input ended, the read failed or no terminal could be
     /// opened. An interrupt is not an answer: it ends the run.
     fn ask(&self, prompt: &Shown) -> Option<String>;
+    /// The time now, on the clock that bounds a wait.
+    fn now(&self) -> Instant;
+    /// Waits this long before the next look.
+    fn wait(&self, time: Duration);
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
     /// and errors, and gives the code it exited with, or nothing where it did not end on its own
     /// within its bound. Nothing is piped, and nothing it shows or reads is captured: a command
@@ -446,6 +451,10 @@ fn say_the_end_of(
     outcome: &Outcome,
     results: &[(Step, Outcome)],
 ) {
+    // A sign-in that did not finish is said once, by the line that ends the run.
+    if step == Step::Account && matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_)) {
+        return;
+    }
     if let Some(line) = done_line(step, outcome, results) {
         surface.say(&Shown::said(line));
     } else if let Some(detail) = outcome.detail() {
@@ -494,9 +503,6 @@ pub fn execute(
         .as_deref()
         .is_some_and(|words| surface.told(words));
     let mut results = Vec::new();
-    // Whether the account step started a sign-in: the sign-in finishes in the browser while the
-    // steps after it run, and one read after them says where it stands.
-    let mut sign_in_started = false;
     for step in Step::ALL {
         let outcome = if plan.skips(step) {
             Outcome::Skipped
@@ -505,31 +511,11 @@ pub fn execute(
         } else if turned_off(host, record, step, surface) {
             Outcome::Skipped
         } else {
-            run_step(
-                step,
-                host,
-                plan,
-                surface,
-                record,
-                &results,
-                &mut sign_in_started,
-            )
+            run_step(step, host, plan, surface, record, &results)
         };
-        // A sign-in that was started finishes in the browser: the read after the last step says
-        // where it stands, and nothing is said before it.
-        if !(step == Step::Account && sign_in_started) {
-            say_the_end_of(surface, step, &outcome, &results);
-        }
+        say_the_end_of(surface, step, &outcome, &results);
         record.note(step, &outcome);
         results.push((step, outcome));
-    }
-    if sign_in_started
-        && let Some(index) = results.iter().position(|(step, _)| *step == Step::Account)
-    {
-        let outcome = read_the_sign_in(host, surface, &results);
-        say_the_end_of(surface, Step::Account, &outcome, &results);
-        record.note(Step::Account, &outcome);
-        results[index].1 = outcome;
     }
     // The notice reads nothing until the mark stands, and setup writes nothing before the person's
     // Enter: the mark goes down where its words were shown and a step ran.
@@ -558,8 +544,7 @@ pub(super) fn turned_off(host: &Host, record: &Record, step: Step, surface: &dyn
         }
 }
 
-/// Runs one step. `results` are what the steps before it came to in this run, and
-/// `sign_in_started` is set by the account step where it started a sign-in.
+/// Runs one step. `results` are what the steps before it came to in this run.
 fn run_step(
     step: Step,
     host: &Host,
@@ -567,7 +552,6 @@ fn run_step(
     surface: &dyn Surface,
     record: &mut Record,
     results: &[(Step, Outcome)],
-    sign_in_started: &mut bool,
 ) -> Outcome {
     match step {
         Step::Check => check(host, surface),
@@ -576,7 +560,7 @@ fn run_step(
         Step::Startup => choose_start(host, surface),
         Step::Network => join_network(surface, record),
         Step::Agents => connect_agents(host, surface),
-        Step::Account => account(host, plan, surface, results, sign_in_started),
+        Step::Account => account(host, plan, surface, results),
         Step::Pair => pair(host, plan, surface),
         Step::Start => start::start_daemon(host, surface),
         Step::Login => login::login_item(host, surface),
@@ -1202,17 +1186,25 @@ fn no_host_yet() -> Outcome {
     ))
 }
 
+/// How long setup waits for a sign-in that is open, and how often it looks while it waits.
+const SIGN_IN_BOUND: Duration = Duration::from_secs(10 * 60);
+const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
+
+/// What setup says once the sign-in is started and it waits.
+const SIGN_IN_WAIT: &str =
+    "Sign in on the browser page that opened. Setup goes on when you are signed in.";
+
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
-/// only for a person who can answer, and never for a computer that is signed in. It does not wait
-/// for the sign-in, and a sign-in that is stopped or does not finish ends the step as not done yet,
-/// never as a failure: the run goes on to the pairing. It sets `sign_in_started` where it started one, and the read
-/// after the last step says where the sign-in stands.
+/// only for a person who can answer, and never for a computer that is signed in. It waits for the
+/// sign-in: it reads where the sign-in stands until it stands, until it has ended without a
+/// sign-in, or until [`SIGN_IN_BOUND`]. A sign-in that is stopped or does not finish ends the step
+/// as not done yet, never as a failure: the run goes on, and the pairing's code is never shown
+/// while a sign-in that setup waits for is open.
 fn account(
     host: &Host,
     plan: &Plan,
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
-    sign_in_started: &mut bool,
 ) -> Outcome {
     let later = || {
         Outcome::Pending(shown!(
@@ -1259,39 +1251,53 @@ fn account(
     if !host.machine.desktop || host.machine.remote {
         surface.say(&no_display_sentence());
     }
-    surface.say(&Shown::said(if plan.skips(Step::Pair) {
-        "The sign-in finishes in the browser. Setup reads where it stands when this run ends."
-    } else {
-        "The sign-in finishes in the browser. Come back to this terminal for your phone: setup \
-         reads where the sign-in stands after the pairing."
-    }));
     // The command asks the host's daemon, opens the browser detached, prints where to open the
     // page and ends. It reads nothing from the terminal, so it runs as any command that changes
     // something does: its input closed, its lines on the terminal, and the bound of a command. The
-    // daemon holds the sign-in open, and setup waits for nothing: whether the command ended with
-    // success or not, where the sign-in stands is read once after the pairing.
-    *sign_in_started = true;
-    if surface.act(&Call::AccountSignIn) {
-        Outcome::Pending(Shown::said(
-            "the sign-in was started and finishes in the browser",
-        ))
-    } else {
-        Outcome::Pending(shown!(
-            "`{}` did not finish; a sign-in may be open anyway",
-            Call::AccountSignIn.retry()
-        ))
+    // daemon holds the sign-in open: where the command did not finish, a sign-in may be open
+    // anyway, so the state is read either way.
+    let started = surface.act(&Call::AccountSignIn);
+    wait_for_the_sign_in(surface, results, started)
+}
+
+/// Whether a sign-in is open: it waits for the browser, or the browser's answer is being used.
+const fn is_open(reading: Standing) -> bool {
+    matches!(reading, Standing::Waiting | Standing::Finishing)
+}
+
+/// Reads where the sign-in stands until it stands, until it has ended without a sign-in, or until
+/// [`SIGN_IN_BOUND`] has passed. What the last read says is the step's outcome, and its words say
+/// what the person does next. `started` is whether the sign-in command ended with success: the
+/// sentence that asks the person to sign in is said where it did, or where the state shows a
+/// sign-in that is open.
+fn wait_for_the_sign_in(
+    surface: &dyn Surface,
+    results: &[(Step, Outcome)],
+    started: bool,
+) -> Outcome {
+    let begun = surface.now();
+    let mut said = false;
+    loop {
+        let reading = standing(&surface.invoke(&Call::AccountShow));
+        let open = is_open(reading);
+        if (started || open) && !said {
+            surface.say(&Shown::said(SIGN_IN_WAIT));
+            said = true;
+        }
+        if !open || surface.now().saturating_duration_since(begun) >= SIGN_IN_BOUND {
+            return sign_in_outcome(reading, surface, results);
+        }
+        surface.wait(SIGN_IN_LOOK);
     }
 }
 
-/// Reads where the sign-in stands, once, after the steps that follow the account step: the sign-in
-/// finishes in the browser while they run, and nothing waits for it. What the read says is the
-/// step's outcome, and its words say what the person does next. The read is behind the same guard
-/// as the first one.
-fn read_the_sign_in(host: &Host, surface: &dyn Surface, results: &[(Step, Outcome)]) -> Outcome {
-    if no_identity(host, results) {
-        return no_host_yet();
-    }
-    match standing(&surface.invoke(&Call::AccountShow)) {
+/// What a read of the sign-in's state comes to as the step's outcome.
+fn sign_in_outcome(
+    reading: Standing,
+    surface: &dyn Surface,
+    results: &[(Step, Outcome)],
+) -> Outcome {
+    match reading {
         Standing::SignedIn => Outcome::Done,
         Standing::NoRelayRight => without_the_relay_right(surface, results, true),
         Standing::Withheld => withheld(),

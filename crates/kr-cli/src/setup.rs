@@ -453,6 +453,14 @@ impl Surface for Console {
         whole_line(&mut std::io::BufReader::new(terminal.handle()))
     }
 
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wait(&self, time: Duration) {
+        std::thread::sleep(time);
+    }
+
     fn attach(&self, call: &Call) -> Option<i32> {
         run_own_program(
             &self.program,
