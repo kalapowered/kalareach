@@ -18,13 +18,19 @@ import './close-session.css'
 /** The room a control has, in points, at the least. */
 const LEAST_TARGET = 44
 
-/** The control for a session's actions, and the sheet it opens; nothing where closing is not held. */
-export function CloseSession({
-  sessionId,
-  holdsClose,
-  target,
-  onClosed
-}: {
+/** How long a close may go unanswered before nobody knows what became of it, in milliseconds. */
+const UNANSWERED_MS = 20_000
+
+/** What is said where a close was pressed and the screen was left before the host was asked. */
+const LEFT_WORDS = 'Not closed. The screen was left.'
+
+/** What is said where nothing was sent: the session screen holds no opening, or the read of the session did not answer. */
+const NOT_CLOSED_WORDS = 'Not closed. Try again.'
+
+/** What is said where the host never answered a close: it may or may not have been done. */
+const UNKNOWN_WORDS = 'Not known whether the session closed. The list shows it.'
+
+interface CloseSessionProps {
   readonly sessionId: string
   /** Whether this device holds the right to close a session. */
   readonly holdsClose: boolean
@@ -32,7 +38,25 @@ export function CloseSession({
   readonly target: number
   /** Leads back to the list of sessions, once a close is applied. */
   readonly onClosed: () => void
-}): ReactNode {
+}
+
+/**
+ * The control for a session's actions, and the sheet it opens; nothing where closing is not held.
+ *
+ * What the sheet holds, a question asked or a close on its way, belongs to one opening of one
+ * session: it starts afresh with another.
+ */
+export function CloseSession(props: CloseSessionProps): ReactNode {
+  const { openings } = useApp()
+  const subscribe = useCallback(
+    (listener: () => void) => openings.subscribe(listener),
+    [openings]
+  )
+  const opening = useSyncExternalStore(subscribe, () => openings.tokenOf(props.sessionId))
+  return <SessionActions key={`${props.sessionId}/${opening ?? ''}`} {...props} />
+}
+
+function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
   const { port, say, openings } = useApp()
   const [open, setOpen] = useState(false)
   // Whether the sheet shows the question that closing asks first, and not the list of actions. It
@@ -72,56 +96,93 @@ export function CloseSession({
 
   if (!holdsClose) return null
 
+  // The sheet is dismissed by its own controls, by a drag and by the escape key. It holds while a
+  // close is on its way: the person has not dismissed what is being asked of the host.
   const shut = (): void => {
-    setOpen(false)
+    if (!closing) setOpen(false)
   }
 
   // Closes the session once: the session is read for its epoch and its number, which the close names.
   // Over a computer this device is paired with the host serves a close only under the opening of the
-  // session screen, so the close carries the opening it was pressed under, and an answer that comes
-  // after the screen has left or opened the session again is not acted on.
+  // session screen, so the close carries the opening it was pressed under. After each wait the
+  // screen is asked whether it is still on that opening: where it is not, the outcome is one message
+  // in passing and nothing leads anywhere.
   const close = (): void => {
     if (pressed.current) return
     const opening = openings.tokenOf(sessionId)
     if (opening === undefined) {
-      setRefusal('Not closed. Try again.')
+      setRefusal(NOT_CLOSED_WORDS)
       return
     }
     const stillHere = (): boolean => openings.isCurrent(sessionId, opening)
+    // What a close that was not done says, in the sheet while the person is in it, and as a message
+    // in passing where they are not.
+    const notClosed = (words: string): void => {
+      if (stillHere()) setRefusal(words)
+      else say(words, 'danger')
+    }
+    // The press is one attempt. Its answer or the time it may take ends it, whichever comes first,
+    // and the other finds it ended and does nothing: nothing is sent again without the person.
+    const attempt: { ended: boolean; sent: boolean; timer: number | undefined } = {
+      ended: false,
+      sent: false,
+      timer: undefined
+    }
+    const end = (): boolean => {
+      if (attempt.ended) return false
+      attempt.ended = true
+      window.clearTimeout(attempt.timer)
+      pressed.current = false
+      setClosing(false)
+      return true
+    }
+    attempt.timer = window.setTimeout(() => {
+      if (!end()) return
+      if (!attempt.sent) {
+        notClosed(NOT_CLOSED_WORDS)
+        return
+      }
+      if (stillHere()) setOpen(false)
+      say(UNKNOWN_WORDS, 'neutral')
+    }, UNANSWERED_MS)
     pressed.current = true
     setClosing(true)
     setRefusal(null)
     port
       .sessionRead({ session_id: sessionId })
-      .then((read) =>
-        stillHere()
-          ? port
-              .sessionClose(
-                { session_id: sessionId },
-                { sessionId, sessionEpoch: read.session.session_epoch },
-                opening
-              )
-              .then((result) => ({ result, number: read.session.display_number }))
-          : null
-      )
+      .then((read) => {
+        if (attempt.ended) return undefined
+        if (!stillHere()) {
+          if (end()) say(LEFT_WORDS, 'danger')
+          return undefined
+        }
+        attempt.sent = true
+        return port
+          .sessionClose(
+            { session_id: sessionId },
+            { sessionId, sessionEpoch: read.session.session_epoch },
+            opening
+          )
+          .then((result) => ({ result, number: read.session.display_number }))
+      })
       .then(
         (answered) => {
-          pressed.current = false
-          setClosing(false)
-          if (answered === null || !stillHere()) return
+          if (answered === undefined || !end()) return
           const { result, number } = answered
-          if (answeredState(result) === 'applied') {
-            shut()
+          if (answeredState(result) !== 'applied') {
+            notClosed(outcomeMessage('The session is closed', result))
+            return
+          }
+          if (stillHere()) {
+            setOpen(false)
             say(`Session ${number} closed.`, 'success')
             onClosed()
           } else {
-            setRefusal(outcomeMessage('The session is closed', result))
+            say(`Session ${number} closed.`, 'success')
           }
         },
         (failure: unknown) => {
-          pressed.current = false
-          setClosing(false)
-          if (stillHere()) setRefusal(failureMessage(failure))
+          if (end()) notClosed(failureMessage(failure))
         }
       )
   }
