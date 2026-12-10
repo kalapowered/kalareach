@@ -51,6 +51,12 @@
   gap: var(--gap-4);
 }
 
+/* While a start is out nothing leaves the sheet, so the grip does not take a drag: a dismissal that is
+   refused would leave the sheet displaced. */
+.sheet:has(.ns-body[data-busy='true']) .sheet-grip {
+  pointer-events: none;
+}
+
 .ns-on {
   display: flex;
   align-items: center;
