@@ -399,7 +399,7 @@ module:
 - On iOS the `pairing`, `pairing-budget`, `recovery` and `release-matrix` directories are kept out
   of the device's backup. The keys of the first three stay on this phone, so a restore onto another
   phone leaves no records there, and the person pairs again; the matrix copy is read again.
-- On Android nothing the app keeps goes into a backup or onto another phone: a new or restored
+- On Android no system backup or phone transfer carries anything the app keeps: a new or restored
   phone starts empty and pairs again. Kept answers stay behind; drafts return only through sync,
   settings through sync or the recovery bundle.
 

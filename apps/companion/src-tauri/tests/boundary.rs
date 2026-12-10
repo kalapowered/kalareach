@@ -1947,8 +1947,8 @@ const ANDROID_BACKUP_DOMAINS: [&str; 9] = [
 /// Nothing of what the application keeps goes into a cloud backup or onto another phone: what it
 /// holds of the person's pairings is bound to this phone's keys and is of no use, or harm, on
 /// another, and the rest is the person's own text. The manifest states that the application takes
-/// no backup, and still names both rules files, because on some makers' phones that statement does
-/// not stop a transfer between phones, which Android 12 and later govern by the data extraction
+/// no backup, and still names both rules files, because a transfer from device to device can
+/// ignore the attribute, and Android 12 and later govern that transfer by the data extraction
 /// rules.
 #[test]
 fn the_android_manifest_states_no_backup_and_names_both_rules_files() {
