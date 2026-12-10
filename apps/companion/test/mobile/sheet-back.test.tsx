@@ -446,3 +446,40 @@ describe('the sheet that starts a session, where the connection changes under it
     })
   })
 })
+
+describe('the platform’s Back while a sheet may not close', () => {
+  it('keeps a held sheet and puts its entry back, so that the Back after it is refused again', async () => {
+    const onClose = vi.fn()
+    render(
+      <Sheet open held backEntry title="Held" closeLabel="Close held" onClose={onClose}>
+        <p>Body</p>
+      </Sheet>
+    )
+    const sheet = await screen.findByRole('dialog', { name: 'Held' })
+    for (const press of [1, 2]) {
+      pressBack()
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30))
+      })
+      expect(onClose, `press ${String(press)}`).not.toHaveBeenCalled()
+      expect(sheet).toHaveAttribute('data-open', 'true')
+      expect(window.history.state, `press ${String(press)}`).toEqual({ kr: 'sheet' })
+    }
+  })
+
+  it('keeps the sheet that starts a session, and the sessions place, while the host is asked', async () => {
+    const { person, controls } = startApp('held')
+    const sheet = await openNewSession(person)
+    await person.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    pressBack()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    expect(screen.getByRole('dialog', { name: 'New session' })).toBe(sheet)
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(window.history.state).toEqual({ kr: 'sheet' })
+    expect(controls.sessionCreates).toHaveLength(1)
+  })
+})

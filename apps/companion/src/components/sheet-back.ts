@@ -71,18 +71,28 @@ function listen(): void {
   })
 }
 
-/** Holds one history entry for as long as `active` is true. `close` is what a Back that takes it asks of the sheet. */
-export function useSheetBackEntry(active: boolean, close: () => void): void {
-  const latest = useRef(close)
+/**
+ * Holds one history entry for as long as `active` is true. `close` is what a Back that takes it asks
+ * of the sheet. While `held` is true the sheet may not close, so the Back is refused: the entry it
+ * took is put back, the sheet stays, and nothing navigates. A sheet that refuses a close for any other
+ * reason has to say so through `held` as well, or a Back would take its entry and leave it open.
+ */
+export function useSheetBackEntry(active: boolean, close: () => void, held: boolean): void {
+  const latest = useRef({ close, held })
   useEffect(() => {
-    latest.current = close
+    latest.current = { close, held }
   })
   useEffect(() => {
     if (!active) return
     listen()
     const entry: SheetEntry = {
       back: () => {
-        latest.current()
+        if (latest.current.held) {
+          window.history.pushState(ENTRY_STATE, '')
+          standing.push(entry)
+          return
+        }
+        latest.current.close()
       }
     }
     window.history.pushState(ENTRY_STATE, '')
