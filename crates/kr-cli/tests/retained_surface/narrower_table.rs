@@ -823,7 +823,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "03a9b704547465cf5bbb144113affd609623857813a420eaf9c02ef897e32800",
+                now: "2c0046c113d33d0eded56bb56e4f0700ce1ec6dd3d539c900cbb1fcb697901f0",
                 why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge, the desktop checks or a program started outside a session; no text of `kr_cli` names one of the six, and none sets an application instance.",
             },
             Account {
@@ -1033,14 +1033,14 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "invite",
                 kinds: &[SightKind::Target],
-                now: "36d8d7e196dcb6caa254cd3f14a8a52e4248c923bc97dad08dc3329fc69ae338",
+                now: "7dbd8034cca988546db7014216f624c79d0962bb2e533cacaca77554f7ef4e6e",
                 why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers or a bridge; no text of `kr_cli` names one of the six, and none sets an application instance.",
             },
             Account {
                 krate: "kr_cli",
                 name: "issue",
                 kinds: &[SightKind::Target],
-                now: "08894f1f974a8887932dc5fd253d9e20dfa94777ca85761f5839957912c7a7d0",
+                now: "b5939f5f58eb409ffd0b282eb5c5e9320a06010a64e6cc7813534b20e0284071",
                 why: "Builds the target of `kr pair invite` (the environment) and carries the owner's confirmation and the invitation to the host; it sends the host's pairing, owner-confirmation and organisation-list methods only, names none of the six, and sets no application instance.",
             },
             Account {
@@ -1075,8 +1075,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "ask",
                 kinds: &[SightKind::Request, SightKind::Target],
-                now: "0e62c246dfdd847d1b532d5cf612dc808c2da5da11ac59dbcb6a48e9c9a92b2a",
-                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers or a bridge; no text of `kr_cli` names one of the six, and none sets an application instance.",
+                now: "d61f62c5fef325355493151fbbe12bca5703289b261764233f51194839310258",
+                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers or a bridge; no text of `kr_cli` names one of the six, and none sets an application instance. The `ask` of `kr setup` (the surface's method and the terminal's) reads the person's answer at the controlling terminal and builds or carries no request.",
             },
             Account {
                 krate: "kr_cli",
