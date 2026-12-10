@@ -17,16 +17,19 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kr_crypto::keys::DeviceKeys;
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 use kr_protocol::ids::{
-    ApplicationInstanceId, ConnectionId, QuestionId, QuestionRevision, SessionEpoch,
+    ApplicationInstanceId, BuildId, CapabilityId, ConnectionId, QuestionId, QuestionRevision,
+    SessionEpoch,
 };
 use kr_protocol::method::Method;
+use kr_protocol::pairing::{DeviceName, DevicePlatform};
 use kr_protocol::question::{
-    Question, QuestionCancelParams, QuestionKind, QuestionReadParams, QuestionReadResult,
-    QuestionResolveResult, QuestionSource, QuestionState, QuietItem,
+    QUESTION_ITEMS_CAPABILITY, Question, QuestionCancelParams, QuestionKind, QuestionReadParams,
+    QuestionReadResult, QuestionResolveResult, QuestionSource, QuestionState, QuietItem,
 };
-use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
+use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, Uuid};
 use scripted_worker::{CallKind, Challenge, Link, ScriptedWorker};
 use serde_json::{Value, json};
 use tauri::Manager as _;
@@ -635,4 +638,41 @@ async fn a_view_an_open_and_a_dismissal_leave_no_word_of_the_address_in_what_is_
         !desk.contains("sentinel"),
         "the desk prints a word of the address: {desk}"
     );
+}
+
+/// The identity a device connects with declares that it shows quiet items on the phone platforms
+/// only. The case builds the application's own constructor for each platform and reads what the
+/// identity it gives offers.
+#[test]
+fn only_the_phone_platforms_declare_that_they_show_quiet_items() {
+    let items: CanonicalSet<CapabilityId> = CapabilityId::new(QUESTION_ITEMS_CAPABILITY)
+        .into_iter()
+        .collect();
+    assert_eq!(items.len(), 1, "the capability is one the protocol accepts");
+    let offers = |platform: DevicePlatform| {
+        companion_tauri::device::candidate_for(
+            DeviceKeys::generate().expect("keys"),
+            DeviceName::new("A test device").expect("a name"),
+            platform,
+            BuildId::new("kr-test/0").expect("a build"),
+        )
+        .unpaired()
+        .capabilities
+    };
+    for phone in [DevicePlatform::Ios, DevicePlatform::Android] {
+        assert!(
+            items.is_subset(&offers(phone)),
+            "{phone:?} offers to show quiet items"
+        );
+    }
+    for desktop in [
+        DevicePlatform::Macos,
+        DevicePlatform::Windows,
+        DevicePlatform::Linux,
+    ] {
+        assert!(
+            !items.is_subset(&offers(desktop)),
+            "{desktop:?} declares nothing of the kind"
+        );
+    }
 }

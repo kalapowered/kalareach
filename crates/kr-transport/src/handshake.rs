@@ -118,6 +118,16 @@ impl LocalIdentity {
         }
     }
 
+    /// Offers `capability` as well as the ones [`Self::new`] offers. A capability the protocol does
+    /// not accept as an identifier is not offered.
+    #[must_use]
+    pub fn offering(mut self, capability: &'static str) -> Self {
+        CapabilityId::new(capability).into_iter().for_each(|id| {
+            self.capabilities.insert(id);
+        });
+        self
+    }
+
     /// Returns the paired record this side presents of itself.
     #[must_use]
     pub fn as_paired_peer(&self) -> PairedPeer {

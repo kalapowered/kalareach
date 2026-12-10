@@ -142,6 +142,9 @@ pub struct Candidate {
     name: DeviceName,
     platform: DevicePlatform,
     build_id: BuildId,
+    /// Whether this device offers to show quiet items. Only the application of a device that can
+    /// show one says so.
+    question_items: bool,
 }
 
 impl std::fmt::Debug for Candidate {
@@ -169,7 +172,16 @@ impl Candidate {
             name,
             platform,
             build_id,
+            question_items: false,
         }
+    }
+
+    /// This device, offering to show quiet items: the identity it connects with declares
+    /// [`kr_protocol::question::QUESTION_ITEMS_CAPABILITY`], so a host lists its items to this device.
+    #[must_use]
+    pub const fn offering_question_items(mut self) -> Self {
+        self.question_items = true;
+        self
     }
 
     /// This device's keys.
@@ -241,13 +253,18 @@ impl Candidate {
         device_id: DeviceId,
         revision: DeviceKeyRevision,
     ) -> LocalIdentity {
-        LocalIdentity::new(
+        let identity = LocalIdentity::new(
             device_id,
             revision,
             self.endpoint_id(),
             self.keys.authorisation.clone(),
             self.build_id.clone(),
-        )
+        );
+        if self.question_items {
+            identity.offering(kr_protocol::question::QUESTION_ITEMS_CAPABILITY)
+        } else {
+            identity
+        }
     }
 }
 

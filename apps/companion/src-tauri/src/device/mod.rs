@@ -336,6 +336,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// This device as it pairs with hosts. A phone offers to show quiet items, so a host lists them to
+/// it; a desktop declares nothing of the kind, and so does the command line.
+#[must_use]
+pub fn candidate_for(
+    keys: kr_crypto::keys::DeviceKeys,
+    name: kr_protocol::pairing::DeviceName,
+    platform: kr_protocol::pairing::DevicePlatform,
+    build: BuildId,
+) -> Candidate {
+    use kr_protocol::pairing::DevicePlatform;
+
+    let candidate = Candidate::new(keys, name, platform, build);
+    match platform {
+        DevicePlatform::Ios | DevicePlatform::Android => candidate.offering_question_items(),
+        DevicePlatform::Macos | DevicePlatform::Windows | DevicePlatform::Linux => candidate,
+    }
+}
+
 /// A local failure worded as the client's own `Display` words `failure`, with none of its members.
 fn failed(failure: &PairingFailure) -> CommandError {
     CommandError::local_failure(failure.to_string())
@@ -501,7 +519,7 @@ impl Device {
             })
         });
         let pairing = Pairing {
-            candidate: Candidate::new(
+            candidate: candidate_for(
                 identity.keys.clone(),
                 identity.name.clone(),
                 identity.platform,
