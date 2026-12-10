@@ -1495,7 +1495,7 @@ mod tests {
     }
 
     /// Whether the child said that the real flush of `directory` failed with EPERM.
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     fn child_flush_was_eperm(lines: &[String], directory: &Path) -> bool {
         let start = format!("flush {} ", directory.display());
         lines.iter().find_map(|line| line.strip_prefix(&start)) == Some("eperm")
