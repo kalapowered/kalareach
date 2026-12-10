@@ -221,6 +221,11 @@ function isForSession(id: string, sessionId: string): boolean {
   return id.startsWith(`local:${sessionId}:`)
 }
 
+/** What the unseen copy of the switch row does at a press: nothing, it is not there for a reader or a finger. */
+function keepRoom(): void {
+  return undefined
+}
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -1854,6 +1859,12 @@ export function MobileSession({
           />
         ) : null}
       </div>
+      {/* Under the terminal the row's room is kept whether or not a switch is drawn, so that a switch which the host serves late moves nothing and tells the host no new grid. A keyboard leaves no room to keep. It is the row's own markup, unseen and hidden from every reader, so its height is the row's at every text size. */}
+      {pane === 'terminal' && !(showsSwitch && view !== null) && !keyboardUp ? (
+        <div className="ms-switch-room" aria-hidden="true">
+          <ViewSwitch view="terminal" onChange={keepRoom} />
+        </div>
+      ) : null}
       <div className="ms-notices">
         <BannerStack
           lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}

@@ -702,9 +702,21 @@
 }
 
 .ms-body > .ms-switch,
+.ms-body > .ms-switch-room,
 .ms-body > .ms-notices {
   flex: none;
   min-inline-size: 0;
+}
+
+/*
+ * The room of the switch row that the terminal view keeps where no switch is drawn: the row's own markup, so its
+ * height is the row's at every text size, with the space under the row that the row carries. Plain space of the
+ * page's ground: nothing of it is seen, read or pressed. It stands only where no keyboard does (see MobileSession).
+ */
+.ms-body > .ms-switch-room {
+  padding-block-end: var(--gap-2);
+  visibility: hidden;
+  pointer-events: none;
 }
 
 /* The switch is drawn only where it has something to show. */
@@ -733,7 +745,8 @@
  * take, so that the two choices sit side by side on one line at the largest text and the row keeps
  * the height that it has at the default one.
  */
-.ms-body > .ms-switch .segmented button {
+.ms-body > .ms-switch .segmented button,
+.ms-body > .ms-switch-room .segmented button {
   flex: 1 1 auto;
   justify-content: center;
   font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
