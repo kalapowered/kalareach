@@ -623,6 +623,25 @@ async function pointOnWords(page: Page, href: string): Promise<{ x: number; y: n
   return { x: words.x, y: words.y }
 }
 
+interface BoxEdges {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** A link's box as the page draws it, with the room it takes, and the box of its words, read where the page stands (no scroll). */
+async function linkBoxes(page: Page, href: string): Promise<{ box: BoxEdges; words: BoxEdges }> {
+  return page.evaluate((target) => {
+    const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${target}"]`)
+    if (!link) throw new Error(`the page shows no link ${target}`)
+    const range = document.createRange()
+    range.selectNodeContents(link.querySelector('.md-link-label') ?? link)
+    const edges = (rect: DOMRect): BoxEdges => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
+    return { box: edges(link.getBoundingClientRect()), words: edges(range.getBoundingClientRect()) }
+  }, href)
+}
+
 const SURFACES = ['ios', 'android'] as const
 
 /** A short link above the control of an image that has not been loaded, and one below it: both are narrower than the least size. */
@@ -787,14 +806,37 @@ test.describe('the links and the controls of a message in the pane', () => {
           throw error
         }
         for (const side of ['top', 'bottom'] as const) {
+          // The link over the control's top edge is the one above it, and the link under its bottom edge is the one below it.
+          const href = short[side === 'top' ? 0 : 1]
+          if (href === undefined) throw new Error('the case names no short link for this edge')
           for (const inside of [1, 2, 3]) {
             const box = await control.boundingBox()
             if (!box) throw new Error('the control has no box')
+            const link = await linkBoxes(page, href)
+            const y = side === 'top' ? box.y + inside : box.y + box.height - inside
+            // The press lies in the overlap of the link's box and the control's box, in the room beside the link's words (a press on the words is the link's own).
+            const across = [Math.max(link.box.left, box.x), Math.min(link.box.right, box.x + box.width)] as const
+            const stretches: Array<readonly [number, number]> = [
+              [across[0], Math.min(across[1], link.words.left)],
+              [Math.max(across[0], link.words.right), across[1]]
+            ]
+            const widest = stretches.filter(([from, to]) => to - from >= 4).sort((a, b) => b[1] - b[0] - (a[1] - a[0]))[0]
+            const where = `the link ${href} box ${JSON.stringify(link.box)}, its words ${JSON.stringify(link.words)}; the control ${JSON.stringify(box)}`
+            if (widest === undefined) throw new Error(`no stretch of the control's width, 4 px wide or more, lies in the link's box beside its words: the case would press where no link is (${where})`)
+            const x = (widest[0] + widest[1]) / 2
+            expect(
+              x >= link.box.left && x <= link.box.right && y >= link.box.top && y <= link.box.bottom,
+              `the press at ${x.toFixed(1)}, ${y.toFixed(1)} (${String(inside)} px inside the ${side} edge) lies in the link's box: else it presses where no link is and proves nothing (${where})`
+            ).toBe(true)
+            expect(
+              x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height,
+              `the press at ${x.toFixed(1)}, ${y.toFixed(1)} lies in the control's box (${where})`
+            ).toBe(true)
             const before = (await clicksSeen(page)).length
-            await tap(page, box.x + box.width / 2, side === 'top' ? box.y + inside : box.y + box.height - inside)
+            await tap(page, x, y)
             await expect.poll(async () => (await clicksSeen(page)).length, `clicks of a press ${String(inside)} px inside the ${side}`).toBeGreaterThan(before)
             const made = (await clicksSeen(page)).slice(before)
-            expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the ${side} edge`).toEqual(['control Load this image'])
+            expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the ${side} edge (${where})`).toEqual(['control Load this image'])
             expect(handlers(made), `clicks that the page added ${String(inside)} px inside the ${side} edge`).toEqual([])
           }
         }
