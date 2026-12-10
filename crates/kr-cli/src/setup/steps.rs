@@ -500,6 +500,8 @@ pub fn execute(
     for step in Step::ALL {
         let outcome = if plan.skips(step) {
             Outcome::Skipped
+        } else if !plan.takes(step) {
+            Outcome::Declined
         } else {
             run_step(
                 step,
