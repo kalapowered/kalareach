@@ -2022,48 +2022,75 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     const { port, controls } = fakeHost()
     controls.holdTerminalViews()
     controls.holdTerminalMoves()
-    const person = await onTerminal(port, { terminalShows: false })
-    await waitFor(() => {
-      expect(controls.terminalViews).toHaveLength(1)
+    // The refusal stands first in the status line while a software keyboard is up with the program's field in use,
+    // and the page measures the keyboard from its cover of the screen (`--keyboard`). jsdom lays nothing out: a
+    // window 800 pixels high and a session that ends 90 pixels above its bottom stand for the screen, and a cover of
+    // 300 pixels for the keyboard.
+    const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      if (this.classList.contains('m-shell')) return DOMRect.fromRect({ x: 0, y: 0, width: 390, height: 800 })
+      return this.classList.contains('m-session')
+        ? DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 610 })
+        : new DOMRect()
     })
-    act(() => {
-      controls.terminalViews[0]?.attach()
-    })
-    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Escape' })).toBeEnabled()
-    })
-    const keyboard = programKeyboard()
-    if (keyboard === null) throw new Error('no program keyboard')
-    fireEvent.keyDown(keyboard, { key: 'q', code: 'KeyQ' })
-    const refused = "That key did not reach the program: the view is waiting for the session's screen."
-    act(() => {
-      controls.terminalViews[0]?.show()
-    })
-    // In the status line, which stands above the keys and is a status for a screen reader, once the view shows
-    // the screen and has nothing to say about how it is presented.
-    const thinLine = () => document.querySelector('.ms-thin')?.textContent ?? ''
-    await waitFor(() => {
-      expect(thinLine()).toContain(refused)
-    })
-    expect(screen.getAllByText(refused)).toHaveLength(1)
-    // The release of the refused press is taken and writes nothing: the words stay.
-    fireEvent.keyUp(keyboard, { key: 'q', code: 'KeyQ' })
-    await act(async () => {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 0)
+    const root = document.documentElement
+    try {
+      const person = await onTerminal(port, { terminalShows: false })
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(1)
       })
-    })
-    expect(thinLine()).toContain(refused)
-    await person.click(screen.getByRole('button', { name: 'Escape' }))
-    await waitFor(() => {
-      expect(screen.queryByText(refused)).toBeNull()
-    })
-    expect(programInputs(controls)).toEqual([
-      key('q', 'release'),
-      key('Escape', 'press'),
-      key('Escape', 'release')
-    ])
+      act(() => {
+        controls.terminalViews[0]?.attach()
+      })
+      await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Escape' })).toBeEnabled()
+      })
+      act(() => {
+        root.style.setProperty('--keyboard', '300px')
+      })
+      await waitFor(() => {
+        expect(document.querySelector('.m-session')).toHaveAttribute('data-keyboard')
+      })
+      const keyboard = programKeyboard()
+      if (keyboard === null) throw new Error('no program keyboard')
+      fireEvent.keyDown(keyboard, { key: 'q', code: 'KeyQ' })
+      const refused = "That key did not reach the program: the view is waiting for the session's screen."
+      act(() => {
+        controls.terminalViews[0]?.show()
+      })
+      // In the status line, which stands above the keys and is a status for a screen reader.
+      const thinLine = () => document.querySelector('.ms-thin')?.textContent ?? ''
+      await waitFor(() => {
+        expect(thinLine()).toContain(refused)
+      })
+      expect(screen.getAllByText(refused)).toHaveLength(1)
+      // The release of the refused press is taken and writes nothing: the words stay.
+      fireEvent.keyUp(keyboard, { key: 'q', code: 'KeyQ' })
+      await act(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0)
+        })
+      })
+      expect(thinLine()).toContain(refused)
+      await person.click(screen.getByRole('button', { name: 'Escape' }))
+      await waitFor(() => {
+        expect(screen.queryByText(refused)).toBeNull()
+      })
+      expect(programInputs(controls)).toEqual([
+        key('q', 'release'),
+        key('Escape', 'press'),
+        key('Escape', 'release')
+      ])
+    } finally {
+      rects.mockRestore()
+      root.style.removeProperty('--keyboard')
+      if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', window800)
+    }
   })
 
   it('moves the focus to Attach again when the view ends with it in the program keyboard or on a terminal key', async () => {
