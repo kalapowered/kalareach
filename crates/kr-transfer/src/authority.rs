@@ -2800,7 +2800,9 @@ fn open_object_as_noting(
 /// path's own text is used as given. A link on the way, or at the last name, is refused; the last
 /// name opens without waiting, so a pipe with no writer is refused at once; and only a regular
 /// file is returned. The handle comes back with its identity, its size and its modification time,
-/// all from one reading of that handle, so nothing has to read the file's metadata again.
+/// all from one reading of that handle, so nothing has to read the file's metadata again. (On
+/// Windows the refusal of a reparse point reads the attributes of the same handle once more; that
+/// is the handle again, never the path.)
 ///
 /// Every failure is one member of [`OpenRefusal`]. None of them holds the path, a name or the
 /// platform's own words.
