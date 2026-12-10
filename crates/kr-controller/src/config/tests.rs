@@ -987,6 +987,7 @@ fn the_catalogue_check_is_not_applicable_until_a_catalogue_registers_evidence() 
                 tester_not_trusted: false,
                 index_unread: false,
                 tester: false,
+                seed_updates: false,
             }]
         }
     }
@@ -1026,6 +1027,7 @@ fn the_catalogue_check_names_what_the_workers_refused_as_a_warning() {
                 tester_not_trusted: false,
                 index_unread: false,
                 tester: false,
+                seed_updates: false,
             }]
         }
 
@@ -1049,12 +1051,15 @@ fn the_catalogue_check_names_what_the_workers_refused_as_a_warning() {
 /// index cannot be read: an install reads the index, so it is not advised; a repository sync that
 /// writes the index document again is, for a catalogue that allows one; and for the tester
 /// catalogue, whose sync is refused, the advice says that this build cannot repair it and that an
-/// update of the host to a newer build does.
+/// update of the host to a newer build does, where the seed manages the catalogue and nothing pins
+/// it. For one the owner enrolled with a root that names a tester key, and for a pinned one, an
+/// update repairs nothing, and the advice does not say that it does.
 #[test]
 fn the_catalogue_check_advises_only_a_repair_that_can_work_for_an_index_that_cannot_be_read() {
     #[derive(Debug)]
     struct Unread {
         tester: bool,
+        seed_updates: bool,
     }
     impl catalogue::CatalogueEvidence for Unread {
         fn repositories(&self) -> Vec<catalogue::RepositoryEvidence> {
@@ -1070,6 +1075,7 @@ fn the_catalogue_check_advises_only_a_repair_that_can_work_for_an_index_that_can
                 tester_not_trusted: false,
                 index_unread: true,
                 tester: self.tester,
+                seed_updates: self.seed_updates,
             }]
         }
 
@@ -1077,24 +1083,40 @@ fn the_catalogue_check_advises_only_a_repair_that_can_work_for_an_index_that_can
             vec!["a catalogue whose index cannot be read".to_owned()]
         }
     }
-    let advised = |tester| {
-        let check = catalogue::check(Some(&Unread { tester }), EnrolmentBudgets::default());
+    let advised = |tester, seed_updates| {
+        let check = catalogue::check(
+            Some(&Unread {
+                tester,
+                seed_updates,
+            }),
+            EnrolmentBudgets::default(),
+        );
         assert_eq!(check.status, DoctorStatus::Warning);
         check.remedy().expect("a degraded check advises").to_owned()
     };
 
-    let advice = advised(false);
+    let advice = advised(false, false);
     assert!(
         advice.contains("`kr plugin repo sync <catalogue>`")
             && !advice.contains("install the package again"),
         "{advice}"
     );
-    let advice = advised(true);
+    let advice = advised(true, true);
     assert!(
         advice.contains("this build cannot repair it")
             && advice.contains("an update of this host to a newer build")
             && !advice.contains("sync")
             && !advice.contains("Synchronise")
+            && !advice.contains("install the package again"),
+        "{advice}"
+    );
+    // The owner's own enrolment whose root names a tester key, and a pinned one: the seed leaves
+    // each as it is, so no update is promised.
+    let advice = advised(true, false);
+    assert!(
+        advice.contains("neither this build nor an update of this host repairs it")
+            && !advice.contains("an update of this host to a newer build")
+            && !advice.contains("sync")
             && !advice.contains("install the package again"),
         "{advice}"
     );

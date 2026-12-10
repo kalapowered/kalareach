@@ -112,6 +112,7 @@ pub fn repositories(catalogue: &Catalogue) -> CatalogueResult<Vec<RepositoryEvid
             // computation of them, which sets this where it has one.
             index_unread: false,
             tester: catalogue.is_the_tester_catalogue(&view.enrolment.id)?,
+            seed_updates: catalogue.is_updated_by_the_seed(&view.enrolment.id)?,
         });
     }
     Ok(records)
