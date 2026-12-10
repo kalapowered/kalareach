@@ -53,18 +53,32 @@ export interface LaunchChipsState {
   readonly drawing: ChipsDrawing
   /** Whether a control can be pressed: a reading made before an input or a launch is not trusted. */
   readonly lit: boolean
-  /** The host's reason for the launch it refused, in one line, or null. */
-  readonly refusal: string | null
-  /** Presses a launch of `offer` at the prompt the row was drawn from, once. */
-  readonly start: (offer: LaunchOffer) => void
+  /** Presses a launch of `offer` at the prompt the row was drawn from, once. Whether a launch began. */
+  readonly start: (offer: LaunchOffer) => boolean
 }
 
-/** Reads the launch surface of a session and presses a launch on it. */
+/**
+ * Reads the launch surface of a session and presses a launch on it. What goes wrong with either is
+ * said in a message in passing, since the row it would be said under is not drawn then.
+ */
 export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   const { launch, inputs, stamp, controlState, holdsRight, typing, connected } = input
-  const { port } = useApp()
+  const { port, say } = useApp()
   const reads = useLaunchSurface(port, launch?.read ?? null, 0, { wake: stamp, inputs })
-  const { reading, number, newest, again, dark } = reads
+  const { reading, number, newest, again, dark, unread } = reads
+
+  // A read that failed leaves no row, and a row that is not there says nothing. Where the person
+  // could have started an agent, the reason is said once for each run of failures.
+  const unreadSaid = useRef<string | null>(null)
+  useEffect(() => {
+    if (unread === null) {
+      unreadSaid.current = null
+      return
+    }
+    if (!holdsRight || !typing || !connected || unreadSaid.current === unread) return
+    unreadSaid.current = unread
+    say(unread, 'danger')
+  }, [unread, holdsRight, typing, connected, say])
 
   // Taking control or giving it back changes who holds the input, which the surface says: it is read
   // again at once rather than a cadence later.
@@ -78,11 +92,6 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   // of what the launch found.
   const [settledAfter, setSettledAfter] = useState<number | null>(null)
   const readSince = settledAfter === null || number > settledAfter
-  const [refusal, setRefusal] = useState<string | null>(null)
-
-  // The line goes with the row, and not while the row is away for a launch or for the read after it.
-  const standing = chipsDrawing({ reading, holdsRight, typing, inFlight: false }).kind === 'row'
-  if (!standing && refusal !== null) setRefusal(null)
 
   const drawn = chipsDrawing({
     reading: readSince ? reading : null,
@@ -92,11 +101,10 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   })
 
   const start = useCallback(
-    (offer: LaunchOffer): void => {
-      if (pressing.current || launch === null || drawn.kind !== 'row') return
+    (offer: LaunchOffer): boolean => {
+      if (pressing.current || launch === null || drawn.kind !== 'row') return false
       pressing.current = true
       setInFlight(true)
-      setRefusal(null)
       const finish = (): void => {
         pressing.current = false
         setInFlight(false)
@@ -117,12 +125,13 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
             code: code ?? 'REQUEST_FAILED',
             retry: failureRetry(failure)
           })
-          setRefusal(pressRefusal(code, failureWords(failure), unknown, drawn.shell))
+          say(pressRefusal(code, failureWords(failure), unknown, drawn.shell), 'danger')
           finish()
         })
+      return true
     },
-    [launch, drawn, newest, again]
+    [launch, drawn, newest, again, say]
   )
 
-  return { drawing: drawn, lit: connected && !dark, refusal, start }
+  return { drawing: drawn, lit: connected && !dark, start }
 }

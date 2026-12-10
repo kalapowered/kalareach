@@ -36,8 +36,3 @@
   white-space: normal;
   scroll-snap-align: start;
 }
-
-.launch-chips-line {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
