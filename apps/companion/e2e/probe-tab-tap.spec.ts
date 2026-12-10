@@ -6,8 +6,10 @@
  * and offset, the page's scroll, the session's pane and whether the stand-in keyboard stands.
  *
  * It is no part of the product's suite: its lines say where the row stood at each step of the tap, and the
- * file goes once they have said it.
+ * file goes once they have said it. The suite's own run skips it; it runs where `KR_E2E_PROBE=1` is set.
  */
+
+import { env } from 'node:process'
 
 import { expect, test, type Page } from './page-errors'
 
@@ -143,6 +145,9 @@ async function note(page: Page, kind: string, phase?: string): Promise<void> {
 }
 
 test.describe('the tap on a tab with the keyboard up (probe)', () => {
+  // The suite's own run skips the probe: it runs only where the run sets `KR_E2E_PROBE=1`.
+  test.skip(env.KR_E2E_PROBE !== '1', 'the probe runs only where KR_E2E_PROBE=1 is set')
+
   test('the second tap of the case that changes the view, with the events around it', async ({ page }) => {
     await withTextSize(page, '312%')
     await page.setViewportSize({ width: 320, height: 720 })
