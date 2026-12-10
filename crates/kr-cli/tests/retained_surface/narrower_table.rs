@@ -1194,7 +1194,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "target_of",
                 kinds: &[SightKind::Target],
-                now: "f48a4f74fdac8004ab63cf3f470ea54c8e60e34174b19441b404f7eb6efae1f1",
+                now: "7a48992fcd7ae0c1ad9ea96f778db4290591af75126f46b0421bd8352e22a07a",
                 why: "Builds the target of a question's request with `application_instance_id` and `agent_binding_revision` null.",
             },
             Account {
