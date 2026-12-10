@@ -1181,6 +1181,15 @@
   .m-session[data-pane='terminal'] > .m-composer > .m-composer-body {
     gap: var(--gap-1);
   }
+
+  /*
+   * With a keyboard up the status line takes its type's cap, as the bars' small type does: at the largest text it
+   * would be a line of 40 points over the keys, in the room that the keyboard leaves. Its words are as they were
+   * and the tray holds them whole.
+   */
+  .m-session[data-keyboard] .ms-thin-row {
+    --text-caption: min(0.8125rem, 14px);
+  }
 }
 
 /*
