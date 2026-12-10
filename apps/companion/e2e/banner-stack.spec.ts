@@ -268,6 +268,8 @@ async function stackOf(page: Page) {
       below: node.hasAttribute('data-below'),
       // The soft edge as it is drawn: the stack's mask, which is 'none' where no edge is drawn.
       mask: style.getPropertyValue('mask-image') || style.getPropertyValue('-webkit-mask-image'),
+      // The width of the scroll bar as the style says: 'none' where no bar is drawn, empty where the engine does not say.
+      scrollbar: style.getPropertyValue('scrollbar-width'),
       top: node.scrollTop,
       more: node.scrollHeight - node.clientHeight,
       role: node.getAttribute('role'),
@@ -361,6 +363,67 @@ for (const phone of PHONES) {
     expect(read.above, 'a mark of more above').toBe(false)
     expect(read.below, 'a mark of more below').toBe(false)
     expect(read.mask, 'the mask').toBe('none')
+  })
+}
+
+// A control that a key brings into view while only part of it shows is put clear of the soft edge: the
+// edge covers neither its words nor its focus ring.
+test('a key that brings Dismiss into view puts it clear of the soft edge, at the largest text on 320 by 568', async ({
+  page
+}) => {
+  await openWithNotices(page, SMALL, '312%')
+  const stack = page.locator('.ms-banners')
+  await expect(stack).toHaveAttribute('role', 'region')
+  // Scrolled so that only the top of Dismiss shows above the lower edge.
+  await stack.evaluate((node) => {
+    const control = Array.from(node.querySelectorAll('button')).find((each) => each.textContent === 'Dismiss')
+    if (control === undefined) throw new Error('the stack holds no Dismiss control')
+    const inside = control.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop
+    node.scrollTop = Math.max(0, inside - (node.clientHeight - 60))
+  })
+  await expect(stack).toHaveAttribute('data-below', '')
+  await stack.focus()
+  await page.keyboard.press('Tab')
+  await expect(restartNotice(page).getByRole('button', { name: 'Dismiss' })).toBeFocused()
+  // How far its box lies into the zone of an edge that is drawn: none where no edge is drawn.
+  const intrusion = () =>
+    page.evaluate(() => {
+      const node = document.querySelector<HTMLElement>('.ms-banners')
+      const control = document.activeElement
+      if (node === null || control === null || control.textContent !== 'Dismiss') return 99
+      const box = node.getBoundingClientRect()
+      const at = control.getBoundingClientRect()
+      const fade = parseFloat(node.style.getPropertyValue('--ms-fade')) || 0
+      const lower = node.hasAttribute('data-below') ? at.bottom - (box.bottom - fade) : -1
+      const upper = node.hasAttribute('data-above') ? box.top + fade - at.top : -1
+      return Math.max(lower, upper)
+    })
+  await expect.poll(intrusion, { message: 'how far Dismiss lies into the zone of a soft edge' }).toBeLessThanOrEqual(1)
+})
+
+// Where forced colours or more contrast are asked for, the fade is not drawn and the system's scroll bar
+// shows in its place: the cut text is not the only sign that the stack scrolls. Without either, no bar is drawn.
+for (const [setting, query, media] of [
+  ['forced colours', '(forced-colors: active)', { forcedColors: 'active' }],
+  ['more contrast', '(prefers-contrast: more)', { contrast: 'more' }]
+] as const) {
+  test(`with ${setting} the stack draws no fade and shows the system's scroll bar while more stands below`, async ({
+    page
+  }) => {
+    await openWithNotices(page, SMALL, '312%')
+    const plain = await stackOf(page)
+    expect(plain.below, 'more stands below').toBe(true)
+    expect(plain.mask, 'the mask without the setting').not.toBe('none')
+    // An engine that does not say the width says nothing here; the one that does draws no bar.
+    if (plain.scrollbar !== '') expect(plain.scrollbar, 'the width of the scroll bar without the setting').toBe('none')
+
+    await page.emulateMedia(media)
+    expect(await page.evaluate((asked) => window.matchMedia(asked).matches, query), `the window asks for ${setting}`).toBe(true)
+    await expect.poll(async () => (await stackOf(page)).mask, { message: `the mask with ${setting}` }).toBe('none')
+    const asked = await stackOf(page)
+    expect(asked.below, 'more stands below').toBe(true)
+    expect(asked.more, 'the text that the stack holds beyond its box').toBeGreaterThan(1)
+    expect(asked.scrollbar, `the width of the scroll bar with ${setting}`).not.toBe('none')
   })
 }
 

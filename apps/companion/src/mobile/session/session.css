@@ -27,20 +27,35 @@
  * `--ms-banners-room` from the session that holds it (the head and the bar around the pane take a share of
  * the screen that grows with the text, so a share of the screen would not be the session's). What does not
  * fit scrolls inside the stack, which rests at its top (the title of the first notice is in view). A finger
- * on it scrolls it and does not pass the scroll on to the page at its end; no bar is drawn over the
- * notices, as in the conversation's pane. Where the closed form fits, the notices are shorter than the
- * bound and nothing here shows.
+ * on it scrolls it and does not pass the scroll on to the page at its end. A control that the focus brings
+ * into view (a key, a screen reader's cursor) is put clear of the soft edge below: the stack keeps the edge's
+ * own size as scroll padding, so the edge never covers a control's words or its focus ring. Where the closed
+ * form fits, the notices are shorter than the bound and nothing here shows.
  */
 .ms-banners {
   max-block-size: var(--ms-banners-room, none);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  scrollbar-width: none;
+  scroll-padding-block: var(--ms-fade, 1.3rem);
 }
 
-.ms-banners::-webkit-scrollbar {
-  display: none;
+/*
+ * No bar is drawn over the notices, as in the conversation's pane. Where the person asked for forced colours
+ * or more contrast the soft edge is not drawn (below), and the system's own bar shows in its place: the cut
+ * text would otherwise be the only sign that the stack scrolls. The two queries are nested, each negated, so
+ * that the bar is hidden only where neither setting is on.
+ */
+@media not all and (forced-colors: active) {
+  @media not all and (prefers-contrast: more) {
+    .ms-banners {
+      scrollbar-width: none;
+    }
+
+    .ms-banners::-webkit-scrollbar {
+      display: none;
+    }
+  }
 }
 
 .ms-banners:focus-visible {
@@ -56,7 +71,7 @@
  * while nothing scrolls, and the closed form is not under it: the bound leaves it the room. The mask
  * follows the scroll position and does not move by itself, so reduced motion has nothing to take away.
  * Where the person asked for forced colours or more contrast it is not drawn, so that no word is dimmed
- * and the cut stands as a plain edge.
+ * and the cut stands as a plain edge, with the system's scroll bar beside it (above).
  */
 .ms-banners[data-below] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--ms-fade, 1.3rem)), transparent);
