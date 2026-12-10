@@ -365,7 +365,8 @@ pub enum Resumable {
     Nothing,
     /// An attempt that was waiting for its owner: this run takes it up.
     Attempt(Box<PendingAttempt>),
-    /// An attempt whose stop was marked: it is ended, never taken up.
+    /// An attempt whose stop was marked, or whose computer the person forgot: it is ended, never
+    /// taken up.
     Stopped,
 }
 
@@ -841,11 +842,22 @@ impl PairedHosts {
     }
 
     /// What a launch finds of the attempt an earlier run left, from one read of the file. A file
-    /// that cannot be read is no attempt to take up, as before.
+    /// that cannot be read is no attempt to take up, as before, and an attempt whose computer the
+    /// person forgot (the paired-host file holds a mark for it) is ended and never taken up, as a
+    /// stopped one is: taking it up would dial a computer that is no longer paired. Where the
+    /// paired-host file cannot be read, the attempt is taken up as before, and its record fails on
+    /// that file.
     #[must_use]
     pub fn resumable_attempt(&self) -> Resumable {
         match self.stored_attempt() {
             Ok(Some(stored)) if stored.stopped => Resumable::Stopped,
+            Ok(Some(stored))
+                if self
+                    .marks()
+                    .is_ok_and(|marks| marks.contains(&stored.attempt.host_device_id)) =>
+            {
+                Resumable::Stopped
+            }
             Ok(Some(stored)) => Resumable::Attempt(Box::new(stored.attempt)),
             Ok(None) | Err(_) => Resumable::Nothing,
         }

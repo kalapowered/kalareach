@@ -15,7 +15,7 @@ use std::time::Duration;
 use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
-    AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt,
+    AttemptMode, FirstWrite, ForgetOutcome, PairedHost, PairedHosts, PendingAttempt, Resumable,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
@@ -809,6 +809,38 @@ fn the_clear_after_a_refused_first_write_leaves_another_attempt_and_a_stopped_on
         marks(&records),
         vec![id_of(&forgotten)],
         "the mark stands with the stopped file"
+    );
+}
+
+/// A launch ends the attempt of a computer that the file holds a mark for, as it ends a stopped one,
+/// and takes up the attempt of another computer. Where the paired-host file cannot be read, the
+/// attempt is taken up as before.
+#[test]
+fn a_launch_ends_the_attempt_of_a_marked_computer_and_takes_up_another_computers() {
+    let (forgotten, kept) = (host(1), host(5));
+    let pending = waiting(&forgotten, 1, AttemptMode::Direct);
+    let (_directory, records) = marked_with_attempt(&forgotten, &kept, &pending);
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Stopped),
+        "the attempt of the marked computer is ended"
+    );
+
+    let other = waiting(&kept, 2, AttemptMode::Direct);
+    std::fs::write(attempt_file(&records), attempt_bytes(&other)).expect("another attempt");
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Attempt(_)),
+        "the attempt of another computer is taken up while the mark stands"
+    );
+
+    std::fs::write(attempt_file(&records), attempt_bytes(&pending)).expect("the attempt again");
+    std::fs::write(
+        records.directory().join("hosts.json"),
+        b"this is not the paired hosts",
+    )
+    .expect("a file that cannot be read");
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Attempt(_)),
+        "where the paired hosts cannot be read, the answer of before stands"
     );
 }
 

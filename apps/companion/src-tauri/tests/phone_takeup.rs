@@ -1551,6 +1551,81 @@ async fn a_forget_that_the_attempt_keeps_waiting_fails_and_changes_nothing() {
     waited_for.stop().await;
 }
 
+/// A launch takes up no attempt of a computer that the person forgot, where the forget could not
+/// read the attempt's file: the pairing is one that the host committed, so a launch that took the
+/// attempt up would dial the host and record it again. The launch ends the attempt with no dial,
+/// and no record of the computer is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_launch_ends_the_attempt_of_a_computer_that_was_forgotten_unread_and_dials_nothing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let waited_for = Host::start(&owner).await;
+    let phone = unpaired_phone(&waited_for);
+    let companion = &phone.companion;
+    let awaiting = awaiting_under(
+        &phone,
+        &waited_for,
+        &owner,
+        proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    let device = companion.device();
+    let hosts = &device.pairing().hosts;
+    let held = hosts.hold_before_attempt_write();
+    awaiting.approved_without_waiting(&waited_for, &owner).await;
+    assert!(
+        tokio::task::block_in_place(|| held.wait_reached(TAKEN_WITHIN)),
+        "the attempt of the committed pairing reached its next write of the records"
+    );
+
+    // The forget finds the attempt's file unreadable for a moment, so it marks the computer and
+    // leaves the file, which reads again at the next launch.
+    let Ok(Some(pending)) = hosts.waiting_attempt() else {
+        panic!("the attempt waits for its file to be written");
+    };
+    let file = hosts.directory().join("attempt.json");
+    let readable = std::fs::read(&file).expect("the attempt's file");
+    std::fs::write(&file, b"this is not an attempt").expect("a file that cannot be read");
+    hosts
+        .forget_if(pending.host_device_id, DeviceId::new(kr_ipc::new_uuid()))
+        .expect("the forget answers");
+    std::fs::write(&file, readable).expect("the file reads again");
+
+    let control = LinkControl::new();
+    let mut parts = support::parts(Arc::clone(&phone.secrets), Arc::clone(&phone.room));
+    support::govern(&mut parts, &control);
+    let second = Companion::start(
+        phone.data.path(),
+        parts,
+        Arc::new(NoOwner),
+        StubIntake::holding("", false),
+    );
+    assert!(
+        until_no_attempt_stands(&second, TAKEN_WITHIN).await,
+        "the launch ended the attempt of the forgotten computer"
+    );
+    assert_eq!(
+        control.dialled() + control.asked(),
+        0,
+        "the launch connected to nothing"
+    );
+    assert!(
+        matches!(second.device().view().state, AttemptState::Idle),
+        "the launch took nothing up"
+    );
+    assert!(
+        listed_by(&second).is_empty(),
+        "the computer is not recorded"
+    );
+
+    held.release();
+    tokio::time::sleep(QUIET).await;
+    assert!(
+        listed_by(companion).is_empty(),
+        "the task that was held records nothing once it goes on"
+    );
+    waited_for.stop().await;
+}
+
 /// A pairing whose attempt still stands is not owed: a decision that is asked for while the attempt
 /// waits takes nothing, and the pairing is taken, once, when the attempt has cleared its file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
