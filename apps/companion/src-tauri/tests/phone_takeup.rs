@@ -1489,3 +1489,168 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     );
     live.stop().await;
 }
+
+/// Two decisions asked for at once start one keeper: they are made one after the other, and the
+/// second finds the keeper that the first started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_decisions_asked_for_at_once_start_one_keeper() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    list_without_an_application(data.path(), &host, "Studio");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let before = state.contact_owner().stand().choice;
+
+    let (first, second) = (
+        companion.app.handle().clone(),
+        companion.app.handle().clone(),
+    );
+    let asked = tokio::time::timeout(TAKEN_WITHIN, async {
+        tokio::join!(
+            companion_tauri::hosts::take_up_now(&first),
+            companion_tauri::hosts::take_up_now(&second)
+        )
+    })
+    .await;
+    assert!(asked.is_ok(), "both asks are answered");
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    until_no_choice_is_under_way(companion).await;
+    // The device's own wake at its start can take the pairing before the case asks: then the two
+    // decisions choose nothing, and otherwise they choose once.
+    let made = state.contact_owner().stand().choice - before;
+    assert!(
+        made <= 1,
+        "no more than one choice was made for the two decisions: {made}"
+    );
+    host.stop().await;
+}
+
+/// A host that is paired with again while its keeper runs is reached by a keeper of the new
+/// pairing, and the old pairing's keeper is let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new_pairing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let first = list_without_an_application(data.path(), &host, "Studio");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    until_no_choice_is_under_way(companion).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let owner_of_the_choice = Arc::clone(state.contact_owner());
+    let old = PairingId::of(&first);
+    assert!(
+        owner_of_the_choice.keeps_pairing(&old),
+        "a keeper runs for the first pairing"
+    );
+    let chosen = owner_of_the_choice.stand().choice;
+
+    let mut again = first;
+    again.device_id = DeviceId::new(kr_ipc::new_uuid());
+    let new = PairingId::of(&again);
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(again)
+        .expect("the host is paired with again");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        owner_of_the_choice.keeps_pairing(&new),
+        "a keeper runs for the new pairing"
+    );
+    assert!(
+        !owner_of_the_choice.keeps_pairing(&old),
+        "the old pairing's keeper is let go"
+    );
+    assert_eq!(
+        owner_of_the_choice.stand().choice,
+        chosen + 1,
+        "one choice made the change"
+    );
+    host.stop().await;
+}
+
+/// A computer that reaches its own host takes no pairing that arrives: the pairing is seen, so a
+/// computer whose own host goes down later never takes one that it refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_that_reaches_its_own_host_sees_a_pairing_that_arrives_and_takes_none() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    drop(state.contact_owner().choose(
+        &companion_tauri::contact::Target::Local,
+        "the host on this machine",
+    ));
+    let chosen = state.contact_owner().stand().choice;
+
+    let record = paired_with(&host, "Studio");
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(record.clone())
+        .expect("a pairing arrives");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert!(is_seen(companion, &record), "the pairing is seen");
+    assert_eq!(in_use(companion), None, "none is taken");
+    assert_eq!(
+        state.contact_owner().stand().choice,
+        chosen,
+        "no choice was made"
+    );
+    host.stop().await;
+}
+
+/// A host in use that the file names, on a computer that reaches its own host, starts no keeper.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_that_reaches_its_own_host_starts_no_keeper_for_a_stored_host() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record))),
+        seen: marks_of(std::slice::from_ref(&record)),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    drop(state.contact_owner().choose(
+        &companion_tauri::contact::Target::Local,
+        "the host on this machine",
+    ));
+    let chosen = state.contact_owner().stand().choice;
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        !state.contact_owner().keeps_pairing(&PairingId::of(&record)),
+        "no keeper runs for the stored host"
+    );
+    assert_eq!(
+        state.contact_owner().stand().choice,
+        chosen,
+        "no choice was made"
+    );
+    host.stop().await;
+}

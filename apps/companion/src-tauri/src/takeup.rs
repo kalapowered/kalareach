@@ -742,4 +742,118 @@ mod tests {
             assert_eq!(name_of(raw), shown, "{raw:?}");
         }
     }
+
+    /// Wakes that arrive together are one, and none is lost: a wake while no one waits is kept for
+    /// the next wait.
+    #[tokio::test(start_paused = true)]
+    async fn wakes_coalesce_and_none_is_lost() {
+        let slot = Slot::new();
+        slot.wake();
+        slot.wake();
+        slot.wake.notified().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+                .await
+                .is_err(),
+            "two wakes that came together gave one decision"
+        );
+        slot.wake();
+        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+            .await
+            .expect("a wake that came while nobody waited is kept");
+    }
+
+    /// A return cuts the wait between two tries once, and the next wait is whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_return_cuts_the_pace_once() {
+        let slot = Slot::new();
+        slot.returned.notify_one();
+        let begun = Instant::now();
+        slot.pace(Duration::from_secs(30)).await;
+        assert!(
+            begun.elapsed() < Duration::from_secs(1),
+            "the return cut the wait"
+        );
+        let begun = Instant::now();
+        slot.pace(Duration::from_secs(30)).await;
+        assert_eq!(
+            begun.elapsed(),
+            Duration::from_secs(30),
+            "the next wait is whole"
+        );
+    }
+
+    /// A slot that no task serves answers a return at once, and one that a task serves answers it
+    /// when a decision that began after the call has ended: not the one that was under way, and not
+    /// the retries that follow.
+    #[tokio::test(start_paused = true)]
+    async fn a_return_is_answered_by_the_decision_that_begins_after_it() {
+        let idle = Slot::new();
+        tokio::time::timeout(Duration::from_secs(1), idle.take_up_now())
+            .await
+            .expect("a slot with no task answers at once");
+
+        let slot = Arc::new(Slot::new());
+        slot.open.store(true, Ordering::Release);
+        // The first decision is under way when the return comes.
+        slot.begun.store(1, Ordering::Release);
+        let asked = Arc::clone(&slot);
+        let mut ask = Box::pin(async move { asked.take_up_now().await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut ask)
+                .await
+                .is_err(),
+            "the return waits for a decision"
+        );
+        slot.ended.send_replace(1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut ask)
+                .await
+                .is_err(),
+            "the decision that was under way does not answer it"
+        );
+        slot.begun.store(2, Ordering::Release);
+        slot.ended.send_replace(2);
+        tokio::time::timeout(Duration::from_secs(1), &mut ask)
+            .await
+            .expect("the decision that began after the call answers it");
+    }
+
+    /// A keeper's task that ends, is aborted or panics wakes the slot, so the decision looks again.
+    #[tokio::test(start_paused = true)]
+    async fn a_keeper_that_ends_is_aborted_or_panics_wakes_the_slot() {
+        let slot = Arc::new(Slot::new());
+
+        let ended = Arc::clone(&slot);
+        tokio::spawn(async move {
+            let _wakes = WakeOnDrop(ended);
+        })
+        .await
+        .expect("the task ends");
+        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+            .await
+            .expect("an end wakes the slot");
+
+        let aborted = Arc::clone(&slot);
+        let keeper = tokio::spawn(async move {
+            let _wakes = WakeOnDrop(aborted);
+            std::future::pending::<()>().await;
+        });
+        tokio::task::yield_now().await;
+        keeper.abort();
+        assert!(keeper.await.is_err(), "the task was aborted");
+        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+            .await
+            .expect("an abort wakes the slot");
+
+        let panicked = Arc::clone(&slot);
+        let keeper = tokio::spawn(async move {
+            let _wakes = WakeOnDrop(panicked);
+            panic!("a keeper that panics");
+        });
+        assert!(keeper.await.is_err(), "the task panicked");
+        tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
+            .await
+            .expect("a panic wakes the slot");
+    }
 }

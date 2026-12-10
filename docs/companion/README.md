@@ -398,6 +398,14 @@ module:
   choice by hand mends it. A bare host identity written by an earlier build is migrated when the
   application opens; a device that could not write the migrated file refuses to start a pairing
   until it can.
+- Which computer a paired phone talks to is decided in one place, from these records: the list of
+  paired computers, `command-host` and the attempt that may still wait. The decision runs when a
+  pairing ends, when the application starts and when it returns to the front, and it never takes
+  a pairing that the person left, that is still being made or that the person stopped. When a read
+  or a write fails, the connection's state says why in one plain sentence, with no path and no
+  system number (those go to the log), and the decision tries again by itself at the pace of the
+  keeper's own retries. A sentence is shown only while no connection is held and no choice or
+  keeper has words of its own, and a choice by hand takes it away.
 - The last release matrix this computer accepted from the managed service is kept in
   `release-matrix`, and it is read again at start, when a pairing attempt starts, when the
   application comes to the front and when the phone unlocks, whenever the kept copy is six hours old
