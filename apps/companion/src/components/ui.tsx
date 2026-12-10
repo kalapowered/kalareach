@@ -1673,17 +1673,12 @@ export function Sheet({
     [place, reduced]
   )
 
-  // A drag that was asked to dismiss the surface and did not leaves it where the finger let go. How
-  // many have been asked is counted, and the surface answers each once the update that may have
-  // closed it has been drawn: if it is still open, it goes back to rest. It does not keep the
-  // velocity of the flick that was refused, which would throw it off the screen before it came back.
-  const [dismissals, setDismissals] = useState(0)
-  const dismissalsAnswered = useRef(0)
-  useEffect(() => {
-    if (dismissals === dismissalsAnswered.current) return
-    dismissalsAnswered.current = dismissals
-    if (open) returnToRest(0)
-  }, [dismissals, open, returnToRest])
+  // Whether the surface is open as it was last drawn: a dismissal that was asked for is answered
+  // once the update that may have closed it has been drawn.
+  const drawnOpen = useRef(open)
+  useLayoutEffect(() => {
+    drawnOpen.current = open
+  })
 
   // A surface that becomes held under a finger lets go of the drag and goes back to rest.
   useEffect(() => {
@@ -1897,8 +1892,12 @@ export function Sheet({
             }
             if (shouldDismiss(offset, velocity, height)) {
               close()
-              // Whether the surface was let go is seen once the update has been drawn.
-              setDismissals((count) => count + 1)
+              // A dismissal that was asked for and refused leaves the surface where the finger let
+              // go: it goes back to rest, without the velocity of the flick that was refused, which
+              // would throw it off the screen before it came back.
+              queueMicrotask(() => {
+                if (drawnOpen.current) returnToRest(0)
+              })
               return
             }
             returnToRest(velocity)
