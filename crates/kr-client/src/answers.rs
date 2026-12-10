@@ -571,6 +571,23 @@ impl AnswerFailure {
     }
 }
 
+impl AnswerFailure {
+    /// What is known of the request this failure is of: not sent when nothing was written, the
+    /// computer's refusal when it gave a definite word, and otherwise what the error alone says
+    /// when the stage is lost.
+    #[must_use]
+    pub fn known(&self) -> crate::error::Known {
+        use crate::error::{Evidence, Known};
+        if !self.written {
+            return Known::NotSent;
+        }
+        match &*self.error {
+            ClientError::Host(_) | ClientError::Refused { .. } if self.settled() => Known::Refused,
+            error => error.known(Evidence::Unplaced),
+        }
+    }
+}
+
 impl From<ClientError> for AnswerFailure {
     fn from(error: ClientError) -> Self {
         Self {

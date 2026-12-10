@@ -486,6 +486,83 @@ impl ClientError {
     }
 }
 
+/// What is known of one request that failed: whether the computer refused it, whether nothing of it
+/// left this device, or neither.
+///
+/// It is what a person is told and what decides whether the act is offered again. It comes from the
+/// stage the request reached and the evidence of the operation, never from an error's type or code
+/// alone: the library and its callers build [`ClientError::Host`] and [`ProtocolError`] values of
+/// their own, so neither proves that the computer answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Known {
+    /// The computer answered and refused the request.
+    Refused,
+    /// It is proven that nothing of the request left this device.
+    NotSent,
+    /// Anything else: a whole write, a part of one, a lost answer, the computer's own word that it
+    /// cannot say, or a stage the code lost.
+    Unknown,
+}
+
+/// What the caller of [`ClientError::known`] can vouch for about where the error came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evidence {
+    /// The error came out of a submitted mutation ([`crate::session::Session::mutate`] or its send
+    /// family). There the computer's refusals are answers, a connection that ended, a value that
+    /// could not be encoded and a transport that failed arise only before a frame left, and a write
+    /// that failed or a wait that ended is [`ClientError::SubmissionUncertain`].
+    Submission,
+    /// Any other caller: a read, a connection being opened, a conversion that lost its stage.
+    Unplaced,
+}
+
+impl ClientError {
+    /// What is known of the request that failed with this error, given what the caller can vouch
+    /// for.
+    ///
+    /// The one sort of failures by what is known of the request. It names every variant and has no
+    /// arm for the rest, so a new variant does not compile until it has a value. A variant that
+    /// the library or a caller also builds from its own checks ([`Self::Host`],
+    /// [`Self::ResyncRequired`]) is the computer's answer only under [`Evidence::Submission`].
+    #[must_use]
+    pub fn known(&self, evidence: Evidence) -> Known {
+        let submitted = matches!(evidence, Evidence::Submission);
+        match self {
+            Self::Host(_) | Self::ResyncRequired => {
+                if submitted {
+                    Known::Refused
+                } else {
+                    Known::Unknown
+                }
+            }
+            // A managed service's refusal is always the service's own answer.
+            Self::Refused { .. } => Known::Refused,
+            // The computer's own word that it cannot say, and a send whose outcome was lost.
+            Self::OutcomeUnknown { .. } | Self::SubmissionUncertain { .. } => Known::Unknown,
+            Self::ConnectionEnded | Self::Cbor(_) | Self::Transport(_) | Self::Ipc(_) => {
+                if submitted {
+                    Known::NotSent
+                } else {
+                    Known::Unknown
+                }
+            }
+            Self::Withheld
+            | Self::NoActionWindow
+            | Self::TooManyOutstandingMutations { .. }
+            | Self::TooManyUnresolvedActions { .. }
+            | Self::Misdirected { .. }
+            | Self::OtherHost
+            | Self::StillAccounting
+            | Self::WrongEffect { .. }
+            | Self::UnsupportedVersion { .. }
+            | Self::ServiceNotConfigured(_)
+            | Self::ProxyLogin(_)
+            | Self::Draft(_) => Known::NotSent,
+        }
+    }
+}
+
 /// The result of a client operation.
 pub type Result<T> = std::result::Result<T, ClientError>;
 
@@ -533,5 +610,86 @@ mod tests {
         ] {
             assert!(is_definite(code), "{code:?}");
         }
+    }
+
+    /// What is known of a failed request comes from the variant and the evidence of the caller:
+    /// the computer's own refusals are answers only where the caller holds an answer, a variant that
+    /// can follow a write is unknown wherever the stage is lost, and a variant that is only ever
+    /// raised before a frame left is never sent. `Transport` and `Ipc` are not built here: their
+    /// values are held by the exhaustive match, which does not compile without them.
+    #[test]
+    fn what_is_known_of_a_failed_request_comes_from_the_variant_and_the_evidence() {
+        use kr_protocol::scalars::Uuid;
+
+        let action_id = kr_protocol::ids::ActionId::new(Uuid::from_bytes([0xa1; 16]));
+        let said = || ProtocolError::new(ErrorCode::PermissionDenied, "the host said");
+        let service = ClientError::Refused {
+            error: said(),
+            retry_after_seconds: None,
+            action: UserAction::Wait,
+            service_code: None,
+            alternatives: Alternatives::none(),
+        };
+        // (error, evidence is a submission, evidence is not placed)
+        let table = [
+            (ClientError::Host(said()), Known::Refused, Known::Unknown),
+            (ClientError::ResyncRequired, Known::Refused, Known::Unknown),
+            (service, Known::Refused, Known::Refused),
+            (
+                ClientError::OutcomeUnknown {
+                    action_id,
+                    error: ProtocolError::new(ErrorCode::OutcomeUnknown, "it cannot say"),
+                },
+                Known::Unknown,
+                Known::Unknown,
+            ),
+            (
+                ClientError::SubmissionUncertain { action_id },
+                Known::Unknown,
+                Known::Unknown,
+            ),
+            (ClientError::ConnectionEnded, Known::NotSent, Known::Unknown),
+            (
+                ClientError::Cbor(Shown::said("a value that cannot be encoded")),
+                Known::NotSent,
+                Known::Unknown,
+            ),
+            (ClientError::Withheld, Known::NotSent, Known::NotSent),
+            (ClientError::NoActionWindow, Known::NotSent, Known::NotSent),
+            (
+                ClientError::TooManyOutstandingMutations { limit: 1 },
+                Known::NotSent,
+                Known::NotSent,
+            ),
+            (
+                ClientError::TooManyUnresolvedActions { limit: 1 },
+                Known::NotSent,
+                Known::NotSent,
+            ),
+            (
+                ClientError::Misdirected { repeating: false },
+                Known::NotSent,
+                Known::NotSent,
+            ),
+            (ClientError::OtherHost, Known::NotSent, Known::NotSent),
+            (ClientError::StillAccounting, Known::NotSent, Known::NotSent),
+            (
+                ClientError::ServiceNotConfigured("a service"),
+                Known::NotSent,
+                Known::NotSent,
+            ),
+        ];
+        for (error, submitted, unplaced) in &table {
+            assert_eq!(error.known(Evidence::Submission), *submitted, "{error:?}");
+            assert_eq!(error.known(Evidence::Unplaced), *unplaced, "{error:?}");
+        }
+        // A library refusal built from its own check is a `Host` value too: only the evidence of
+        // the caller says whether the computer answered.
+        let own = ClientError::refusal(ErrorCode::InvalidArgument, Shown::said("its own check"));
+        assert_eq!(own.known(Evidence::Unplaced), Known::Unknown);
+        assert_eq!(
+            serde_json::to_value(Known::NotSent).expect("serialises"),
+            "not_sent"
+        );
     }
 }
