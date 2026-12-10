@@ -1710,8 +1710,10 @@ fn lingering_is_turned_on_only_where_the_boot_start_is_chosen() {
         let outcome = format!("{:?}", outcome(&results, Step::Linger));
         (outcome, stand.calls())
     };
-    // No boot start, no read of lingering.
-    let (outcome, calls) = linger(false, &["keys-directory"], false);
+    // No boot start can be chosen (the keys are in a keyring), no read of lingering. Where the keys
+    // are in the owner-only directory, the run chooses the boot start itself and takes lingering
+    // with it: the course takes both steps or neither.
+    let (outcome, calls) = linger(false, &["keys-keyring"], false);
     assert_eq!(outcome, "NotNeeded");
     assert!(!calls.contains(&Call::LingerStatus) && !calls.contains(&Call::LingerEnable));
     // macOS has no lingering.
