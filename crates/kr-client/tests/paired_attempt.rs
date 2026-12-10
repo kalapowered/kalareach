@@ -429,8 +429,12 @@ fn hosts_file(records: &PairedHosts) -> serde_json::Value {
 }
 
 /// The marks that `hosts.json` holds: the identities of the computers forgotten while their attempt
-/// could not be read or proved removed. A file with no mark has no member, byte for byte.
+/// could not be read or proved removed. A file with no mark has no member, byte for byte, and a
+/// store that has no file yet, because no write of it has gone through, holds none.
 fn marks(records: &PairedHosts) -> Vec<serde_json::Value> {
+    if !records.directory().join("hosts.json").exists() {
+        return Vec::new();
+    }
     hosts_file(records)
         .get("forgotten")
         .and_then(serde_json::Value::as_array)
