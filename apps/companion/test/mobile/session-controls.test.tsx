@@ -231,7 +231,8 @@ describe("the phone's terminal control switch", () => {
     await waitFor(() => {
       expect(control).toHaveAttribute('aria-checked', 'false')
     })
-    expect(screen.getByText(LOST_CONTROL)).toBeInTheDocument()
+    // The reason stands in the status line above the keys (the switch's own description repeats it for a screen reader).
+    expect(within(screen.getByTestId('terminal-status')).getByText(LOST_CONTROL)).toBeInTheDocument()
   })
 
   it('takes the control with one tap, and gives it back with one', async () => {
@@ -306,7 +307,10 @@ describe('what reaches the terminal without the control', () => {
     expect(screen.getByRole('group', { name: 'Move the window' })).toBeInTheDocument()
     await person.keyboard('{Escape}')
     expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
-    expect(more).toHaveFocus()
+    // A press on the opener takes no focus and the tray takes none, so Escape has none to give back: the
+    // keyboard of a program's field would stay up.
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    expect(more).not.toHaveFocus()
   })
 })
 
