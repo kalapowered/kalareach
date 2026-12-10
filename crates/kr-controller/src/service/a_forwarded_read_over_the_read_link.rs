@@ -500,24 +500,41 @@ async fn a_link_the_worker_ended_since_is_replaced_once_and_the_check_runs_befor
 }
 
 /// The read is sent again only once, and only over a link that came out of the slot: a fresh link
-/// that fails is the read's failure.
+/// that fails is the read's failure, whether it is the first link of the read or the one that
+/// replaced an old link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fresh_link_that_fails_is_not_tried_again() {
     tokio::time::timeout(CASE_DEADLINE, async {
-        let (silent, script) = worker_that(vec![Behaviour::AnswerThenEnd, Behaviour::End]).await;
+        let (silent, script) = worker_that(vec![
+            Behaviour::End,
+            Behaviour::AnswerThenEnd,
+            Behaviour::End,
+        ])
+        .await;
+
+        // The slot is empty, so the first link is a fresh one, and it fails: the read fails, and
+        // no second link is opened for it.
+        let failed = read_within(&silent, LONG_PATIENCE, &always).await;
+        assert!(failed.is_err(), "the fresh link failed");
+        assert_eq!(script.connections(), 1, "no second link");
+        assert_eq!(script.reads().len(), 1, "no second request");
+        assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+
+        // A link that answers and is then ended by the worker is an old one when it is next taken
+        // from the slot: the read goes again over one fresh link, which fails, and that is the
+        // read's failure too.
         read_within(&silent, LONG_PATIENCE, &always)
             .await
             .expect("the worker answers");
         script
-            .until("the worker ended the connection", |script| {
-                script.ended.load(Ordering::SeqCst) == 1
+            .until("the worker ended the second connection", |script| {
+                script.ended.load(Ordering::SeqCst) == 2
             })
             .await;
-
         let failed = read_within(&silent, LONG_PATIENCE, &always).await;
-        assert!(failed.is_err(), "the fresh link failed");
-        assert_eq!(script.connections(), 2, "no third link");
-        assert_eq!(script.reads().len(), 2, "no third request");
+        assert!(failed.is_err(), "the replacing link failed");
+        assert_eq!(script.connections(), 3, "no fourth link");
+        assert_eq!(script.reads().len(), 3, "no fourth request");
         assert!(!slot_holds_a_link(&silent).await, "the link was closed");
         end(silent).await;
     })
