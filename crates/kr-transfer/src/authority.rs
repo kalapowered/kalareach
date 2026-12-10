@@ -2964,9 +2964,12 @@ fn refusal_of(escape: &Escape, kind: Option<std::io::ErrorKind>, last_name: bool
 ///
 /// A socket does not open at all (the platform says no device stands behind it), and a device with
 /// nothing behind it fails the same way. Neither is another failure: each is an object that is not
-/// a regular file. The directory is asked about the name without following it, with no second open
-/// that could wait. Whichever the name holds by the time it is asked, the open failed: this
-/// chooses the words, never the outcome.
+/// a regular file. On Unix the directory is asked about the name without following it, which is
+/// one look at the name (`fstatat` with no follow) and opens nothing that could wait. Whichever
+/// the name holds by the time it is asked, the open failed: this chooses the words, never the
+/// outcome. Windows has no such look: the library's metadata look there opens a handle to the
+/// name's attributes, which can wait as an open does, so the refusal stays as the open gave it.
+#[cfg(unix)]
 fn refusal_after_failed_open(directory: &Dir, name: &str, refusal: OpenRefusal) -> OpenRefusal {
     if refusal != OpenRefusal::Failed {
         return refusal;
@@ -2979,6 +2982,16 @@ fn refusal_after_failed_open(directory: &Dir, name: &str, refusal: OpenRefusal) 
         return refusal;
     }
     refusal_for_kind(&kind)
+}
+
+/// Leaves the refusal as the open gave it: see the Unix form of this function for why.
+#[cfg(not(unix))]
+const fn refusal_after_failed_open(
+    _directory: &Dir,
+    _name: &str,
+    refusal: OpenRefusal,
+) -> OpenRefusal {
+    refusal
 }
 
 /// Says why an opened object is not a regular file.
