@@ -173,17 +173,23 @@
  * takes the view of a link from the boxes that clip it. A box that hugs the text would take the room that a
  * finger needs round the words of a link on the first or the last line, or at the start of a line. So the
  * box is drawn with the bubble's own padding at the sides and half the least size above and below, and its
- * margin takes the room back: nothing in the row moves.
+ * margin takes the room back: nothing in the row moves. Where the text is cut the box has no room below: the
+ * words under the cut stay hidden, and the view of a link ends where the cut does.
  */
 .m-node[data-row='message'] .m-clip {
-  --clip-room: max(var(--gap-3), calc(var(--target) / 2));
-  margin: calc(-1 * var(--clip-room)) calc(-1 * var(--gap-4));
-  padding: var(--clip-room) var(--gap-4);
-  max-block-size: calc(12 * 1lh + 2 * var(--clip-room));
+  --clip-above: max(var(--gap-3), calc(var(--target) / 2));
+  --clip-below: var(--clip-above);
+  margin: calc(-1 * var(--clip-above)) calc(-1 * var(--gap-4)) calc(-1 * var(--clip-below));
+  padding: var(--clip-above) var(--gap-4) var(--clip-below);
+  max-block-size: calc(12 * 1lh + var(--clip-above) + var(--clip-below));
+}
+
+.m-node[data-row='message'] .m-clip[data-cut] {
+  --clip-below: 0px;
 }
 
 .m-node[data-row='message'] .m-clip[data-more] {
-  max-block-size: calc(40 * 1lh + 2 * var(--clip-room));
+  max-block-size: calc(40 * 1lh + var(--clip-above) + var(--clip-below));
 }
 
 .m-pre {

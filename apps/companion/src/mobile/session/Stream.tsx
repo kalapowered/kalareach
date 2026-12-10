@@ -452,7 +452,7 @@ function Clipped({
   }, [more, signature])
   return (
     <>
-      <div className="m-clip" data-more={more ? '' : undefined} ref={box}>
+      <div className="m-clip" data-more={more ? '' : undefined} data-cut={cut ? '' : undefined} ref={box}>
         <div ref={text}>{children}</div>
       </div>
       {cut || more ? (
