@@ -4680,13 +4680,13 @@ async fn a_line_written_after_the_close_moves_the_mark_to_its_own_time() {
     );
 }
 
-/// The binding of the routing package ends while the agent runs, because the snapshot `ending`
-/// makes of its package says so. A caller whose history begins after the last line the agent said,
-/// and before the binding ended, is told of service.
-async fn a_session_stays_served_when_a_snapshot_ends_its_binding(
+/// The agent says one line and the binding of the routing package ends while the agent runs,
+/// because the snapshot `ending` makes of its package says so. Returns the world and two moments a
+/// caller's history can begin at: one before the line, and one after the line and before the end.
+/// The cases that call it hold the answers in their own bodies.
+async fn a_binding_that_a_snapshot_ends_after_a_line(
     ending: impl FnOnce(kr_protocol::admission::AdmittedPackage) -> testing::Snapshot,
-) {
-    use kr_protocol::agent::ConversationService::{Absent, Served};
+) -> (World, TimestampMs, TimestampMs) {
     let world = World::in_a_turn().await;
     let package = testing::admitted(&world.source);
     let first_moment = kr_ipc::now_ms();
@@ -4716,6 +4716,21 @@ async fn a_session_stays_served_when_a_snapshot_ends_its_binding(
         world.broker.binding_record(binding_id()).is_none(),
         "the binding ended"
     );
+    (world, first_moment, before_the_end)
+}
+
+/// A revocation under the policy that ends the binding at once. A caller whose history begins after
+/// the last line the agent said, and before the binding ended, is told of service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_stays_served_when_its_binding_is_revoked_while_its_agent_runs() {
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let (world, first_moment, before_the_end) =
+        a_binding_that_a_snapshot_ends_after_a_line(|package| testing::Snapshot {
+            policy: kr_protocol::admission::RevocationPolicy::DisableAtOnce,
+            releases: vec![revoked_release(&package)],
+            ..testing::Snapshot::admitting(2, vec![package])
+        })
+        .await;
 
     assert_eq!(
         conversation_of(&world, &history_from(first_moment.get())),
@@ -4734,28 +4749,37 @@ async fn a_session_stays_served_when_a_snapshot_ends_its_binding(
     );
 }
 
-/// A revocation under the policy that ends the binding at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_stays_served_when_its_binding_is_revoked_while_its_agent_runs() {
-    a_session_stays_served_when_a_snapshot_ends_its_binding(|package| testing::Snapshot {
-        policy: kr_protocol::admission::RevocationPolicy::DisableAtOnce,
-        releases: vec![revoked_release(&package)],
-        ..testing::Snapshot::admitting(2, vec![package])
-    })
-    .await;
-}
-
-/// A release that the installation no longer names, which ends its binding at the next boundary.
+/// A release that the installation no longer names, which ends its binding at the next boundary. A
+/// caller whose history begins after the last line the agent said, and before the binding ended, is
+/// told of service.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_stays_served_when_its_release_ends_at_the_next_boundary_while_its_agent_runs() {
-    a_session_stays_served_when_a_snapshot_ends_its_binding(|package| testing::Snapshot {
-        releases: vec![kr_protocol::admission::ReleaseState {
-            ends_at_next_boundary: true,
-            ..testing::release_of(&package)
-        }],
-        ..testing::Snapshot::admitting(2, vec![package])
-    })
-    .await;
+    use kr_protocol::agent::ConversationService::{Absent, Served};
+    let (world, first_moment, before_the_end) =
+        a_binding_that_a_snapshot_ends_after_a_line(|package| testing::Snapshot {
+            releases: vec![kr_protocol::admission::ReleaseState {
+                ends_at_next_boundary: true,
+                ..testing::release_of(&package)
+            }],
+            ..testing::Snapshot::admitting(2, vec![package])
+        })
+        .await;
+
+    assert_eq!(
+        conversation_of(&world, &history_from(first_moment.get())),
+        Served,
+        "the caller's history reaches the line"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(before_the_end.get())),
+        Served,
+        "the binding served until it ended"
+    );
+    assert_eq!(
+        conversation_of(&world, &history_from(AFTER_EVERY_MOMENT)),
+        Absent,
+        "a caller whose history begins after every moment of service is not told of it"
+    );
 }
 
 /// A notification that reports a completed item: the thread it belongs to, its identifier, the
