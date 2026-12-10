@@ -773,8 +773,14 @@
   /*
    * The foot is fixed under the body, which takes what is left and never less than the floor; the body is the one
    * thing that scrolls. The foot takes its own height where the body's floor leaves it that, and less where it does not.
+   * While a keyboard covers the screen there is no floor: the foot rests on the keyboard by its own padding and is
+   * laid out whole (the rule below), as the platform's pan of the page expects it.
    */
-  grid-template-rows: minmax(var(--view-floor), 1fr) minmax(0, auto);
+  grid-template-rows: minmax(max(0px, calc(var(--view-floor) - var(--keyboard, 0px) * 1000)), 1fr) minmax(0, auto);
+}
+
+.m-session[data-pane='terminal'][data-keyboard] {
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 /*
