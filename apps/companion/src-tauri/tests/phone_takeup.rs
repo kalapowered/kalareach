@@ -1164,6 +1164,104 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
     host.stop().await;
 }
 
+/// A stop whose mark the store refuses still sees the pairing before it clears the file, so no
+/// decision takes the pairing that the person stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_mark_is_refused_sees_the_pairing_before_it_clears_the_file() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+
+    let fault = records.fail_attempt_mark();
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("a refused mark does not hold the stop back");
+    drop(fault);
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    assert!(is_seen(companion, &record), "its pairing is seen");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes the pairing");
+    host.stop().await;
+}
+
+/// A stop whose mark the store refuses and whose seen write fails is refused and clears nothing:
+/// the attempt's file stands, the pairing under it is not taken, and once the cause is gone the
+/// stop goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_they_can() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    let blocked = phone.data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+
+    let fault = records.fail_attempt_mark();
+    let refused = companion
+        .call("pairing_stop", json!({}))
+        .expect_err("the stop is refused");
+    drop(fault);
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not keep its choice of host")),
+        "the refusal says why: {refused}"
+    );
+    assert!(
+        matches!(records.waiting_attempt(), Ok(Some(_))),
+        "nothing was cleared"
+    );
+    assert!(!is_seen(companion, &record), "the pairing is not seen");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        in_use(companion),
+        None,
+        "the pairing under the attempt is not taken"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop goes through once the writes can be made");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    assert!(is_seen(companion, &record), "its pairing is seen");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes the pairing");
+    host.stop().await;
+}
+
 /// A stop marks the file, and the attempt's own clear then leaves the mark: a decision between the
 /// two finds a pairing under a stopped file, which is not owed, and takes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

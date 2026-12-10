@@ -245,26 +245,40 @@ impl Ending {
     /// once the pairing is seen; a pairing recorded before the mark stays, and the naming of a
     /// pairing and the settling of a checkpoint keep their own rules. The mark waits for the records' writer lock, with no bound, as the task's own writes
     /// do. An attempt that ended before this mark, by a process end or a mark the store refused,
-    /// is not protected: a launch takes it up.
+    /// is not protected: a launch takes it up. A refused mark does not hold the stop back, and it
+    /// does not let the stop skip what is seen: the attempt is read again, and its pairing is seen
+    /// before the file is cleared.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
-        // Inline, as the records' other writes are. A refused mark is not told apart: the clear
-        // below answers for the file.
+        // Inline, as the records' other writes are.
         let marked = self.device.pairing.hosts.mark_stopped();
         if let Some(task) = task {
             let _ = task.await;
         }
         self.ended = true;
+        let marked = match marked {
+            Err(failure) => {
+                tracing::warn!(%failure, "the stop could not mark the waiting attempt");
+                self.device
+                    .pairing
+                    .hosts
+                    .waiting_attempt()
+                    .map(|waiting| waiting.map(|attempt| attempt.key()))
+            }
+            marked => marked,
+        };
         // The clear is the one of the attempt that the mark named, so a newer attempt that took
-        // the file after the mark keeps it. With no key (no file at the mark, a file that could not
-        // be read, or a mark that failed) it clears whatever file stands then: one that the aborted
-        // task made after the mark, or a newer attempt that another instance stored after it. It is
-        // inline, as the records' other writes are: the hold on starts stands until this has
-        // returned or unwound, so no clear can be queued behind a hold that was released.
+        // the file after the mark keeps it. With no key (no file at the mark, or a file that could
+        // not be read) it clears whatever file stands then: one that the aborted task made after
+        // the mark, or a newer attempt that another instance stored after it. It is inline, as
+        // the records' other writes are: the hold on starts stands until this has returned or
+        // unwound, so no clear can be queued behind a hold that was released.
         //
         // Before the clear, under the choice gate, the pairing that the stopped attempt made is
         // seen, so no pass takes a pairing that the person stopped. A write that fails ends the
         // step: the stopped file stands, which says the pairing is not owed, and the next launch
-        // does the same two steps.
+        // does the same two steps. A mark that failed takes the same two steps with the attempt
+        // that is read now: a clear with no write of what was seen would leave the pairing to the
+        // next decision.
         self.outcome = Some(match marked {
             Ok(Some(key)) => match self.device.see_stopped(&key) {
                 Ok(()) => cleared(self.device.pairing.hosts.clear_stopped_attempt_of(&key)),
