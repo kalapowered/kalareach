@@ -879,11 +879,20 @@ describe('a close that left and of which nobody knows what became', () => {
   })
 
   it('has sent nothing where the failure comes before the call: the sheet stays with its reason and the close is offered again', async () => {
-    // A read of the session with no session in it: the subject of the close cannot be made.
-    const { closes, onClosed } = draw({ read: () => Promise.resolve({} as never) })
+    // The sheet reads the session as it opens, for the name of the agent, and gets an ordinary answer.
+    // The read that the close makes has no session in it: the subject of the close cannot be made.
+    let reads = 0
+    const { closes, onClosed } = draw({
+      read: () => {
+        reads += 1
+        const answer = reads === 1 ? { session: { application: null, application_state: null } } : {}
+        return Promise.resolve(answer as never)
+      }
+    })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     await screen.findByTestId('close-session-refusal')
+    expect(reads, 'one read as the sheet opened, one for the close').toBe(2)
     expect(closes).toHaveLength(0)
     expect(spoken).toEqual([])
     expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
