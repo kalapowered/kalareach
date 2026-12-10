@@ -429,12 +429,16 @@ impl Surface for Console {
     }
 
     fn invoke(&self, call: &Call) -> Ran {
+        self.invoke_within(call, COMMAND_BOUND)
+    }
+
+    fn invoke_within(&self, call: &Call, within: Duration) -> Ran {
         run_own_program(
             &self.program,
             call,
             Streams::Captured,
             self.quiet,
-            COMMAND_BOUND,
+            within.min(COMMAND_BOUND),
         )
         .0
     }

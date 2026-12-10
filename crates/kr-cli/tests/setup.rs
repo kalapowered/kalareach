@@ -69,6 +69,11 @@ struct Stand {
     started: Instant,
     /// Whether the sign-in command could open a browser page: its document says so.
     browser: bool,
+    /// How long each read that has a bound of its own takes on the stand-in's clock, up to that
+    /// bound: a read that is slow, as a daemon that does not answer is.
+    read_takes: Option<Duration>,
+    /// Each read that had a bound of its own: the bound, and the stand-in's clock when it began.
+    bounded_reads: RefCell<Vec<(Duration, Duration)>>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -130,7 +135,20 @@ impl Stand {
             waited: Cell::new(Duration::ZERO),
             started: Instant::now(),
             browser: true,
+            read_takes: None,
+            bounded_reads: RefCell::new(Vec::new()),
         }
+    }
+
+    /// A stand-in whose reads that have a bound of their own take this long, up to the bound.
+    fn with_slow_reads(mut self, takes: Duration) -> Self {
+        self.read_takes = Some(takes);
+        self
+    }
+
+    /// Each read that had a bound of its own: the bound, and the clock when it began.
+    fn bounded_reads(&self) -> Vec<(Duration, Duration)> {
+        self.bounded_reads.borrow().clone()
     }
 
     /// A stand-in whose sign-in command could open no browser page.
@@ -316,6 +334,17 @@ impl Stand {
 impl Surface for Stand {
     fn say(&self, line: &Shown) {
         self.events.borrow_mut().push(Event::Said(line.to_string()));
+    }
+
+    fn invoke_within(&self, call: &Call, within: Duration) -> Ran {
+        self.bounded_reads
+            .borrow_mut()
+            .push((within, self.waited.get()));
+        if let Some(takes) = self.read_takes {
+            // The read ends at its own bound at the latest, as the real command is ended there.
+            self.waited.set(self.waited.get() + takes.min(within));
+        }
+        self.invoke(call)
     }
 
     fn invoke(&self, call: &Call) -> Ran {
@@ -4743,6 +4772,77 @@ fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on(
         .expect("the closing line")
         .to_string();
     assert!(closing.contains("still waits for the browser"), "{closing}");
+}
+
+/// What a case of the wait's bound asserts of the reads and the sleeps: the run waited exactly the
+/// bound, every read had time left to run, and no read ended after the bound.
+fn assert_the_wait_stayed_inside_its_bound(stand: &Stand) {
+    let bound = Duration::from_secs(600);
+    assert_eq!(stand.waited(), bound, "the wait ends at its bound");
+    let reads = stand.bounded_reads();
+    assert!(!reads.is_empty(), "the wait reads the state");
+    for (within, began) in reads {
+        assert!(!within.is_zero(), "no read has a bound of zero");
+        assert!(
+            began + within <= bound,
+            "a read of {within:?} began at {began:?} and could end after the bound"
+        );
+    }
+}
+
+#[test]
+fn a_slow_read_never_runs_the_wait_past_its_bound() {
+    let world = World::new();
+    // Each read takes two minutes, as a daemon that does not answer makes it take. Reads that the
+    // run does not limit would end after the ten minutes.
+    let stand = Stand::new()
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+        ])
+        .with_slow_reads(Duration::from_secs(120));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_the_wait_stayed_inside_its_bound(&stand);
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Blocked(_)) && !account.fails(),
+        "{account:?}"
+    );
+    let closing = account_later(&results)
+        .expect("the closing line")
+        .to_string();
+    assert!(closing.contains("still waits for the browser"), "{closing}");
+}
+
+#[test]
+fn the_last_sleep_of_the_wait_ends_at_the_bound_and_no_read_follows_it() {
+    let world = World::new();
+    // The first read leaves one second of the ten minutes: the sleep is that one second, and the
+    // wait ends with the read it has, never with a read that has no time left.
+    let stand = Stand::new()
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+        ])
+        .with_slow_reads(Duration::from_secs(599));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_the_wait_stayed_inside_its_bound(&stand);
+    assert_eq!(stand.bounded_reads().len(), 1, "no read after the bound");
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Blocked(_)) && !account.fails(),
+        "{account:?}"
+    );
 }
 
 #[test]

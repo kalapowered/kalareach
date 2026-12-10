@@ -206,6 +206,10 @@ pub trait Surface {
     /// every command has. The command's input is closed, its output is captured and its errors are
     /// dropped.
     fn invoke(&self, call: &Call) -> Ran;
+    /// Runs one command like [`Surface::invoke`], within `within` where that is shorter than the
+    /// bound that every command has: a read that is part of a wait never runs past the time that
+    /// is left of it.
+    fn invoke_within(&self, call: &Call, within: Duration) -> Ran;
     /// Runs one command of this program that changes something, and waits for it, within a bound.
     /// In a run at a terminal what the command prints, its output and its errors together, is held
     /// back and given in `output`; [`run_action`] shows it only where the command did not end with
@@ -1408,28 +1412,35 @@ const fn is_open(reading: Standing) -> bool {
 }
 
 /// Reads where the sign-in stands until it stands, until it has ended without a sign-in, or until
-/// [`SIGN_IN_BOUND`] has passed. What the last read says is the step's outcome, and its words say
-/// what the person does next. `page` is what the sign-in command said, where it ended with success:
-/// the sentence that asks the person to sign in is said where it did, or where the state shows a
-/// sign-in that is open.
+/// [`SIGN_IN_BOUND`] has passed. Each read and each sleep is limited to the time that is left, so
+/// the wait never runs past its bound, and no read starts with no time left. What the last read
+/// says is the step's outcome, and its words say what the person does next. `page` is what the
+/// sign-in command said, where it ended with success: the sentence that asks the person to sign in
+/// is said where it did, or where the state shows a sign-in that is open.
 fn wait_for_the_sign_in(
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
     page: Option<Page>,
 ) -> Outcome {
     let begun = surface.now();
+    let left = || SIGN_IN_BOUND.saturating_sub(surface.now().saturating_duration_since(begun));
     let mut said = false;
+    let mut reading = standing(&surface.invoke_within(&Call::AccountShow, left()));
     loop {
-        let reading = standing(&surface.invoke(&Call::AccountShow));
         let open = is_open(reading);
         if (page.is_some() || open) && !said {
             say_how_to_sign_in(surface, page.as_ref().unwrap_or(&Page::Unknown));
             said = true;
         }
-        if !open || surface.now().saturating_duration_since(begun) >= SIGN_IN_BOUND {
+        if !open || left().is_zero() {
             return sign_in_outcome(reading, surface, results);
         }
-        surface.wait(SIGN_IN_LOOK);
+        surface.wait(SIGN_IN_LOOK.min(left()));
+        let time_left = left();
+        if time_left.is_zero() {
+            return sign_in_outcome(reading, surface, results);
+        }
+        reading = standing(&surface.invoke_within(&Call::AccountShow, time_left));
     }
 }
 
