@@ -369,13 +369,13 @@ async function busyAtPointerUp(page: Page, milliseconds: number, where: 'before'
 async function pressPage(
   page: Page,
   surface: 'ios' | 'android',
-  options: { shipped?: boolean; extra?: readonly string[]; only?: readonly string[]; scale?: number; width?: number; style?: string } = {}
+  options: { shipped?: boolean; extra?: readonly string[]; only?: readonly string[]; scale?: number; width?: number; style?: string; sideways?: boolean } = {}
 ): Promise<void> {
   if (options.scale !== undefined) await withTextScale(page, options.scale)
   await openSession(page, surface, options.width)
   // A style that moves a line's words is in the page before the messages, as the harness page has its own: the page measures
   // the room of a link where its words lie when it is shown, and a case that moves them afterwards leaves the room stale.
-  if (options.style !== undefined) await page.addStyleTag({ content: options.style })
+  await page.addStyleTag({ content: [UNCUT, options.sideways === true ? SIDEWAYS : '', options.style ?? ''].join(' ') })
   await page.evaluate(
     ({ messages, session, shipped }) => {
       for (const message of messages) window.krTestHost?.records.appendEntry(session, 'message', message)
@@ -2009,19 +2009,40 @@ const ORDER_TWO = 'https://example.org/order-2'
 const ORDER = [`[first](${ORDER_ONE})\u200A\u2060[second](${ORDER_TWO})`]
 
 /** The pane's own client box as the page lays it out now: what holds content and can be tapped, with no scroll bar's strip. */
-async function rowBox(page: Page): Promise<{ left: number; top: number; right: number; bottom: number }> {
+async function paneBox(page: Page): Promise<{ left: number; top: number; right: number; bottom: number }> {
   return page.evaluate(() => {
     const pane = document.querySelector('.m-pane') as HTMLElement
     const box = pane.getBoundingClientRect()
+    const left = box.left + pane.clientLeft
     const top = box.top + pane.clientTop
-    // The sides are those of the box that cuts a message: it takes the bubble's own padding, and a link's view in the row ends there.
-    // A bubble's border and padding lie between the pane's edge and the words, so the pane's own sides are not the edge of a row.
-    const row = pane.querySelector('.m-node[data-row="message"] .m-clip')?.getBoundingClientRect()
-    const left = row?.left ?? box.left + pane.clientLeft
-    const right = row?.right ?? left + pane.clientWidth
-    return { left, top, right, bottom: top + pane.clientHeight }
+    return { left, top, right: left + pane.clientWidth, bottom: top + pane.clientHeight }
   })
 }
+
+/**
+ * The box a link's area is weighed in: the pane's top and bottom, and the sides of the box that cuts a message. That box takes the
+ * bubble's own padding, and a link's view in the row ends at its sides. A bubble's border and padding lie between the pane's edge and
+ * the words, so the pane's own sides are not the edge of a row.
+ */
+async function rowBox(page: Page): Promise<{ left: number; top: number; right: number; bottom: number }> {
+  const pane = await paneBox(page)
+  const row = await page.evaluate(() => {
+    const box = document.querySelector('.m-pane .m-node[data-row="message"] .m-clip')?.getBoundingClientRect()
+    return box === undefined ? null : { left: box.left, right: box.right }
+  })
+  return { ...pane, ...(row ?? {}) }
+}
+
+/**
+ * The cut of a long message at twelve lines belongs to the conversation and has its own cases: the link cases keep every message
+ * whole, so that the words they scroll to are in the page at every text size.
+ */
+const UNCUT = ".m-node[data-row='message'] .m-clip { max-block-size: none; }"
+/**
+ * A pane that scrolls sideways, as a run of characters with no place to break makes it, or a table or a box wider than the pane.
+ * The conversation breaks such a run and clips it, so the case lets the run stand, to weigh a link whose words the scroll took away.
+ */
+const SIDEWAYS = ".m-node[data-row='message'] { overflow-wrap: normal; } .m-node[data-row='message'] .m-clip { overflow: visible; }"
 
 /**
  * The corners and the middles of the sides of the square of the least size about a link's words, one
@@ -2495,7 +2516,7 @@ test.describe('the area in which a tap opens a link', () => {
           const size = FINGER[surface]
           const room = where === 'at the end of a line' ? pane.right - words.right : words.left - pane.left
           // The row's box takes the bubble's padding: the words lie nearer to its edge than half the least size, so the edge cuts one side.
-          expect(room, `the room the row gives beside the words ${where}`).toBeLessThan(size / 2)
+          expect(room, `the room the row gives beside the words ${where} (words ${String(words.left)} to ${String(words.right)}, row ${String(pane.left)} to ${String(pane.right)})`).toBeLessThan(size / 2)
           const missed = await missedInRing(page, words, size, href)
           expect(missed, 'points of the least size, held inside the pane, that opened no link').toEqual([])
           const area = await areaOf(page, href, words, size)
@@ -2781,7 +2802,7 @@ async function wordsOutside(page: Page, href: string, edge: 'top' | 'bottom' | '
         requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve(read() === first))))
       })
   )
-  const box = await rowBox(page)
+  const box = await paneBox(page)
   const at = edge === 'top' ? box.top : edge === 'bottom' ? box.bottom : box.left
   const view = page.viewportSize()
   if (edge === 'bottom') expect(at, 'the pane’s bottom edge against the screen’s bottom').toBeLessThanOrEqual(view?.height ?? 0)
@@ -2888,7 +2909,7 @@ test.describe('a link that the scroll has taken out of view or cut', () => {
     // text, a link whose label has no break) is wider than the pane, and the lines after it start at its left.
     for (const outside of [10, 30]) {
       test(`has no area when its words are ${String(outside)} px beyond the pane's left edge, where the pane scrolls sideways, on ${surface}`, async ({ page }) => {
-        await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN] })
+        await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN], sideways: true })
         const room = await page.evaluate(() => {
           const pane = document.querySelector<HTMLElement>('.m-pane') as HTMLElement
           return { scroll: pane.scrollWidth, client: pane.clientWidth }
@@ -2907,7 +2928,7 @@ test.describe('a link that the scroll has taken out of view or cut', () => {
     }
 
     test(`keeps what is in view of a link whose line the pane's left edge cuts through, and gives nothing back past the edge, on ${surface}`, async ({ page }) => {
-      await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN] })
+      await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN], sideways: true })
       const { edge: at, words } = await wordsOutside(page, SIDE, 'left', 0)
       const width = words.right - words.left
       const reach = (width + FINGER[surface]) / 2
