@@ -9,8 +9,8 @@ use std::path::Path;
 
 use kr_client::shown::Shown;
 
-use super::plan::{Outcome, Plan};
-use super::steps::{Call, Environment, Host, Surface, goes_ahead};
+use super::plan::Outcome;
+use super::steps::{Call, Environment, Host, Surface};
 
 /// What setup reads of the machine and the way the person is connected to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,11 +127,15 @@ fn pmset_batt() -> Option<String> {
     })
 }
 
+/// Whether a daemon answers. The read makes the host's identity where none is recorded, so with no
+/// identity, where no daemon has run, nothing is read.
+pub(super) fn daemon_answers(host: &Host, surface: &dyn Surface) -> bool {
+    !matches!(host.environment, Environment::Absent) && surface.invoke(&Call::PowerShow).ok
+}
+
 /// Starts the host's daemon with no session, where none answers yet.
-pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    // The read makes the host's identity where none is recorded, before the question below: with
-    // no identity no daemon has run, so nothing is read.
-    if !matches!(host.environment, Environment::Absent) && surface.invoke(&Call::PowerShow).ok {
+pub(super) fn start_daemon(host: &Host, surface: &dyn Surface) -> Outcome {
+    if daemon_answers(host, surface) {
         surface.say(&Shown::said("   the host's daemon already answers"));
         return Outcome::AlreadyDone;
     }
@@ -141,10 +145,6 @@ pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> O
              which a remote shell cannot use, so the daemon's start may fail at its first key. If \
              it does, run `kr setup` again in Terminal on the Mac itself.",
         ));
-    }
-    let question = Shown::said("   Start the host's daemon now?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
     }
     if surface.invoke(&Call::Restart).ok {
         Outcome::Done

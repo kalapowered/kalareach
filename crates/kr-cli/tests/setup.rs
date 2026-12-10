@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use clap::Parser as _;
 use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
+use kr_cli::report::Completion;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
@@ -32,19 +33,9 @@ enum Event {
     Said(String),
     /// A line that a command of this program wrote on the terminal as it ran.
     Printed(String),
-    Asked(String, bool),
     Ran(Call),
     Paused(String),
     Attached(Call),
-}
-
-/// How the stand-in answers a question.
-#[derive(Clone, Copy)]
-enum Answers {
-    /// The answer a bare return gives.
-    Defaults,
-    /// The same answer to every question.
-    Always(bool),
 }
 
 /// The terminal and this program's own commands, recorded. The stand-in keeps a small world of
@@ -54,7 +45,6 @@ struct Stand {
     world: RefCell<BTreeSet<String>>,
     failing: BTreeSet<&'static str>,
     exit: Option<i32>,
-    answers: Answers,
     /// Whether `pause` ends with an Enter. False is the end of the input.
     enter: bool,
     /// The status commands, by the command that does their step again, that end with a failure.
@@ -105,13 +95,12 @@ fn account_document(name: &str) -> Ran {
 }
 
 impl Stand {
-    fn new(answers: Answers) -> Self {
+    fn new() -> Self {
         Self {
             events: RefCell::new(Vec::new()),
             world: RefCell::new(BTreeSet::new()),
             failing: BTreeSet::new(),
             exit: None,
-            answers,
             enter: true,
             unreadable: BTreeSet::new(),
             replies: BTreeMap::new(),
@@ -270,12 +259,13 @@ impl Stand {
             .collect()
     }
 
-    fn questions(&self) -> usize {
-        self.events
-            .borrow()
-            .iter()
-            .filter(|event| matches!(event, Event::Asked(..)))
-            .count()
+    /// The calls that only read, in order.
+    fn reads(&self) -> Vec<Call> {
+        let changes = self.actions();
+        self.calls()
+            .into_iter()
+            .filter(|call| !changes.contains(call))
+            .collect()
     }
 
     fn said(&self) -> Vec<String> {
@@ -300,17 +290,6 @@ impl Stand {
 impl Surface for Stand {
     fn say(&self, line: &Shown) {
         self.events.borrow_mut().push(Event::Said(line.to_string()));
-    }
-
-    fn confirm(&self, question: &Shown, default_yes: bool) -> bool {
-        self.events
-            .borrow_mut()
-            .push(Event::Asked(question.to_string(), default_yes));
-        self.read_the_queue();
-        match self.answers {
-            Answers::Defaults => default_yes,
-            Answers::Always(answer) => answer,
-        }
     }
 
     fn invoke(&self, call: &Call) -> Ran {
@@ -629,12 +608,12 @@ fn the_block_is_written_once() {
     fs::write(world.zshrc(), ORIGINAL).expect("a profile");
     let host = world.with_everything();
     let mut record = Record::default();
-    let first = execute(&host, &yes(), &Stand::new(Answers::Defaults), &mut record);
+    let first = execute(&host, &yes(), &Stand::new(), &mut record);
     assert!(matches!(outcome(&first, Step::Path), Outcome::Done));
     let after_first = fs::read_to_string(world.zshrc()).expect("the profile");
     assert_eq!(count(&after_first, path::BEGIN), 1, "{after_first}");
     assert_eq!(count(&after_first, path::END), 1, "{after_first}");
-    let second = execute(&host, &yes(), &Stand::new(Answers::Defaults), &mut record);
+    let second = execute(&host, &yes(), &Stand::new(), &mut record);
     assert!(matches!(outcome(&second, Step::Path), Outcome::AlreadyDone));
     let after_second = fs::read_to_string(world.zshrc()).expect("the profile");
     assert_eq!(after_second, after_first, "a second run changes nothing");
@@ -648,12 +627,7 @@ fn other_lines_stay_and_mode_and_file_are_kept() {
     fs::set_permissions(world.zshrc(), fs::Permissions::from_mode(0o600)).expect("a mode");
     let before = fs::metadata(world.zshrc()).expect("metadata");
     let host = world.with_everything();
-    execute(
-        &host,
-        &yes(),
-        &Stand::new(Answers::Defaults),
-        &mut Record::default(),
-    );
+    execute(&host, &yes(), &Stand::new(), &mut Record::default());
     let after = fs::metadata(world.zshrc()).expect("metadata");
     let text = fs::read_to_string(world.zshrc()).expect("the profile");
     assert!(
@@ -673,12 +647,7 @@ fn a_link_out_of_home_is_not_followed() {
     fs::write(&target, ORIGINAL).expect("a file");
     symlink(&target, world.zshrc()).expect("a link");
     let host = world.with_everything();
-    let results = execute(
-        &host,
-        &yes(),
-        &Stand::new(Answers::Defaults),
-        &mut Record::default(),
-    );
+    let results = execute(&host, &yes(), &Stand::new(), &mut Record::default());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
     assert_eq!(fs::read_to_string(&target).expect("the file"), ORIGINAL);
 
@@ -689,12 +658,7 @@ fn a_link_out_of_home_is_not_followed() {
     symlink(&away, world.home().join(".config")).expect("a link");
     let mut host = world.with_everything();
     host.shell = Some("fish".to_owned());
-    let results = execute(
-        &host,
-        &yes(),
-        &Stand::new(Answers::Defaults),
-        &mut Record::default(),
-    );
+    let results = execute(&host, &yes(), &Stand::new(), &mut Record::default());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
     assert!(
         fs::read_dir(&away).expect("the folder").next().is_none(),
@@ -861,35 +825,13 @@ fn the_search_path_of_this_terminal_is_no_evidence_for_the_next_one() {
     // This terminal's search path finds this very `kr`, as where an installer or the person set it
     // for this one shell. The profile does not hold the block, and a new terminal would not find kr.
     host.kr_directory = world.dir.path().join("bin");
-    let stand = Stand::new(Answers::Always(false));
+    let stand = Stand::new();
     let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(
-        matches!(outcome(&results, Step::Path), Outcome::Declined),
-        "the step asks: {:?}",
+        matches!(outcome(&results, Step::Path), Outcome::Done),
+        "the files decide, not this terminal's search path: {:?}",
         outcome(&results, Step::Path)
     );
-    let asked = stand
-        .events
-        .borrow()
-        .iter()
-        .find_map(|event| match event {
-            Event::Asked(question, _) if question.contains("search path") => Some(question.clone()),
-            _ => None,
-        })
-        .expect("the question of the step");
-    assert!(
-        asked.contains("this terminal already finds this kr"),
-        "{asked}"
-    );
-    assert!(!world.zshrc().exists(), "no profile is made by a no");
-    // Under --yes the block is written all the same.
-    let results = execute(
-        &host,
-        &yes(),
-        &Stand::new(Answers::Defaults),
-        &mut Record::default(),
-    );
-    assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
     let written = fs::read_to_string(world.zshrc()).expect("the profile");
     assert_eq!(count(&written, path::BEGIN), 1, "{written}");
 }
@@ -902,7 +844,7 @@ fn a_block_for_another_folder_is_not_this_installations_block() {
     let profile = zshrc_profile(&world);
     path::add(&profile, &world.home(), other).expect("the block of another folder");
     let before = fs::read(world.zshrc()).expect("the profile");
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = run_yes(&host, &stand);
     assert!(
         matches!(outcome(&results, Step::Path), Outcome::Pending(_)),
@@ -933,7 +875,7 @@ fn a_block_for_another_folder_is_not_this_installations_block() {
         format!("{}\necho hello\n{}\n", path::BEGIN, path::END),
     )
     .expect("a profile");
-    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    let results = run_yes(&host, &Stand::new());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Pending(_)));
 }
 
@@ -946,7 +888,7 @@ fn a_block_whose_line_ends_were_changed_is_said_so_and_left_alone() {
     let block = path::block(Syntax::Posix, &host.kr_directory).expect("a block");
     let before = format!("{ORIGINAL}{}", block.replace('\n', "\r\n")).into_bytes();
     fs::write(world.zshrc(), &before).expect("a profile");
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = run_yes(&host, &stand);
     let Outcome::Pending(words) = outcome(&results, Step::Path) else {
         panic!("{:?}", outcome(&results, Step::Path));
@@ -1055,7 +997,7 @@ fn call_argument_lists_are_fixed() {
 fn each_step_runs_the_fixed_list_of_its_step() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     execute(&host, &asking(), &stand, &mut Record::default());
     let words: Vec<String> = stand
         .calls()
@@ -1094,7 +1036,7 @@ fn root_changes_nothing_and_says_so() {
     let world = World::new();
     let mut host = world.with_everything();
     host.root = true;
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let mut record = Record::default();
     let results = execute(&host, &yes(), &stand, &mut record);
     assert!(
@@ -1103,7 +1045,6 @@ fn root_changes_nothing_and_says_so() {
         stand.calls()
     );
     assert!(stand.attached().is_empty() && stand.pauses() == 0);
-    assert_eq!(stand.questions(), 0);
     assert!(!world.zshrc().exists(), "no profile is made");
     assert_eq!(record, Record::default());
     assert!(
@@ -1121,7 +1062,7 @@ fn a_system_without_a_host_changes_nothing() {
     let world = World::new();
     let mut host = world.with_everything();
     host.supported = false;
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = execute(&host, &yes(), &stand, &mut Record::default());
     assert!(stand.calls().is_empty() && stand.attached().is_empty());
     assert!(!world.zshrc().exists());
@@ -1137,7 +1078,7 @@ fn a_skipped_step_changes_nothing() {
     for step in Step::ALL {
         let world = World::new();
         let host = world.with_everything();
-        let stand = Stand::new(Answers::Always(true));
+        let stand = Stand::new();
         let results = execute(
             &host,
             &skipping(&[step.id()]),
@@ -1182,7 +1123,7 @@ fn a_skipped_step_changes_nothing() {
     }
     let world = World::new();
     let everything: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     execute(
         &world.with_everything(),
         &skipping(&everything),
@@ -1190,7 +1131,7 @@ fn a_skipped_step_changes_nothing() {
         &mut Record::default(),
     );
     assert!(stand.calls().is_empty() && stand.attached().is_empty());
-    assert_eq!(stand.questions(), 0);
+    assert_eq!(stand.pauses(), 0);
     assert!(!world.zshrc().exists());
 }
 
@@ -1198,30 +1139,32 @@ fn a_skipped_step_changes_nothing() {
 fn a_name_that_is_not_a_step_is_refused() {
     let names = vec!["pathh".to_owned()];
     assert!(Plan::new(&names, false).is_err());
+    // The terminal profile is no step of setup, and its command stays for a person.
+    let names = vec!["terminal".to_owned()];
+    assert!(Plan::new(&names, false).is_err());
 }
 
 #[test]
-fn yes_does_what_the_default_answers_do() {
+fn yes_and_a_run_at_the_keyboard_do_the_same_steps() {
     let world = World::new();
     let host = world.with_everything();
-    let by_yes = Stand::new(Answers::Defaults);
+    let by_yes = Stand::new();
     execute(&host, &yes(), &by_yes, &mut Record::default());
-    assert_eq!(by_yes.questions(), 0, "--yes asks nothing");
+    assert_eq!(by_yes.pauses(), 0, "--yes waits for nothing");
 
     let world = World::new();
     let host = world.with_everything();
-    let by_questions = Stand::new(Answers::Defaults);
-    execute(&host, &asking(), &by_questions, &mut Record::default());
-    assert!(by_questions.questions() > 0);
-    // `--yes` stops before the sign-in, which needs the person at the keyboard: the questions run
-    // it, and every other action is the same.
-    let others: Vec<Call> = by_questions
+    let by_hand = Stand::new();
+    execute(&host, &asking(), &by_hand, &mut Record::default());
+    // `--yes` stops before the sign-in, which needs the person at the keyboard: the run at the
+    // keyboard starts it, and every other action is the same.
+    let others: Vec<Call> = by_hand
         .actions()
         .into_iter()
         .filter(|call| *call != Call::AccountSignIn)
         .collect();
     assert_eq!(by_yes.actions(), others);
-    assert!(by_questions.actions().contains(&Call::AccountSignIn));
+    assert!(by_hand.actions().contains(&Call::AccountSignIn));
     assert!(!by_yes.actions().contains(&Call::AccountSignIn));
     assert!(by_yes.actions().contains(&Call::ShellInstall));
 }
@@ -1230,7 +1173,7 @@ fn yes_does_what_the_default_answers_do() {
 fn a_second_run_changes_nothing() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let mut record = Record::default();
     execute(&host, &yes(), &stand, &mut record);
     let first = stand.actions().len();
@@ -1256,46 +1199,23 @@ fn a_second_run_changes_nothing() {
 }
 
 #[test]
-fn each_step_says_what_it_does_before_it_acts() {
+fn no_step_says_what_it_does_before_it_acts_and_no_step_reads_the_input() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     execute(&host, &asking(), &stand, &mut Record::default());
-    let events = stand.events.borrow();
-    let first_action = |step: Step| {
-        events.iter().position(|event| match event {
-            Event::Asked(..) | Event::Printed(_) => false,
-            Event::Ran(call) => match call {
-                Call::ShellStatus | Call::ShellInstall => step == Step::Shell,
-                Call::StartupStandalone => step == Step::Startup,
-                Call::NetworkJoin => step == Step::Network,
-                Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
-                Call::Pair => step == Step::Pair,
-                Call::AccountShow | Call::AccountSignIn | Call::NetworkShow => {
-                    step == Step::Account
-                }
-                Call::Restart => step == Step::Start,
-                Call::PowerMains => step == Step::Power,
-                Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
-                Call::StartupBoot => step == Step::Boot,
-                Call::LingerStatus | Call::LingerEnable => step == Step::Linger,
-                // Read by more than one step.
-                Call::StartupShow | Call::PowerShow => false,
-            },
-            Event::Said(_) | Event::Paused(_) | Event::Attached(_) => false,
-        })
-    };
-    for step in [Step::Shell, Step::Startup, Step::Network, Step::Agents] {
-        let said = events
-            .iter()
-            .position(|event| matches!(event, Event::Said(line) if line.contains(step.does())))
-            .unwrap_or_else(|| panic!("{} is never said", step.id()));
-        let acted = first_action(step).unwrap_or_else(|| panic!("{} never acts", step.id()));
-        assert!(
-            said < acted,
-            "{} acts before it says what it does",
-            step.id()
-        );
+    // After the opening no step waits for the person: the one wait left is the pairing's, which
+    // the next change removes.
+    assert!(stand.pauses() <= 1, "{:?}", stand.events.borrow());
+    let said = stand.said().join("\n");
+    for old in [
+        "[Y/n]",
+        "[y/N]",
+        "Runs `kr",
+        "Adds one marked block",
+        "Check this system",
+    ] {
+        assert!(!said.contains(old), "{old}: {said}");
     }
 }
 
@@ -1303,7 +1223,7 @@ fn each_step_says_what_it_does_before_it_acts() {
 fn a_network_that_cannot_be_joined_is_pending_and_the_run_goes_on() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults).failing("kr host network --join");
+    let stand = Stand::new().failing("kr host network --join");
     let results = execute(&host, &yes(), &stand, &mut Record::default());
     let network = outcome(&results, Step::Network);
     assert!(matches!(network, Outcome::Pending(_)), "{network:?}");
@@ -1325,7 +1245,7 @@ fn a_network_that_cannot_be_joined_is_pending_and_the_run_goes_on() {
 fn a_failed_command_names_what_to_run() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults).failing("kr shell install");
+    let stand = Stand::new().failing("kr shell install");
     let results = execute(&host, &yes(), &stand, &mut Record::default());
     let shell = outcome(&results, Step::Shell);
     assert!(shell.fails(), "{shell:?}");
@@ -1351,21 +1271,20 @@ fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only()
         remote: false,
         uid: 1000,
     };
-    // First a host that has chosen the directory for its keys, so that the boot question shows;
-    // then one whose boot start is chosen and lingering is off, so that the lingering question
-    // shows. Every question that can enable something has the answer yes, and the power call is
-    // the one for mains power.
+    // First a host that has chosen the directory for its keys, so that the boot start is made;
+    // then one whose boot start is chosen and lingering is off. Every step that can enable
+    // something runs with no question, and the power call is the one for mains power.
     for held in [&["keys-directory"][..], &["keys-directory", "boot"][..]] {
-        let make = |answers| {
+        let make = || {
             held.iter()
-                .fold(Stand::new(answers), |stand, fact| stand.holding(fact))
+                .fold(Stand::new(), |stand, fact| stand.holding(fact))
         };
-        let by_yes = make(Answers::Defaults);
+        let by_yes = make();
         execute(&host, &yes(), &by_yes, &mut Record::default());
-        let by_return = make(Answers::Defaults);
-        execute(&host, &asking(), &by_return, &mut Record::default());
-        assert_eq!(by_yes.questions(), 0, "--yes asks nothing");
-        for stand in [&by_yes, &by_return] {
+        let by_hand = make();
+        execute(&host, &asking(), &by_hand, &mut Record::default());
+        assert_eq!(by_yes.pauses(), 0, "--yes waits for nothing");
+        for stand in [&by_yes, &by_hand] {
             let actions = stand.actions();
             for call in [Call::LoginItemInstall, Call::LingerEnable, Call::PowerMains] {
                 assert!(actions.contains(&call), "{call:?}: {actions:?}");
@@ -1384,33 +1303,10 @@ fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only()
                 stand.calls()
             );
         }
-        let enabling: Vec<(String, bool)> = by_return
-            .events
-            .borrow()
-            .iter()
-            .filter_map(|event| match event {
-                Event::Asked(question, default_yes)
-                    if ["sign in", "system starts", "lingering", "awake"]
-                        .iter()
-                        .any(|word| question.contains(word)) =>
-                {
-                    Some((question.clone(), *default_yes))
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            enabling.len() >= 3,
-            "the login, the boot or lingering, and the power question are all asked: {enabling:?}"
-        );
-        assert!(
-            enabling.iter().all(|(_, default_yes)| *default_yes),
-            "every question that can enable something has the answer yes: {enabling:?}"
-        );
     }
 }
 
-/// The plan that runs only `kept`, asking each question.
+/// The plan that runs only `kept`.
 fn only(kept: &[Step], yes: bool) -> Plan {
     let skipped: Vec<String> = Step::ALL
         .into_iter()
@@ -1443,10 +1339,7 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
         (Some("keys-unreadable"), false, true),
         (None, false, true),
     ] {
-        let stand = fact.map_or_else(
-            || Stand::new(Answers::Always(true)),
-            |fact| Stand::new(Answers::Always(true)).holding(fact),
-        );
+        let stand = fact.map_or_else(Stand::new, |fact| Stand::new().holding(fact));
         let results = execute(
             &host,
             &only(&[Step::Boot], false),
@@ -1456,7 +1349,6 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
         let boot = outcome(&results, Step::Boot);
         let started = stand.calls().contains(&Call::StartupBoot);
         assert_eq!(started, offered, "{fact:?}: {:?}", stand.calls());
-        assert_eq!(stand.questions(), usize::from(offered), "{fact:?}");
         assert_eq!(
             matches!(boot, Outcome::Pending(_)),
             pending,
@@ -1467,7 +1359,7 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
     // macOS has no boot start and the record is not read at all.
     let mut mac = linux(&world, true, false);
     mac.macos = true;
-    let stand = Stand::new(Answers::Always(true)).holding("keys-directory");
+    let stand = Stand::new().holding("keys-directory");
     let results = execute(
         &mac,
         &only(&[Step::Boot], false),
@@ -1475,13 +1367,13 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
         &mut Record::default(),
     );
     assert!(matches!(outcome(&results, Step::Boot), Outcome::NotNeeded));
-    assert!(stand.calls().is_empty() && stand.questions() == 0);
+    assert!(stand.calls().is_empty());
 }
 
 #[test]
-fn staying_awake_is_asked_only_with_a_battery() {
+fn staying_awake_is_set_only_with_a_battery() {
     let world = World::new();
-    let stand = Stand::new(Answers::Always(true)).holding("daemon");
+    let stand = Stand::new().holding("daemon");
     let results = execute(
         &linux(&world, false, false),
         &only(&[Step::Power], false),
@@ -1489,10 +1381,10 @@ fn staying_awake_is_asked_only_with_a_battery() {
         &mut Record::default(),
     );
     assert!(matches!(outcome(&results, Step::Power), Outcome::NotNeeded));
-    assert!(stand.calls().is_empty() && stand.questions() == 0);
+    assert!(stand.calls().is_empty());
 
-    // With a battery and no daemon that answers, nothing is asked and nothing is set.
-    let stand = Stand::new(Answers::Always(true));
+    // With a battery and no daemon that answers, nothing is set.
+    let stand = Stand::new();
     let results = execute(
         &linux(&world, false, true),
         &only(&[Step::Power], false),
@@ -1503,13 +1395,10 @@ fn staying_awake_is_asked_only_with_a_battery() {
         outcome(&results, Step::Power),
         Outcome::Pending(_)
     ));
-    assert_eq!(stand.questions(), 0);
     assert!(!stand.calls().contains(&Call::PowerMains));
 
     // A setting that is already chosen is left alone.
-    let stand = Stand::new(Answers::Always(true))
-        .holding("daemon")
-        .holding("power");
+    let stand = Stand::new().holding("daemon").holding("power");
     let results = execute(
         &linux(&world, false, true),
         &only(&[Step::Power], false),
@@ -1520,15 +1409,14 @@ fn staying_awake_is_asked_only_with_a_battery() {
         outcome(&results, Step::Power),
         Outcome::AlreadyDone
     ));
-    assert_eq!(stand.questions(), 0);
 }
 
 #[test]
 fn power_is_set_to_mains_power_only_and_never_to_the_battery_too() {
     let world = World::new();
     let host = linux(&world, false, true);
-    let power_calls = |answers: Answers, yes_plan: bool| {
-        let stand = Stand::new(answers).holding("daemon");
+    for yes_plan in [false, true] {
+        let stand = Stand::new().holding("daemon");
         let results = execute(
             &host,
             &only(&[Step::Power], yes_plan),
@@ -1548,38 +1436,21 @@ fn power_is_set_to_mains_power_only_and_never_to_the_battery_too() {
             .into_iter()
             .filter(|call| matches!(call, Call::PowerMains))
             .collect();
-        (
-            changes,
-            stand.questions(),
-            matches!(outcome(&results, Step::Power), Outcome::Declined),
-        )
-    };
-    // No: nothing is set.
-    let (changes, questions, declined) = power_calls(Answers::Always(false), false);
-    assert!(changes.is_empty() && declined, "{changes:?}");
-    assert_eq!(questions, 1);
-    // The bare return and `--yes` are yes, and they set mains power only.
-    let (changes, questions, declined) = power_calls(Answers::Defaults, false);
-    assert!(
-        changes == [Call::PowerMains] && !declined && questions == 1,
-        "{changes:?}"
-    );
-    let (changes, questions, declined) = power_calls(Answers::Defaults, true);
-    assert!(
-        changes == [Call::PowerMains] && !declined && questions == 0,
-        "{changes:?}"
-    );
+        assert_eq!(changes, [Call::PowerMains], "--yes {yes_plan}");
+        assert!(matches!(outcome(&results, Step::Power), Outcome::Done));
+        assert_eq!(stand.pauses(), 0, "--yes {yes_plan}");
+    }
 }
 
 #[test]
-fn lingering_is_asked_only_where_the_boot_start_is_chosen() {
+fn lingering_is_turned_on_only_where_the_boot_start_is_chosen() {
     let world = World::new();
-    let linger = |desktop: bool, held: &[&str], answers: Answers, macos: bool| {
+    let linger = |desktop: bool, held: &[&str], macos: bool| {
         let mut host = linux(&world, desktop, false);
         host.macos = macos;
         let stand = held
             .iter()
-            .fold(Stand::new(answers), |stand, fact| stand.holding(fact));
+            .fold(Stand::new(), |stand, fact| stand.holding(fact));
         let results = execute(
             &host,
             &only(&[Step::Linger], false),
@@ -1587,34 +1458,24 @@ fn lingering_is_asked_only_where_the_boot_start_is_chosen() {
             &mut Record::default(),
         );
         let outcome = format!("{:?}", outcome(&results, Step::Linger));
-        (outcome, stand.questions(), stand.calls())
+        (outcome, stand.calls())
     };
-    // No boot start, no question and no read of lingering.
-    let (outcome, questions, calls) =
-        linger(false, &["keys-directory"], Answers::Always(true), false);
+    // No boot start, no read of lingering.
+    let (outcome, calls) = linger(false, &["keys-directory"], false);
     assert_eq!(outcome, "NotNeeded");
-    assert_eq!(questions, 0);
     assert!(!calls.contains(&Call::LingerStatus) && !calls.contains(&Call::LingerEnable));
     // macOS has no lingering.
-    let (outcome, questions, _) = linger(true, &["boot"], Answers::Always(true), true);
-    assert_eq!((outcome.as_str(), questions), ("NotNeeded", 0));
-    // A boot start is chosen: asked, on a server and on a desktop host alike; the default is yes.
+    let (outcome, _) = linger(true, &["boot"], true);
+    assert_eq!(outcome, "NotNeeded");
+    // A boot start is chosen: lingering is turned on, on a server and on a desktop host alike.
     for desktop in [false, true] {
-        let (outcome, questions, calls) = linger(desktop, &["boot"], Answers::Defaults, false);
-        assert_eq!(
-            (outcome.as_str(), questions),
-            ("Done", 1),
-            "desktop {desktop}"
-        );
+        let (outcome, calls) = linger(desktop, &["boot"], false);
+        assert_eq!(outcome, "Done", "desktop {desktop}");
         assert!(calls.contains(&Call::LingerStatus) && calls.contains(&Call::LingerEnable));
-        let (outcome, _, calls) = linger(desktop, &["boot"], Answers::Always(false), false);
-        assert_eq!(outcome, "Declined", "desktop {desktop}");
-        assert!(!calls.contains(&Call::LingerEnable));
     }
-    // Already on: left alone, no question.
-    let (outcome, questions, calls) =
-        linger(false, &["boot", "linger"], Answers::Always(true), false);
-    assert_eq!((outcome.as_str(), questions), ("AlreadyDone", 0));
+    // Already on: left alone.
+    let (outcome, calls) = linger(false, &["boot", "linger"], false);
+    assert_eq!(outcome, "AlreadyDone");
     assert!(!calls.contains(&Call::LingerEnable));
 }
 
@@ -1783,9 +1644,7 @@ fn setup_says_one_sentence_for_each_end_that_the_command_itself_reports() {
         let Some(ran) = real_enable(ending) else {
             return;
         };
-        let stand = Stand::new(Answers::Always(true))
-            .holding("boot")
-            .enabling(ran);
+        let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
             &only(&[Step::Linger], false),
@@ -1818,9 +1677,7 @@ fn a_failed_enable_is_told_apart_from_a_refusal_by_the_end_the_command_names() {
         let Some(ran) = real_enable(ending) else {
             return;
         };
-        let stand = Stand::new(Answers::Always(true))
-            .holding("boot")
-            .enabling(ran);
+        let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
             &only(&[Step::Linger], false),
@@ -1869,9 +1726,7 @@ fn a_document_that_setup_cannot_read_is_an_end_of_its_own() {
             answer(false, r#"{"ok":false,"end":"turned_on_and_recorded"}"#),
         ),
     ] {
-        let stand = Stand::new(Answers::Always(true))
-            .holding("boot")
-            .enabling(ran);
+        let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
             &only(&[Step::Linger], false),
@@ -1895,9 +1750,7 @@ fn a_refusal_by_the_system_names_the_administrators_command() {
     let Some(refused) = real_enable(Ending::Refused) else {
         return;
     };
-    let stand = Stand::new(Answers::Always(true))
-        .holding("boot")
-        .enabling(refused);
+    let stand = Stand::new().holding("boot").enabling(refused);
     let results = execute(
         &host,
         &only(&[Step::Linger], false),
@@ -1939,9 +1792,7 @@ fn a_failed_enable_is_said_by_the_end_the_command_names_and_setup_asks_the_syste
         let Some(ran) = real_enable(ending) else {
             return;
         };
-        let stand = Stand::new(Answers::Always(true))
-            .holding("boot")
-            .enabling(ran);
+        let stand = Stand::new().holding("boot").enabling(ran);
         let results = execute(
             &host,
             &only(&[Step::Linger], false),
@@ -1969,7 +1820,7 @@ fn a_failed_enable_is_said_by_the_end_the_command_names_and_setup_asks_the_syste
 fn an_enable_that_fails_and_prints_no_document_is_neither_a_refusal_nor_a_success() {
     let world = World::new();
     let host = linux(&world, false, false);
-    let stand = Stand::new(Answers::Always(true))
+    let stand = Stand::new()
         .holding("boot")
         .failing("kr host linger --enable");
     let results = execute(
@@ -1995,9 +1846,7 @@ fn an_enable_that_fails_and_prints_no_document_is_neither_a_refusal_nor_a_succes
 fn where_no_user_manager_answers_the_boot_step_says_nothing_to_do_and_asks_nothing() {
     let world = World::new();
     let host = linux(&world, false, false);
-    let stand = Stand::new(Answers::Always(true))
-        .holding("keys-directory")
-        .holding("no-manager");
+    let stand = Stand::new().holding("keys-directory").holding("no-manager");
     let results = execute(
         &host,
         &only(&[Step::Boot], false),
@@ -2017,16 +1866,16 @@ fn where_no_user_manager_answers_the_boot_step_says_nothing_to_do_and_asks_nothi
 }
 
 #[test]
-fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_asked_for_again() {
+fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_made_again() {
     let world = World::new();
     let host = linux(&world, false, false);
-    let held = |answers: Answers| {
-        Stand::new(answers)
+    let held = || {
+        Stand::new()
             .holding("keys-directory")
             .holding("boot-unenabled")
     };
-    // With the person's yes the boot command runs again, and lingering is not offered before it.
-    let stand = held(Answers::Always(true));
+    // The boot command runs again, and lingering is not read before it.
+    let stand = held();
     let results = execute(
         &host,
         &only(&[Step::Boot, Step::Linger], false),
@@ -2043,52 +1892,17 @@ fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_asked_for_again() {
         "{:?}",
         outcome(&results, Step::Boot)
     );
-    // With a no the boot command does not run, and lingering is not offered.
-    let stand = held(Answers::Always(false));
-    let results = execute(
-        &host,
-        &only(&[Step::Boot, Step::Linger], false),
-        &stand,
-        &mut Record::default(),
-    );
-    assert!(!stand.calls().contains(&Call::StartupBoot));
-    assert!(
-        matches!(outcome(&results, Step::Boot), Outcome::Declined),
-        "{:?}",
-        outcome(&results, Step::Boot)
-    );
-    assert!(
-        matches!(outcome(&results, Step::Linger), Outcome::NotNeeded),
-        "lingering is offered only after a true enable: {:?}",
-        outcome(&results, Step::Linger)
-    );
-    // With a bare return the boot command runs again, as it does with a yes.
-    let stand = held(Answers::Defaults);
-    let results = execute(
-        &host,
-        &only(&[Step::Boot, Step::Linger], false),
-        &stand,
-        &mut Record::default(),
-    );
-    assert!(stand.calls().contains(&Call::StartupBoot));
-    assert!(
-        matches!(outcome(&results, Step::Boot), Outcome::Done),
-        "{:?}",
-        outcome(&results, Step::Boot)
-    );
 }
 
 #[test]
-fn the_login_item_is_offered_on_a_desktop_and_a_mac_and_left_alone_where_it_stands() {
+fn the_login_item_is_made_on_a_desktop_and_a_mac_and_left_alone_where_it_stands() {
     let world = World::new();
     let ask = |desktop: bool, macos: bool, held: &[&str]| {
         let mut host = linux(&world, desktop, false);
         host.macos = macos;
         let stand = held
             .iter()
-            .fold(Stand::new(Answers::Always(true)), |stand, fact| {
-                stand.holding(fact)
-            });
+            .fold(Stand::new(), |stand, fact| stand.holding(fact));
         let results = execute(
             &host,
             &only(&[Step::Login], false),
@@ -2097,27 +1911,27 @@ fn the_login_item_is_offered_on_a_desktop_and_a_mac_and_left_alone_where_it_stan
         );
         (
             format!("{:?}", outcome(&results, Step::Login)),
-            stand.questions(),
+            stand.pauses(),
             stand.calls(),
             stand.said(),
         )
     };
-    let (outcome, questions, calls, _) = ask(false, false, &[]);
-    assert_eq!((outcome.as_str(), questions), ("NotNeeded", 0));
+    let (outcome, pauses, calls, _) = ask(false, false, &[]);
+    assert_eq!((outcome.as_str(), pauses), ("NotNeeded", 0));
     assert!(calls.is_empty(), "a server has no login item: {calls:?}");
-    let (outcome, questions, calls, _) = ask(true, false, &[]);
-    assert_eq!((outcome.as_str(), questions), ("Done", 1));
+    let (outcome, pauses, calls, _) = ask(true, false, &[]);
+    assert_eq!((outcome.as_str(), pauses), ("Done", 0));
     assert!(calls.contains(&Call::LoginItemInstall));
-    let (outcome, questions, calls, said) = ask(true, true, &[]);
-    assert_eq!((outcome.as_str(), questions), ("Done", 1));
+    let (outcome, pauses, calls, said) = ask(true, true, &[]);
+    assert_eq!((outcome.as_str(), pauses), ("Done", 0));
     assert!(calls.contains(&Call::LoginItemInstall));
     assert!(
         said.iter()
             .any(|line| line.contains("only while someone is signed in")),
         "{said:?}"
     );
-    let (outcome, questions, calls, _) = ask(true, true, &["login"]);
-    assert_eq!((outcome.as_str(), questions), ("AlreadyDone", 0));
+    let (outcome, pauses, calls, _) = ask(true, true, &["login"]);
+    assert_eq!((outcome.as_str(), pauses), ("AlreadyDone", 0));
     assert!(!calls.contains(&Call::LoginItemInstall));
 }
 
@@ -2155,7 +1969,7 @@ fn an_agent_that_is_not_on_the_search_path_is_left_alone() {
     let world = World::new();
     world.program("git");
     world.program("codex");
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     execute(&world.host(), &yes(), &stand, &mut Record::default());
     let agents: Vec<Call> = stand
         .calls()
@@ -2185,7 +1999,7 @@ fn an_agent_whose_status_holds_drift_is_offered_the_install_again() {
             .count()
     };
     // Installed and whole: already connected, no install.
-    let whole = Stand::new(Answers::Defaults).holding("codex");
+    let whole = Stand::new().holding("codex");
     let results = execute(&world.host(), &yes(), &whole, &mut Record::default());
     assert_eq!(installs(&whole), 0, "an agent that is whole is left alone");
     assert!(matches!(
@@ -2193,9 +2007,7 @@ fn an_agent_whose_status_holds_drift_is_offered_the_install_again() {
         Outcome::AlreadyDone
     ));
     // Installed with a gap: the install is offered again, and it runs.
-    let gap = Stand::new(Answers::Defaults)
-        .holding("codex")
-        .holding("drift-codex");
+    let gap = Stand::new().holding("codex").holding("drift-codex");
     execute(&world.host(), &yes(), &gap, &mut Record::default());
     assert_eq!(
         installs(&gap),
@@ -2204,28 +2016,25 @@ fn an_agent_whose_status_holds_drift_is_offered_the_install_again() {
     );
 }
 
-/// How many times the stand-in was asked whether to connect an agent.
-fn connection_questions(stand: &Stand) -> usize {
+/// How many times the stand-in was told to connect an agent.
+fn connections(stand: &Stand) -> usize {
     stand
-        .events
-        .borrow()
+        .calls()
         .iter()
-        .filter(
-            |event| matches!(event, Event::Asked(question, _) if question.contains("to KalaReach")),
-        )
+        .filter(|call| matches!(call, Call::SkillInstall(_)))
         .count()
 }
 
 /// The status of an agent that is not installed says `ok: false`, as the command does: that is no
-/// answer that could not be read, and the step offers the connection.
+/// answer that could not be read, and the step connects the agent.
 #[test]
-fn a_status_that_says_not_installed_with_ok_false_is_asked_to_connect() {
+fn a_status_that_says_not_installed_with_ok_false_connects_the_agent() {
     let world = World::new();
     world.program("git");
     world.program("codex");
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = execute(&world.host(), &asking(), &stand, &mut Record::default());
-    assert_eq!(connection_questions(&stand), 1, "{:?}", stand.said());
+    assert_eq!(connections(&stand), 1, "{:?}", stand.said());
     assert!(
         stand.calls().contains(&Call::SkillInstall(Agent::Codex)),
         "{:?}",
@@ -2240,7 +2049,7 @@ fn a_status_that_says_not_installed_with_ok_false_is_asked_to_connect() {
 
 #[test]
 fn an_agent_is_connected_only_where_its_status_is_whole() {
-    // The facts of the stand-in's world, and whether the step asks to connect the agent again.
+    // The facts of the stand-in's world, and whether the step connects the agent again.
     let states: [(&[&str], usize); 3] = [
         (&["codex"], 0),
         (&["codex", "drift-codex"], 1),
@@ -2250,12 +2059,12 @@ fn an_agent_is_connected_only_where_its_status_is_whole() {
         let world = World::new();
         world.program("git");
         world.program("codex");
-        let mut stand = Stand::new(Answers::Defaults);
+        let mut stand = Stand::new();
         for fact in facts {
             stand = stand.holding(fact);
         }
         let results = execute(&world.host(), &asking(), &stand, &mut Record::default());
-        assert_eq!(connection_questions(&stand), questions, "{facts:?}");
+        assert_eq!(connections(&stand), questions, "{facts:?}");
         let agents = outcome(&results, Step::Agents);
         if questions == 0 {
             assert!(
@@ -2280,7 +2089,7 @@ fn setup_leaves_the_codex_trust_step_to_the_installer() {
         let world = World::new();
         world.program("git");
         world.program(agent);
-        let stand = Stand::new(Answers::Defaults);
+        let stand = Stand::new();
         let results = execute(&world.host(), &yes(), &stand, &mut Record::default());
         let agents = outcome(&results, Step::Agents);
         assert!(
@@ -2303,7 +2112,7 @@ fn the_check_names_the_way_to_get_git_on_a_mac() {
     world.program("kr");
     let mut host = world.host();
     host.macos = true;
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = execute(&host, &skipping(&["path"]), &stand, &mut Record::default());
     assert!(matches!(outcome(&results, Step::Check), Outcome::Done));
     assert!(
@@ -2322,7 +2131,7 @@ fn the_record_keeps_what_stands() {
     assert!(matches!(Record::read(&world.state()), Loaded::Absent));
     let mut record = Record::default();
     record.note(Step::Shell, &Outcome::Done);
-    record.note(Step::Network, &Outcome::Declined);
+    record.note(Step::Network, &Outcome::Skipped);
     record.path_files = vec![world.zshrc()];
     record.write(&world.state()).expect("written");
     let read = found(&world);
@@ -2352,7 +2161,7 @@ fn the_record_keeps_what_stands() {
 fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert_eq!(
         stand.attached(),
@@ -2391,7 +2200,7 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
     );
     drop(events);
 
-    let failing = Stand::new(Answers::Always(true)).failing("kr pair");
+    let failing = Stand::new().failing("kr pair");
     let results = execute(&host, &asking(), &failing, &mut Record::default());
     let pair = outcome(&results, Step::Pair);
     assert!(pair.fails(), "{pair:?}");
@@ -2408,7 +2217,7 @@ fn setup_reads_the_pairings_exit_code() {
     let world = World::new();
     let host = world.with_everything();
     let pair_with = |code: i32| {
-        let stand = Stand::new(Answers::Always(true)).exiting(code);
+        let stand = Stand::new().exiting(code);
         let results = execute(&host, &asking(), &stand, &mut Record::default());
         outcome(&results, Step::Pair).clone()
     };
@@ -2456,7 +2265,7 @@ fn setup_reads_the_pairings_exit_code() {
 fn yes_and_a_session_stop_before_the_pairing() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     let results = execute(&host, &yes(), &stand, &mut Record::default());
     let pair = outcome(&results, Step::Pair);
     assert!(
@@ -2473,7 +2282,7 @@ fn yes_and_a_session_stop_before_the_pairing() {
 
     let mut host = world.with_everything();
     host.in_session = true;
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
     assert!(stand.attached().is_empty() && stand.pauses() == 0);
@@ -2485,16 +2294,6 @@ fn yes_and_a_session_stop_before_the_pairing() {
         "{:?}",
         stand.said()
     );
-}
-
-/// How many times the stand-in was asked whether to sign this computer in.
-fn account_questions(stand: &Stand) -> usize {
-    stand
-        .events
-        .borrow()
-        .iter()
-        .filter(|event| matches!(event, Event::Asked(question, _) if question.contains("KalaReach account")))
-        .count()
 }
 
 /// The sentence that closes a run where the account step did not sign this computer in.
@@ -2511,7 +2310,6 @@ fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
     assert_eq!(Step::from_id("account"), Some(Step::Account));
     // The start at login keeps its own name.
     assert_eq!(Step::from_id("login"), Some(Step::Login));
-    assert!(Step::Account.asks());
     // The terminal profile is no step of setup, so `--skip terminal` names no step.
     assert_eq!(Step::from_id("terminal"), None);
 }
@@ -2520,7 +2318,7 @@ fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
 fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
     let world = World::new();
     // `--yes` and `--json`: nobody is asked, and nothing starts.
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     let results = execute(
         &world.with_everything(),
         &yes(),
@@ -2540,7 +2338,7 @@ fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
             .contains("kr account sign-in")
     );
     assert!(!stand.sign_in_started());
-    assert_eq!(account_questions(&stand), 0);
+    assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
     assert!(
         stand
             .said()
@@ -2550,36 +2348,23 @@ fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
     // Inside a KalaReach session: the same, whatever the answer would be.
     let mut host = world.with_everything();
     host.in_session = true;
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(matches!(
         outcome(&results, Step::Account),
         Outcome::Pending(_)
     ));
     assert!(!stand.sign_in_started());
-    assert_eq!(account_questions(&stand), 0);
+    assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
     assert!(
         stand
             .said()
             .iter()
             .any(|line| line.contains("outside every session"))
     );
-    // A no: declined, and nothing starts.
-    let stand = Stand::new(Answers::Always(false));
-    let results = execute(
-        &world.with_everything(),
-        &asking(),
-        &stand,
-        &mut Record::default(),
-    );
-    assert!(matches!(
-        outcome(&results, Step::Account),
-        Outcome::Declined
-    ));
-    assert_eq!(account_questions(&stand), 1);
-    assert!(!stand.sign_in_started());
-    // The control: a yes starts the sign-in, and the one read after the pairing says done.
-    let stand = Stand::new(Answers::Always(true));
+    // A run at the keyboard starts the sign-in with no question, and the one read after the
+    // pairing says done.
+    let stand = Stand::new();
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -2598,7 +2383,7 @@ fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
 fn a_computer_that_is_signed_in_is_not_asked_and_starts_no_sign_in() {
     let world = World::new();
     for plan in [asking(), yes()] {
-        let stand = Stand::new(Answers::Always(true)).holding("signed-in");
+        let stand = Stand::new().holding("signed-in");
         let results = execute(
             &world.with_everything(),
             &plan,
@@ -2609,7 +2394,7 @@ fn a_computer_that_is_signed_in_is_not_asked_and_starts_no_sign_in() {
             outcome(&results, Step::Account),
             Outcome::AlreadyDone
         ));
-        assert_eq!(account_questions(&stand), 0);
+        assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
         assert!(!stand.sign_in_started());
         assert_eq!(stand.account_reads(), 1);
         assert!(
@@ -2633,8 +2418,7 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
         account.detail().expect("words").to_string()
     };
     // Before the question: signed in without the right is no 'already done', and nothing starts.
-    let stand = Stand::new(Answers::Always(true))
-        .account_says(vec![account_document("signed_in_without_the_right")]);
+    let stand = Stand::new().account_says(vec![account_document("signed_in_without_the_right")]);
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -2647,17 +2431,15 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     let sign_in = words.find("kr account sign-in").expect("the sign-in");
     assert!(restart < sign_in, "{words}");
     assert!(!stand.sign_in_started());
-    assert_eq!(account_questions(&stand), 0);
+    assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
     // After the sign-in, on a host that was running before this run: a read that finds the account
     // and not the right is no 'done', and the host may have asked before its configuration named
     // the account service, so the restart comes first. (A host that this run started has the
     // words of the service's own answer: the case of the fewer rights holds that form.)
-    let stand = Stand::new(Answers::Always(true))
-        .holding("daemon")
-        .account_says(vec![
-            account_document("signed_out"),
-            account_document("signed_in_without_the_right"),
-        ]);
+    let stand = Stand::new().holding("daemon").account_says(vec![
+        account_document("signed_out"),
+        account_document("signed_in_without_the_right"),
+    ]);
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -2676,8 +2458,7 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     assert!(stand.sign_in_started());
     // The words of a host that signs in nowhere name the restart too: its configuration may have
     // changed after it started.
-    let stand =
-        Stand::new(Answers::Always(true)).account_says(vec![account_document("unavailable")]);
+    let stand = Stand::new().account_says(vec![account_document("unavailable")]);
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -2731,7 +2512,7 @@ fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_h
     // The sign-in is of an earlier run: the host may have asked before its configuration named the
     // account service, so it restarts and signs in again, and the words say what follows if that
     // was done already. The start of this run changes nothing of that.
-    let stand = Stand::new(Answers::Always(true)).account_says(without_the_right_at(true));
+    let stand = Stand::new().account_says(without_the_right_at(true));
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -2757,7 +2538,7 @@ fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_h
     assert!(!words.contains("granted fewer rights"), "{words}");
     // This run's sign-in, and a host that was running before this run: it asked with the
     // configuration of its own start, so the same words stand.
-    let stand = Stand::new(Answers::Always(true))
+    let stand = Stand::new()
         .holding("daemon")
         .account_says(without_the_right_at(false));
     let results = execute(
@@ -2786,7 +2567,7 @@ fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_h
     assert!(!words.contains("granted fewer rights"), "{words}");
     // This run's sign-in on a host that this run started: the host asked with the configuration as
     // it stands, the right is the service's to give, and a restart would change nothing.
-    let stand = Stand::new(Answers::Always(true)).account_says(without_the_right_at(false));
+    let stand = Stand::new().account_says(without_the_right_at(false));
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -2814,7 +2595,7 @@ fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_h
 fn a_host_whose_configuration_names_no_relay_is_sent_to_join_the_network_first() {
     let world = World::new();
     for first in [true, false] {
-        let stand = Stand::new(Answers::Always(true))
+        let stand = Stand::new()
             .replying("kr host network", NO_RELAY)
             .account_says(without_the_right_at(first));
         let results = execute(
@@ -2845,7 +2626,7 @@ fn a_host_whose_configuration_names_no_relay_is_sent_to_join_the_network_first()
 fn a_host_whose_relay_is_another_service_needs_no_account_and_its_step_is_already_done() {
     let world = World::new();
     for first in [true, false] {
-        let stand = Stand::new(Answers::Always(true))
+        let stand = Stand::new()
             .replying("kr host network", ANOTHER_RELAY)
             .account_says(without_the_right_at(first));
         let results = execute(
@@ -2876,7 +2657,7 @@ fn a_host_whose_relay_is_another_service_needs_no_account_and_its_step_is_alread
 fn a_network_configuration_that_cannot_be_read_still_says_that_the_computer_is_signed_in() {
     let world = World::new();
     for first in [true, false] {
-        let stand = Stand::new(Answers::Always(true))
+        let stand = Stand::new()
             .unreadable("kr host network")
             .account_says(without_the_right_at(first));
         let results = execute(
@@ -2909,7 +2690,7 @@ fn a_network_configuration_that_cannot_be_read_still_says_that_the_computer_is_s
 #[test]
 fn an_unreadable_network_answer_is_no_relay_that_the_configuration_names() {
     let world = World::new();
-    let stand = Stand::new(Answers::Always(true))
+    let stand = Stand::new()
         .replying("kr host network", r#"{"ok":true,"network":{}}"#)
         .account_says(without_the_right_at(true));
     let results = execute(
@@ -2943,7 +2724,7 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
     let world = World::new();
     for answer in &unreadable {
         // Before the question: the step is not done yet, asks nothing and starts nothing.
-        let stand = Stand::new(Answers::Always(true)).account_says(vec![answer.clone()]);
+        let stand = Stand::new().account_says(vec![answer.clone()]);
         let results = execute(
             &world.with_everything(),
             &asking(),
@@ -2958,12 +2739,11 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
             "{account:?}"
         );
         assert!(!stand.sign_in_started());
-        assert_eq!(account_questions(&stand), 0);
+        assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
         // After the sign-in started: the one read after the pairing cannot read it, and it is
         // never done. A command that failed has no daemon behind it, which the host comes first
         // for; any other answer that is not the document is pending.
-        let stand = Stand::new(Answers::Always(true))
-            .account_says(vec![account_document("signed_out"), answer.clone()]);
+        let stand = Stand::new().account_says(vec![account_document("signed_out"), answer.clone()]);
         let results = execute(
             &world.with_everything(),
             &asking(),
@@ -2999,7 +2779,7 @@ fn account_order(stand: &Stand) -> Vec<&'static str> {
 #[test]
 fn a_yes_reads_the_account_signs_in_pauses_for_the_pairing_pairs_and_reads_the_account_once() {
     let world = World::new();
-    let stand = Stand::new(Answers::Always(true)).account_says(vec![
+    let stand = Stand::new().account_says(vec![
         account_document("signed_out"),
         account_document("signed_in"),
     ]);
@@ -3051,13 +2831,13 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
     let says = |last: Ran| vec![account_document("signed_out"), last];
     // A skipped pairing: the read stands after the account step.
     started(
-        Stand::new(Answers::Always(true)).account_says(says(ending())),
+        Stand::new().account_says(says(ending())),
         skipping(&["pair"]),
         "pairing skipped",
     );
     // A pairing that stopped at its pause.
     started(
-        Stand::new(Answers::Always(true))
+        Stand::new()
             .account_says(says(ending()))
             .at_the_end_of_input(),
         asking(),
@@ -3065,15 +2845,13 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
     );
     // A pairing that failed.
     started(
-        Stand::new(Answers::Always(true))
-            .account_says(says(ending()))
-            .failing("kr pair"),
+        Stand::new().account_says(says(ending())).failing("kr pair"),
         asking(),
         "pairing failed",
     );
     // A sign-in command that failed.
     started(
-        Stand::new(Answers::Always(true))
+        Stand::new()
             .account_says(says(ending()))
             .failing("kr account sign-in"),
         asking(),
@@ -3086,23 +2864,10 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
         assert_eq!(stand.account_reads(), reads, "{name}");
     };
     let host = || world.with_everything();
+    not_started(Stand::new(), skipping(&["account"]), host(), 0, "skipped");
+    not_started(Stand::new(), yes(), host(), 1, "--yes");
     not_started(
-        Stand::new(Answers::Always(true)),
-        skipping(&["account"]),
-        host(),
-        0,
-        "skipped",
-    );
-    not_started(
-        Stand::new(Answers::Always(false)),
-        asking(),
-        host(),
-        1,
-        "declined",
-    );
-    not_started(Stand::new(Answers::Always(true)), yes(), host(), 1, "--yes");
-    not_started(
-        Stand::new(Answers::Always(true)).holding("signed-in"),
+        Stand::new().holding("signed-in"),
         asking(),
         host(),
         1,
@@ -3110,13 +2875,7 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
     );
     let mut in_session = host();
     in_session.in_session = true;
-    not_started(
-        Stand::new(Answers::Always(true)),
-        asking(),
-        in_session,
-        1,
-        "session",
-    );
+    not_started(Stand::new(), asking(), in_session, 1, "session");
     for (document, name) in [
         (account_document("unavailable"), "unavailable"),
         (account_document("signed_in_withheld"), "withheld"),
@@ -3127,7 +2886,7 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
         (Ran::default(), "no daemon"),
     ] {
         not_started(
-            Stand::new(Answers::Always(true)).account_says(vec![document]),
+            Stand::new().account_says(vec![document]),
             asking(),
             host(),
             1,
@@ -3139,7 +2898,7 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
     // No identity and a start step that did not come to done in this run: the read would make the
     // identity, so nothing is read.
     not_started(
-        Stand::new(Answers::Always(true)),
+        Stand::new(),
         skipping(&["start"]),
         no_identity,
         0,
@@ -3152,7 +2911,7 @@ fn the_next_whole_line_after_the_sign_in_reaches_the_pairings_pause() {
     let world = World::new();
     // The person presses Enter while the sign-in runs; the input ends at the pairing's pause. The
     // pairing starts only if that line reached the pause: nothing was thrown away.
-    let stand = Stand::new(Answers::Always(true))
+    let stand = Stand::new()
         .account_says(vec![
             account_document("signed_out"),
             account_document("signed_in"),
@@ -3169,7 +2928,7 @@ fn the_next_whole_line_after_the_sign_in_reaches_the_pairings_pause() {
     assert_eq!(stand.attached(), [Call::Pair]);
     assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
     // The control: with no line typed, the end of the input is no Enter and the pairing waits.
-    let stand = Stand::new(Answers::Always(true))
+    let stand = Stand::new()
         .account_says(vec![
             account_document("signed_out"),
             account_document("signed_in"),
@@ -3201,7 +2960,7 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
             &[address]
         };
         for (plan, pairing) in [(asking(), true), (skipping(&["pair"]), false)] {
-            let stand = Stand::new(Answers::Always(true)).sign_in_printing(printed);
+            let stand = Stand::new().sign_in_printing(printed);
             let mut host = linux(&world, desktop, false);
             host.machine.remote = remote;
             execute(&host, &plan, &stand, &mut Record::default());
@@ -3259,12 +3018,12 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
 }
 
 #[test]
-fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_there() {
+fn the_sign_in_names_the_case_of_no_display_only_there_and_explains_nothing_before_it_starts() {
     let world = World::new();
     // A desktop reached over a remote shell has the sentence too: its browser would open on the
     // screen of the computer, not where the person is.
     for (desktop, remote) in [(true, false), (false, false), (true, true), (false, true)] {
-        let stand = Stand::new(Answers::Always(false));
+        let stand = Stand::new();
         let mut host = linux(&world, desktop, false);
         host.machine.remote = remote;
         execute(
@@ -3274,20 +3033,23 @@ fn the_sign_in_says_why_before_it_asks_and_names_the_case_of_no_display_only_the
             &mut Record::default(),
         );
         let events = stand.events.borrow();
-        let said_at = |needle: &str| {
-            events
-                .iter()
-                .position(|event| matches!(event, Event::Said(line) if line.contains(needle)))
-                .unwrap_or_else(|| panic!("{needle} is never said"))
-        };
-        let asked = events
-            .iter()
-            .position(|event| matches!(event, Event::Asked(..)))
-            .expect("a question");
-        assert!(said_at("through the KalaReach relay") < asked);
-        assert!(said_at("serves a computer that is signed in") < asked);
-        assert!(said_at("or prints the address to open") < asked);
-        assert!(said_at("an email address and the code that the mail brings") < asked);
+        assert!(
+            stand.sign_in_started(),
+            "the sign-in starts with no question"
+        );
+        for old in [
+            "through the KalaReach relay",
+            "serves a computer that is signed in",
+            "or prints the address to open",
+            "an email address and the code that the mail brings",
+        ] {
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, Event::Said(line) if line.contains(old))),
+                "{old} is no longer said"
+            );
+        }
         let forward = events
             .iter()
             .any(|event| matches!(event, Event::Said(line) if line.contains("On a host with no display, forward the port")));
@@ -3333,29 +3095,16 @@ fn account_runs() -> Vec<AccountRun> {
             "skipped",
             Closes::SignInSentence,
             skipping(&["account"]),
-            Stand::new(Answers::Always(true)),
-            as_it_is,
-        ),
-        (
-            "declined",
-            Closes::SignInSentence,
-            asking(),
-            Stand::new(Answers::Always(false)),
+            Stand::new(),
             as_it_is,
         ),
         // Under `--yes` the step starts nothing, so it is not done yet.
-        (
-            "yes",
-            Closes::SignInSentence,
-            yes(),
-            Stand::new(Answers::Always(true)),
-            as_it_is,
-        ),
+        ("yes", Closes::SignInSentence, yes(), Stand::new(), as_it_is),
         (
             "unread",
             Closes::SignInSentence,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![said("not a document")]),
+            Stand::new().account_says(vec![said("not a document")]),
             as_it_is,
         ),
         // The states of the one read after the pairing, each after a sign-in that started. The
@@ -3364,7 +3113,7 @@ fn account_runs() -> Vec<AccountRun> {
             "last-ended",
             Closes::SignInSentence,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("ended"),
             ]),
@@ -3374,7 +3123,7 @@ fn account_runs() -> Vec<AccountRun> {
             "last-signed-out",
             Closes::SignInSentence,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("signed_out"),
             ]),
@@ -3384,15 +3133,14 @@ fn account_runs() -> Vec<AccountRun> {
             "last-unread",
             Closes::SignInSentence,
             asking(),
-            Stand::new(Answers::Always(true))
-                .account_says(vec![account_document("signed_out"), said("not a document")]),
+            Stand::new().account_says(vec![account_document("signed_out"), said("not a document")]),
             as_it_is,
         ),
         (
             "last-waiting",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("waiting_for_browser"),
             ]),
@@ -3402,7 +3150,7 @@ fn account_runs() -> Vec<AccountRun> {
             "last-finishing",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("finishing"),
             ]),
@@ -3412,8 +3160,7 @@ fn account_runs() -> Vec<AccountRun> {
             "last-no-daemon",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true))
-                .account_says(vec![account_document("signed_out"), Ran::default()]),
+            Stand::new().account_says(vec![account_document("signed_out"), Ran::default()]),
             as_it_is,
         ),
         // A sign-in command that failed, followed by a state of the read: that state's own words.
@@ -3421,7 +3168,7 @@ fn account_runs() -> Vec<AccountRun> {
             "failed-command-then-waiting",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true))
+            Stand::new()
                 .failing("kr account sign-in")
                 .account_says(vec![
                     account_document("signed_out"),
@@ -3433,7 +3180,7 @@ fn account_runs() -> Vec<AccountRun> {
             "failed-command-then-ended",
             Closes::SignInSentence,
             asking(),
-            Stand::new(Answers::Always(true))
+            Stand::new()
                 .failing("kr account sign-in")
                 .account_says(vec![
                     account_document("signed_out"),
@@ -3445,7 +3192,7 @@ fn account_runs() -> Vec<AccountRun> {
             "failed-command-then-signed-in",
             Closes::Nothing,
             asking(),
-            Stand::new(Answers::Always(true))
+            Stand::new()
                 .failing("kr account sign-in")
                 .account_says(vec![
                     account_document("signed_out"),
@@ -3459,30 +3206,28 @@ fn account_runs() -> Vec<AccountRun> {
             "no-daemon",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![Ran::default()]),
+            Stand::new().account_says(vec![Ran::default()]),
             as_it_is,
         ),
         (
             "unavailable",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![account_document("unavailable")]),
+            Stand::new().account_says(vec![account_document("unavailable")]),
             as_it_is,
         ),
         (
             "withheld",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true))
-                .account_says(vec![account_document("signed_in_withheld")]),
+            Stand::new().account_says(vec![account_document("signed_in_withheld")]),
             as_it_is,
         ),
         (
             "no-relay-right",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true))
-                .account_says(vec![account_document("signed_in_without_the_right")]),
+            Stand::new().account_says(vec![account_document("signed_in_without_the_right")]),
             as_it_is,
         ),
         // Three of these ends, found at the read after the pairing: the sign-in began, and then the
@@ -3492,7 +3237,7 @@ fn account_runs() -> Vec<AccountRun> {
             "withheld-at-the-last-read",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("signed_in_withheld"),
             ]),
@@ -3502,7 +3247,7 @@ fn account_runs() -> Vec<AccountRun> {
             "no-relay-right-at-the-last-read",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("signed_in_without_the_right"),
             ]),
@@ -3512,7 +3257,7 @@ fn account_runs() -> Vec<AccountRun> {
             "unavailable-at-the-last-read",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(true)).account_says(vec![
+            Stand::new().account_says(vec![
                 account_document("signed_out"),
                 account_document("unavailable"),
             ]),
@@ -3522,21 +3267,21 @@ fn account_runs() -> Vec<AccountRun> {
             "no-identity",
             Closes::FirstFix,
             asking(),
-            Stand::new(Answers::Always(false)),
+            Stand::new(),
             with_no_identity,
         ),
         (
             "signed-in",
             Closes::Nothing,
             asking(),
-            Stand::new(Answers::Always(true)),
+            Stand::new(),
             as_it_is,
         ),
         (
             "already",
             Closes::Nothing,
             asking(),
-            Stand::new(Answers::Always(true)).holding("signed-in"),
+            Stand::new().holding("signed-in"),
             as_it_is,
         ),
     ]
@@ -3762,7 +3507,7 @@ fn the_daily_read_is_explained_before_any_step_runs() {
     let mut host = world.with_everything();
     host.telling = Some(telling());
     for plan in [yes(), skipping(&all)] {
-        let stand = Stand::new(Answers::Defaults);
+        let stand = Stand::new();
         execute(&host, &plan, &stand, &mut Record::default());
         let events = stand.events.borrow();
         let words = |needle: &str| {
@@ -3785,7 +3530,7 @@ fn the_daily_read_is_explained_before_any_step_runs() {
         );
     }
     host.root = true;
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     execute(&host, &yes(), &stand, &mut Record::default());
     assert!(
         stand
@@ -3822,12 +3567,12 @@ fn the_mark_of_the_daily_read_goes_down_only_where_the_words_were_said_and_a_ste
     execute(
         &host,
         &skipping(&all),
-        &Stand::new(Answers::Defaults),
+        &Stand::new(),
         &mut Record::default(),
     );
     assert!(!marked(&host), "nothing ran, so no mark");
     // A step ran: the words were said once, and the mark stands.
-    let ran = Stand::new(Answers::Defaults);
+    let ran = Stand::new();
     execute(&host, &yes(), &ran, &mut Record::default());
     assert!(
         marked(&host),
@@ -3848,7 +3593,7 @@ fn the_mark_of_the_daily_read_goes_down_only_where_the_words_were_said_and_a_ste
     // A build that holds no address of the pointer says nothing and marks nothing.
     let other = World::new();
     let plain = other.with_everything();
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     execute(&plain, &yes(), &stand, &mut Record::default());
     assert!(!marked(&plain), "no words, so no mark");
     assert!(
@@ -3889,7 +3634,7 @@ fn a_dangling_link_at_the_profile_is_refused() {
     let world = World::new();
     let outside = world.outside().join("missing-zshrc");
     symlink(&outside, world.zshrc()).expect("a link");
-    let results = run_yes(&world.with_everything(), &Stand::new(Answers::Defaults));
+    let results = run_yes(&world.with_everything(), &Stand::new());
     assert!(
         matches!(outcome(&results, Step::Path), Outcome::Failed(_)),
         "{:?}",
@@ -3900,7 +3645,7 @@ fn a_dangling_link_at_the_profile_is_refused() {
     let inside = world.home().join("missing-inside");
     fs::remove_file(world.zshrc()).expect("the case's own link");
     symlink(&inside, world.zshrc()).expect("a link");
-    let results = run_yes(&world.with_everything(), &Stand::new(Answers::Defaults));
+    let results = run_yes(&world.with_everything(), &Stand::new());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
     assert!(!inside.exists(), "nothing is made at the end of the link");
 }
@@ -3913,7 +3658,7 @@ fn bash_on_a_mac_writes_the_login_file_that_is_there() {
     let mut host = world.with_everything();
     host.shell = Some("bash".to_owned());
     host.macos = true;
-    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    let results = run_yes(&host, &Stand::new());
     assert!(
         matches!(outcome(&results, Step::Path), Outcome::Done),
         "{:?}",
@@ -3933,13 +3678,13 @@ fn bash_on_linux_writes_the_block_where_both_kinds_of_shell_read() {
     let world = World::new();
     let mut host = world.with_everything();
     host.shell = Some("bash".to_owned());
-    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    let results = run_yes(&host, &Stand::new());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
     for name in [".bashrc", ".bash_profile"] {
         let text = fs::read_to_string(world.home().join(name)).expect("a profile");
         assert_eq!(count(&text, path::BEGIN), 1, "{name}: {text}");
     }
-    let again = run_yes(&host, &Stand::new(Answers::Defaults));
+    let again = run_yes(&host, &Stand::new());
     assert!(matches!(outcome(&again, Step::Path), Outcome::AlreadyDone));
 }
 
@@ -3949,7 +3694,7 @@ fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
     let world = World::new();
     let mut host = world.with_everything();
     host.shell = shell.map(str::to_owned);
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = run_yes(&host, &stand);
     let path_step = outcome(&results, Step::Path);
     assert!(
@@ -4032,12 +3777,12 @@ fn a_file_that_is_not_a_small_regular_file_is_refused() {
     let world = World::new();
     let host = world.with_everything();
     fs::create_dir(world.zshrc()).expect("a folder");
-    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    let results = run_yes(&host, &Stand::new());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
     fs::remove_dir(world.zshrc()).expect("the case's own folder");
     let big = vec![b'#'; usize::try_from(path::READ_LIMIT).expect("a size") + 1];
     fs::write(world.zshrc(), &big).expect("a big profile");
-    let results = run_yes(&host, &Stand::new(Answers::Defaults));
+    let results = run_yes(&host, &Stand::new());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Failed(_)));
     assert_eq!(
         fs::read(world.zshrc()).expect("the profile"),
@@ -4051,7 +3796,7 @@ fn a_lone_begin_mark_gets_no_second_block() {
     let world = World::new();
     let lone = format!("{ORIGINAL}{}\nexport KEEP=1\n", path::BEGIN);
     fs::write(world.zshrc(), &lone).expect("a profile");
-    let results = run_yes(&world.with_everything(), &Stand::new(Answers::Defaults));
+    let results = run_yes(&world.with_everything(), &Stand::new());
     assert!(
         matches!(outcome(&results, Step::Path), Outcome::Failed(_)),
         "{:?}",
@@ -4172,7 +3917,7 @@ fn a_record_that_is_newer_or_too_large_to_read_is_kept_byte_for_byte() {
         );
         // A run that changes something does not replace it.
         let host = world.with_everything();
-        let stand = Stand::new(Answers::Always(true));
+        let stand = Stand::new();
         let mut record = Record::start_from(&read);
         let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
         assert!(acted(&results), "{name}: the run changed something");
@@ -4221,7 +3966,7 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
     let world = World::new();
     let host = world.with_everything();
     let mut record = Record::default();
-    let first = execute(&host, &yes(), &Stand::new(Answers::Defaults), &mut record);
+    let first = execute(&host, &yes(), &Stand::new(), &mut record);
     assert!(acted(&first), "the first run changed something");
     let written = record
         .keep(&Loaded::Absent, &world.state(), acted(&first))
@@ -4240,54 +3985,222 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
     assert_eq!(fs::read(&file).expect("the record"), before);
 }
 
+/// The prompt that the opening ends with.
+const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
+
+/// Runs the whole of `plan` on `host` against `stand`, and gives the lines that the run said before
+/// its first prompt, where the first prompt is the opening's.
+fn said_before_the_first_prompt(host: &Host, plan: &Plan, stand: &Stand) -> Vec<String> {
+    let _completion = run_steps(host, plan, stand, false);
+    let events = stand.events.borrow();
+    let prompt = events
+        .iter()
+        .position(|event| matches!(event, Event::Paused(_)))
+        .expect("the opening asks");
+    assert_eq!(
+        events[prompt],
+        Event::Paused(OPENING_PROMPT.to_owned()),
+        "the first prompt is the opening's"
+    );
+    events[..prompt]
+        .iter()
+        .filter_map(|event| match event {
+            Event::Said(line) => Some(line.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn a_run_with_every_step_declined_writes_nothing() {
+fn the_opening_of_a_mac_with_a_battery_and_both_agents() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.macos = true;
+    host.machine = Machine {
+        battery: true,
+        desktop: true,
+        remote: false,
+        uid: 1000,
+    };
+    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new());
+    assert_eq!(
+        said,
+        [
+            "KalaReach setup will:",
+            "  - put kr on your search path and into your shell",
+            "  - start KalaReach now, and each time you sign in",
+            "  - keep this computer awake while an agent works (mains power only)",
+            "  - connect Claude Code and Codex",
+            "  - sign this computer in, then pair your phone",
+        ]
+    );
+}
+
+#[test]
+fn the_opening_of_a_linux_desktop_with_no_battery_and_one_agent() {
+    let world = World::new();
+    world.program("git");
+    world.program("codex");
+    let host = linux(&world, true, false);
+    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new());
+    assert_eq!(
+        said,
+        [
+            "KalaReach setup will:",
+            "  - put kr on your search path and into your shell",
+            "  - start KalaReach now, and each time you sign in",
+            "  - connect Codex",
+            "  - sign this computer in, then pair your phone",
+        ]
+    );
+}
+
+#[test]
+fn the_opening_of_a_linux_server_where_the_boot_start_applies() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().holding("keys-directory");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert_eq!(
+        said,
+        [
+            "KalaReach setup will:",
+            "  - put kr on your search path and into your shell",
+            "  - start KalaReach now, and each time this computer starts",
+            "  - connect Claude Code and Codex",
+            "  - sign this computer in, then pair your phone",
+        ]
+    );
+}
+
+#[test]
+fn the_opening_of_a_run_with_nothing_left_but_the_sign_in_and_the_pairing_shows_that_line_alone() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let stand = Stand::new().already(&["shell", "startup", "claude-code", "codex", "daemon"]);
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    assert_eq!(
+        said,
+        [
+            "KalaReach setup will:",
+            "  - sign this computer in, then pair your phone",
+        ]
+    );
+}
+
+#[test]
+fn a_step_that_is_skipped_has_no_line_in_the_opening() {
+    let world = World::new();
+    let host = world.with_everything();
+    let plan = skipping(&["path", "shell", "agents", "account"]);
+    let said = said_before_the_first_prompt(&host, &plan, &Stand::new());
+    assert_eq!(
+        said,
+        [
+            "KalaReach setup will:",
+            "  - start KalaReach now",
+            "  - pair your phone",
+        ]
+    );
+}
+
+#[test]
+fn a_run_with_yes_says_no_opening_and_waits_for_nothing() {
+    let world = World::new();
+    let stand = Stand::new();
+    let _completion = run_steps(&world.with_everything(), &yes(), &stand, false);
+    assert_eq!(stand.pauses(), 0);
+    assert!(
+        stand
+            .said()
+            .iter()
+            .all(|line| !line.contains("KalaReach setup will")),
+        "{:?}",
+        stand.said()
+    );
+}
+
+#[test]
+fn after_the_opening_only_the_pairing_waits_for_the_person() {
+    let world = World::new();
+    let stand = Stand::new();
+    let _completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    let prompts: Vec<String> = stand
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Paused(prompt) => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts[0], OPENING_PROMPT);
+    // No step waits after the opening, and the pairing's own wait goes with the next change.
+    assert!(prompts.len() <= 2, "{prompts:?}");
+}
+
+#[test]
+fn a_sign_in_that_does_not_finish_does_not_fail_the_run_and_the_pairing_still_starts() {
+    let world = World::new();
+    let stand = Stand::new().failing("kr account sign-in");
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        "{account:?}"
+    );
+    assert!(
+        stand.attached().contains(&Call::Pair),
+        "the pairing starts after a sign-in that did not finish"
+    );
+    let world = World::new();
+    let stand = Stand::new().failing("kr account sign-in");
+    let completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    assert!(matches!(completion, Completion::Done));
+}
+
+#[test]
+fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
     let mut host = world.with_everything();
     host.environment = Environment::Absent;
-    let stand = Stand::new(Answers::Always(false));
-    let mut record = Record::default();
-    let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
-    assert!(matches!(outcome(&results, Step::Path), Outcome::Declined));
-    assert!(matches!(outcome(&results, Step::Shell), Outcome::Declined));
-    assert!(matches!(outcome(&results, Step::Agents), Outcome::Declined));
+    // The end of the input, a read error and Ctrl-C give no Enter.
+    let stand = Stand::new().at_the_end_of_input();
+    let completion = run_steps(&host, &asking(), &stand, false);
+    assert!(
+        matches!(completion, Completion::Done),
+        "a stop that the person chose is no failure"
+    );
+    assert_eq!(stand.pauses(), 1, "the opening asks once");
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
-    let kept = record
-        .keep(&Loaded::Absent, &world.state(), acted(&results))
-        .expect("kept");
-    assert!(matches!(kept, Wrote::Unchanged));
+    assert!(stand.attached().is_empty());
+    assert_eq!(
+        stand.reads(),
+        [Call::ShellStatus],
+        "no host has started, so the opening reads only what makes no identity"
+    );
     assert!(!world.state().exists(), "no state folder is made");
     assert!(!world.zshrc().exists(), "no profile is made");
-}
-
-#[test]
-fn a_run_with_no_yes_keeps_no_record_even_where_the_search_path_has_kr() {
-    let world = World::new();
-    fs::remove_dir(world.state()).expect("the case's own empty folder");
-    let mut host = world.with_everything();
-    // This terminal's search path already finds a `kr` in the folder setup would write.
-    fs::create_dir_all(&host.kr_directory).expect("the folder of kr");
-    let program = host.kr_directory.join("kr");
-    fs::write(&program, "#!/bin/sh\n").expect("a program");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
-    host.search_path.push(host.kr_directory.clone());
-    let stand = Stand::new(Answers::Always(false));
-    let mut record = Record::default();
-    let results = execute(&host, &skipping(&["pair"]), &stand, &mut record);
-    assert!(
-        !acted(&results),
-        "nothing ran: {:?}",
-        results
-            .iter()
-            .map(|(step, one)| (step.id(), one.word()))
-            .collect::<Vec<_>>()
+    let said = stand.said();
+    assert_eq!(
+        said.last().map(String::as_str),
+        Some(
+            "Nothing was changed. Run kr setup when you are ready; kr setup --help names each step's own command."
+        ),
+        "{said:?}"
     );
-    let kept = record
-        .keep(&Loaded::Absent, &world.state(), acted(&results))
-        .expect("kept");
-    assert!(matches!(kept, Wrote::Unchanged));
-    assert!(!world.state().exists(), "no state folder is made");
+    assert!(
+        said.iter().all(|line| !line.contains("Setup is done")),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -4298,8 +4211,14 @@ fn a_run_where_every_step_is_already_done_keeps_no_record() {
     let profile = zshrc_profile(&world);
     let added = path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
     assert_eq!(added, Added::Written);
-    let stand =
-        Stand::new(Answers::Always(false)).already(&["shell", "startup", "claude-code", "codex"]);
+    let stand = Stand::new().already(&[
+        "shell",
+        "startup",
+        "claude-code",
+        "codex",
+        "daemon",
+        "signed-in",
+    ]);
     let mut record = Record::default();
     record.steps.insert("network".to_owned(), "done".to_owned());
     let baseline = Record::default();
@@ -4360,7 +4279,7 @@ async fn a_program_that_is_not_named_kr_is_refused_and_makes_nothing() {
 fn a_run_with_yes_in_which_a_step_ran_writes_the_record() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let _completion = run_steps(&host, &yes(), &stand, false);
     assert_eq!(
         found(&world).path_files,
@@ -4387,7 +4306,7 @@ fn a_record_that_names_the_removed_terminal_step_is_read_without_a_note() {
         "a name that is no step is not carried on: {:?}",
         record.steps
     );
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let _completion = run_steps(
         &world.with_everything(),
         &skipping(&["pair"]),
@@ -4407,59 +4326,79 @@ fn a_record_that_names_the_removed_terminal_step_is_read_without_a_note() {
 #[test]
 fn a_run_in_which_no_step_ran_writes_no_record() {
     let world = World::new();
-    fs::remove_dir(world.state()).expect("the case's own empty folder");
-    let mut host = world.with_everything();
-    // This terminal's search path already finds a `kr` in the folder setup would write.
-    fs::create_dir_all(&host.kr_directory).expect("the folder of kr");
-    let program = host.kr_directory.join("kr");
-    fs::write(&program, "#!/bin/sh\n").expect("a program");
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a mode");
-    host.search_path.push(host.kr_directory.clone());
-    let stand = Stand::new(Answers::Always(false));
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    // Every step finds its work done, and the run is the person's own, at the keyboard.
+    let stand = Stand::new().already(&[
+        "shell",
+        "startup",
+        "claude-code",
+        "codex",
+        "daemon",
+        "signed-in",
+    ]);
+    let mut done = Record::default();
+    done.steps.insert("network".to_owned(), "done".to_owned());
+    done.write(&world.state()).expect("the record");
+    let before = fs::read(world.state().join(Record::FILE)).expect("the record");
     let _completion = run_steps(&host, &skipping(&["pair"]), &stand, false);
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
-    assert!(!world.state().exists(), "no state folder is made");
+    assert_eq!(
+        fs::read(world.state().join(Record::FILE)).expect("the record"),
+        before,
+        "a run that changed nothing leaves the record as it was"
+    );
 }
 
 #[test]
-fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
+fn no_status_command_that_makes_the_identity_runs_before_the_start() {
     let world = World::new();
     let mut host = world.with_everything();
     host.environment = Environment::Absent;
-    // Every status command of the steps, the start step's power reading among them, in three runs: the start step declined, the start step skipped, and the start step
-    // declined where an earlier run recorded the start as done.
-    let mut old_start = Record::default();
-    old_start.note(Step::Start, &Outcome::Done);
-    for (name, plan, mut record) in [
-        ("declined", skipping(&["pair"]), Record::default()),
-        ("skipped", skipping(&["pair", "start"]), Record::default()),
-        ("an old record", skipping(&["pair"]), old_start),
-    ] {
-        let stand = Stand::new(Answers::Always(false));
-        let results = execute(&host, &plan, &stand, &mut record);
-        let asked_for_state = stand.calls().iter().any(|call| {
-            matches!(
-                call,
-                Call::StartupShow | Call::SkillStatus(_) | Call::AccountShow | Call::PowerShow
-            )
-        });
-        assert!(
-            !asked_for_state,
-            "{name}: {:?}",
-            stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
-        );
-        // The account step, with no identity and no start in this run, runs no command, starts no
-        // sign-in and says why.
-        assert!(
-            matches!(outcome(&results, Step::Account), Outcome::Blocked(_)),
-            "{name}: {:?}",
-            outcome(&results, Step::Account)
-        );
-        assert!(!stand.sign_in_started(), "{name}");
-    }
+    let state_reads = |call: &Call| {
+        matches!(
+            call,
+            Call::StartupShow | Call::SkillStatus(_) | Call::AccountShow | Call::PowerShow
+        )
+    };
+    // Every status command of the steps, the start step's power reading among them: where the
+    // start step is skipped none runs, and where it runs none runs before it.
+    let stand = Stand::new();
+    let results = execute(
+        &host,
+        &skipping(&["pair", "start"]),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(
+        !stand.calls().iter().any(state_reads),
+        "{:?}",
+        stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
+    );
+    // The account step, with no identity and no start in this run, runs no command, starts no
+    // sign-in and says why.
+    assert!(
+        matches!(outcome(&results, Step::Account), Outcome::Blocked(_)),
+        "{:?}",
+        outcome(&results, Step::Account)
+    );
+    assert!(!stand.sign_in_started());
+    let stand = Stand::new();
+    execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
+    let calls = stand.calls();
+    let restart = calls
+        .iter()
+        .position(|call| *call == Call::Restart)
+        .expect("the start step runs");
+    assert!(
+        !calls[..restart].iter().any(state_reads),
+        "{:?}",
+        calls.iter().map(Call::retry).collect::<Vec<_>>()
+    );
     // Where the identity cannot be read, the steps that need it do nothing and say what to run.
     host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
-    let stand = Stand::new(Answers::Always(true));
+    let stand = Stand::new();
     let results = run_yes(&host, &stand);
     for step in [Step::Startup, Step::Agents] {
         assert!(
@@ -4482,7 +4421,7 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
 fn a_status_that_cannot_be_read_changes_nothing() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true))
+    let stand = Stand::new()
         .unreadable("kr shell install")
         .unreadable("kr host startup --set standalone");
     let results = run_yes(&host, &stand);
@@ -4549,7 +4488,7 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
         for document in documents {
             let world = World::new();
             let host = world.with_everything();
-            let stand = Stand::new(Answers::Always(true)).replying(retry, document);
+            let stand = Stand::new().replying(retry, document);
             let results = run_yes(&host, &stand);
             let found = outcome(&results, step);
             assert!(
@@ -4570,7 +4509,7 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
 #[test]
 fn the_end_of_input_at_the_pause_starts_no_pairing() {
     let world = World::new();
-    let stand = Stand::new(Answers::Defaults).at_the_end_of_input();
+    let stand = Stand::new().at_the_end_of_input();
     let results = execute(
         &world.with_everything(),
         &asking(),
@@ -4591,12 +4530,12 @@ fn the_end_of_input_at_the_pause_starts_no_pairing() {
 }
 
 #[test]
-fn a_second_run_with_the_real_shape_of_the_shell_status_asks_nothing() {
+fn a_second_run_with_the_real_shape_of_the_shell_status_changes_nothing() {
     let world = World::new();
     let host = world.with_everything();
     // The entry is installed already, and the stand-in's status says so in the shape of the real
     // document: in `entries`, each with `installed`. The second run's claim is the whole case.
-    let stand = Stand::new(Answers::Defaults).already(&["shell"]);
+    let stand = Stand::new().already(&["shell"]);
     let second = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(
         matches!(outcome(&second, Step::Shell), Outcome::AlreadyDone),
@@ -4607,10 +4546,10 @@ fn a_second_run_with_the_real_shape_of_the_shell_status_asks_nothing() {
         !stand.calls().contains(&Call::ShellInstall),
         "a second run installs nothing"
     );
-    let asked_for_the_entry = stand.events.borrow().iter().any(
-        |event| matches!(event, Event::Asked(question, _) if question.contains("shell entry")),
+    assert!(
+        stand.reads().contains(&Call::ShellStatus),
+        "the second run reads the status and does no more"
     );
-    assert!(!asked_for_the_entry, "a second run asks nothing about it");
 }
 
 #[test]
@@ -4618,37 +4557,9 @@ fn a_kr_that_the_path_finds_elsewhere_does_not_count_as_this_one() {
     let world = World::new();
     world.program("kr");
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults);
+    let stand = Stand::new();
     let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(matches!(outcome(&results, Step::Path), Outcome::Done));
-    let events = stand.events.borrow();
-    let asked = events
-        .iter()
-        .find_map(|event| match event {
-            Event::Asked(question, _) if question.contains("search path") => Some(question.clone()),
-            _ => None,
-        })
-        .expect("the question of the step");
-    assert!(asked.contains("this terminal finds a kr in"), "{asked}");
-    assert!(asked.contains("not this one"), "{asked}");
-}
-
-#[test]
-fn a_terminal_that_finds_no_kr_says_so_in_the_question() {
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new(Answers::Defaults);
-    execute(&host, &asking(), &stand, &mut Record::default());
-    let events = stand.events.borrow();
-    let asked = events
-        .iter()
-        .find_map(|event| match event {
-            Event::Asked(question, _) if question.contains("search path") => Some(question.clone()),
-            _ => None,
-        })
-        .expect("the question of the step");
-    assert!(
-        asked.contains("this terminal does not find this kr yet"),
-        "{asked}"
-    );
+    let written = fs::read_to_string(world.zshrc()).expect("the profile");
+    assert_eq!(count(&written, path::BEGIN), 1, "{written}");
 }

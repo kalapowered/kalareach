@@ -103,71 +103,6 @@ impl Step {
             Self::Pair => "Pair your phone",
         }
     }
-
-    /// What the step does, in one line, said before it does it.
-    #[must_use]
-    pub const fn does(self) -> &'static str {
-        match self {
-            Self::Check => {
-                "Reads the system, the program store and whether Git is installed. Changes nothing."
-            }
-            Self::Path => {
-                "Adds one marked block to your shell's profile, so that a new terminal finds `kr`."
-            }
-            Self::Shell => {
-                "Runs `kr shell install`: one marked entry in your shell's startup files."
-            }
-            Self::Startup => {
-                "Runs `kr host startup --set standalone`: `kr new` starts the host's daemon itself."
-            }
-            Self::Network => {
-                "Runs `kr host network --join`: reads the service's description and writes the relay and discovery settings."
-            }
-            Self::Login => {
-                "Runs `kr host login-item install`: the host starts when you sign in. Asked on macOS and on a Linux desktop."
-            }
-            Self::Start => {
-                "Runs `kr host restart`: starts the host's daemon with no session, and replaces one that runs. No session is stopped and its workers keep running; a phone's connection closes until the new daemon is up."
-            }
-            Self::Boot => {
-                "On Linux, for a host whose keys are in the owner-only directory, runs `kr host startup --set service --boot`: your service manager starts the daemon when it starts, instead of `kr new` starting it."
-            }
-            Self::Linger => {
-                "After a boot start, runs `kr host linger --enable`: your service manager, and so the daemon, then starts at boot, not at your next sign-in. Never uses `sudo`."
-            }
-            Self::Power => {
-                "On a computer with a battery, runs `kr host power --set mains_only`, so that the computer stays awake on mains power while an agent works."
-            }
-            Self::Agents => {
-                "Runs `kr skill install` at user scope for `claude` and `codex`, where your search path has them."
-            }
-            Self::Account => {
-                "Runs `kr account sign-in`, so that your phone reaches this computer from another network. You can skip it."
-            }
-            Self::Pair => {
-                "Shows how to get the phone app, waits for Enter, then runs `kr pair`: the pairing code and the value to compare."
-            }
-        }
-    }
-
-    /// Whether the step asks before it changes anything.
-    #[must_use]
-    pub const fn asks(self) -> bool {
-        matches!(
-            self,
-            Self::Path
-                | Self::Shell
-                | Self::Startup
-                | Self::Network
-                | Self::Start
-                | Self::Login
-                | Self::Boot
-                | Self::Linger
-                | Self::Power
-                | Self::Agents
-                | Self::Account
-        )
-    }
 }
 
 /// What one step came to.
@@ -179,8 +114,6 @@ pub enum Outcome {
     AlreadyDone,
     /// The person named the step in `--skip`.
     Skipped,
-    /// The person answered no, or the answer `--yes` gives to this question is no.
-    Declined,
     /// The step had nothing to work on.
     NotNeeded,
     /// The step could not finish yet, and says what to run later. The run still succeeds.
@@ -203,7 +136,6 @@ impl Outcome {
             Self::Done => "done",
             Self::AlreadyDone => "already done",
             Self::Skipped => "skipped",
-            Self::Declined => "declined",
             Self::NotNeeded => "nothing to do",
             Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
@@ -237,8 +169,7 @@ impl Outcome {
 }
 
 /// The sentence that ends a run in which the account step did not sign this computer in. Where the
-/// sign-in can work as the next act (the step was skipped or declined, or a sign-in did not
-/// finish) it names the sign-in. Where something else comes first (no host answers, the
+/// sign-in can work as the next act (the step was skipped, or a sign-in did not finish) it names the sign-in. Where something else comes first (no host answers, the
 /// configuration lets the host sign in nowhere, the relay's right is missing) it is the step's own
 /// words, which name that first step.
 #[must_use]
@@ -248,7 +179,7 @@ pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
             return None;
         }
         match outcome {
-            Outcome::Skipped | Outcome::Declined | Outcome::Pending(_) => Some(Shown::said(
+            Outcome::Skipped | Outcome::Pending(_) => Some(Shown::said(
                 "To use your phone from another network, run `kr account sign-in`.",
             )),
             Outcome::Blocked(words) => Some(words.clone()),
@@ -257,9 +188,9 @@ pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
     })
 }
 
-/// Whether a step of this run ran by a yes, which is a question that got yes or `--yes`: only
-/// then does the run keep a record. The check changes nothing, so it never counts, and a step
-/// that found its work done, or that was declined, skipped or left pending, ran nothing.
+/// Whether a step of this run changed something: only then does the run keep a record. The check
+/// changes nothing, so it never counts, and a step that found its work done, or that was skipped
+/// or left pending, ran nothing.
 #[must_use]
 pub fn acted(results: &[(Step, Outcome)]) -> bool {
     results

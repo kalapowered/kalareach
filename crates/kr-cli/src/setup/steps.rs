@@ -1,8 +1,8 @@
 //! The steps of `kr setup` and the seam they work through.
 //!
-//! A step reads what is already done, says in one line what it is about to do, asks where it
-//! changes something, and does it through the [`Surface`]: the one place that talks to the person
-//! and runs this program's own commands. A later part adds a step by adding a [`Step`], a [`Call`]
+//! A step reads what is already done and does what is left through the [`Surface`]: the one place
+//! that talks to the person and runs this program's own commands. The run asks once, before the
+//! first step ([`opening`]); no step asks. A later part adds a step by adding a [`Step`], a [`Call`]
 //! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
 use std::path::{Path, PathBuf};
@@ -197,9 +197,6 @@ pub trait Surface {
         }
         true
     }
-    /// Asks a yes or no question, and gives the answer. `default_yes` is the answer a bare return
-    /// gives.
-    fn confirm(&self, question: &Shown, default_yes: bool) -> bool;
     /// Runs one command of this program that only reads, and waits for it, within the bound that
     /// every command has. The command's input is closed, its output is captured and its errors are
     /// dropped.
@@ -313,15 +310,6 @@ fn is_program(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Whether two directories are the same one, by their real paths.
-fn same_directory(left: &Path, right: &Path) -> bool {
-    left == right
-        || matches!(
-            (std::fs::canonicalize(left), std::fs::canonicalize(right)),
-            (Ok(left), Ok(right)) if left == right
-        )
-}
-
 /// A field that has to be there, and may say nothing: a missing field is an error where a null is
 /// not. A status answer that lacks a field which a step needs is not an answer of "nothing
 /// chosen".
@@ -421,18 +409,17 @@ fn unread(call: &Call) -> Outcome {
     ))
 }
 
-/// The words that close a step: its outcome, and what it adds.
-fn closing(outcome: &Outcome) -> Shown {
-    match outcome.detail() {
-        Some(detail) => shown!("{}: {}", outcome.word(), detail.clone()),
-        None => Shown::said(outcome.word()),
+/// Says why a step did not finish, with the step's name: its outcome and the words that say what to
+/// run. A step that finished, or that found nothing to do, says nothing here.
+fn say_what_is_left(surface: &dyn Surface, step: Step, outcome: &Outcome) {
+    if let Some(detail) = outcome.detail() {
+        surface.say(&shown!(
+            "{}: {}: {}",
+            step.title(),
+            outcome.word(),
+            detail.clone()
+        ));
     }
-}
-
-/// Whether the step goes ahead: its question has the answer yes, which a bare return gives. Under
-/// `--yes` the answer is yes and nobody is asked.
-pub(super) fn goes_ahead(plan: &Plan, surface: &dyn Surface, question: &Shown) -> bool {
-    plan.yes() || surface.confirm(question, true)
 }
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
@@ -474,9 +461,7 @@ pub fn execute(
     // Whether the account step started a sign-in: the sign-in finishes in the browser while the
     // steps after it run, and one read after them says where it stands.
     let mut sign_in_started = false;
-    for (index, step) in Step::ALL.into_iter().enumerate() {
-        surface.say(&shown!("{}. {}", index + 1, step.title()));
-        surface.say(&shown!("   {}", step.does()));
+    for step in Step::ALL {
         let outcome = if plan.skips(step) {
             Outcome::Skipped
         } else {
@@ -490,20 +475,15 @@ pub fn execute(
                 &mut sign_in_started,
             )
         };
-        surface.say(&shown!("   {}", closing(&outcome)));
+        say_what_is_left(surface, step, &outcome);
         record.note(step, &outcome);
         results.push((step, outcome));
     }
     if sign_in_started
         && let Some(index) = results.iter().position(|(step, _)| *step == Step::Account)
     {
-        surface.say(&shown!(
-            "{}. {} (read again)",
-            index + 1,
-            Step::Account.title()
-        ));
         let outcome = read_the_sign_in(host, surface, &results);
-        surface.say(&shown!("   {}", closing(&outcome)));
+        say_what_is_left(surface, Step::Account, &outcome);
         record.note(Step::Account, &outcome);
         results[index].1 = outcome;
     }
@@ -531,15 +511,15 @@ fn run_step(
 ) -> Outcome {
     match step {
         Step::Check => check(host, surface),
-        Step::Path => put_on_path(host, plan, surface, record),
-        Step::Shell => shell_entry(plan, surface),
-        Step::Startup => choose_start(host, plan, surface),
-        Step::Network => join_network(plan, surface, record),
-        Step::Agents => connect_agents(host, plan, surface),
+        Step::Path => put_on_path(host, surface, record),
+        Step::Shell => shell_entry(surface),
+        Step::Startup => choose_start(host, surface),
+        Step::Network => join_network(surface, record),
+        Step::Agents => connect_agents(host, surface),
         Step::Account => account(host, plan, surface, results, sign_in_started),
         Step::Pair => pair(host, plan, surface),
-        Step::Start => start::start_daemon(host, plan, surface),
-        Step::Login => login::login_item(host, plan, surface),
+        Step::Start => start::start_daemon(host, surface),
+        Step::Login => login::login_item(host, surface),
         // The boot start is read from the host's start, which makes the host's identity where none
         // is recorded: that read is not made before a yes, and nothing has started yet.
         Step::Boot if nothing_started(host, results) => {
@@ -554,9 +534,9 @@ fn run_step(
             ));
             Outcome::NotNeeded
         }
-        Step::Boot => login::boot_start(host, plan, surface),
-        Step::Linger => login::lingering(host, plan, surface),
-        Step::Power => login::keep_awake(host, plan, surface),
+        Step::Boot => login::boot_start(host, surface),
+        Step::Linger => login::lingering(host, surface),
+        Step::Power => login::keep_awake(host, surface),
     }
 }
 
@@ -631,25 +611,21 @@ fn by_hand(directory: &Path, shell: Option<&str>) -> Shown {
     }
 }
 
-/// One clause on whether the terminal that setup runs in finds this `kr`. It is no evidence for a
-/// new terminal: this terminal's search path can be set for this one shell.
-fn this_terminal(host: &Host) -> Shown {
-    match host
-        .on_path("kr")
-        .and_then(|found| found.parent().map(Path::to_path_buf))
-    {
-        Some(directory) if same_directory(&directory, &host.kr_directory) => {
-            Shown::said("this terminal already finds this kr, and a new terminal needs the block")
-        }
-        Some(directory) => shown!(
-            "this terminal finds a kr in {}, not this one",
-            Shown::root(&directory)
-        ),
-        None => Shown::said("this terminal does not find this kr yet"),
-    }
+/// Whether the files that decide hold no block for this `kr` yet: the path step has a file to write.
+pub(super) fn path_has_work(host: &Host) -> bool {
+    let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
+    else {
+        return false;
+    };
+    files.iter().any(|profile| {
+        matches!(
+            path::held(profile, &host.home, &host.kr_directory),
+            Ok(path::Held::No)
+        )
+    })
 }
 
-fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Record) -> Outcome {
+fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record) -> Outcome {
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
         return Outcome::Pending(by_hand(&host.kr_directory, host.shell.as_deref()));
@@ -679,14 +655,6 @@ fn put_on_path(host: &Host, plan: &Plan, surface: &dyn Surface, record: &mut Rec
         ));
         record.path_files = here;
         return Outcome::AlreadyDone;
-    }
-    let question = shown!(
-        "   Add kr to your search path in {}? ({})",
-        named(&missing),
-        this_terminal(host)
-    );
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
     }
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory) {
@@ -718,7 +686,14 @@ fn entries_in_place(document: &ShellDocument) -> bool {
         })
 }
 
-fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
+/// Whether `kr shell status` says that an entry is still to write. A status that cannot be read
+/// says nothing, and the step then names what to run.
+pub(super) fn shell_has_work(surface: &dyn Surface) -> bool {
+    read::<ShellDocument>(&surface.invoke(&Call::ShellStatus))
+        .is_some_and(|document| !entries_in_place(&document))
+}
+
+fn shell_entry(surface: &dyn Surface) -> Outcome {
     let Some(document) = read::<ShellDocument>(&surface.invoke(&Call::ShellStatus)) else {
         return unread(&Call::ShellStatus);
     };
@@ -726,14 +701,10 @@ fn shell_entry(plan: &Plan, surface: &dyn Surface) -> Outcome {
         surface.say(&Shown::said("   the shell entry is already in place"));
         return Outcome::AlreadyDone;
     }
-    let question = Shown::said("   Add the shell entry?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
-    }
     act(surface, &Call::ShellInstall)
 }
 
-fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+fn choose_start(host: &Host, surface: &dyn Surface) -> Outcome {
     // The command that shows the start finds this installation's environment, and makes it where
     // it is not there: it is not run before the person says yes, and where no identity is
     // recorded there is nothing chosen to read.
@@ -772,23 +743,15 @@ fn choose_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         }
         None => {}
     }
-    let question = Shown::said("   Have `kr new` start the host's daemon itself?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
-    }
     act(surface, &Call::StartupStandalone)
 }
 
-fn join_network(plan: &Plan, surface: &dyn Surface, record: &Record) -> Outcome {
+fn join_network(surface: &dyn Surface, record: &Record) -> Outcome {
     if record.holds(Step::Network) {
         surface.say(&Shown::said(
             "   an earlier setup already joined the network",
         ));
         return Outcome::AlreadyDone;
-    }
-    let question = Shown::said("   Join the network now?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
     }
     if surface.act(&Call::NetworkJoin) {
         Outcome::Done
@@ -807,8 +770,37 @@ enum Connected {
     Unread,
 }
 
-fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
-    let (mut found, mut connected, mut already, mut declined) = (0_u32, 0_u32, 0_u32, 0_u32);
+/// What the status of `agent` says. The status command finds this installation's environment and
+/// makes it where it is not there, so with no identity recorded the agent is not connected and
+/// nothing is run.
+fn agent_status(host: &Host, surface: &dyn Surface, agent: Agent) -> Connected {
+    match &host.environment {
+        Environment::Absent => Connected::No,
+        Environment::Unreadable(_) => Connected::Unread,
+        Environment::Recorded => {
+            match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
+                // Connected means whole: installed, nothing drifted, every file intact. An agent
+                // that is not installed or has gaps gets the install (again); only an answer that
+                // cannot be read, or lacks a needed field, is unread.
+                Some(document) if document.connected() => Connected::Yes,
+                Some(_) => Connected::No,
+                None => Connected::Unread,
+            }
+        }
+    }
+}
+
+/// The agents on the search path that the step would connect: those that are not connected whole.
+pub(super) fn agents_to_connect(host: &Host, surface: &dyn Surface) -> Vec<Agent> {
+    Agent::ALL
+        .into_iter()
+        .filter(|agent| host.on_path(agent.program()).is_some())
+        .filter(|agent| matches!(agent_status(host, surface, *agent), Connected::No))
+        .collect()
+}
+
+fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
+    let (mut found, mut connected, mut already) = (0_u32, 0_u32, 0_u32);
     let mut failed = None;
     let mut unread_call = None;
     for agent in Agent::ALL {
@@ -821,23 +813,7 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             continue;
         }
         found += 1;
-        // The status command finds this installation's environment and makes it where it is not
-        // there, so with no identity recorded the agent is not connected and nothing is run.
-        let status = match &host.environment {
-            Environment::Absent => Connected::No,
-            Environment::Unreadable(_) => Connected::Unread,
-            Environment::Recorded => {
-                match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
-                    // Connected means whole: installed, nothing drifted, every file intact. An
-                    // agent that is not installed or has gaps is offered the install (again); only
-                    // an answer that cannot be read, or lacks a needed field, is unread.
-                    Some(document) if document.connected() => Connected::Yes,
-                    Some(_) => Connected::No,
-                    None => Connected::Unread,
-                }
-            }
-        };
-        match status {
+        match agent_status(host, surface, agent) {
             Connected::Yes => {
                 surface.say(&shown!("   {}: already connected", agent.label()));
                 already += 1;
@@ -853,11 +829,6 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             }
             Connected::No => {}
         }
-        let question = shown!("   Connect {} to KalaReach?", agent.label());
-        if !goes_ahead(plan, surface, &question) {
-            declined += 1;
-            continue;
-        }
         match act(surface, &Call::SkillInstall(agent)) {
             Outcome::Failed(reason) => failed = Some(reason),
             _ => {
@@ -872,8 +843,6 @@ fn connect_agents(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         unread(&call)
     } else if connected > 0 {
         Outcome::Done
-    } else if declined > 0 {
-        Outcome::Declined
     } else if already > 0 {
         Outcome::AlreadyDone
     } else if found == 0 {
@@ -1219,8 +1188,9 @@ fn no_host_yet() -> Outcome {
 }
 
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
-/// only after a yes from a person who can answer, and never for a computer that is signed in. It
-/// does not wait for the sign-in: it sets `sign_in_started` where it started one, and the read
+/// only for a person who can answer, and never for a computer that is signed in. It does not wait
+/// for the sign-in, and a sign-in that is stopped or does not finish ends the step as not done yet,
+/// never as a failure: the run goes on to the pairing. It sets `sign_in_started` where it started one, and the read
 /// after the last step says where the sign-in stands.
 fn account(
     host: &Host,
@@ -1274,21 +1244,10 @@ fn account(
         ));
         return later();
     }
-    for line in [
-        "   From another network the phone reaches this computer through the KalaReach relay.",
-        "   The relay serves a computer that is signed in.",
-        "   The sign-in opens a browser, or prints the address to open, and there you type an email address and the code that the mail brings.",
-    ] {
-        surface.say(&Shown::said(line));
-    }
     // A Mac reached over a remote shell has a desktop, and the browser would open on its own
     // screen: the person's terminal is what counts.
     if !host.machine.desktop || host.machine.remote {
         surface.say(&shown!("   {}", no_display_sentence()));
-    }
-    let question = Shown::said("   Sign this computer in to a KalaReach account now?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
     }
     surface.say(&Shown::said(if plan.skips(Step::Pair) {
         "   The sign-in finishes in the browser. Setup reads where it stands when this run ends."

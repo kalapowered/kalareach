@@ -10,8 +10,8 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::Deserialize;
 
-use super::plan::{Outcome, Plan};
-use super::steps::{Call, Host, Ran, Surface, act, goes_ahead};
+use super::plan::Outcome;
+use super::steps::{Call, Environment, Host, Ran, Surface, act};
 use crate::linger::End;
 
 /// The `login-item status` answer.
@@ -101,8 +101,23 @@ fn read_boot(surface: &dyn Surface) -> Option<Boot> {
     })
 }
 
+/// Whether the login item is installed, as `login-item status` says.
+fn login_item_installed(surface: &dyn Surface) -> bool {
+    let ran = surface.invoke(&Call::LoginItemStatus);
+    ran.ok
+        && serde_json::from_slice::<LoginDocument>(&ran.output)
+            .is_ok_and(|document| document.state.as_deref() == Some("installed"))
+}
+
+/// Whether the login item applies here (macOS and a Linux desktop) and is not installed. Where no
+/// host has started on this account, nothing is read and the item is not there.
+pub(super) fn login_item_has_work(host: &Host, surface: &dyn Surface) -> bool {
+    (host.macos || host.machine.desktop)
+        && (matches!(host.environment, Environment::Absent) || !login_item_installed(surface))
+}
+
 /// Installs the login item, on macOS and on a Linux desktop.
-pub(super) fn login_item(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+pub(super) fn login_item(host: &Host, surface: &dyn Surface) -> Outcome {
     if !(host.macos || host.machine.desktop) {
         surface.say(&Shown::said(
             "   no desktop session here, so there is no login item; on a Linux server the boot \
@@ -110,11 +125,7 @@ pub(super) fn login_item(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
         ));
         return Outcome::NotNeeded;
     }
-    let ran = surface.invoke(&Call::LoginItemStatus);
-    let installed = ran.ok
-        && serde_json::from_slice::<LoginDocument>(&ran.output)
-            .is_ok_and(|document| document.state.as_deref() == Some("installed"));
-    if installed {
+    if login_item_installed(surface) {
         surface.say(&Shown::said("   the login item is already installed"));
         return Outcome::AlreadyDone;
     }
@@ -123,15 +134,42 @@ pub(super) fn login_item(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
             "   A Mac host serves only while someone is signed in to it.",
         ));
     }
-    let question = Shown::said("   Start the host when you sign in?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
-    }
     act(surface, &Call::LoginItemInstall)
 }
 
+/// Whether lingering is on, as `host linger` says.
+fn linger_on(surface: &dyn Surface) -> bool {
+    let ran = surface.invoke(&Call::LingerStatus);
+    ran.ok
+        && serde_json::from_slice::<LingerDocument>(&ran.output)
+            .is_ok_and(|document| document.linger.as_deref() == Some("on"))
+}
+
+/// Whether the boot start has work here. It applies on Linux where a user service manager answers
+/// and the host keeps its keys in the owner-only directory; the work is the choice itself, or
+/// lingering where the choice stands. Where no host has started on this account its keys are not
+/// recorded yet and nothing is read: a computer with no desktop session is taken to start at boot.
+pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface) -> bool {
+    if host.macos {
+        return false;
+    }
+    if matches!(host.environment, Environment::Absent) {
+        return !host.machine.desktop;
+    }
+    let Some(boot) = read_boot(surface) else {
+        return false;
+    };
+    if !boot.manager {
+        return false;
+    }
+    if boot.chosen && boot.enabled {
+        return !linger_on(surface);
+    }
+    boot.keys.as_deref() == Some("directory")
+}
+
 /// Starts the host at boot on Linux, where the first start recorded the owner-only directory.
-pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+pub(super) fn boot_start(host: &Host, surface: &dyn Surface) -> Outcome {
     if host.macos {
         surface.say(&Shown::said(
             "   macOS has no start at boot: the login item starts the host when you sign in",
@@ -188,38 +226,20 @@ pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
             ));
         }
     }
-    let question = Shown::said(
-        "   Start the host when the system starts? (This has your service manager start the \
-         daemon, in place of `kr new`.)",
-    );
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
-    }
     act(surface, &Call::StartupBoot)
 }
 
 /// Turns lingering on after a boot start, where it is off.
-pub(super) fn lingering(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+pub(super) fn lingering(host: &Host, surface: &dyn Surface) -> Outcome {
     if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled) {
         surface.say(&Shown::said(
             "   lingering matters only with the boot start, which is not chosen and enabled",
         ));
         return Outcome::NotNeeded;
     }
-    let ran = surface.invoke(&Call::LingerStatus);
-    let on = ran.ok
-        && serde_json::from_slice::<LingerDocument>(&ran.output)
-            .is_ok_and(|document| document.linger.as_deref() == Some("on"));
-    if on {
+    if linger_on(surface) {
         surface.say(&Shown::said("   lingering is already on"));
         return Outcome::AlreadyDone;
-    }
-    surface.say(&Shown::said(
-        "   Without lingering the boot start runs at your next sign-in, not at boot.",
-    ));
-    let question = Shown::said("   Turn lingering on for your user?");
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
     }
     let uid = host.machine.uid;
     // The command names the end that it reached, and setup says one sentence for each. A document
@@ -273,8 +293,26 @@ fn enable_end(ran: &Ran) -> Option<End> {
     (went_well == ran.ok).then_some(end)
 }
 
-/// Asks about staying awake on a computer with a battery, after the daemon runs.
-pub(super) fn keep_awake(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+/// Whether the power setting is chosen already, as `host power` says: false where no daemon answers.
+fn power_chosen(ran: &Ran) -> bool {
+    ran.ok
+        && serde_json::from_slice::<PowerDocument>(&ran.output)
+            .ok()
+            .and_then(|document| document.power)
+            .and_then(|power| power.setting)
+            .is_some_and(|setting| setting != "off")
+}
+
+/// Whether staying awake has work here: a computer with a battery whose power setting is not chosen
+/// yet. Where no host has started on this account nothing is read, and nothing is chosen.
+pub(super) fn keep_awake_has_work(host: &Host, surface: &dyn Surface) -> bool {
+    host.machine.battery
+        && (matches!(host.environment, Environment::Absent)
+            || !power_chosen(&surface.invoke(&Call::PowerShow)))
+}
+
+/// Keeps a computer with a battery awake on mains power, after the daemon runs.
+pub(super) fn keep_awake(host: &Host, surface: &dyn Surface) -> Outcome {
     if !host.machine.battery {
         surface.say(&Shown::said("   this computer has no battery"));
         return Outcome::NotNeeded;
@@ -282,23 +320,12 @@ pub(super) fn keep_awake(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
     let ran = surface.invoke(&Call::PowerShow);
     if !ran.ok {
         return Outcome::Pending(Shown::said(
-            "the host's daemon did not answer; run `kr host power --set mains_only` or \
-             `kr host power --set battery_too` when it runs",
+            "the host's daemon did not answer; run `kr host power --set mains_only` when it runs",
         ));
     }
-    let setting = serde_json::from_slice::<PowerDocument>(&ran.output)
-        .ok()
-        .and_then(|document| document.power)
-        .and_then(|power| power.setting);
-    if setting.as_deref().is_some_and(|setting| setting != "off") {
+    if power_chosen(&ran) {
         surface.say(&Shown::said("   the power setting is already chosen"));
         return Outcome::AlreadyDone;
-    }
-    let question = Shown::said(
-        "   Keep this computer awake while an agent works, when it runs on mains power?",
-    );
-    if !goes_ahead(plan, surface, &question) {
-        return Outcome::Declined;
     }
     // Setup keeps the computer awake on mains power only; the battery choice is the person's own.
     act(surface, &Call::PowerMains)
