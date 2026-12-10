@@ -11,7 +11,7 @@ use kr_client::shown::Shown;
 use serde::Deserialize;
 
 use super::plan::Outcome;
-use super::steps::{Call, Environment, Host, Ran, Surface, act};
+use super::steps::{Call, Environment, Host, Ran, Surface, act, unread};
 use crate::linger::End;
 
 /// The `login-item status` answer.
@@ -55,15 +55,11 @@ struct LingerDocument {
     linger: Option<String>,
 }
 
-/// The `host power` answer.
+/// The `host power` answer: whether the host's configuration declares a setting. The setting
+/// itself reads `off` for the default and for a chosen `off` alike, so it says nothing of a choice.
 #[derive(Deserialize)]
 struct PowerDocument {
-    power: Option<PowerBody>,
-}
-
-#[derive(Deserialize)]
-struct PowerBody {
-    setting: Option<String>,
+    setting_declared: bool,
 }
 
 /// What `kr host startup --json` says of the boot choice, where it can be read.
@@ -256,14 +252,14 @@ fn enable_end(ran: &Ran) -> Option<End> {
     (went_well == ran.ok).then_some(end)
 }
 
-/// Whether the power setting is chosen already, as `host power` says: false where no daemon answers.
-fn power_chosen(ran: &Ran) -> bool {
-    ran.ok
-        && serde_json::from_slice::<PowerDocument>(&ran.output)
-            .ok()
-            .and_then(|document| document.power)
-            .and_then(|power| power.setting)
-            .is_some_and(|setting| setting != "off")
+/// Whether the host's configuration declares a power setting, as `host power` says, a declared
+/// `off` included: nothing where no daemon answers or the answer is not the document.
+fn power_declared(ran: &Ran) -> Option<bool> {
+    if !ran.ok {
+        return None;
+    }
+    let document = serde_json::from_slice::<PowerDocument>(&ran.output).ok()?;
+    Some(document.setting_declared)
 }
 
 /// Whether staying awake has work here: a computer with a battery whose power setting is not chosen
@@ -271,7 +267,7 @@ fn power_chosen(ran: &Ran) -> bool {
 pub(super) fn keep_awake_has_work(host: &Host, surface: &dyn Surface) -> bool {
     host.machine.battery
         && (matches!(host.environment, Environment::Absent)
-            || !power_chosen(&surface.invoke(&Call::PowerShow)))
+            || power_declared(&surface.invoke(&Call::PowerShow)) != Some(true))
 }
 
 /// Keeps a computer with a battery awake on mains power, after the daemon runs.
@@ -285,9 +281,12 @@ pub(super) fn keep_awake(host: &Host, surface: &dyn Surface) -> Outcome {
             "the host's daemon did not answer; run `kr host power --set mains_only` when it runs",
         ));
     }
-    if power_chosen(&ran) {
-        return Outcome::AlreadyDone;
+    match power_declared(&ran) {
+        // A value that the person set stays, `off` too.
+        Some(true) => Outcome::AlreadyDone,
+        // Setup keeps the computer awake on mains power only; the battery choice is the person's
+        // own.
+        Some(false) => act(surface, &Call::PowerMains),
+        None => unread(&Call::PowerShow),
     }
-    // Setup keeps the computer awake on mains power only; the battery choice is the person's own.
-    act(surface, &Call::PowerMains)
 }
