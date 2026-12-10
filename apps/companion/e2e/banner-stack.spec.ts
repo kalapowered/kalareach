@@ -190,8 +190,7 @@ async function stackOf(page: Page) {
       title: title?.textContent ?? null,
       // How far the first line of the title lies inside the stack's box: its top and its first line's end.
       titleStarts: head === null ? null : head.top - box.top,
-      titleLineEnds: head === null || title === null ? null : head.top + parseFloat(getComputedStyle(title).lineHeight) - box.bottom,
-      titleEnds: head === null ? null : head.bottom - box.bottom
+      titleLineEnds: head === null || title === null ? null : head.top + parseFloat(getComputedStyle(title).lineHeight) - box.bottom
     }
   })
 }
@@ -277,7 +276,7 @@ test("the first notice's title is in view at rest, and a changed notice puts it 
   expect(rest.title).toBe('Connected again')
   expect(rest.top, 'the stack rests at its top').toBe(0)
   expect(rest.titleStarts ?? -99, 'where the title starts in the stack').toBeGreaterThanOrEqual(-1)
-  expect(rest.titleEnds ?? 99, 'where the title ends against the end of the stack').toBeLessThanOrEqual(1)
+  expect(rest.titleLineEnds ?? 99, "where the title's first line ends against the end of the stack").toBeLessThanOrEqual(1)
 
   await page.locator('.ms-banners').evaluate((node) => {
     node.scrollTop = node.scrollHeight

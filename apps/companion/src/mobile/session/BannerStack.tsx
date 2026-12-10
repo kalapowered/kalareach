@@ -15,7 +15,7 @@
  * top when a notice comes or changes. While it scrolls it takes the focus and has a name.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { AnnouncementScope } from '../../components/announcements'
 
@@ -39,6 +39,27 @@ export function BannerStack({
   const [open, setOpen] = useState(false)
   const [scrolls, setScrolls] = useState(false)
   const standing = lead !== undefined && lead !== null && lead !== false
+
+  // The stack takes at most a third of the pane. The pane's height is the session's own, set by the screen
+  // and not by what the stack holds, so the stack reads it from the session and writes the third for the
+  // style sheet (`--ms-banners-room`); with no height to read (no layout) the style sheet sets no bound.
+  useLayoutEffect(() => {
+    const outer = box.current
+    const pane = outer?.closest('.m-session') ?? null
+    if (outer === null || pane === null) return undefined
+    const measure = () => {
+      const room = pane.getBoundingClientRect().height
+      if (room > 0) outer.style.setProperty('--ms-banners-room', `${String(Math.floor(room / 3))}px`)
+      else outer.style.removeProperty('--ms-banners-room')
+    }
+    measure()
+    const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    watching?.observe(pane)
+    return () => {
+      watching?.disconnect()
+      outer.style.removeProperty('--ms-banners-room')
+    }
+  }, [])
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
   // marks what is in the page after each commit and as the page changes under it. It also reads whether

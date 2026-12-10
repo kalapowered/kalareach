@@ -21,16 +21,17 @@
 }
 
 /*
- * The stack leaves the pane to the person. It takes at most 26 per cent of the screen's height, which
- * is a third of the pane: the head above the pane is about a sixth of the screen on the smallest phone,
- * and a third of the rest stays with the conversation and the composer at every text size. What does not
- * fit scrolls inside the stack, which rests at its top (the title of the first notice is in view). A
+ * The stack leaves the pane to the person. It takes at most a third of the pane's height (the stack
+ * writes it as `--ms-banners-room` from the session that holds it: the head and the bar around the pane
+ * take a share of the screen that grows with the text, so a share of the screen would not be a third of
+ * the pane), and two thirds stay with the conversation and the composer at every text size. What does
+ * not fit scrolls inside the stack, which rests at its top (the title of the first notice is in view). A
  * finger on it scrolls it and does not pass the scroll on to the page at its end; no bar is drawn over
  * the notices, as in the conversation's pane. At the ordinary text size the notices are shorter than
  * the bound, and nothing here shows.
  */
 .ms-banners {
-  max-block-size: 26dvh;
+  max-block-size: var(--ms-banners-room, none);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
