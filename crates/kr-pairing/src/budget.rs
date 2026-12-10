@@ -627,10 +627,9 @@ fn sync_directory(directory: &Path, kind: NameKind) -> Result<()> {
 /// Flushes a directory the walk to the budget's directory passes through, after a directory below
 /// it was created or looked up.
 ///
-/// A directory that is another account's and that this account may not add to holds no name this
-/// account made, so what becomes of its flush is passed over: the system's own `/data` is one on
-/// Android, which an application may reach through and may not open. The failure to flush any other
-/// directory is reported.
+/// The failure to flush a directory is passed over where [`kr_flush::may_pass_over`] says so, and
+/// reported otherwise. That rule decides which directories on the way the system keeps this process
+/// out of; this walk adds no condition of its own.
 #[cfg(unix)]
 fn sync_directory_on_the_way(directory: &Path) -> Result<()> {
     #[cfg(test)]
