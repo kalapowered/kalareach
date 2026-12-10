@@ -3012,10 +3012,11 @@ test.describe("the phone's room for its terminal", () => {
     expect(placed.lastRight, 'the row’s last control lies past the screen’s edge').toBeGreaterThan(placed.screen + 0.5)
     expect(await pastTheEdge(page, UNDER_THE_TERMINAL), 'the row and its controls').toEqual([])
     // A control moved past the edge by a style is found where it is out of the row's scroll width, in the row or beside it.
+    // The measure names a control by its first 24 characters, so each name here is whole inside that cut.
     await page.evaluate(() => {
       const probes = [
-        ['.launch-chips-row', 'A control in the row, moved'],
-        ['.m-composer', 'A control beside the row, moved']
+        ['.launch-chips-row', 'In the row, moved'],
+        ['.m-composer', 'Beside the row, moved']
       ] as const
       for (const [parent, words] of probes) {
         const probe = document.createElement('button')
@@ -3025,7 +3026,7 @@ test.describe("the phone's room for its terminal", () => {
       }
     })
     expect(await pastTheEdge(page, UNDER_THE_TERMINAL), 'the controls moved past the edge').toEqual(
-      expect.arrayContaining(['A control in the row, moved', 'A control beside the row, moved'])
+      expect.arrayContaining(['In the row, moved', 'Beside the row, moved'])
     )
     // The row itself moved past the edge is found too.
     await page.evaluate(() => {
