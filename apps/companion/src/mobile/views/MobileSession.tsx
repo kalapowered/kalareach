@@ -732,11 +732,24 @@ export function MobileSession({
       ? { columns, rows }
       : FALLBACK_GRID
   }, [])
-  // The terminal's rows now and what one row takes in pixels, for the row of agent starts to weigh its place.
-  const terminalRoom = useCallback((): { rows: number; rowHeight: number } | null => {
+  // The height the terminal's grid has now and what one row takes, both in pixels, for the row of agent
+  // starts to weigh its place. The height is the surface's box as laid out, to the layout's own fraction
+  // of a pixel (`clientHeight` is rounded), inside its border and the grid's padding.
+  const terminalRoom = useCallback((): { height: number; rowHeight: number } | null => {
+    const surfaceElement = terminalSurface.current
+    const grid = cellProbe.current?.parentElement
     const cell = cellOf(cellProbe.current)
-    return cell === null ? null : { rows: measure().rows, rowHeight: cell.height }
-  }, [measure])
+    if (!surfaceElement || !grid || cell === null) return null
+    const frame = getComputedStyle(surfaceElement)
+    const style = getComputedStyle(grid)
+    const height =
+      surfaceElement.getBoundingClientRect().height -
+      parseFloat(frame.borderTopWidth) -
+      parseFloat(frame.borderBottomWidth) -
+      parseFloat(style.paddingTop) -
+      parseFloat(style.paddingBottom)
+    return Number.isFinite(height) ? { height, rowHeight: cell.height } : null
+  }, [])
 
   // The terminal's surface is drawn, and its view is open, while the pane is the terminal and the
   // opening includes the live screen: this is the one condition for both, and for the watch on the

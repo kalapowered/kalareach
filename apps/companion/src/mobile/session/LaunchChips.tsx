@@ -26,9 +26,9 @@ const LEAST_TARGET = 44
 /** A window that a phone's keyboard made short: the style file's own rule for the session screen. */
 const SHORT_WINDOW = '(max-height: 530px) and (max-width: 480px)'
 
-/** The terminal's room as it is now: its rows, and what one row takes in pixels. */
+/** The terminal's room as it is now, in pixels: the height its grid has, and what one row of it takes. */
 export interface TerminalRoom {
-  readonly rows: number
+  readonly height: number
   readonly rowHeight: number
 }
 
@@ -102,7 +102,8 @@ export function LaunchChips({
   const wanted = drawing.kind === 'row'
   // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
   // While a keyboard stands it gives way. With none, only a short window weighs the room: the answer
-  // comes from the room the terminal has without the row and from the row's own height.
+  // comes from the heights in pixels of the terminal's pane, the row's take and one terminal row, and
+  // is the same whether the row is drawn or not.
   useLayoutEffect(() => {
     if (!wanted) return undefined
     const weigh = (): void => {
@@ -120,7 +121,7 @@ export function LaunchChips({
         room:
           terminal === null || terminal.rowHeight <= 0 || took.current <= 0
             ? null
-            : { rows: terminal.rows, taken: took.current / terminal.rowHeight }
+            : { pane: terminal.height, taken: took.current, rowHeight: terminal.rowHeight }
       })
       // A control of the row that has the focus as the row goes passes it to the terminal's own field.
       if (answer && element?.contains(document.activeElement) === true) {

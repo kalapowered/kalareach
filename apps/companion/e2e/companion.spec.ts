@@ -3102,6 +3102,54 @@ test.describe("the phone's room for its terminal", () => {
     })
   }
 
+  // With no keyboard a window that is a phone's made short weighs the terminal's room against the row of
+  // agent starts, and the answer is one for one layout, whether the row is drawn or not. At 480 by 520
+  // the row is there or it is not, and the same on twenty readings in a row, with no coming and going
+  // between them.
+  test('the row of agent starts is there on every one of twenty readings or on none, in a window 480 wide and 520 high with no keyboard', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 480, height: 520 })
+    await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await takeControl(page)
+    // The page has told the host the grid its surface shows: its layout has come to rest.
+    await expectRoom(page, 1, 'with no keyboard in a short window')
+    const read = await page.evaluate(async () => {
+      const there = (): boolean => document.querySelector('[data-testid="launch-chips"]') !== null
+      const frames = (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              resolve()
+            })
+          })
+        })
+      let comings = 0
+      const watching = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of [...record.addedNodes, ...record.removedNodes]) {
+            if (node instanceof HTMLElement && node.matches('[data-testid="launch-chips"]')) comings += 1
+          }
+        }
+      })
+      watching.observe(document.body, { childList: true, subtree: true })
+      const seen: boolean[] = []
+      for (let reading = 0; reading < 20; reading += 1) {
+        await frames()
+        seen.push(there())
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 25)
+        })
+      }
+      watching.disconnect()
+      return { seen, comings }
+    })
+    expect(read.comings, 'the row came or went between the readings').toBe(0)
+    expect(new Set(read.seen).size, `the row's presence on twenty readings: ${read.seen.join(' ')}`).toBe(1)
+  })
+
   // A person's own larger text size: every size given in rem grows with it. The field still shows
   // its whole line at no less than the platform's target, it and its focus ring are whole in view,
   // nothing runs past the screen's edge, and the terminal keeps its four rows of its own, larger,
