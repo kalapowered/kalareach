@@ -399,13 +399,22 @@ async fn an_update_of_the_host_repairs_only_a_repository_the_seed_manages_and_no
         "the seed did not make it, so an update of the host leaves it as it is"
     );
 
-    let mut enrolment = catalogue
-        .repository(&official)
+    // The owner pins the generation in use: a change of an enrolment keeps the pin it has, and the
+    // pin is made by the command that pins.
+    let in_use = catalogue
+        .repository_views()
         .expect("readable")
-        .expect("enrolled");
-    enrolment.pinned_generation = Some(kr_protocol::ids::RepositoryGeneration::new(1));
+        .into_iter()
+        .find(|view| view.enrolment.id == official)
+        .and_then(|view| view.active)
+        .expect("the seed activated a generation");
     catalogue
-        .update_enrolment(enrolment, true)
+        .pin(
+            &official,
+            Some(kr_protocol::ids::RepositoryGeneration::new(
+                in_use.generation,
+            )),
+        )
         .expect("the owner pinned it");
     assert!(
         catalogue
