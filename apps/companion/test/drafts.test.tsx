@@ -15,6 +15,7 @@ import { AppProvider, type Place } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
 import { FakeDraftStore } from '../src/host/fake-drafts'
 import type { HostPort } from '../src/host/port'
+import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
@@ -167,7 +168,7 @@ describe('a prompt from a draft leaves the stored draft until the host took it (
     expect(screen.getByTestId('composer-input')).toHaveValue('')
   })
 
-  it('keeps it, and gives the text back, when the host refused the prompt', async () => {
+  it('keeps it, and gives the text back, when the host did not answer the prompt, and holds Send', async () => {
     const device = new FakeDraftStore()
     const person = userEvent.setup()
     startOver(device, IN_MAIN, (port) => ({
@@ -177,7 +178,7 @@ describe('a prompt from a draft leaves the stored draft until the host took it (
           code: 'UNAVAILABLE',
           message: 'The host did not answer.',
           user_action: 'retry',
-          outcome: 'refused'
+          outcome: 'unknown'
         })
     }))
     await person.type(await screen.findByTestId('composer-input'), 'send this too')
@@ -190,6 +191,12 @@ describe('a prompt from a draft leaves the stored draft until the host took it (
       expect(screen.getByTestId('composer-input')).toHaveValue('send this too')
     })
     expect(device.all().map((draft) => draft.text)).toEqual(['send this too'])
+    // Nothing is known of what became of the prompt: the page says so in its own words, and Send is
+    // held until the person has checked.
+    expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-send')).toBeDisabled()
+    })
   })
 })
 
@@ -224,7 +231,7 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
       code: 'UNAVAILABLE',
       message: 'The host did not answer.',
       user_action: 'retry',
-      outcome: 'refused'
+      outcome: 'unknown'
     })
 
     await waitFor(() => {
@@ -306,7 +313,7 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
       code: 'UNAVAILABLE',
       message: 'The host did not answer.',
       user_action: 'retry',
-      outcome: 'refused'
+      outcome: 'unknown'
     })
 
     await waitFor(() => {
@@ -342,7 +349,7 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
       code: 'UNAVAILABLE',
       message: 'The host did not answer.',
       user_action: 'retry',
-      outcome: 'refused'
+      outcome: 'unknown'
     })
     await waitFor(() => {
       expect(device.all().map((draft) => draft.text)).toEqual(['send'])
@@ -448,7 +455,7 @@ describe('a prompt the host did not take, and the text it was sent from (KR-REQ-
       code: 'UNAVAILABLE',
       message: 'The host did not answer.',
       user_action: 'retry',
-      outcome: 'refused'
+      outcome: 'unknown'
     })
 
     await waitFor(() => {
