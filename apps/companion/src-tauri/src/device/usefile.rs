@@ -203,17 +203,41 @@ pub fn read(path: &Path) -> UseRead {
 ///
 /// Returns the failure of the write, of the flush of the staged file or of the rename, and then the
 /// file at `path` is as it was. Returns the failure of the flush of the folder after the rename too,
-/// and then the file at `path` is the new one, which a power loss may take back.
-pub fn write(path: &Path, state: &UseState) -> std::io::Result<()> {
+/// and then the file at `path` is the new one, which a power loss may take back: the failure says
+/// which of the two it is.
+pub fn write(path: &Path, state: &UseState) -> Result<(), WriteFailure> {
     use std::io::Write as _;
 
+    let before = |error| WriteFailure {
+        error,
+        in_place: false,
+    };
     let staging = path.with_extension("new");
-    let mut staged = std::fs::File::create(&staging)?;
-    staged.write_all(&state.to_bytes())?;
-    staged.sync_all()?;
+    let mut staged = std::fs::File::create(&staging).map_err(before)?;
+    staged.write_all(&state.to_bytes()).map_err(before)?;
+    staged.sync_all().map_err(before)?;
     drop(staged);
-    std::fs::rename(&staging, path)?;
-    flush_folder(path)
+    std::fs::rename(&staging, path).map_err(before)?;
+    flush_folder(path).map_err(|error| WriteFailure {
+        error,
+        in_place: true,
+    })
+}
+
+/// A write of the file that failed.
+#[derive(Debug)]
+pub struct WriteFailure {
+    /// What the system said.
+    pub error: std::io::Error,
+    /// Whether the new file was renamed into place before the failure: the file at the path is the
+    /// new one then, and the failure is only that its name could not be made durable.
+    pub in_place: bool,
+}
+
+impl std::fmt::Display for WriteFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(formatter)
+    }
 }
 
 /// Flushes the folder that holds the file at `path`, so the file's name survives a power loss.
@@ -266,6 +290,7 @@ mod tests {
             error.to_string().contains("a test made this flush fail"),
             "the failure is the flush's: {error}"
         );
+        assert!(error.in_place, "the failure says the new file is in place");
         assert_eq!(
             std::fs::read(&path).expect("the file"),
             second.to_bytes(),

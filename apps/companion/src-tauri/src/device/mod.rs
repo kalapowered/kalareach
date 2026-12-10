@@ -523,6 +523,14 @@ impl NotMigrated {
     }
 }
 
+/// A write of the file that keeps the host in use that failed.
+struct UseWriteFailed {
+    /// What the failure is told as.
+    refusal: CommandError,
+    /// Whether the new file stands: only the flush of its folder failed.
+    in_place: bool,
+}
+
 /// What a write of the file that keeps the host in use is for. A write that fails says which in its
 /// sentence: only a choice is kept, and a stop or a forget makes none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1083,7 +1091,10 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the file could not be written, and then it is as it was.
+    /// Returns a local failure when the file could not be written, and then it is as it was, or when
+    /// the folder of the new file could not be flushed after the rename, and then the file is the
+    /// new one, the device remembers `in_use` as the pairing it names, and the failure says that a
+    /// power loss may bring the earlier file back.
     pub fn write_use_if(
         &self,
         listed: &[PairedHost],
@@ -1091,6 +1102,18 @@ impl Device {
         in_use: Option<PairingId>,
         for_what: UseWrite,
     ) -> Result<bool> {
+        self.write_use_checked(listed, state, in_use, for_what)
+            .map_err(|failed| failed.refusal)
+    }
+
+    /// [`Self::write_use_if`], with a failure that says whether the new file stands.
+    fn write_use_checked(
+        &self,
+        listed: &[PairedHost],
+        state: &usefile::UseState,
+        in_use: Option<PairingId>,
+        for_what: UseWrite,
+    ) -> std::result::Result<bool, UseWriteFailed> {
         let same = |hosts: &[PairedHost]| {
             hosts.len() == listed.len()
                 && hosts
@@ -1098,17 +1121,36 @@ impl Device {
                     .zip(listed)
                     .all(|(held, read)| PairingId::of(held) == PairingId::of(read))
         };
+        let in_place = std::cell::Cell::new(false);
         let written = self.pairing.hosts.act_if(
             |records| match records {
                 Records::Present(hosts) => same(hosts),
                 Records::Absent => listed.is_empty(),
                 Records::Unreadable(_) => false,
             },
-            || usefile::write(&self.use_file, state),
+            || {
+                usefile::write(&self.use_file, state).map_err(|failure| {
+                    in_place.set(failure.in_place);
+                    failure.error
+                })
+            },
         );
         match written {
             None => Ok(false),
-            Some(Err(error)) => Err(for_what.failed(&error)),
+            Some(Err(error)) if in_place.get() => {
+                // The new file stands, and what the device remembers follows the file.
+                self.remember_in_use(in_use);
+                Err(UseWriteFailed {
+                    refusal: for_what.failed(&format!(
+                        "{error}; the file was written, and a power loss may bring back the earlier one"
+                    )),
+                    in_place: true,
+                })
+            }
+            Some(Err(error)) => Err(UseWriteFailed {
+                refusal: for_what.failed(&error),
+                in_place: false,
+            }),
             Some(Ok(())) => {
                 self.remember_in_use(in_use);
                 Ok(true)
@@ -1393,7 +1435,9 @@ impl Device {
     /// # Errors
     ///
     /// Returns a local failure when the file could not be read or written or the records could not
-    /// be changed, and then nothing is removed and the host stays in use.
+    /// be changed, and then nothing is removed and the host stays in use. A first write whose folder
+    /// could not be flushed after the rename leaves the new file in place: it is put back as it is
+    /// when the records refuse, and a file that cannot be put back is told in the failure.
     pub fn forget_host(&self, host: DeviceId) -> Result<bool> {
         let listed = self
             .pairing
@@ -1432,21 +1476,34 @@ impl Device {
             first.seen.extend(marks_of(&listed));
         }
         let kept_in_use = if was_in_use { None } else { cached };
-        let written = !(readable && first == before);
-        if written && !self.write_use_if(&listed, &first, kept_in_use, UseWrite::Forget)? {
-            return Err(CommandError::refused(
-                "the list of computers changed while this one was forgotten: try again",
-            ));
+        // Whether the file holds `first` now: a first write that failed before the rename left it
+        // as it was, and one that failed after the rename left the new file in place.
+        let mut written = false;
+        let mut refusal = None;
+        if !(readable && first == before) {
+            match self.write_use_checked(&listed, &first, kept_in_use, UseWrite::Forget) {
+                Ok(true) => written = true,
+                Ok(false) => {
+                    return Err(CommandError::refused(
+                        "the list of computers changed while this one was forgotten: try again",
+                    ));
+                }
+                Err(failure) => {
+                    written = failure.in_place;
+                    refusal = Some(failure.refusal);
+                }
+            }
         }
-        let pairing = target.map_or(host, |id| id.device_id);
-        let outcome = self.pairing.hosts.forget_if(host, pairing);
-        let refusal = match outcome {
-            Ok(ForgetOutcome::Gone { .. }) => None,
-            Ok(ForgetOutcome::Changed) => Some(CommandError::refused(
-                "this computer's pairing with that host changed: try again",
-            )),
-            Ok(ForgetOutcome::Kept { error, .. }) | Err(error) => Some(failed(&error)),
-        };
+        if refusal.is_none() {
+            let pairing = target.map_or(host, |id| id.device_id);
+            refusal = match self.pairing.hosts.forget_if(host, pairing) {
+                Ok(ForgetOutcome::Gone { .. }) => None,
+                Ok(ForgetOutcome::Changed) => Some(CommandError::refused(
+                    "this computer's pairing with that host changed: try again",
+                )),
+                Ok(ForgetOutcome::Kept { error, .. }) | Err(error) => Some(failed(&error)),
+            };
+        }
         if let Some(refusal) = refusal {
             // Nothing is removed, so the file goes back to what it held and the host stays in use.
             let refusal = if written && readable {
