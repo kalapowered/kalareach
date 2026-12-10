@@ -65,6 +65,10 @@ struct Stand {
     account: Vec<Ran>,
     /// How many times `kr account show --json` was read.
     account_reads: Cell<usize>,
+    /// How much time the run has waited, on the stand-in's own clock: nothing really sleeps.
+    waited: Cell<Duration>,
+    /// Where the stand-in's clock started.
+    started: Instant,
     /// The lines that the sign-in command writes on the terminal. A command run through `act`
     /// shows them as written; a command run through `invoke` has its output captured, and they are
     /// lost.
@@ -109,6 +113,8 @@ impl Stand {
             enable: None,
             account: Vec::new(),
             account_reads: Cell::new(0),
+            waited: Cell::new(Duration::ZERO),
+            started: Instant::now(),
             sign_in_prints: Vec::new(),
         }
     }
@@ -140,6 +146,11 @@ impl Stand {
     fn with_queued(self, lines: &[&str]) -> Self {
         *self.queued.borrow_mut() = lines.iter().map(|line| (*line).to_owned()).collect();
         self
+    }
+
+    /// How much time the run waited, on the stand-in's clock.
+    fn waited(&self) -> Duration {
+        self.waited.get()
     }
 
     /// How many queued lines the prompts threw away.
@@ -476,6 +487,21 @@ impl Surface for Stand {
             .borrow_mut()
             .push(Event::Asked(prompt.to_string()));
         self.typed.borrow_mut().pop_front()
+    }
+
+    fn now(&self) -> Instant {
+        self.started + self.waited.get()
+    }
+
+    fn wait(&self, time: Duration) {
+        // The stand-in's clock moves and nothing sleeps. A run that waits for longer than any
+        // bound it has fails here, so that a wait that never ends fails the case.
+        let waited = self.waited.get() + time;
+        assert!(
+            waited <= Duration::from_secs(3600),
+            "the run waits without an end"
+        );
+        self.waited.set(waited);
     }
 
     fn attach(&self, call: &Call) -> Option<i32> {
@@ -4368,6 +4394,122 @@ fn a_run_without_a_prompt_discards_nothing_and_reads_nothing() {
         2,
         "a run with --yes never touches the queue"
     );
+}
+
+/// What setup says once the sign-in is started and it waits.
+const SIGN_IN_SENTENCE: &str =
+    "Sign in on the browser page that opened. Setup goes on when you are signed in.";
+
+/// The index of the first event that `matches`, or a failure that names `what`.
+fn index_of(stand: &Stand, what: &str, matches: impl Fn(&Event) -> bool) -> usize {
+    stand
+        .events
+        .borrow()
+        .iter()
+        .position(matches)
+        .unwrap_or_else(|| panic!("{what} never happened"))
+}
+
+#[test]
+fn the_sign_in_is_waited_for_and_the_pairing_starts_only_after_it_stands() {
+    let world = World::new();
+    let stand = Stand::new().account_says(vec![
+        account_document("signed_out"),
+        account_document("waiting_for_browser"),
+        account_document("waiting_for_browser"),
+        account_document("signed_in"),
+    ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
+    assert_eq!(
+        stand.waited(),
+        Duration::from_secs(4),
+        "two looks of two seconds"
+    );
+    assert_eq!(stand.account_reads(), 4);
+    let said = stand.said();
+    assert_eq!(
+        said.iter()
+            .filter(|line| line.as_str() == SIGN_IN_SENTENCE)
+            .count(),
+        1,
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|line| line == "This computer is signed in.")
+    );
+    let sentence = index_of(
+        &stand,
+        "the sentence",
+        |event| matches!(event, Event::Said(line) if line == SIGN_IN_SENTENCE),
+    );
+    let last_read = stand
+        .events
+        .borrow()
+        .iter()
+        .rposition(|event| matches!(event, Event::Ran(Call::AccountShow)))
+        .expect("a read");
+    let pairing = index_of(&stand, "the pairing", |event| {
+        matches!(event, Event::Attached(Call::Pair))
+    });
+    assert!(
+        sentence < last_read && last_read < pairing,
+        "the code is shown only after the sign-in stands"
+    );
+}
+
+#[test]
+fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on() {
+    let world = World::new();
+    let stand = Stand::new().account_says(vec![
+        account_document("signed_out"),
+        account_document("waiting_for_browser"),
+    ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let account = outcome(&results, Step::Account);
+    assert!(
+        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        "{account:?}"
+    );
+    assert_eq!(stand.waited(), Duration::from_secs(600));
+    assert!(stand.attached().contains(&Call::Pair), "the run goes on");
+}
+
+#[test]
+fn a_sign_in_that_ended_without_a_sign_in_ends_the_wait_and_the_run_goes_on() {
+    let world = World::new();
+    let stand = Stand::new().account_says(vec![
+        account_document("signed_out"),
+        account_document("waiting_for_browser"),
+        account_document("ended"),
+    ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Account),
+        Outcome::Pending(_)
+    ));
+    assert_eq!(stand.waited(), Duration::from_secs(2));
+    assert!(stand.attached().contains(&Call::Pair));
+    let lines = account_later(&results)
+        .expect("the closing line")
+        .to_string();
+    assert!(lines.contains("kr account sign-in"), "{lines}");
 }
 
 /// Writes the record of an earlier run that did the work of these steps.
