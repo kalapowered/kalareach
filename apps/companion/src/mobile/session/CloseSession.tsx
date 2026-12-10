@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
 import { failureMessage } from '../../host/port'
-import { answeredState, outcomeMessage } from '../../model/receipts'
+import { answeredState, outcomeMessage, type Answer } from '../../model/receipts'
 import './close-session.css'
 
 /** The room a control has, in points, at the least. */
@@ -29,6 +29,39 @@ const NOT_CLOSED_WORDS = 'Not closed. Try again.'
 
 /** What is said where the host never answered a close: it may or may not have been done. */
 const UNKNOWN_WORDS = 'Not known whether the session closed. The list shows it.'
+
+/**
+ * What the sheet says of a close the host did not apply: the host's own reason where its receipt
+ * gives one, and the one way on that suits what became of it.
+ */
+function notApplied(result: Answer): string {
+  const given = result.receipt?.error?.message.trim() ?? ''
+  const reason =
+    given === ''
+      ? outcomeMessage('The session is closed', result)
+      : `${given.charAt(0).toUpperCase()}${given.slice(1)}${/[.!?]$/.test(given) ? '' : '.'}`
+  switch (answeredState(result)) {
+    case 'refused':
+    case 'rejected':
+      return `${reason} Cancel keeps the session.`
+    case 'not_taken':
+      return `${reason} Try again.`
+    case 'unknown':
+      return `${reason} The list shows it.`
+    default:
+      return reason
+  }
+}
+
+/** The name of the agent that is bound to a session, or null where a program of another kind runs. */
+function agentOf(session: {
+  readonly application?: string | null
+  readonly application_state: string | null
+}): string | null {
+  const name = session.application?.trim() ?? ''
+  const atPrompt = session.application_state === null || session.application_state === 'shell_ready'
+  return name === '' || atPrompt ? null : name
+}
 
 interface CloseSessionProps {
   readonly sessionId: string
@@ -69,8 +102,11 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   )
   const record = useSyncExternalStore(subscribe, () => openings.get(sessionId))
   const grantId = record?.grantId ?? null
-  // The name of the computer the opening is on, read while the sheet is open.
+  // The name of the computer the opening is on, and of the agent bound to the session, read while the
+  // sheet is open.
   const [computer, setComputer] = useState<string | null>(null)
+  const [agent, setAgent] = useState<string | null>(null)
+  const controls = useRef<HTMLDivElement | null>(null)
   const [closing, setClosing] = useState(false)
   const pressed = useRef(false)
   const [refusal, setRefusal] = useState<string | null>(null)
@@ -93,6 +129,27 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       current = false
     }
   }, [port, open, grantId])
+
+  useEffect(() => {
+    if (!open) return
+    let current = true
+    port.sessionRead({ session_id: sessionId }).then(
+      (read) => {
+        if (current) setAgent(agentOf(read.session))
+      },
+      () => undefined
+    )
+    return () => {
+      current = false
+    }
+  }, [port, open, sessionId])
+
+  // The question takes the place of the control that was pressed, which leaves the focus on the page:
+  // it goes to the way out.
+  useEffect(() => {
+    if (!open || !asking) return
+    controls.current?.querySelector<HTMLElement>('[data-close-cancel]')?.focus()
+  }, [open, asking])
 
   if (!holdsClose) return null
 
@@ -170,7 +227,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           if (answered === undefined || !end()) return
           const { result, number } = answered
           if (answeredState(result) !== 'applied') {
-            notClosed(outcomeMessage('The session is closed', result))
+            notClosed(notApplied(result))
             return
           }
           if (stillHere()) {
@@ -217,7 +274,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         onClose={shut}
         footer={
           asking ? (
-            <div className="close-session-controls">
+            <div className="close-session-controls" ref={controls}>
               <Button
                 tone="danger"
                 disabled={closing}
@@ -227,7 +284,12 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
               >
                 Close session
               </Button>
-              <Button disabled={closing} style={{ minBlockSize: size }} onClick={shut}>
+              <Button
+                disabled={closing}
+                style={{ minBlockSize: size }}
+                data-close-cancel=""
+                onClick={shut}
+              >
                 Cancel
               </Button>
             </div>
@@ -237,7 +299,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         {asking ? (
           <div className="close-session-body" aria-busy={closing}>
             <p data-testid="close-session-words">
-              {`Its terminal on ${grantId === null ? (computer ?? 'the computer') : 'the computer'} ends, and a program that runs in it stops.`}
+              {`Its terminal on ${grantId === null ? (computer ?? 'the computer') : 'the computer'} ends. ${
+                agent === null ? 'A program that runs in it stops.' : `${agent} stops, and its work ends.`
+              }`}
             </p>
             {refusal === null ? null : (
               <p className="warning-text" role="alert" data-testid="close-session-refusal">
