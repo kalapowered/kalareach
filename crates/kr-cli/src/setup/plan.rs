@@ -58,6 +58,14 @@ impl Step {
         Self::Pair,
     ];
 
+    /// The answer that `--yes` and `--json` give for this step. A step that makes the host start by
+    /// itself, or changes the computer's power policy, has the answer no: it is done in a terminal,
+    /// after the list, or by the person's own command.
+    #[must_use]
+    pub const fn default_yes(self) -> bool {
+        !matches!(self, Self::Login | Self::Boot | Self::Linger | Self::Power)
+    }
+
     /// The name `--skip` takes and `setup.json` records.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -114,6 +122,9 @@ pub enum Outcome {
     AlreadyDone,
     /// The person named the step in `--skip`.
     Skipped,
+    /// The run took no step of this kind: `--yes` and `--json` answer no for a step that makes the
+    /// host start by itself or changes the computer's power policy.
+    Declined,
     /// The step had nothing to work on.
     NotNeeded,
     /// The step could not finish yet, and says what to run later. The run still succeeds.
@@ -136,6 +147,7 @@ impl Outcome {
             Self::Done => "done",
             Self::AlreadyDone => "already done",
             Self::Skipped => "skipped",
+            Self::Declined => "declined",
             Self::NotNeeded => "nothing to do",
             Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
@@ -232,6 +244,15 @@ impl Plan {
     #[must_use]
     pub fn skips(&self, step: Step) -> bool {
         self.skipped.contains(&step)
+    }
+
+    /// Whether this run takes `step` at all. A run in a terminal takes every step that the person
+    /// did not skip: the person saw the list and pressed Enter. A run with `--yes` or `--json`
+    /// answers as it always did: no for a step that makes the host start by itself, or that
+    /// changes the computer's power policy.
+    #[must_use]
+    pub const fn takes(&self, step: Step) -> bool {
+        !self.yes || step.default_yes()
     }
 
     /// Whether every question takes its default answer without asking.

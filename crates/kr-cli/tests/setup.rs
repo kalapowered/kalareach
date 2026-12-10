@@ -4077,6 +4077,60 @@ fn a_run_with_yes_says_no_opening_and_waits_for_nothing() {
     );
 }
 
+/// The calls that make the host start by itself or change the computer's power policy.
+fn is_start_by_itself_or_power(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::LoginItemInstall | Call::StartupBoot | Call::LingerEnable | Call::PowerMains
+    )
+}
+
+#[test]
+fn under_yes_and_json_the_four_steps_that_start_by_themselves_or_change_power_answer_no() {
+    for step in [Step::Login, Step::Boot, Step::Linger, Step::Power] {
+        let world = World::new();
+        world.program("git");
+        let host = linux(&world, true, true);
+        let stand = Stand::new().holding("keys-directory");
+        let results = execute(&host, &yes(), &stand, &mut Record::default());
+        assert!(
+            matches!(outcome(&results, step), Outcome::Declined),
+            "{step:?}: {:?}",
+            outcome(&results, step)
+        );
+        assert!(
+            !stand.calls().iter().any(is_start_by_itself_or_power),
+            "{step:?}: {:?}",
+            stand.calls()
+        );
+    }
+}
+
+#[test]
+fn in_a_terminal_the_four_steps_that_start_by_themselves_or_change_power_are_taken() {
+    let world = World::new();
+    world.program("git");
+    let host = linux(&world, true, true);
+    let stand = Stand::new().holding("keys-directory");
+    let results = execute(&host, &asking(), &stand, &mut Record::default());
+    for step in [Step::Login, Step::Boot, Step::Linger, Step::Power] {
+        assert!(
+            matches!(outcome(&results, step), Outcome::Done),
+            "{step:?}: {:?}",
+            outcome(&results, step)
+        );
+    }
+    let calls = stand.calls();
+    for call in [
+        Call::LoginItemInstall,
+        Call::StartupBoot,
+        Call::LingerEnable,
+        Call::PowerMains,
+    ] {
+        assert!(calls.contains(&call), "{call:?} in {calls:?}");
+    }
+}
+
 #[test]
 fn after_the_opening_only_the_pairing_waits_for_the_person() {
     let world = World::new();
