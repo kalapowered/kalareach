@@ -13,7 +13,7 @@ import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider, useApp } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import type { HostPort, HostRow } from '../../src/host/port'
 import {
   ANSWER_BOUND_MS,
@@ -563,6 +563,81 @@ describe('the sheet that starts a session from the phone', () => {
       expect(creates).toBe(1)
       cleanup()
     }
+  })
+
+  it('closes the sheet the same way where a failure that has the host’s shape but did not come through the boundary follows the request', async () => {
+    const { port } = fakeHost()
+    let creates = 0
+    place({
+      ...port,
+      sessionCreate: () => {
+        creates += 1
+        return Promise.reject({ code: 'SESSION_LIMIT', message: 'No room for another session.' })
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+    expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
+    expect(screen.queryByText(NOT_STARTED)).toBeNull()
+    expect(creates).toBe(1)
+  })
+
+  it('closes the sheet the same way where a failure that came through the boundary says the outcome is unknown', async () => {
+    const { port } = fakeHost()
+    let creates = 0
+    place({
+      ...port,
+      sessionCreate: () => {
+        creates += 1
+        return Promise.reject(new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.').toPayload())
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+    expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
+    expect(screen.queryByText(NOT_STARTED)).toBeNull()
+    expect(creates).toBe(1)
+  })
+
+  it('keeps the sheet with the reason, and Start ready again, where a failure that came through the boundary refuses the request', async () => {
+    const { port } = fakeHost()
+    let creates = 0
+    place({
+      ...port,
+      sessionCreate: () => {
+        creates += 1
+        return Promise.reject(new FakeHostError('SESSION_LIMIT', 'No room for another session.').toPayload())
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    expect(banner.parentElement?.textContent).toMatch(/No room for another session\./)
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(said(NOT_KNOWN)).toHaveLength(0)
+    expect(creates).toBe(1)
+  })
+
+  it('has sent nothing where a failure comes before the call: the sheet stays with its failure, and Start is ready again', async () => {
+    const { port, controls } = fakeHost()
+    // A read of the host with nothing in it, once the sheet is open: the request's parameters cannot be made.
+    let empty = false
+    place({ ...port, hostInfo: () => (empty ? Promise.resolve(null as never) : port.hostInfo()) })
+    const dialog = await openSheet()
+    empty = true
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await within(dialog).findByText(NOT_STARTED)
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(said(NOT_KNOWN)).toHaveLength(0)
+    expect(controls.sessionCreates).toHaveLength(0)
   })
 
   it('stops waiting 20 seconds after the press: the outcome is not known, and a late answer is only said', async () => {

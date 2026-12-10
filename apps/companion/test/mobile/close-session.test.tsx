@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { AppProvider, useApp } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 
 /** The session that an agent runs in, and the one that holds no agent. */
@@ -126,6 +126,8 @@ function draw(
     readonly holdsClose?: boolean
     readonly session?: string
     readonly close?: Port['sessionClose']
+    /** Changes what the host answers to the read of the session that a close is made from. */
+    readonly read?: Port['sessionRead']
     /** Changes what the host answers to the close. */
     readonly answer?: (done: Closed) => Closed
     /** Whether this device is a phone paired with the computer, which serves a close only on an opening. */
@@ -154,7 +156,7 @@ function draw(
     ...host.port,
     sessionRead: async (params) => {
       if (gates.read !== null) await gates.read
-      return host.port.sessionRead(params)
+      return (given.read ?? host.port.sessionRead)(params)
     },
     sessionClose: async (params, subject, opening) => {
       closes.push(params)
@@ -371,7 +373,7 @@ describe('when the host does not apply the close', () => {
   it('says the host’s reason in the sheet, which stays, when the host refuses', async () => {
     const { closes, onClosed } = draw({
       close: () =>
-        Promise.reject({ code: 'PERMISSION_DENIED', message: 'This device may not close that session.' })
+        Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.').toPayload())
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
@@ -380,6 +382,37 @@ describe('when the host does not apply the close', () => {
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
     expect(screen.getByText('Close this session?')).toBeTruthy()
+  })
+
+  /** The host's refusal as the boundary makes it, with a word of what the person can do about it. */
+  const refusal = (): Promise<never> =>
+    Promise.reject(
+      new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', 'pair_again').toPayload()
+    )
+
+  it('says what the person can do after the host’s words, in the sheet', async () => {
+    const { closes } = draw({ close: refusal })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toBe('This device may not close that session. Pair this device with the host again.')
+    expect(closes).toHaveLength(1)
+  })
+
+  it('says the host’s words alone, without what the person can do, in passing where the screen was left', async () => {
+    const { hold, closes } = draw({ close: refusal })
+    await ask()
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(1)
+    })
+    fireEvent.click(screen.getByTestId('leave'))
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('This device may not close that session.')
+    })
+    expect(spoken).toEqual(['This device may not close that session.'])
   })
 
   it('says the reason in the receipt of a refused close, with one way on', async () => {
@@ -716,6 +749,84 @@ describe('a close that left and of which nobody knows what became', () => {
     expect(spoken).toEqual([UNKNOWN])
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('goes the same way where a failure that has the host’s shape but did not come through the boundary follows the request', async () => {
+    const { closes, onClosed } = draw({
+      close: () => Promise.reject({ code: 'PERMISSION_DENIED', message: 'This device may not close that session.' })
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('goes the same way where a failure that came through the boundary says the outcome is unknown', async () => {
+    const { closes, onClosed } = draw({
+      close: () =>
+        Promise.reject(new FakeHostError('OUTCOME_UNKNOWN', 'The host could not establish what became of it.').toPayload())
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+    })
+    expect(spoken).toEqual([UNKNOWN])
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  for (const state of ['received', 'accepted', 'dispatching'] as const) {
+    it(`goes the same way where the receipt is still on its way (${state}): nothing is offered again`, async () => {
+      const { closes, onClosed } = draw({
+        answer: (done) => ({ ...done, receipt: { ...done.receipt, state } }) as unknown as Closed
+      })
+      await ask()
+      fireEvent.click(screen.getByTestId('close-session-confirm'))
+      await waitFor(() => {
+        expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
+      })
+      expect(spoken).toEqual([UNKNOWN])
+      expect(screen.queryByTestId('close-session-refusal')).toBeNull()
+      expect(closes).toHaveLength(1)
+      expect(onClosed).not.toHaveBeenCalled()
+    })
+  }
+
+  it('offers the close again after a refusal that came through the boundary, and that is a refusal, not an unknown outcome', async () => {
+    const { closes } = draw({
+      close: () =>
+        Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.').toPayload())
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await screen.findByTestId('close-session-refusal')
+    expect(spoken).toEqual([])
+    expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+    expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(2)
+    })
+  })
+
+  it('has sent nothing where the failure comes before the call: the sheet stays with its reason and the close is offered again', async () => {
+    // A read of the session with no session in it: the subject of the close cannot be made.
+    const { closes, onClosed } = draw({ read: () => Promise.resolve({} as never) })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await screen.findByTestId('close-session-refusal')
+    expect(closes).toHaveLength(0)
+    expect(spoken).toEqual([])
+    expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+    expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
     expect(onClosed).not.toHaveBeenCalled()
   })
 })

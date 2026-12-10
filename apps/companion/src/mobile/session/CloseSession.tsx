@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
-import { failureMessage, isHostError } from '../../host/port'
+import { cameThroughBoundary, failureMessage, failureWords } from '../../host/port'
 import { answeredState, leavesOutcomeUnknown, outcomeMessage, type Answer } from '../../model/receipts'
 import './close-session.css'
 
@@ -31,25 +31,17 @@ const NOT_CLOSED_WORDS = 'Not closed. Try again.'
 const UNKNOWN_WORDS = 'Not known whether the session closed. The list shows it.'
 
 /**
- * What is said of a close the host did not apply: the host's own reason where its receipt gives one,
- * and the one way on that suits what became of it. The way on points at the controls of the question,
- * so it is said inside the question only, and a message in passing holds the reason alone.
+ * The way on that follows a refusal. It points at the controls of the question, so it is said inside
+ * the question only, and a message in passing holds the reason alone.
  */
-function notApplied(result: Answer): { readonly reason: string; readonly way: string } {
+const CANCEL_WAY = ' Cancel keeps the session.'
+
+/** The host's own reason for a close it refused or rejected, where its receipt gives one. */
+function reasonOf(result: Answer): string {
   const given = result.receipt?.error?.message.trim() ?? ''
-  const reason =
-    given === ''
-      ? outcomeMessage('The session is closed', result)
-      : `${given.charAt(0).toUpperCase()}${given.slice(1)}${/[.!?]$/.test(given) ? '' : '.'}`
-  switch (answeredState(result)) {
-    case 'refused':
-    case 'rejected':
-      return { reason, way: ' Cancel keeps the session.' }
-    case 'not_taken':
-      return { reason, way: ' Try again.' }
-    default:
-      return { reason, way: '' }
-  }
+  return given === ''
+    ? outcomeMessage('The session is closed', result)
+    : `${given.charAt(0).toUpperCase()}${given.slice(1)}${/[.!?]$/.test(given) ? '' : '.'}`
 }
 
 /** The name of the agent that is bound to a session, or null where a program of another kind runs. */
@@ -175,11 +167,11 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       return
     }
     const stillHere = (): boolean => openings.isCurrent(sessionId, opening)
-    // What a close that was not done says, in the sheet while the person is in it, with the way on,
-    // and as a message in passing where they are not, with the reason alone.
-    const notClosed = (words: string, way = ''): void => {
-      if (stillHere()) setRefusal(`${words}${way}`)
-      else say(words, 'danger')
+    // What a close that was not done says: in the sheet while the person is in it (with the way on,
+    // where the words have one), and as a message in passing where they are not, with the reason alone.
+    const notClosed = (inSheet: string, inPassing = inSheet): void => {
+      if (stillHere()) setRefusal(inSheet)
+      else say(inPassing, 'danger')
     }
     // The press is one attempt. Its answer or the time it may take ends it, whichever comes first,
     // and the other finds it ended and does nothing: nothing is sent again without the person.
@@ -197,8 +189,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       return true
     }
     // One way for a close that left and of which nobody knows what became: the sheet goes, one message
-    // says so, and nothing is sent again without the person. The time limit, an answer that settles
-    // nothing and a failure of the wait after the request left all end here.
+    // says so, and nothing is sent again without the person. The time limit, an answer that is not yet
+    // an outcome or settles nothing, and a failure after the request left that is not proven to be the
+    // host's own refusal all end here.
     const leftUnknown = (): void => {
       if (stillHere()) setOpen(false)
       say(UNKNOWN_WORDS, 'neutral')
@@ -222,26 +215,29 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           if (end()) say(LEFT_WORDS, 'danger')
           return undefined
         }
+        const subject = { sessionId, sessionEpoch: read.session.session_epoch }
+        const number = read.session.display_number
+        // The request leaves with the call, and not before: a throw while the subject is made left nothing.
         attempt.sent = true
         return port
-          .sessionClose(
-            { session_id: sessionId },
-            { sessionId, sessionEpoch: read.session.session_epoch },
-            opening
-          )
-          .then((result) => ({ result, number: read.session.display_number }))
+          .sessionClose({ session_id: sessionId }, subject, opening)
+          .then((result) => ({ result, number }))
       })
       .then(
         (answered) => {
           if (answered === undefined || !end()) return
           const { result, number } = answered
-          if (answeredState(result) === 'unknown') {
-            leftUnknown()
+          const state = answeredState(result)
+          // The host's own word is a refusal only where it says refused or rejected. Every state that is
+          // not that and not applied (a receipt still on its way, one that settles nothing) is of
+          // unknown outcome: the request left and the host may yet do it.
+          if (state === 'refused' || state === 'rejected') {
+            const reason = reasonOf(result)
+            notClosed(`${reason}${CANCEL_WAY}`, reason)
             return
           }
-          if (answeredState(result) !== 'applied') {
-            const { reason, way } = notApplied(result)
-            notClosed(reason, way)
+          if (state !== 'applied') {
+            leftUnknown()
             return
           }
           if (stillHere()) {
@@ -254,10 +250,18 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         },
         (failure: unknown) => {
           if (!end()) return
-          // A request that left and failed in a way that is not the host's own refusal may have been
-          // taken, so it is no more known than one that got no answer.
-          if (attempt.sent && (!isHostError(failure) || leavesOutcomeUnknown(failure))) leftUnknown()
-          else notClosed(failureMessage(failure))
+          // A request that left and failed in a way that is not proven to be the host's own refusal may
+          // have been taken, so it is no more known than one that got no answer. A failure that came
+          // through the boundary is a refusal, unless its own word is that the outcome is unknown; one
+          // that did not (a thrown or page-made error) is of unknown outcome.
+          // Known limit: the boundary's mark proves only that this phone's native side answered. A failure
+          // of that side itself after the request left the phone reads as a refusal here, and the close is
+          // offered again though the computer may have closed the session; a second close then finds the
+          // session gone, and nothing is harmed. The cure is on the native side: its error has to say
+          // whether it is the computer's own answer and whether the request had left the phone.
+          const hostsWord = cameThroughBoundary(failure) && !leavesOutcomeUnknown(failure)
+          if (attempt.sent && !hostsWord) leftUnknown()
+          else notClosed(failureMessage(failure), failureWords(failure))
         }
       )
   }

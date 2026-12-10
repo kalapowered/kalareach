@@ -22,7 +22,7 @@ import type { SessionCreateParams } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
 import { Banner, Button, Sheet, Switch } from '../../components/ui'
-import { failureMessage, isHostError } from '../../host/port'
+import { cameThroughBoundary, failureMessage } from '../../host/port'
 import { directoryName } from '../../model/describe'
 import { answeredState, leavesOutcomeUnknown, outcomeMessage } from '../../model/receipts'
 import { ask } from '../model/call'
@@ -391,8 +391,11 @@ export function NewSessionSheet({
           },
           terminal: null
         }
-        sent = true
-        const answer = await ask(() => port.sessionCreate(params, {}))
+        const answer = await ask(() => {
+          // The request leaves with the call, and not before: a throw while its parameters were made left nothing.
+          sent = true
+          return port.sessionCreate(params, {})
+        })
         const created = answer.value?.session ?? null
         const state = answeredState(answer)
         if (state === 'applied' && created !== null) {
@@ -410,9 +413,16 @@ export function NewSessionSheet({
         }
         return { kind: 'unknown' }
       } catch (error: unknown) {
-        // A request that left and failed in a way that is not the host's own refusal may have been
-        // taken, so it is no more known than one that got no answer.
-        if (sent && (!isHostError(error) || leavesOutcomeUnknown(error))) return { kind: 'unknown' }
+        // A request that left and failed in a way that is not proven to be the host's own refusal may
+        // have been taken, so it is no more known than one that got no answer. A failure that came
+        // through the boundary is a refusal, unless its own word is that the outcome is unknown; one
+        // that did not (a thrown or page-made error) is of unknown outcome.
+        // Known limit: the boundary's mark proves only that this phone's native side answered. A failure
+        // of that side itself after the request left the phone reads as a refusal here, and the person may
+        // start again though the computer may have started the session. The cure is on the native side:
+        // its error has to say whether it is the computer's own answer and whether the request had left
+        // the phone.
+        if (sent && !(cameThroughBoundary(error) && !leavesOutcomeUnknown(error))) return { kind: 'unknown' }
         return { kind: 'failed', words: failureMessage(error) }
       }
     }

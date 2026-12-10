@@ -3726,6 +3726,16 @@ export function isHostError(value: unknown): value is HostError {
 }
 
 /**
+ * Whether a failure came through the boundary (`receivedFailure`): it is what native code answered a
+ * call with, and the line the boundary made is its mark. A failure with no such mark is a throw of
+ * the page's own or of the platform's, and says nothing of what the host did. The mark does not tell
+ * the host's own refusal from a failure of this application's native side, which has the same shape.
+ */
+export function cameThroughBoundary(value: unknown): value is HostError & { readonly line: string } {
+  return isHostError(value) && typeof value.line === 'string'
+}
+
+/**
  * The message to show for a failure, whatever shape it arrived in, and never an empty one: a
  * failure that came with no words of its own is still a failure, and says so in these. A failure
  * that came through the boundary (`receivedFailure`) carries the line the boundary made, which says
@@ -3733,7 +3743,7 @@ export function isHostError(value: unknown): value is HostError {
  * shows its words.
  */
 export function failureMessage(value: unknown): string {
-  return isHostError(value) && typeof value.line === 'string' ? value.line : failureWords(value)
+  return cameThroughBoundary(value) ? value.line : failureWords(value)
 }
 
 /**
