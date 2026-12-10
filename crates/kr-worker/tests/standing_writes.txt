@@ -184,12 +184,24 @@ allow crates/kr-worker/src/persistence/fault.rs observe describe new
 allow crates/kr-worker/src/projection.rs position from new
 allow crates/kr-worker/src/questions/binding.rs key get
 allow crates/kr-worker/src/questions/binding.rs source clone
+# The link item's checks and its record read and write nothing that the pass counts: `get`, `len`,
+# `is_empty`, `trim`, `clone`, `iter`, `push`, `new` and `lock` are methods of the standard library,
+# of the database library or of a protocol type, `expect` is the standard library's on a
+# poisoned-lock check, and `own` is another crate's method that names the worker's own program.
+allow crates/kr-worker/src/questions/items.rs item_program_beside_worker own
+allow crates/kr-worker/src/questions/items.rs raised_lately iter
 allow crates/kr-worker/src/questions/mod.rs check_create check_text
+allow crates/kr-worker/src/questions/mod.rs check_item_program get
 allow crates/kr-worker/src/questions/mod.rs check_resolvable_reaching get
+allow crates/kr-worker/src/questions/mod.rs checked_address is_empty len trim
+allow crates/kr-worker/src/questions/mod.rs link_program clone expect lock
 allow crates/kr-worker/src/questions/mod.rs locked lock
+allow crates/kr-worker/src/questions/store.rs address_digest len push
 allow crates/kr-worker/src/questions/store.rs check_request clone
 allow crates/kr-worker/src/questions/store.rs hydrate_row as_str new number read text
+allow crates/kr-worker/src/questions/store.rs item_digest len push
 allow crates/kr-worker/src/questions/store.rs payload_digest as_str collect get iter text
+allow crates/kr-worker/src/questions/store.rs plan_item get new
 allow crates/kr-worker/src/questions/store.rs row get
 allow crates/kr-worker/src/questions/token.rs covered get len
 allow crates/kr-worker/src/runtime.rs lock_session lock try_lock
@@ -259,6 +271,8 @@ calls crates/kr-worker/src/local_gate.rs check_bound lock crates/kr-worker/src/l
 calls crates/kr-worker/src/persistence/fault.rs is_healthy is_healthy crates/kr-worker/src/persistence/fault.rs
 calls crates/kr-worker/src/questions/mod.rs check_create key crates/kr-worker/src/questions/binding.rs
 calls crates/kr-worker/src/questions/mod.rs check_create locked crates/kr-worker/src/questions/mod.rs
+calls crates/kr-worker/src/questions/mod.rs check_item_create key crates/kr-worker/src/questions/binding.rs
+calls crates/kr-worker/src/questions/mod.rs check_item_create locked crates/kr-worker/src/questions/mod.rs
 calls crates/kr-worker/src/questions/mod.rs check_own locked crates/kr-worker/src/questions/mod.rs
 calls crates/kr-worker/src/questions/mod.rs check_resolvable_reaching locked crates/kr-worker/src/questions/mod.rs
 calls crates/kr-worker/src/questions/mod.rs check_resolvable_reaching read crates/kr-worker/src/questions/store.rs
@@ -271,6 +285,9 @@ calls crates/kr-worker/src/questions/store.rs check_token key crates/kr-worker/s
 calls crates/kr-worker/src/questions/store.rs check_token verify crates/kr-worker/src/questions/token.rs
 calls crates/kr-worker/src/questions/store.rs hydrate_row unavailable crates/kr-worker/src/questions/error.rs
 calls crates/kr-worker/src/questions/store.rs hydrate_row uuid_from crates/kr-worker/src/questions/store.rs
+calls crates/kr-worker/src/questions/store.rs plan_item by_request crates/kr-worker/src/questions/store.rs
+calls crates/kr-worker/src/questions/store.rs plan_item millis crates/kr-worker/src/questions/store.rs
+calls crates/kr-worker/src/questions/store.rs plan_item read crates/kr-worker/src/questions/store.rs
 calls crates/kr-worker/src/questions/store.rs read row crates/kr-worker/src/questions/store.rs
 calls crates/kr-worker/src/questions/store.rs read unknown crates/kr-worker/src/questions/error.rs
 calls crates/kr-worker/src/questions/store.rs read_row row crates/kr-worker/src/questions/store.rs
