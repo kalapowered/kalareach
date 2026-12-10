@@ -659,15 +659,22 @@ fn climb_step(
     let above = Dir::from_std_file(std::fs::File::from(held));
     let identity = directory_identity(&above, Path::new("..")).map_err(|_| StepFailed)?;
     let decision = climbing(here_identity, identity, root, || {
-        let here_mount = mount_of(here, "the directory climbed from").map_err(|_| StepFailed)?;
-        let above_mount = mount_of(&above, "its parent").map_err(|_| StepFailed)?;
-        Ok((here_mount, above_mount))
+        mounts_of_the_pair(here, &above)
     })?;
     match decision {
         Climbing::Top => Ok(Climb::Top),
         Climbing::GoOn => Ok(Climb::Above(above, identity)),
         Climbing::Stopped => Err(StepFailed),
     }
+}
+
+/// The mount of a directory and the mount of the directory above it, each read from its own
+/// handle, in this order. A mount that cannot be read fails the step.
+#[cfg(unix)]
+fn mounts_of_the_pair(here: &Dir, above: &Dir) -> Result<(MountId, MountId), StepFailed> {
+    let here_mount = mount_of(here, "the directory climbed from").map_err(|_| StepFailed)?;
+    let above_mount = mount_of(above, "its parent").map_err(|_| StepFailed)?;
+    Ok((here_mount, above_mount))
 }
 
 /// What a start directory is held as: the descriptor the worker keeps for its change into the
@@ -4203,6 +4210,36 @@ mod tests {
             Err(ChainStop::ClimbStopped),
             "a chain was made from a directory that is not the top"
         );
+    }
+
+    /// The mounts of a pair of directories are read one from each directory, the first from the
+    /// first and the second from the second: on any host that has the process file system, `/` and
+    /// `/proc` lie in two mounts. A host that cannot open `/proc` has no pair to read, and the case
+    /// fails with a line that says so; it does not pass without a check.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_mounts_of_a_pair_are_read_one_from_each_directory() {
+        let open = |path: &str| match std::fs::File::open(path) {
+            Ok(file) => Dir::from_std_file(file),
+            Err(error) => {
+                eprintln!("{path} does not open, so no pair of mounts can be read: {error}");
+                panic!("{path} does not open");
+            }
+        };
+        let (root, process) = (open("/"), open("/proc"));
+        let first = mount_of(&root, "/").expect("the mount of /");
+        let second = mount_of(&process, "/proc").expect("the mount of /proc");
+
+        let pair = mounts_of_the_pair(&root, &process).expect("both mounts are read");
+        assert_eq!(
+            pair.0, first,
+            "the first is the mount of the first directory"
+        );
+        assert_eq!(
+            pair.1, second,
+            "the second is the mount of the second directory"
+        );
+        assert_ne!(first, second, "/ and /proc lie in two mounts");
     }
 
     /// Identities that stand in for directories, so that the decision of a climb is read without a
