@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use companion_platform::link::HandOff;
 use kr_protocol::ids::{EnvironmentId, QuestionId, QuestionRevision, SessionId};
 use kr_protocol::question::{
     Question, QuestionCancelParams, QuestionKind, QuestionReadParams, QuestionState, QuietItem,
@@ -163,6 +164,9 @@ pub enum LinkRefusalKind {
     Mismatch,
     /// An open of the item is already running, or has been taken.
     Busy,
+    /// The phone has no default browser: none, the system's chooser, or a forward to another
+    /// profile. The person can act on it, so the item stays and nothing is ended.
+    NoBrowser,
     /// The platform did not take the address.
     HandOffFailed,
     /// This build does not offer the command yet.
@@ -239,8 +243,8 @@ const MAX_KEPT: usize = 64;
 /// computer's never drops an entry whose item is still pending.
 const KEPT_AFTER_END_MS: u64 = 86_400_000;
 
-/// Hands an address to the platform: true when the platform took it.
-type Opener = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Hands an address to the platform and says what that came to.
+type Opener = Arc<dyn Fn(&str) -> HandOff + Send + Sync>;
 
 /// Where an item's one open stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,14 +296,15 @@ impl fmt::Debug for LinkDesk {
 }
 
 impl LinkDesk {
-    /// Replaces the platform's opener with `opener`, which answers whether it took the address.
-    pub fn use_opener(&self, opener: impl Fn(&str) -> bool + Send + Sync + 'static) {
+    /// Replaces the platform's opener with `opener`, which answers what handing the address over
+    /// came to.
+    pub fn use_opener(&self, opener: impl Fn(&str) -> HandOff + Send + Sync + 'static) {
         *self.opener.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(opener));
     }
 
     /// The one place an address leaves for the platform: the phone's own browser, or the stand-in a
-    /// case set. True when the platform took the address.
-    async fn hand_off<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, href: &str) -> bool {
+    /// case set.
+    async fn hand_off<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, href: &str) -> HandOff {
         let opener = self
             .opener
             .lock()
@@ -307,10 +312,7 @@ impl LinkDesk {
             .clone();
         match opener {
             Some(opener) => opener(href),
-            None => {
-                companion_platform::link::hand_off(app, href).await
-                    == companion_platform::link::HandOff::Taken
-            }
+            None => companion_platform::link::hand_off(app, href).await,
         }
     }
 
@@ -549,8 +551,12 @@ pub async fn open<R: tauri::Runtime>(
     if question.revision != held.revision || !same_address || !same_computer {
         return refused(LinkRefusalKind::Changed);
     }
-    if !desk.hand_off(app, held.parsed.href()).await {
-        return refused(LinkRefusalKind::HandOffFailed);
+    // A refusal here leaves the item as it is: the claim is given back, nothing is ended, and the
+    // person can press again, for instance after choosing a browser.
+    match desk.hand_off(app, held.parsed.href()).await {
+        HandOff::Taken => {}
+        HandOff::NoBrowser => return refused(LinkRefusalKind::NoBrowser),
+        HandOff::Refused => return refused(LinkRefusalKind::HandOffFailed),
     }
     claim.consume();
     // Opening and ending are two effects. The open is spent; the end is asked once, at the revision

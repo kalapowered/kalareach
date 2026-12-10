@@ -18,9 +18,11 @@ pub enum HandOff {
     /// The system took the address: the default browser was started, or the Safari view was shown.
     /// It does not say that the page loaded.
     Taken,
-    /// No single browser could be found, or the one found could not take the address.
+    /// The phone has no single default browser: none, the system's chooser, or a forward to another
+    /// profile. iOS never gives this kind.
     NoBrowser,
-    /// The system refused, or this device hands nothing over.
+    /// The browser found could not be started, the system refused, or this device hands nothing
+    /// over.
     Refused,
 }
 
