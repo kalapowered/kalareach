@@ -11,7 +11,7 @@
 //!
 //! | Module | What it owns |
 //! | --- | --- |
-//! | [`contract::transport`] | The per-session bridge endpoint, the bootstrap values, the `kr-shell-bridge/1` handshake and what a child shell inherits |
+//! | [`contract::transport`] | The per-session bridge endpoint, the bootstrap values, the `kr-shell-bridge/2` handshake (PowerShell: `kr-shell-bridge/1`) and what a child shell inherits |
 //! | [`contract::events`] | What the bridge reports: reader entry and exit, idle callbacks, the pre-EOF decision, the EOF gesture and accepted commands |
 //! | [`contract::requests`] | What the worker asks of the reader thread: the fence exchange, the launch mailbox and non-destructive cancellation |
 //! | [`contract::fence`] | The pure state machine over `outside`, `unfenced`, `fenced`, `launch_reserved` and `closing` |

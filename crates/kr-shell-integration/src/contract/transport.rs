@@ -1,4 +1,5 @@
-//! The bridge endpoint, the bootstrap values and the `kr-shell-bridge/1` handshake.
+//! The bridge endpoint, the bootstrap values and the handshake of `kr-shell-bridge/2` (PowerShell:
+//! `kr-shell-bridge/1`).
 //!
 //! The worker listens on one endpoint per session inside its owner-only runtime directory, and
 //! tells the shell where it is through two reserved bootstrap variables. Nothing about that

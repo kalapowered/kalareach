@@ -45,10 +45,11 @@ queues a fence rests on, the moment a line is accepted, and the ability to end a
 throwing away what the person typed. None of it can be done from outside.
 
 So the Zsh, Bash and Fish packages each change a small number of lines in their shell's reader and
-add one bridge that speaks `kr-shell-bridge/1` over a Unix socket. The changes are published as
+add one bridge that speaks `kr-shell-bridge/2` over a Unix socket. The changes are published as
 ordered patch files, which is what `scripts/build-shells.sh` applies and what continuous integration
-verifies applies cleanly. The PSReadLine package changes no shell: its module speaks the same
-protocol, wraps the editor's own entry points and puts its decision on the gesture's key.
+verifies applies cleanly. The PSReadLine package changes no shell: its module speaks the first
+protocol, `kr-shell-bridge/1`, wraps the editor's own entry points and puts its decision on the
+gesture's key.
 
 ## What Zsh changes
 

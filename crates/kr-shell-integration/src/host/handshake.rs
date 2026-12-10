@@ -1,4 +1,4 @@
-//! The worker's half of the `kr-shell-bridge/1` handshake.
+//! The worker's half of the `kr-shell-bridge/2` handshake (PowerShell: `kr-shell-bridge/1`).
 //!
 //! Three things happen here, and only the last of them decides anything.
 //!

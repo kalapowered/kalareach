@@ -126,7 +126,11 @@ table of its shell, and says what it is:
 
 The worker speaks both protocols and answers a hello in the one it offered. A worker built before the
 second protocol speaks only the first and refuses a second-protocol hello at the start, with the reason
-it already gives for a bridge of another protocol, so it never reads a reason it does not know.
+it already gives for a bridge of another protocol, so it never reads a reason it does not know and no
+link closes inside a session. It does not keep that refusal for the create that waits on the hello, and
+the bridge shows nothing, so a person who starts a session of a package of this release under that
+worker meets a create that fails after 30 seconds with the worker's own words ("the root integration
+did not qualify within 30 seconds" and "the session is closed").
 
 The transcript is `CBOR(["kr-shell-bridge/1", session_id, endpoint, shell_process,
 integration_version])`, whichever protocol the hello offers. Binding the endpoint and the shell's own process identity is what stops a
@@ -574,7 +578,9 @@ handshake, and the worker's `shell.launch.surface` answer carries that as one fa
 `refuses_shadowed_command`, which is absent from the answer when false. A package of an earlier
 version installs a launch as it always did and states nothing. A worker built before the fact speaks only
 the first protocol, so it refuses a package that declares version 2 at the start, as the handshake above
-says, and never reads a refusal reason of the check.
+says, and never reads a refusal reason of the check. A person who starts a session of such a package
+under that worker meets what the handshake section describes: the create fails after 30 seconds with
+the worker's words, and no link closes inside a session.
 
 The PowerShell reader also gives `buffer_not_empty` for an argument vector whose first word names no
 application, or that names a batch program and would not reach it as named, because it has no line
