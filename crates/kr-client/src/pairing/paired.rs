@@ -648,11 +648,14 @@ impl PairedHosts {
         self.write_hosts(hosts)
     }
 
-    /// Forgets a paired host.
+    /// Removes the record of a paired host and nothing else: the attempt that waits for the host
+    /// stays, and no mark is made. For a case that needs a store as a forget leaves it; the forget
+    /// of a pairing is [`Self::forget_if`].
     ///
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when the records cannot be read or written.
+    #[cfg(any(test, feature = "testing"))]
     pub fn forget(&self, host_device_id: DeviceId) -> Result<(), PairingFailure> {
         let _writing = self.lock();
         let mut hosts = self.list()?;
