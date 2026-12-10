@@ -545,6 +545,56 @@ test('starts no animation or transition on or around a host row, and one fade on
   await settle('a row arrives above the end under reduced motion')
 })
 
+/**
+ * Records, from the page's first document on, each insertion into a live region: a paragraph put into a region that
+ * announces, the words that arrive in a status or an alert, and a change of their text. It is installed before the case
+ * acts and keeps its record until `forgetInsertedWords`, so a double that came and went is in it where a read of the
+ * regions after the act would miss it.
+ */
+async function watchLiveRegions(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const live = '[data-announcements], [role="status"], [role="alert"]'
+    const words: string[] = []
+    const note = (text: string | null): void => {
+      const said = (text ?? '').trim()
+      if (said !== '') words.push(said)
+    }
+    const regionOf = (node: Node): Element | null => (node instanceof Element ? node : node.parentElement)?.closest(live) ?? null
+    // A region that arrives holds the words it came with: each paragraph of an announcing one, the whole text of another.
+    const arrived = (region: Element): void => {
+      if (region.matches('[data-announcements]')) {
+        for (const paragraph of region.querySelectorAll('p')) note(paragraph.textContent)
+      } else note(region.textContent)
+    }
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === 'characterData') {
+          if (regionOf(record.target) !== null) note(record.target.textContent)
+          continue
+        }
+        for (const added of record.addedNodes) {
+          if (added instanceof Element && added.matches(live)) arrived(added)
+          else if (regionOf(added) !== null) note(added.textContent)
+          else if (added instanceof Element) for (const region of added.querySelectorAll(live)) arrived(region)
+        }
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true })
+    Object.assign(window, { insertedLiveWords: words })
+  })
+}
+
+/** Every insertion into a live region since `watchLiveRegions` or the last `forgetInsertedWords`, in order. */
+function insertedWords(page: Page): Promise<string[]> {
+  return page.evaluate(() => [...(window as unknown as { insertedLiveWords: string[] }).insertedLiveWords])
+}
+
+/** Starts the record of insertions again: what the page said while it opened is not what a case's act says. */
+function forgetInsertedWords(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    ;(window as unknown as { insertedLiveWords: string[] }).insertedLiveWords.length = 0
+  })
+}
+
 /** What the stand-in host holds of the sends of a case, kept on the window between its steps. */
 interface SendHolds {
   heldSends: { release(): void }
@@ -675,7 +725,9 @@ test('says after a restart what is true of the sends that were made before it, a
 })
 
 test('stands a send after the row it followed, and what the agent says next after the send', async ({ page }) => {
+  await watchLiveRegions(page)
   await open(page)
+  await forgetInsertedWords(page)
   await sendWords(page, 'First, the failing test.')
   const mine = page.locator('.m-own', { hasText: 'First, the failing test.' })
   await expect(mine).toHaveAttribute('data-phase', 'applied', { timeout: READ })
@@ -688,6 +740,12 @@ test('stands a send after the row it followed, and what the agent says next afte
   expect(at, 'the send is drawn').toBeGreaterThan(0)
   expect(order[at + 1] ?? '', 'the agent’s later words come after it').toContain('Looking at the failing test now.')
   expect(order[at - 1] ?? '', 'what stood before it is the seeded notification').toContain('Codex asks to run')
+  // From the send on, the page said one thing: that the agent wrote, in its fixed words. The send said nothing, and the
+  // agent's words were not said at all.
+  const phrase = 'New message from the agent.'
+  await expect.poll(() => insertedWords(page), { timeout: READ }).toEqual([phrase])
+  await frames(page)
+  expect(await insertedWords(page), 'one insertion into the live regions since the send, and it is the fixed phrase').toEqual([phrase])
 })
 
 /** The words of every live region of the page, paragraph by paragraph: the announcers' regions, and each status or alert outside them. */
@@ -705,12 +763,19 @@ function spoken(page: Page): Promise<string[]> {
 }
 
 test('says a new message from the agent once, in fixed words and never in the agent’s own', async ({ page }) => {
+  await watchLiveRegions(page)
   await open(page)
   const phrase = 'New message from the agent.'
   expect(await spoken(page), 'what the first read held is not news').not.toContain(phrase)
+  expect(await insertedWords(page), 'nothing was put into a live region as news while the page opened').not.toContain(phrase)
+  await forgetInsertedWords(page)
   await say(page, [['message', 'The migration finished.'], ['message', 'Now the tests run.']])
   await expect(page.getByText('Now the tests run.')).toBeVisible({ timeout: READ })
   await expect.poll(async () => (await spoken(page)).filter((each) => each === phrase).length, { timeout: READ }).toBe(1)
+  // Two messages came in one read: the page put the fixed words into a live region once, and nothing else. The record is read
+  // two frames after the words stood, so that a second insertion that came and went is in it.
+  await frames(page)
+  expect(await insertedWords(page), 'the fixed words were inserted into the live regions once, and no other words').toEqual([phrase])
   const heard = await spoken(page)
   expect(heard.filter((each) => each.includes('New message')), 'one paragraph in every live region').toHaveLength(1)
   expect(heard.join(' ')).not.toContain('The migration finished.')
@@ -719,7 +784,9 @@ test('says a new message from the agent once, in fixed words and never in the ag
 })
 
 test('says a send that the host refused once, by the passing message of the send alone', async ({ page }) => {
+  await watchLiveRegions(page)
   await open(page)
+  await forgetInsertedWords(page)
   await page.evaluate((session) => {
     window.krTestHost?.records.suspend(session, 'The agent is waiting for a decision.')
   }, SESSION)
@@ -729,6 +796,13 @@ test('says a send that the host refused once, by the passing message of the send
   // The passing message says the host's refusal or its reason; either way it is one paragraph of one live region.
   const about = /not sent|refused|waiting for a decision/i
   await expect.poll(async () => (await spoken(page)).filter((each) => about.test(each)).length, { timeout: READ }).toBeGreaterThan(0)
+  // From the press on, one insertion went into the live regions: the passing message, with the host's reason, and the
+  // fixed words of the page's own fact were not put in beside it. The record is read two frames after the words stood.
+  await frames(page)
+  const inserted = await insertedWords(page)
+  expect(inserted, `one insertion into the live regions since the press (${JSON.stringify(inserted)})`).toHaveLength(1)
+  expect(inserted[0] ?? '', 'and it says the host’s reason').toMatch(/waiting for a decision/)
+  expect(inserted).not.toContain('Your message was not sent.')
   const heard = await spoken(page)
   expect(heard.filter((each) => about.test(each)), `one paragraph in every live region (${JSON.stringify(heard)})`).toHaveLength(1)
   expect(heard).not.toContain('Your message was not sent.')
