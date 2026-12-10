@@ -1074,6 +1074,22 @@ fn another_services_code() -> String {
     .to_string()
 }
 
+/// The name a device's parts give is the one the pairing screen shows its person and the one a host
+/// is offered, whatever this machine's host name is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_name_the_parts_give_is_the_one_shown_and_offered() {
+    let data = tempfile::tempdir().expect("a directory");
+    let mut parts = support::parts(
+        Arc::new(MemoryStore::new()),
+        Arc::new(CountingRoom::default()),
+    );
+    parts.name = DeviceName::new("Ravi’s Pixel").expect("a name");
+    let device = Device::with(data.path(), parts, || {}).expect("the device opens");
+
+    assert_eq!(device.view().device_name, "Ravi’s Pixel");
+    assert_eq!(device.identity().name.as_str(), "Ravi’s Pixel");
+}
+
 /// A device on a room that opens nothing, for what a test does with what it takes in.
 fn quiet_device(data: &std::path::Path) -> (Arc<Device>, Arc<CountingRoom>) {
     let room = Arc::new(CountingRoom::default());
