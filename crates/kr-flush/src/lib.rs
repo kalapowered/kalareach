@@ -82,18 +82,48 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 /// A walk from the root of a path to a store makes each name on it durable with
 /// [`flush_directory`], and some of the directories on the way belong to the system: this account
 /// may reach through them, and may neither open them to flush nor add a name to them, as it may not
-/// open `/data` on Android or add to `C:\Users` on Windows. A directory that is another account's
-/// and that this account may not add to holds no name this account made, so what becomes of its
-/// flush is no concern of the walk's. The failure to flush a directory this account owns or may add
-/// to is reported, because the names in it are this account's own.
+/// open `/data` on Android, add to `C:\Users` on Windows, or open `/private` inside the sandbox of
+/// an iPhone application. A directory that the system keeps this account from adding to holds no
+/// name this account made, so what becomes of its flush is no concern of the walk's. The failure to
+/// flush a directory this account may add to is reported, because the names in it are this
+/// account's own.
 ///
-/// On Unix that is decided by the directory's owner and by the system's own answer to whether this
-/// account may write to it, whatever the error was: a refusal to open it (`/` is refused to an
-/// Android application by the security policy), or a filesystem that cannot flush a directory at
-/// all (the system's root, for another program). Only a refusal to write counts, the permission
-/// being denied or the filesystem being read-only; a failure to ask is not proof that writing is
-/// forbidden. Owner and answer are both about the real user, which is the user every process of
-/// this product runs as; the effective user is the same one.
+/// On Unix that is decided by what the system says of the directory, whatever the error was: a
+/// refusal to open it (`/` is refused to an Android application by the security policy), or a
+/// filesystem that cannot flush a directory at all (the system's root, for another program). Two
+/// things are asked. The first is the directory's owner: this account, another account, refused
+/// (looking at the directory is denied) or unknown (looking failed for another reason, such as the
+/// directory not being there). The second is the write test, `access(W_OK)`, which succeeds, fails
+/// with EPERM, fails with EACCES or EROFS, or fails otherwise. Only a refusal to write counts; a
+/// failure to ask is not proof that writing is forbidden. Owner and answer are both about the real
+/// user, which is the user every process of this product runs as; the effective user is the same
+/// one. The answer follows from the two alone:
+///
+/// | write test | owner: this account | another account | refused | unknown |
+/// |---|---|---|---|---|
+/// | succeeds | no | no | no | no |
+/// | EPERM | yes | yes | yes | no |
+/// | EACCES or EROFS | no | yes | yes | no |
+/// | fails otherwise | no | no | yes | no |
+///
+/// EPERM is a policy of the system refusing this process, not a mode bit, and it is passed over
+/// whoever owns the directory. That is what an iPhone application meets. Its records lie under
+/// `/private/var/mobile/Containers/Data/Application/`, and its sandbox lets it reach through the
+/// directories above its own container and refuses to open them. Darwin answers an operation its
+/// sandbox refuses with EPERM, where other systems answer EACCES. Every application there runs as
+/// one account, `mobile`, which owns `/private/var/mobile` and the directories below it down to
+/// the container, so the owner says nothing about what the sandbox keeps the application out of.
+///
+/// Measured on macOS with a plain program under `sandbox-exec`: with no sandbox, the write test
+/// on `/private` fails with EACCES and the directory can be opened and inspected. Under a profile
+/// that denies reading and writing it, the write test fails with EPERM, opening it fails with
+/// EPERM, and inspecting it still works. Under a profile that denies its metadata as well,
+/// inspecting it fails with EPERM too. The write test on `/` fails with EROFS in each case.
+///
+/// A directory whose metadata is refused is one this process may not look at, and it holds no name
+/// this process made, unless the write test succeeds: then the system says this process may add
+/// one. A directory that cannot be inspected for any other reason is not passed over: nothing says
+/// that this process is kept out of it.
 ///
 /// The directory a store works in is not on the way: a failure there is always reported.
 #[cfg(unix)]
@@ -101,14 +131,64 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 pub fn may_pass_over(directory: &Path, _error: &std::io::Error) -> bool {
     use std::os::unix::fs::MetadataExt as _;
 
-    let Ok(metadata) = std::fs::metadata(directory) else {
-        return false;
+    let owner = match std::fs::metadata(directory) {
+        Ok(metadata) if metadata.uid() == rustix::process::getuid().as_raw() => Owner::ThisAccount,
+        Ok(_) => Owner::Another,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Owner::Refused,
+        Err(_) => Owner::Unknown,
     };
-    metadata.uid() != rustix::process::getuid().as_raw()
-        && matches!(
-            rustix::fs::access(directory, rustix::fs::Access::WRITE_OK),
-            Err(rustix::io::Errno::ACCESS | rustix::io::Errno::ROFS)
-        )
+    let write_test = match rustix::fs::access(directory, rustix::fs::Access::WRITE_OK) {
+        Ok(()) => WriteTest::Succeeds,
+        Err(rustix::io::Errno::PERM) => WriteTest::NotPermitted,
+        Err(rustix::io::Errno::ACCESS | rustix::io::Errno::ROFS) => WriteTest::Denied,
+        Err(_) => WriteTest::FailsOtherwise,
+    };
+    keeps_this_process_out(owner, write_test)
+}
+
+/// What the system says of a directory's owner, for [`keeps_this_process_out`].
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    /// The directory belongs to the account this process runs as.
+    ThisAccount,
+    /// The directory belongs to another account.
+    Another,
+    /// The system refuses to say: looking at the directory is denied (EACCES or EPERM).
+    Refused,
+    /// Looking at the directory failed for another reason, such as it not being there.
+    Unknown,
+}
+
+/// What the system answers when asked whether this process may write to a directory, for
+/// [`keeps_this_process_out`].
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteTest {
+    /// This process may write to the directory.
+    Succeeds,
+    /// EPERM: a policy of the system, a sandbox on Darwin, refuses this process.
+    NotPermitted,
+    /// EACCES or EROFS: the directory's permissions, or a read-only filesystem, refuse this
+    /// process.
+    Denied,
+    /// The test failed for another reason, which is no proof that writing is forbidden.
+    FailsOtherwise,
+}
+
+/// Whether the system keeps this process from adding a name to a directory, so the directory holds
+/// none that this process made: the table of [`may_pass_over`], as a decision on what was asked of
+/// the system and nothing else.
+#[cfg(unix)]
+const fn keeps_this_process_out(owner: Owner, write_test: WriteTest) -> bool {
+    match (owner, write_test) {
+        (Owner::Unknown, _) | (_, WriteTest::Succeeds) => false,
+        (Owner::Refused, _)
+        | (_, WriteTest::NotPermitted)
+        | (Owner::Another, WriteTest::Denied) => true,
+        (Owner::ThisAccount | Owner::Another, WriteTest::FailsOtherwise)
+        | (Owner::ThisAccount, WriteTest::Denied) => false,
+    }
 }
 
 /// Whether the refusal `error` of the flush of `directory`, a directory on the way to a store's
@@ -706,6 +786,102 @@ mod tests {
                 "another account's directory this account may write to"
             );
         }
+    }
+
+    /// What [`keeps_this_process_out`] answers for one write test, for each owner in turn: this
+    /// account, another account, refused, unknown.
+    #[cfg(unix)]
+    fn answers_for(write_test: WriteTest) -> [bool; 4] {
+        [
+            Owner::ThisAccount,
+            Owner::Another,
+            Owner::Refused,
+            Owner::Unknown,
+        ]
+        .map(|owner| keeps_this_process_out(owner, write_test))
+    }
+
+    /// A directory this process may write to is never passed over, whoever owns it and whether or
+    /// not it can be looked at: the names in it may be this process's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_this_process_may_write_to_is_never_passed_over() {
+        assert_eq!(
+            answers_for(WriteTest::Succeeds),
+            [false, false, false, false]
+        );
+    }
+
+    /// A refusal by the system's policy (EPERM, which a sandbox on Darwin gives) is passed over
+    /// whoever owns the directory: on an iPhone every application runs as the account that owns
+    /// the directories above its own. A directory that cannot be inspected for another reason is
+    /// the one exception.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_by_policy_is_passed_over_whoever_owns_the_directory() {
+        assert_eq!(
+            answers_for(WriteTest::NotPermitted),
+            [true, true, true, false]
+        );
+    }
+
+    /// A refusal by permissions or by a read-only filesystem (EACCES or EROFS) is passed over for
+    /// another account's directory, and for one that cannot be looked at, but not for this
+    /// account's own: it can change the mode of its own directory, and the names in it are its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_by_permissions_is_passed_over_only_for_another_accounts_directory() {
+        assert_eq!(answers_for(WriteTest::Denied), [false, true, true, false]);
+    }
+
+    /// A write test that fails for another reason proves nothing about writing, so it passes over
+    /// a directory only where looking at the directory is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_test_that_fails_otherwise_is_passed_over_only_where_looking_is_refused() {
+        assert_eq!(
+            answers_for(WriteTest::FailsOtherwise),
+            [false, false, true, false]
+        );
+    }
+
+    /// A directory behind one that nobody may enter cannot be looked at, so its metadata is refused
+    /// and it is passed over; the directory that nobody may enter is this account's own, and a
+    /// refusal to write to it is reported. A process that ignores permissions cannot be refused
+    /// anything, so it has nothing to try.
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_behind_one_this_process_may_not_enter_is_passed_over() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        /// Gives a directory its mode back, so the directory above it can be removed.
+        struct Reopen(PathBuf);
+
+        impl Drop for Reopen {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let own = Scratch::new("refused");
+        let shut = own.0.join("shut");
+        let behind = shut.join("behind");
+        std::fs::create_dir_all(&behind).expect("a directory with another inside it");
+        let _reopen = Reopen(shut.clone());
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000))
+            .expect("a directory nobody may enter");
+        if std::fs::metadata(&behind).is_ok() {
+            return;
+        }
+        let failure = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(
+            may_pass_over(&behind, &failure),
+            "a directory that cannot be looked at"
+        );
+        assert!(
+            !may_pass_over(&shut, &failure),
+            "a directory of this account's own that it may not write to"
+        );
     }
 
     /// A directory is flushed through a handle of its own for either kind of name. A flush that
