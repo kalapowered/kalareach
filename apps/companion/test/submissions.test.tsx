@@ -15,10 +15,11 @@ import type { AgentMutationResult, Receipt } from '@kalareach/protocol'
 
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
-import { fakeHost } from '../src/host/fake'
+import { FakeHostError, fakeHost } from '../src/host/fake'
 import { FakeDraftStore } from '../src/host/fake-drafts'
 import type { HostPort, Settled } from '../src/host/port'
 import type { Supersession } from '../src/model/receipt-reads'
+import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 import { MobileApp } from '../src/mobile/MobileApp'
 import { openRow } from './mobile/open-row'
 
@@ -218,6 +219,50 @@ describe('on the desktop', () => {
     await waitFor(() => {
       expect(screen.getByTestId('composer-send')).toBeEnabled()
     })
+  })
+
+  // What is known of a prompt whose send failed decides what the composer offers: the computer's
+  // word and a send that never left give the text back and Send with it, and an outcome of which
+  // nothing is known holds the composer and says so in the page's own words.
+  for (const known of ['refused', 'not_sent'] as const) {
+    it(`gives the text and Send back where the send fails and the failure says ${known}`, async () => {
+      const sent: unknown[] = []
+      await sentOnce(
+        new FakeHostError('PERMISSION_DENIED', 'This device may not prompt.', known),
+        { state: 'refused' },
+        [],
+        sent
+      )
+
+      expect(await screen.findByText(/This device may not prompt\./)).toBeInTheDocument()
+      expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+      await waitFor(() => {
+        expect(screen.getByTestId('composer-input')).toHaveValue('run the migration')
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId('composer-send')).toBeEnabled()
+      })
+      expect(sent).toHaveLength(1)
+    })
+  }
+
+  it('holds the composer and says that nothing is known where the send fails and the failure says so', async () => {
+    const sent: unknown[] = []
+    await sentOnce(
+      new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown'),
+      { state: 'unknown' },
+      [],
+      sent
+    )
+
+    expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+    expect(screen.queryByText(/did not say what became of it/)).toBeNull()
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-reason')).toHaveTextContent(/no confirmed outcome yet/)
+    })
+    expect(screen.getByTestId('composer-send')).toBeDisabled()
+    expect(screen.getByTestId('composer-queue')).toBeDisabled()
+    expect(sent).toHaveLength(1)
   })
 
   it('asks the host what became of an action whose outcome it never confirmed', async () => {

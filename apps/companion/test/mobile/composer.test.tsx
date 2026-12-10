@@ -10,10 +10,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useApp } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { FakeHostError, fakeHost } from '../../src/host/fake'
 import { EVERY_RIGHT } from '../../src/host/fake-state'
 import type { HostPort } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
+import { UNKNOWN_OUTCOME_WORDS } from '../../src/model/receipts'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
@@ -278,6 +279,76 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     expect((await reach('Queue'))).toBeDisabled()
   })
+})
+
+// What is known of a prompt whose send failed decides what the composer offers: the computer's
+// word and a send that never left give Send back with the text kept, and an outcome of which
+// nothing is known holds Send and offers only the person's own check, in the page's words.
+describe("the phone's prompt that fails after its send (KR-REQ-13.12)", () => {
+  for (const known of ['refused', 'not_sent'] as const) {
+    it(`keeps the text and gives Send back where the failure says ${known}`, async () => {
+      const person = userEvent.setup()
+      let sends = 0
+      await open((port) => ({
+        ...port,
+        composerSubmit: () => {
+          sends += 1
+          return Promise.reject(
+            new FakeHostError('PERMISSION_DENIED', 'This device may not prompt.', known).toPayload()
+          )
+        }
+      }))
+      const field = screen.getByLabelText('Message this session')
+
+      await person.type(field, 'run the migration')
+      await person.click(screen.getByRole('button', { name: 'Send' }))
+
+      await waitFor(() => {
+        expect(screen.getByTestId('send-state')).toHaveAttribute(
+          'data-state',
+          known === 'refused' ? 'refused' : 'not_taken'
+        )
+      })
+      expect(screen.getByTestId('said')).toHaveTextContent(/This device may not prompt\./)
+      expect(screen.getByTestId('said')).not.toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+      expect(field).toHaveValue('run the migration')
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+      })
+      expect(screen.queryByTestId('composer-send-anyway')).toBeNull()
+      expect(sends).toBe(1)
+    })
+  }
+
+  it('holds Send and says that nothing is known where the failure says so', async () => {
+    const person = userEvent.setup()
+    let sends = 0
+    await open((port) => ({
+      ...port,
+      composerSubmit: () => {
+        sends += 1
+        return Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown').toPayload()
+        )
+      }
+    }))
+    const field = screen.getByLabelText('Message this session')
+
+    await person.type(field, 'run the migration')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('send-state')).toHaveAttribute('data-state', 'unknown')
+    })
+    expect(screen.getByTestId('said')).toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+    expect(screen.getByTestId('said')).not.toHaveTextContent(/did not say what became of it/)
+    // Nothing is offered again but the person's own check: Send is held, and the one control that
+    // is offered sends a new action only after the person has looked at what became of the first.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    expect(await screen.findByTestId('composer-send-anyway')).toBeInTheDocument()
+    expect(sends).toBe(1)
+  })
+
 })
 
 describe("the phone's Steer (KR-REQ-13.12)", () => {
