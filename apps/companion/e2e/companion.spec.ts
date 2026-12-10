@@ -2812,11 +2812,12 @@ test.describe("the phone's room for its terminal", () => {
 
   /**
    * Two phones: how much of the screen a software keyboard covers on a phone that size, and the rows
-   * the terminal keeps with the keyboard down and with it up.
+   * the terminal keeps with the keyboard down and, on each platform, with it up. Android's larger
+   * targets (its bar, its switch row and its foot) take it a row or more under the iPhone's figure.
    */
   const PHONES = [
-    { width: 320, height: 720, keyboard: 260, rows: 8, typing: 8 },
-    { width: 390, height: 844, keyboard: 336, rows: 14, typing: 10 }
+    { width: 320, height: 720, keyboard: 260, rows: 8, typing: { ios: 7, android: 6 } },
+    { width: 390, height: 844, keyboard: 336, rows: 14, typing: { ios: 10, android: 9 } }
   ] as const
 
   /** Where a screenshot for this browser goes, so each engine keeps its own. */
@@ -2952,7 +2953,11 @@ test.describe("the phone's room for its terminal", () => {
           if (mode === 'control') await page.getByLabel('Type to the program').focus()
           await keyboard(page, phone.keyboard)
           if (mode === 'control') await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
-          await expectRoom(page, phone.typing, mode === 'control' ? 'with the keyboard up' : 'with no field to type in')
+          await expectRoom(
+            page,
+            phone.typing[surface],
+            mode === 'control' ? 'with the keyboard up' : 'with no field to type in'
+          )
           const edge = phone.height - phone.keyboard
           if (mode === 'control') {
             const field = page.getByLabel('Type to the program')
@@ -3170,7 +3175,7 @@ test.describe("the phone's room for its terminal", () => {
         await still(page, `terminal-room-13.19-phone-${size}-control-${theme}`)
         await page.getByLabel('Type to the program').focus()
         await keyboard(page, phone.keyboard)
-        await expectRoom(page, phone.typing, 'the keyboard up')
+        await expectRoom(page, phone.typing.ios, 'the keyboard up')
         await still(page, `terminal-room-13.19-phone-${size}-keyboard-${theme}`)
       })
     }
