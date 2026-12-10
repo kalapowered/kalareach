@@ -5294,6 +5294,42 @@ fn the_sign_in_is_waited_for_and_the_pairing_starts_only_after_it_stands() {
 }
 
 #[test]
+fn the_sign_in_line_is_said_before_the_first_read_of_the_wait() {
+    let world = World::new();
+    let stand = Stand::new().account_says(vec![
+        account_document("signed_out"),
+        account_document("waiting_for_browser"),
+        account_document("signed_in"),
+    ]);
+    let mut host = world.with_everything();
+    host.machine.desktop = true;
+    execute(
+        &host,
+        &only(&[Step::Account], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let events = stand.events.borrow();
+    let started = events
+        .iter()
+        .position(|event| *event == Event::Ran(Call::AccountSignIn))
+        .expect("the sign-in ran");
+    let sentence = events
+        .iter()
+        .position(|event| matches!(event, Event::Said(line) if line == SIGN_IN_SENTENCE))
+        .expect("the sign-in line");
+    let first_read = events
+        .iter()
+        .enumerate()
+        .position(|(place, event)| place > started && *event == Event::Ran(Call::AccountShow))
+        .expect("a read of the wait");
+    assert!(
+        started < sentence && sentence < first_read,
+        "the line stands after the command and before the first read: {events:?}"
+    );
+}
+
+#[test]
 fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on() {
     let world = World::new();
     let stand = Stand::new().account_says(vec![

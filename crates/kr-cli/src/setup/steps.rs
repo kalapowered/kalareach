@@ -1480,7 +1480,8 @@ const fn is_open(reading: Standing) -> bool {
 /// the wait never runs past its bound, and no read starts with no time left. What the last read
 /// says is the step's outcome, and its words say what the person does next. `page` is what the
 /// sign-in command said, where it ended with success: the sentence that asks the person to sign in
-/// is said where it did, or where the state shows a sign-in that is open.
+/// is said where it did, before the first read of the wait, or, where it did not, after the first
+/// read that shows a sign-in that is open.
 fn wait_for_the_sign_in(
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
@@ -1489,11 +1490,15 @@ fn wait_for_the_sign_in(
     let begun = surface.now();
     let left = || SIGN_IN_BOUND.saturating_sub(surface.now().saturating_duration_since(begun));
     let mut said = false;
+    if let Some(page) = &page {
+        say_how_to_sign_in(surface, page);
+        said = true;
+    }
     let mut reading = standing(&surface.invoke_within(&Call::AccountShow, left()));
     loop {
         let open = is_open(reading);
-        if (page.is_some() || open) && !said {
-            say_how_to_sign_in(surface, page.as_ref().unwrap_or(&Page::Unknown));
+        if open && !said {
+            say_how_to_sign_in(surface, &Page::Unknown);
             said = true;
         }
         if !open || left().is_zero() {
