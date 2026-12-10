@@ -502,6 +502,8 @@ pub fn execute(
             Outcome::Skipped
         } else if !plan.takes(step) {
             Outcome::Declined
+        } else if turned_off(host, record, step, surface) {
+            Outcome::Skipped
         } else {
             run_step(
                 step,
@@ -538,6 +540,22 @@ pub fn execute(
         ));
     }
     results
+}
+
+/// Whether an earlier run of setup did this step's work and the work is absent now: the person
+/// turned it off, and a later run does not do it again. The agents are left out, because the record
+/// names the step and not the agent, so an agent that was installed since is still connected. The
+/// start, the sign-in and the pairing are left out too: each run is meant to bring them about.
+pub(super) fn turned_off(host: &Host, record: &Record, step: Step, surface: &dyn Surface) -> bool {
+    record.holds(step)
+        && match step {
+            Step::Path => path_has_work(host),
+            Step::Shell => shell_has_work(surface),
+            Step::Login => login::login_item_has_work(host, surface),
+            Step::Boot | Step::Linger => login::boot_has_work(host, surface),
+            Step::Power => login::keep_awake_has_work(host, surface),
+            _ => false,
+        }
 }
 
 /// Runs one step. `results` are what the steps before it came to in this run, and

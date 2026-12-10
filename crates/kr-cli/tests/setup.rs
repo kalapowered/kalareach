@@ -402,7 +402,13 @@ impl Surface for Stand {
             Call::Restart => make("daemon".to_owned()),
             Call::PowerShow => {
                 if done("daemon") {
-                    let setting = if done("power") { "mains_only" } else { "off" };
+                    let setting = if done("power-battery") {
+                        "battery_too"
+                    } else if done("power") {
+                        "mains_only"
+                    } else {
+                        "off"
+                    };
                     self.answer(format!(
                         r#"{{"ok":true,"power":{{"setting":"{setting}"}}}}"#
                     ))
@@ -4362,6 +4368,77 @@ fn a_run_without_a_prompt_discards_nothing_and_reads_nothing() {
         2,
         "a run with --yes never touches the queue"
     );
+}
+
+/// Writes the record of an earlier run that did the work of these steps.
+fn an_earlier_run_did(world: &World, steps: &[&str]) {
+    let entries: Vec<String> = steps
+        .iter()
+        .map(|step| format!(r#""{step}":"done""#))
+        .collect();
+    fs::write(
+        world.state().join("setup.json"),
+        format!(r#"{{"version":1,"steps":{{{}}}}}"#, entries.join(",")),
+    )
+    .expect("a record");
+}
+
+#[test]
+fn work_that_an_earlier_run_did_and_that_is_absent_now_is_not_done_again() {
+    let world = World::new();
+    world.program("git");
+    an_earlier_run_did(
+        &world,
+        &["path", "shell", "login", "boot", "linger", "power"],
+    );
+    let host = linux(&world, true, true);
+    let stand = Stand::new().holding("keys-directory");
+    let said = said_before_the_first_prompt(&host, &asking(), &stand);
+    for needle in [
+        "search path",
+        "each time you sign in",
+        "each time this computer starts",
+        "keep this computer awake",
+    ] {
+        assert!(
+            said.iter().all(|line| !line.contains(needle)),
+            "{needle}: {said:?}"
+        );
+    }
+    assert!(said.iter().any(|line| line.contains("start KalaReach now")));
+    let calls = stand.calls();
+    assert!(
+        !calls.iter().any(is_start_by_itself_or_power) && !calls.contains(&Call::ShellInstall),
+        "{calls:?}"
+    );
+    assert!(!world.zshrc().exists(), "the profile was not written again");
+    // The control: with no record of those steps, the same system gets every one of them.
+    let world = World::new();
+    world.program("git");
+    let stand = Stand::new().holding("keys-directory");
+    let said = said_before_the_first_prompt(&linux(&world, true, true), &asking(), &stand);
+    assert!(
+        said.iter()
+            .any(|line| line.contains("keep this computer awake")),
+        "{said:?}"
+    );
+    assert!(stand.calls().contains(&Call::PowerMains));
+}
+
+#[test]
+fn the_power_step_does_not_act_where_the_person_set_any_value() {
+    for fact in ["power", "power-battery"] {
+        let world = World::new();
+        let host = linux(&world, true, true);
+        let stand = Stand::new().holding("daemon").holding(fact);
+        let results = execute(&host, &asking(), &stand, &mut Record::default());
+        assert!(
+            matches!(outcome(&results, Step::Power), Outcome::AlreadyDone),
+            "{fact}: {:?}",
+            outcome(&results, Step::Power)
+        );
+        assert!(!stand.calls().contains(&Call::PowerMains), "{fact}");
+    }
 }
 
 #[test]

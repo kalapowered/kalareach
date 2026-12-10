@@ -8,8 +8,10 @@
 use kr_client::shown;
 use kr_client::shown::Shown;
 
-use super::plan::{Plan, Step};
-use super::steps::{Agent, Host, Surface, agents_to_connect, path_has_work, shell_has_work};
+use super::plan::{Plan, Record, Step};
+use super::steps::{
+    Agent, Host, Surface, agents_to_connect, path_has_work, shell_has_work, turned_off,
+};
 use super::{login, start};
 
 /// The line that heads the list.
@@ -58,8 +60,9 @@ fn account_line(plan: &Plan) -> Option<&'static str> {
 }
 
 /// What this run will do, one line for each piece of work that is left, in the order of the steps.
-fn lines(host: &Host, plan: &Plan, surface: &dyn Surface) -> Vec<&'static str> {
-    let runs = |step: Step| !plan.skips(step);
+fn lines(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> Vec<&'static str> {
+    // A step that an earlier run did and the person turned off has no line: the run leaves it off.
+    let runs = |step: Step| !plan.skips(step) && !turned_off(host, record, step, surface);
     let mut lines = Vec::new();
     if (runs(Step::Path) && path_has_work(host)) || (runs(Step::Shell) && shell_has_work(surface)) {
         lines.push("put kr on your search path and into your shell");
@@ -82,8 +85,8 @@ fn lines(host: &Host, plan: &Plan, surface: &dyn Surface) -> Vec<&'static str> {
 /// was typed before the prompt is thrown away, and any other line shows the prompt again. The end
 /// of the input and a read error are no answer: nothing has been changed, and the run stops. A run
 /// with nothing to do asks nothing.
-pub(super) fn opening(host: &Host, plan: &Plan, surface: &dyn Surface) -> bool {
-    let lines = lines(host, plan, surface);
+pub(super) fn opening(host: &Host, plan: &Plan, record: &Record, surface: &dyn Surface) -> bool {
+    let lines = lines(host, plan, record, surface);
     if lines.is_empty() {
         return true;
     }
