@@ -359,6 +359,31 @@ fn told(answer: &ControlFrame) -> Result<Vec<SessionGlanceEntry>, ErrorCode> {
     }
 }
 
+/// Asserts that `answer` is a whole refusal: its code is `code`, it has words, and the words name
+/// none of `sessions`.
+fn assert_refused_naming_none(answer: &ControlFrame, code: ErrorCode, sessions: &[SessionId]) {
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(error),
+        ..
+    }) = answer
+    else {
+        panic!("the call was not refused: {answer:?}");
+    };
+    assert_eq!(error.code, code, "the refusal's code: {answer:?}");
+    assert!(
+        !error.message.is_empty(),
+        "the refusal has its words: {answer:?}"
+    );
+    let words = error.message.to_lowercase();
+    for session in sessions {
+        let shown = session.to_string().to_lowercase();
+        assert!(
+            !words.contains(&shown) && !words.contains(&shown.replace('-', "")),
+            "the refusal's words name no session: {answer:?}"
+        );
+    }
+}
+
 /// Reads on `connection` within `bounds`, with the decision the answer was made under.
 async fn glance_within(
     connection: &super::RemoteConnection,
@@ -1265,7 +1290,7 @@ async fn a_guest_whose_share_ends_while_the_worker_answers(
     ending.store(true, Ordering::SeqCst);
     let refused = glance_within(
         &connection,
-        &glance_request(3, &[guest.shared]),
+        &glance_request(3, &[guest.shared, guest.other]),
         bounds(LONG, LONG),
     )
     .await;
@@ -1281,12 +1306,17 @@ async fn a_share_revoked_while_its_worker_answers_refuses_the_whole_call() {
         assert_eq!(
             reads(&guest.shared_seen).len(),
             2,
-            "the worker was asked, and answered before the share was revoked"
+            "the worker was asked, and the share was revoked before it answered"
         );
         assert_eq!(
-            told(&refused),
-            Err(ErrorCode::PermissionDenied),
-            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
+            reads(&guest.other_seen).len(),
+            0,
+            "the other session's worker was never asked"
+        );
+        assert_refused_naming_none(
+            &refused,
+            ErrorCode::PermissionDenied,
+            &[guest.shared, guest.other],
         );
         guest.end();
     })
@@ -1305,12 +1335,17 @@ async fn a_share_that_runs_out_while_its_worker_answers_refuses_the_whole_call()
         assert_eq!(
             reads(&guest.shared_seen).len(),
             2,
-            "the worker was asked, and answered before the share ran out"
+            "the worker was asked, and the share ran out before it answered"
         );
         assert_eq!(
-            told(&refused),
-            Err(ErrorCode::PermissionDenied),
-            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
+            reads(&guest.other_seen).len(),
+            0,
+            "the other session's worker was never asked"
+        );
+        assert_refused_naming_none(
+            &refused,
+            ErrorCode::PermissionDenied,
+            &[guest.shared, guest.other],
         );
         guest.end();
     })
