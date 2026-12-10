@@ -62,6 +62,7 @@ pub struct AppState {
     paired_drafts: Arc<crate::paired_drafts::Drafts>,
     channels: Arc<crate::channel_messages::ChannelDesk>,
     questions: crate::questions::QuestionDesk,
+    link_items: crate::link_item::LinkDesk,
     shares: Arc<crate::sharing::ShareDesk>,
     retained: crate::retained::Deletions,
     paired_links: Arc<crate::standing::PairedLinks>,
@@ -160,6 +161,7 @@ impl AppState {
             paired_drafts: Arc::new(crate::paired_drafts::Drafts::default()),
             channels: Arc::new(crate::channel_messages::ChannelDesk::default()),
             questions: crate::questions::QuestionDesk::default(),
+            link_items: crate::link_item::LinkDesk::default(),
             shares: Arc::new(crate::sharing::ShareDesk::default()),
             retained: crate::retained::Deletions::default(),
             paired_links: Arc::new(crate::standing::PairedLinks::default()),
@@ -980,6 +982,12 @@ impl AppState {
     #[must_use]
     pub const fn questions(&self) -> &crate::questions::QuestionDesk {
         &self.questions
+    }
+
+    /// The quiet items that ask this phone to open a web address, as parsed for the person to review.
+    #[must_use]
+    pub const fn link_items(&self) -> &crate::link_item::LinkDesk {
+        &self.link_items
     }
 
     /// Gives what this application keeps on this device its place under the data directory: the

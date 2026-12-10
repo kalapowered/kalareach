@@ -2626,13 +2626,15 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     )
     .expect_err("no answer is kept");
     assert_eq!(code(&none_kept), "INVALID_ARGUMENT", "{none_kept}");
-    // The three commands of a quiet item are reached on the share's link, and this build does not
-    // offer them yet: each says so as a refusal the page reads.
+    // The three commands of a quiet item are reached on the share's link. The item named here does
+    // not exist: a view reads it on the session's worker, which refuses an identifier it does not
+    // hold, an open has no kept value for it, and a dismissal is not offered by this build yet.
     let item = ActionId::new(kr_ipc::new_uuid()).to_string();
-    for (command, body) in [
+    for (command, body, kind) in [
         (
             "link_item_view",
             json!({ "session_id": session, "question_id": item, "expected_revision": "1" }),
+            "unreachable",
         ),
         (
             "link_item_open",
@@ -2642,18 +2644,17 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
                 "expected_revision": "1",
                 "drawn": "example.com/",
             }),
+            "changed",
         ),
         (
             "link_item_dismiss",
             json!({ "session_id": session, "question_id": item, "expected_revision": "1" }),
+            "not_built",
         ),
     ] {
         let answer = about(command, body).expect("the command answers");
         assert_eq!(answer["outcome"], "refused", "{command}: {answer}");
-        assert_eq!(
-            answer["refusal"]["kind"], "not_built",
-            "{command}: {answer}"
-        );
+        assert_eq!(answer["refusal"]["kind"], kind, "{command}: {answer}");
     }
     // A question of the pairing's own session is read and answered on that session's link.
     let read = call(

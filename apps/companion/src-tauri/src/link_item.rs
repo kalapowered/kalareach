@@ -16,11 +16,17 @@ mod address;
 
 pub use address::{ParsedLink, read_link};
 
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use kr_protocol::ids::{EnvironmentId, QuestionId, QuestionRevision, SessionId};
-use kr_protocol::scalars::TimestampMs;
+use kr_protocol::question::{Question, QuestionKind, QuestionReadParams, QuestionState, QuietItem};
+use kr_protocol::scalars::{Nullable, TimestampMs};
 use serde::{Deserialize, Serialize};
+
+use crate::agent::WorkerLinks;
+use crate::state::AppState;
 
 /// Names one item for [`view`] and [`dismiss`]: the session, the question and the revision the
 /// person was shown.
@@ -223,20 +229,317 @@ pub enum LinkItemDismissed {
     },
 }
 
-/// Gives the facts of one item, or the reason this phone does not offer it.
-#[must_use]
-pub fn view(_params: &LinkItemParams, _opening: Option<&str>) -> LinkItemView {
-    LinkItemView::Refused {
-        refusal: LinkRefusal::of(LinkRefusalKind::NotBuilt),
+/// How many items the desk keeps at most. An item lives for as long as the computer says, and a
+/// session holds few, so the bound is never met by a working computer.
+const MAX_KEPT: usize = 64;
+
+/// How long after its end an item's parsed value stays kept, so that a clock that runs ahead of the
+/// computer's never drops an entry whose item is still pending.
+const KEPT_AFTER_END_MS: u64 = 86_400_000;
+
+/// Hands an address to the platform: true when the platform took it.
+type Opener = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Where an item's one open stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    /// Nothing has been opened, and no open runs.
+    Idle,
+    /// An open runs.
+    Running,
+    /// The platform took the address. The item never opens again from this device, whatever became
+    /// of its end.
+    Consumed,
+}
+
+/// One item as the person reviews it: the parsed value and where it came from.
+#[derive(Clone)]
+struct Kept {
+    session_id: SessionId,
+    environment_id: EnvironmentId,
+    revision: QuestionRevision,
+    expires_at_ms: TimestampMs,
+    parsed: ParsedLink,
+    taken: Taken,
+}
+
+/// The items this application has parsed for the person to review, by question.
+///
+/// What an item's address was is kept here, in memory, as the one parsed value: the display and the
+/// opening both come from it. Nothing of it is stored, logged or printed.
+#[derive(Default)]
+pub struct LinkDesk {
+    kept: Mutex<HashMap<QuestionId, Kept>>,
+    opener: Mutex<Option<Opener>>,
+}
+
+impl fmt::Debug for LinkDesk {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LinkDesk")
+            .field(
+                "kept",
+                &self
+                    .kept
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .len(),
+            )
+            .finish_non_exhaustive()
     }
 }
 
-/// Opens the address of one item on the platform, once, and ends the item on the computer.
-#[must_use]
-pub fn open(_params: &LinkItemOpenParams, _opening: Option<&str>) -> LinkItemOpened {
-    LinkItemOpened::Refused {
-        refusal: LinkRefusal::of(LinkRefusalKind::NotBuilt),
+impl LinkDesk {
+    /// Replaces the platform's opener with `opener`, which answers whether it took the address.
+    pub fn use_opener(&self, opener: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *self.opener.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(opener));
     }
+
+    /// The one place an address leaves for the platform.
+    fn hand_off(&self, href: &str) -> bool {
+        let opener = self
+            .opener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        opener.map_or_else(|| platform_opener(href), |opener| opener(href))
+    }
+
+    /// Keeps the parsed value of an item the person is shown, in place of an earlier one for the
+    /// same question. Where an open of it has run, that stands: a lost end never opens it again.
+    fn keep(&self, question_id: QuestionId, mut entry: Kept) {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = now_ms();
+        kept.retain(|_, held| held.expires_at_ms.get().saturating_add(KEPT_AFTER_END_MS) > now);
+        if let Some(held) = kept.get(&question_id) {
+            entry.taken = held.taken;
+        } else if kept.len() >= MAX_KEPT
+            && let Some(oldest) = kept
+                .iter()
+                .min_by_key(|(_, held)| held.expires_at_ms.get())
+                .map(|(held_id, _)| *held_id)
+        {
+            kept.remove(&oldest);
+        }
+        kept.insert(question_id, entry);
+    }
+
+    /// Takes the one open of an item, for the line the person was shown.
+    fn claim(&self, params: &LinkItemOpenParams) -> Result<Kept, LinkRefusalKind> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = kept
+            .get_mut(&params.question_id)
+            .filter(|held| {
+                held.session_id == params.session_id && held.revision == params.expected_revision
+            })
+            .ok_or(LinkRefusalKind::Changed)?;
+        if held.parsed.drawn() != params.drawn {
+            return Err(LinkRefusalKind::Mismatch);
+        }
+        if held.taken != Taken::Idle {
+            return Err(LinkRefusalKind::Busy);
+        }
+        held.taken = Taken::Running;
+        Ok(held.clone())
+    }
+
+    /// Moves an item's open from one state to another, where it stands in the first.
+    fn move_taken(&self, question_id: QuestionId, from: Taken, to: Taken) {
+        if let Some(held) = self
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_mut(&question_id)
+            .filter(|held| held.taken == from)
+        {
+            held.taken = to;
+        }
+    }
+}
+
+/// An open that runs. Dropped before the platform took the address, for any reason, it frees the
+/// item for another open.
+struct Claim<'a> {
+    desk: &'a LinkDesk,
+    question_id: QuestionId,
+    armed: bool,
+}
+
+impl<'a> Claim<'a> {
+    const fn new(desk: &'a LinkDesk, question_id: QuestionId) -> Self {
+        Self {
+            desk,
+            question_id,
+            armed: true,
+        }
+    }
+
+    /// The platform took the address: the item is spent.
+    fn consume(&mut self) {
+        self.armed = false;
+        self.desk
+            .move_taken(self.question_id, Taken::Running, Taken::Consumed);
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.desk
+                .move_taken(self.question_id, Taken::Running, Taken::Idle);
+        }
+    }
+}
+
+/// The platform's own opener. Until it is built it takes no address.
+const fn platform_opener(_href: &str) -> bool {
+    false
+}
+
+/// The time now, in milliseconds since the epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The address an item carries, as the computer gave it.
+fn address_of(question: &Question) -> Option<&str> {
+    match question.item.0.as_ref()? {
+        QuietItem::Link { address } => address.0.as_deref(),
+    }
+}
+
+/// Reads one item again on the computer, on the route the connection gives: the item, still pending,
+/// or why it is not.
+async fn one_question(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    session_id: SessionId,
+    question_id: QuestionId,
+) -> Result<Question, LinkRefusalKind> {
+    let result = crate::questions::read(
+        state,
+        links,
+        opening,
+        QuestionReadParams {
+            session_id,
+            question_id: Nullable::some(question_id),
+            include_resolved: true,
+        },
+    )
+    .await
+    .map_err(|_| LinkRefusalKind::Unreachable)?;
+    let question = result
+        .questions
+        .into_iter()
+        .find(|question| question.question_id == question_id && question.session_id == session_id)
+        .ok_or(LinkRefusalKind::Ended)?;
+    if question.kind != QuestionKind::Item {
+        return Err(LinkRefusalKind::NotAnItem);
+    }
+    if question.state != QuestionState::Pending {
+        return Err(LinkRefusalKind::Ended);
+    }
+    Ok(question)
+}
+
+/// Gives the facts of one item, or the reason this phone does not offer it. What is offered is kept,
+/// parsed, for [`open`].
+pub async fn view(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    params: &LinkItemParams,
+) -> LinkItemView {
+    let refused = |kind| LinkItemView::Refused {
+        refusal: LinkRefusal::of(kind),
+    };
+    let question =
+        match one_question(state, links, opening, params.session_id, params.question_id).await {
+            Ok(question) => question,
+            Err(kind) => return refused(kind),
+        };
+    if question.revision != params.expected_revision {
+        return refused(LinkRefusalKind::Changed);
+    }
+    let Some(text) = address_of(&question) else {
+        return refused(LinkRefusalKind::NoAddress);
+    };
+    let parsed = match read_link(text) {
+        Ok(parsed) => parsed,
+        Err(kind) => return refused(kind),
+    };
+    let Some(environment_id) = state.questions().environment_of(question.question_id) else {
+        return refused(LinkRefusalKind::Unreachable);
+    };
+    let domain = parsed.domain();
+    let facts = LinkFacts {
+        session_id: question.session_id,
+        environment_id,
+        question_id: question.question_id,
+        revision: question.revision,
+        expires_at_ms: question.expires_at_ms,
+        host: parsed.host().to_owned(),
+        domain_start: domain.start,
+        domain_end: domain.end,
+        port: parsed.port(),
+        path: parsed.path().to_owned(),
+        drawn: parsed.drawn(),
+    };
+    state.link_items().keep(
+        question.question_id,
+        Kept {
+            session_id: question.session_id,
+            environment_id,
+            revision: question.revision,
+            expires_at_ms: question.expires_at_ms,
+            parsed,
+            taken: Taken::Idle,
+        },
+    );
+    LinkItemView::Facts { facts }
+}
+
+/// Opens the address of one item on the platform, once. The item is read again on the computer
+/// first: nothing opens unless it is still pending and gives the address that was kept, and what
+/// opens is the kept value, never a string the page sent.
+pub async fn open(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    params: &LinkItemOpenParams,
+) -> LinkItemOpened {
+    let refused = |kind| LinkItemOpened::Refused {
+        refusal: LinkRefusal::of(kind),
+    };
+    let desk = state.link_items();
+    let held = match desk.claim(params) {
+        Ok(held) => held,
+        Err(kind) => return refused(kind),
+    };
+    let mut claim = Claim::new(desk, params.question_id);
+    let question =
+        match one_question(state, links, opening, params.session_id, params.question_id).await {
+            Ok(question) => question,
+            Err(kind) => return refused(kind),
+        };
+    let same_address = address_of(&question)
+        .and_then(|text| read_link(text).ok())
+        .is_some_and(|fresh| fresh == held.parsed);
+    let same_computer =
+        state.questions().environment_of(params.question_id) == Some(held.environment_id);
+    if question.revision != held.revision || !same_address || !same_computer {
+        return refused(LinkRefusalKind::Changed);
+    }
+    if !desk.hand_off(held.parsed.href()) {
+        return refused(LinkRefusalKind::HandOffFailed);
+    }
+    claim.consume();
+    LinkItemOpened::Opened { ended: false }
 }
 
 /// Ends one item on the computer. It refuses every question that is not an item.

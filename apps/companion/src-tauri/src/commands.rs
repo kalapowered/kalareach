@@ -1917,17 +1917,27 @@ pub async fn question_answer(
 /// Gives the facts of one quiet item that asks this phone to open a web address, or the reason this
 /// phone does not offer it. The page draws the facts and never holds the address.
 #[tauri::command]
-pub async fn link_item_view(params: Value, opening: Option<String>) -> Result<Value> {
+pub async fn link_item_view(
+    links: State<'_, crate::agent::WorkerLinks>,
+    state: State<'_, AppState>,
+    params: Value,
+    opening: Option<String>,
+) -> Result<Value> {
     let typed: crate::link_item::LinkItemParams = decode(params)?;
-    encode(&crate::link_item::view(&typed, opening.as_deref()))
+    encode(&crate::link_item::view(&state, &links, opening.as_deref(), &typed).await)
 }
 
 /// Opens the address of one quiet item on this phone, once, for the line the page drew, and ends the
 /// item on the computer.
 #[tauri::command]
-pub async fn link_item_open(params: Value, opening: Option<String>) -> Result<Value> {
+pub async fn link_item_open(
+    links: State<'_, crate::agent::WorkerLinks>,
+    state: State<'_, AppState>,
+    params: Value,
+    opening: Option<String>,
+) -> Result<Value> {
     let typed: crate::link_item::LinkItemOpenParams = decode(params)?;
-    encode(&crate::link_item::open(&typed, opening.as_deref()))
+    encode(&crate::link_item::open(&state, &links, opening.as_deref(), &typed).await)
 }
 
 /// Ends one quiet item on the computer. It refuses every question that is not an item.
