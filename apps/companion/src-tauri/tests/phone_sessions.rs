@@ -3266,6 +3266,32 @@ async fn a_prompt_whose_connection_the_host_refuses_at_admission_is_told_as_not_
     adopted.stop().await;
 }
 
+/// A prompt that the host answers and refuses, because the pairing holds no right to prompt, is told
+/// as refused: that is the computer's own word, and nothing of the prompt reached the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_prompt_the_host_answers_and_refuses_is_told_as_refused() {
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    let upstream = Arc::new(Upstream::default());
+    let instance = worker.register_agent(Arc::clone(&upstream));
+    let session = worker.session_id;
+    let phone = phone_under(&adopted, pairing(&[ActionRight::SessionView])).await;
+
+    let told = phone
+        .companion
+        .call(
+            "agent_prompt_submit",
+            json!({ "params": prompt(session, instance, "not allowed") }),
+        )
+        .expect_err("the host refuses a prompt from a pairing that may not prompt");
+    assert_eq!(told["outcome"], "refused", "{told}");
+    assert!(
+        upstream.prompts().is_empty(),
+        "nothing of the prompt reached the agent"
+    );
+    adopted.stop().await;
+}
+
 /// A press on a view that was never opened is handed to nothing: the page is told that nothing was
 /// sent, and the launch is not offered as one the computer refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
