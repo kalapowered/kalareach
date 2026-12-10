@@ -2,8 +2,9 @@
  * Pictures of the phone's terminal view, for a person to look at: each kind of session at the two phone
  * sizes at the default and the largest text, then the tray open and under a finger, the program's
  * composition, the composer's short form and the keys under a keyboard, upright and on the side. Each
- * picture is taken when no animation or transition runs. The cases assert only that each state could be
- * reached; the pictures are what a person judges.
+ * picture is taken when no animation or transition runs. The pictures are for a person's eye and prove
+ * nothing alone: before each one the case asserts that every line of the frame the host returned is
+ * drawn, and the one visible fact that the picture's name claims; the pictures are what a person judges.
  */
 
 import { expect, test, type Page } from './page-errors'
@@ -62,8 +63,44 @@ async function takeControl(page: Page): Promise<void> {
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
 }
 
-/** Waits until no animation or transition runs and two frames have passed, then takes the picture. */
-async function take(page: Page, name: string): Promise<void> {
+/**
+ * How many lines the page draws beyond the lines of the frame the host returned for the size told, or short of them
+ * (zero where it draws them all). The stand-in host's main screen has 8 rows, and the frame for a window of the size
+ * told holds the lesser of the two. A page with no live screen has no frame, and draws no line.
+ */
+function linesOff(page: Page, screenShown: boolean): Promise<number | null> {
+  return page.evaluate(
+    ([rowsOfScreen, shown]) => {
+      const drawn = document.querySelectorAll('[data-testid="mobile-terminal-line"]').length
+      if (!shown) return drawn
+      const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
+      return told === undefined ? null : drawn - Math.min(told.rows, rowsOfScreen)
+    },
+    [8, screenShown] as const
+  )
+}
+
+/** Whether the bottom of the first element that `selector` names lies above the keyboard's top edge. */
+function liesAboveKeyboard(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate((chosen) => {
+    const element = document.querySelector(chosen)
+    const viewport = window.visualViewport
+    if (element === null) return false
+    const bottom = viewport === null ? window.innerHeight : viewport.offsetTop + viewport.height
+    return element.getBoundingClientRect().bottom <= bottom + 0.5
+  }, selector)
+}
+
+/**
+ * Asserts what the picture claims, then waits until no animation or transition runs and two frames have passed, and
+ * takes the picture: every line of the frame the host returned is drawn (none where the page has no live screen),
+ * and `fact`, the one visible fact that the picture's name says, holds.
+ */
+async function take(page: Page, name: string, fact: () => Promise<void>, screenShown = true): Promise<void> {
+  await expect
+    .poll(() => linesOff(page, screenShown), { message: `the lines drawn, less the lines of the frame, before the picture ${name}` })
+    .toBe(0)
+  await fact()
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0)
   await page.evaluate(
     () =>
@@ -87,11 +124,22 @@ interface Kind {
   readonly name: string
   /** Brings the opened session to the kind; null where it is the kind as it opens. */
   readonly arrange: ((page: Page) => Promise<void>) | null
+  /** The one visible fact that the kind's name claims. */
+  readonly shows: (page: Page) => Promise<void>
 }
 
 const KINDS: readonly Kind[] = [
-  { name: 'watched', arrange: null },
-  { name: 'controlled', arrange: takeControl },
+  {
+    name: 'watched',
+    arrange: null,
+    // Watched: this device does not hold the control, so the switch is off.
+    shows: (page) => expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+  },
+  {
+    name: 'controlled',
+    arrange: takeControl,
+    shows: (page) => expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+  },
   {
     name: 'not-reached',
     arrange: async (page: Page): Promise<void> => {
@@ -99,7 +147,8 @@ const KINDS: readonly Kind[] = [
         window.krTestHost?.setConnected(false)
       })
       await expect(page.locator('.ms-thin[data-tier="lost"]')).toBeVisible()
-    }
+    },
+    shows: (page) => expect(page.locator('.ms-thin[data-tier="lost"]')).toBeVisible()
   },
   {
     name: 'ended',
@@ -108,7 +157,8 @@ const KINDS: readonly Kind[] = [
         window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
       })
       await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
-    }
+    },
+    shows: (page) => expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
   }
 ]
 
@@ -119,13 +169,13 @@ for (const screen of SCREENS) {
       test(`the terminal view of a ${kind.name} session at ${screen.name} at ${text.name}`, async ({ page }) => {
         await open(page, screen.width, screen.height, text.scale)
         if (kind.arrange !== null) await kind.arrange(page)
-        await take(page, `${kind.name}-${size}`)
+        await take(page, `${kind.name}-${size}`, () => kind.shows(page))
       })
     }
 
     test(`the terminal view of a share with no live screen at ${screen.name} at ${text.name}`, async ({ page }) => {
       await openShared(page, screen.width, screen.height, text.scale)
-      await take(page, `no-live-screen-${size}`)
+      await take(page, `no-live-screen-${size}`, () => expect(page.getByTestId('no-live-screen')).toBeVisible(), false)
     })
 
     test(`the tray open and under a finger at ${screen.name} at ${text.name}`, async ({ page }) => {
@@ -134,7 +184,7 @@ for (const screen of SCREENS) {
       await page.getByRole('button', { name: 'More keys and options' }).click()
       const tray = page.locator('.ms-tray')
       await expect(tray).toBeVisible()
-      await take(page, `tray-open-${size}`)
+      await take(page, `tray-open-${size}`, () => expect(page.getByRole('group', { name: 'More terminal keys' })).toBeVisible())
       const grip = await page.locator('.ms-tray-grab').boundingBox()
       const height = (await tray.boundingBox())?.height ?? 0
       expect(grip !== null && height > 0, 'the tray has a grip and a height').toBe(true)
@@ -143,7 +193,10 @@ for (const screen of SCREENS) {
       await page.mouse.move(x, y)
       await page.mouse.down()
       await page.mouse.move(x, y + height * 0.3, { steps: 6 })
-      await take(page, `tray-drag-${size}`)
+      // The tray follows the finger: it is off its place by the drag.
+      await take(page, `tray-drag-${size}`, () =>
+        expect.poll(() => tray.evaluate((node) => (node as HTMLElement).style.transform), { message: 'the tray is off its place' }).not.toBe('')
+      )
       await page.mouse.up()
     })
   }
@@ -168,13 +221,15 @@ for (const where of WITH_KEYBOARD) {
     await expect(field).toBeFocused()
     await keyboard(page, where.covered)
     await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
-    await take(page, `keys-under-keyboard-${size}`)
+    await take(page, `keys-under-keyboard-${size}`, () =>
+      expect.poll(() => liesAboveKeyboard(page, '.ms-keys-row'), { message: 'the key row lies above the keyboard' }).toBe(true)
+    )
     await field.evaluate((node) => {
       node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
       node.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: 'ne' }))
     })
     await expect(page.getByTestId('terminal-composing')).toBeVisible()
-    await take(page, `composition-${size}`)
+    await take(page, `composition-${size}`, () => expect(page.getByTestId('terminal-composing')).toBeVisible())
   })
 
   test(`the composer's short form under a keyboard at ${size}`, async ({ page }) => {
@@ -186,6 +241,12 @@ for (const where of WITH_KEYBOARD) {
     await expect(composer).toBeFocused()
     await keyboard(page, where.covered)
     await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'composer')
-    await take(page, `composer-short-${size}`)
+    await take(page, `composer-short-${size}`, () =>
+      expect
+        .poll(() => liesAboveKeyboard(page, '.m-composer textarea:not([data-program-keyboard])'), {
+          message: 'the composer field lies above the keyboard'
+        })
+        .toBe(true)
+    )
   })
 }
