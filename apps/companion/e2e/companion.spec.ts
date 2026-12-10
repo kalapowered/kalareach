@@ -2950,12 +2950,18 @@ test.describe("the phone's room for its terminal", () => {
       const lines = Array.from(
         surface?.querySelectorAll<HTMLElement>('[data-testid="mobile-terminal-line"]') ?? []
       )
-      const piece = lines[0]?.querySelector<HTMLElement>('[data-cells]')
+      const firstLine = lines[0]
+      const secondLine = lines[1]
+      const piece = firstLine?.querySelector<HTMLElement>('[data-cells]')
       const pane = document.querySelector<HTMLElement>('.m-pane')
       const main = document.querySelector<HTMLElement>('.m-main')
       const body = document.querySelector<HTMLElement>('.ms-body')
-      if (!surface || !grid || !piece || !pane || !main || !body || lines.length < 2) return null
-      const pitch = (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
+      if (!surface || !grid || !firstLine || !piece || !pane || !main || !body) return null
+      // The terminal may go down to one row: one drawn line is enough, and its own box is the pitch.
+      const pitch =
+        secondLine === undefined
+          ? firstLine.getBoundingClientRect().height
+          : secondLine.getBoundingClientRect().top - firstLine.getBoundingClientRect().top
       const cell = piece.getBoundingClientRect().width / Number(piece.dataset.cells)
       const style = getComputedStyle(grid)
       const covered =
@@ -3021,6 +3027,23 @@ test.describe("the phone's room for its terminal", () => {
     }
   }
 
+  /** Which part of what `shownAndTold` reads is not in the page, in words, for where it reads nothing. */
+  async function missingPart(page: Page): Promise<string> {
+    return page.evaluate(() => {
+      const parts: Array<readonly [string, boolean]> = [
+        ['the terminal surface', document.querySelector('[data-testid="mobile-terminal"]') !== null],
+        ['the grid', document.querySelector('[data-testid="mobile-terminal"] .m-terminal-grid') !== null],
+        ['a drawn line', document.querySelector('[data-testid="mobile-terminal-line"]') !== null],
+        ['a piece with cells', document.querySelector('[data-testid="mobile-terminal-line"] [data-cells]') !== null],
+        ['the pane', document.querySelector('.m-pane') !== null],
+        ["the session's scrolling area", document.querySelector('.m-main') !== null],
+        ['the body', document.querySelector('.ms-body') !== null]
+      ]
+      const missing = parts.filter(([, there]) => !there).map(([name]) => name)
+      return missing.length === 0 ? 'every part is there' : `not in the page: ${missing.join(', ')}`
+    })
+  }
+
   /** Waits for the page to tell the host the grid its surface shows, and checks the rows it holds. */
   async function expectRoom(page: Page, rows: number, what: string): Promise<void> {
     await expect
@@ -3028,7 +3051,7 @@ test.describe("the phone's room for its terminal", () => {
         const seen = await shownAndTold(page)
         const told = seen?.told.at(-1)
         return seen === null
-          ? 'nothing drawn'
+          ? `nothing drawn (${await missingPart(page)})`
           : `shown ${seen.shown.columns}×${seen.shown.rows}, told ${told?.columns}×${told?.rows}`
       }, { message: what })
       .toMatch(/^shown (\d+)×(\d+), told \1×\2$/)
