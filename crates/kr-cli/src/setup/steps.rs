@@ -917,31 +917,27 @@ fn connect_agents(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 
-/// What setup reads of `kr device list --json`: whether any device is paired and not revoked. No
-/// member has a default: a document that lacks one is not the list.
-#[derive(Deserialize)]
-struct DeviceListDocument {
-    ok: bool,
-    devices: Vec<DeviceEntry>,
-}
-
-#[derive(Deserialize)]
-struct DeviceEntry {
-    revoked: bool,
-}
-
 /// Whether a device is paired with this host, as the command line's own list says: nothing where
-/// the list could not be read, that is, where the command failed or its document is not the
-/// successful list.
+/// the list could not be read, that is, where the command failed or its text is not the successful
+/// list. The list is a JSON object whose `ok` is true and whose `devices` is a sequence of objects
+/// that each say whether the device is `revoked`; no member has a default, and a sequence in place of
+/// the object, or an entry that is not an object, is not the list.
 pub(super) fn devices_paired(surface: &dyn Surface) -> Option<bool> {
     let ran = surface.invoke(&Call::DeviceList);
     if !ran.ok {
         return None;
     }
-    let document: DeviceListDocument = serde_json::from_slice(&ran.output).ok()?;
-    document
-        .ok
-        .then(|| document.devices.iter().any(|device| !device.revoked))
+    let document: serde_json::Value = serde_json::from_slice(&ran.output).ok()?;
+    let document = document.as_object()?;
+    if !document.get("ok")?.as_bool()? {
+        return None;
+    }
+    let mut paired = false;
+    for device in document.get("devices")?.as_array()? {
+        let revoked = device.as_object()?.get("revoked")?.as_bool()?;
+        paired |= !revoked;
+    }
+    Some(paired)
 }
 
 fn pair(
