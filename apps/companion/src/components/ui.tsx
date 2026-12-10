@@ -1573,7 +1573,8 @@ export function Sheet({
   footer,
   messageAt = 'foot',
   focusWhenGone,
-  returnTo
+  returnTo,
+  held = false
 }: {
   readonly open: boolean
   readonly title: string
@@ -1597,6 +1598,12 @@ export function Sheet({
   readonly focusWhenGone?: () => HTMLElement | null
   /** The control the focus goes to as the surface closes, in place of the one that had it as it opened. */
   readonly returnTo?: RefObject<HTMLElement | null>
+  /**
+   * Whether the surface may not be dismissed now, as while a request that it started is still out.
+   * Nothing dismisses it for as long as this is set: a drag does not move it, its cross is disabled,
+   * and the scrim and Escape ask nothing of `onClose`.
+   */
+  readonly held?: boolean
 }): ReactNode {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
@@ -1632,9 +1639,58 @@ export function Sheet({
     }
   }, [])
 
+  // Every way of dismissing the surface comes through here, so a surface that is held is dismissed
+  // by none of them.
   const close = useCallback(() => {
+    if (held) return
     onClose()
-  }, [onClose])
+  }, [onClose, held])
+
+  // Back to where it sits from wherever it is on the screen now, with the velocity it has.
+  const returnToRest = useCallback(
+    (velocity: number) => {
+      if (reduced) {
+        place(0)
+        setAtRest(true)
+        return
+      }
+      animation.current?.stop()
+      presented.current.velocity = velocity
+      animation.current = animateSpring({
+        from: presented.current.offset,
+        velocity,
+        to: 0,
+        onFrame: (value) => {
+          presented.current.velocity = (value - presented.current.offset) * 60
+          place(value)
+        },
+        onDone: () => {
+          presented.current.velocity = 0
+          setAtRest(true)
+        }
+      })
+    },
+    [place, reduced]
+  )
+
+  // A drag that was asked to dismiss the surface and did not leaves it where the finger let go. How
+  // many have been asked is counted, and the surface answers each once the update that may have
+  // closed it has been drawn: if it is still open, it goes back to rest. It does not keep the
+  // velocity of the flick that was refused, which would throw it off the screen before it came back.
+  const [dismissals, setDismissals] = useState(0)
+  const dismissalsAnswered = useRef(0)
+  useEffect(() => {
+    if (dismissals === dismissalsAnswered.current) return
+    dismissalsAnswered.current = dismissals
+    if (open) returnToRest(0)
+  }, [dismissals, open, returnToRest])
+
+  // A surface that becomes held under a finger lets go of the drag and goes back to rest.
+  useEffect(() => {
+    if (!held || dragStart.current === null) return
+    dragStart.current = null
+    returnToRest(0)
+  }, [held, returnToRest])
 
   useEffect(() => {
     if (!open) return
@@ -1762,26 +1818,7 @@ export function Sheet({
       carryOut(presented.current.offset, 0)
       return
     }
-    if (reduced) {
-      place(0)
-      setAtRest(true)
-      return
-    }
-    animation.current?.stop()
-    presented.current.velocity = 0
-    animation.current = animateSpring({
-      from: presented.current.offset,
-      velocity: 0,
-      to: 0,
-      onFrame: (value) => {
-        presented.current.velocity = (value - presented.current.offset) * 60
-        place(value)
-      },
-      onDone: () => {
-        presented.current.velocity = 0
-        setAtRest(true)
-      }
-    })
+    returnToRest(0)
   }
 
   // The scrim and the dialog are one branch of the page, so that the rest of it can be held without
@@ -1811,7 +1848,8 @@ export function Sheet({
           role="presentation"
           onPointerDown={(event) => {
             const sheet = sheetRef.current
-            if (!sheet || event.button !== 0) return
+            // A surface that is held does not move for a finger: there is nothing it could be dragged to.
+            if (!sheet || event.button !== 0 || held) return
             event.currentTarget.setPointerCapture(event.pointerId)
             animation.current?.stop()
             // The surface is under a finger, so it is not where it was left and is not at rest.
@@ -1859,29 +1897,11 @@ export function Sheet({
             }
             if (shouldDismiss(offset, velocity, height)) {
               close()
+              // Whether the surface was let go is seen once the update has been drawn.
+              setDismissals((count) => count + 1)
               return
             }
-            if (reduced) {
-              place(0)
-              setAtRest(true)
-              return
-            }
-            animation.current?.stop()
-            presented.current.offset = offset
-            presented.current.velocity = velocity
-            animation.current = animateSpring({
-              from: offset,
-              velocity,
-              to: 0,
-              onFrame: (value) => {
-                presented.current.velocity = (value - presented.current.offset) * 60
-                place(value)
-              },
-              onDone: () => {
-                presented.current.velocity = 0
-                setAtRest(true)
-              }
-            })
+            returnToRest(velocity)
           }}
           onPointerCancel={cancelDrag}
           onLostPointerCapture={cancelDrag}
@@ -1891,7 +1911,7 @@ export function Sheet({
             <h2 id={titleId}>{title}</h2>
             {description ? <p className="muted">{description}</p> : null}
           </div>
-          <IconButton label={closeLabel} onClick={close} data-sheet-close>
+          <IconButton label={closeLabel} onClick={close} disabled={held} data-sheet-close>
             <CloseGlyph />
           </IconButton>
         </header>

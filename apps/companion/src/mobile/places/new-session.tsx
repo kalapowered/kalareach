@@ -484,7 +484,8 @@ export function NewSessionSheet({
       closeLabel="Close new session"
       returnTo={opener}
       // While the host is being asked, nothing leaves the sheet: the answer says where the person goes.
-      onClose={starting ? () => undefined : onClose}
+      held={starting}
+      onClose={onClose}
       footer={
         <div className="ns-footer">
           <Button

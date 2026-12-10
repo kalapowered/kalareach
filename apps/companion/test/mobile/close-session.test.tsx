@@ -545,3 +545,47 @@ describe('a close that is never answered', () => {
     expect(onClosed).toHaveBeenCalledTimes(1)
   })
 })
+
+/** A pointer event at a height, with the time it happened, so a gesture means the same on every machine. */
+function gesture(type: string, clientY: number, timeStamp: number): PointerEvent {
+  const event = new PointerEvent(type, { bubbles: true, clientY })
+  Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+  return event
+}
+
+describe('the sheet while a close is on its way', () => {
+  it('has a disabled cross and no drag that moves it', async () => {
+    const { hold, onClosed } = draw()
+    await ask()
+    const sheet = screen.getByTestId('sheet')
+    await waitFor(() => {
+      expect(sheet).toHaveAttribute('data-presentation', 'here')
+    })
+    const release = hold('close')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const cross = screen.getByRole('button', { name: 'Dismiss the question' })
+    await waitFor(() => {
+      expect(cross).toBeDisabled()
+    })
+
+    const grip = screen.getByTestId('sheet-grip')
+    act(() => {
+      grip.dispatchEvent(gesture('pointerdown', 200, 1_000))
+    })
+    act(() => {
+      grip.dispatchEvent(gesture('pointermove', 380, 1_016))
+    })
+    expect(sheet.style.transform).toBe('translate3d(0, 0px, 0)')
+    act(() => {
+      grip.dispatchEvent(gesture('pointerup', 380, 1_032))
+    })
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    expect(onClosed).not.toHaveBeenCalled()
+
+    // The answer comes, and the close is made.
+    release()
+    await waitFor(() => {
+      expect(onClosed).toHaveBeenCalledTimes(1)
+    })
+  })
+})
