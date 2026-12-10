@@ -1297,7 +1297,8 @@ async fn forgetting_the_host_in_use_ends_the_connection_to_it() {
 /// KR-REQ-13.08: a write of the records that reports a failure after the record is gone, as one
 /// does whose last step (making the rename durable) fails, is a host forgotten all the same: the
 /// connection to it ends and no host is in use, instead of a host that is no longer listed going on
-/// being reached with nothing left to forget it by.
+/// being reached with nothing left to forget it by. The answer is that failure, told once all of
+/// the forgetting is done: it says that the change is not confirmed saved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forget_whose_write_reports_a_failure_once_the_record_is_gone_still_ends_the_connection()
 {
@@ -1311,11 +1312,15 @@ async fn a_forget_whose_write_reports_a_failure_once_the_record_is_gone_still_en
     // The rename that removes the record is done and the flush that follows it fails: the write
     // reports a failure for a record that is gone.
     let refused = kr_flush::testing::refuse_flushes_of(phone.data.path().join("pairing"));
-    let forgotten = companion
-        .call("hosts_forget", json!({ "reference": reference }))
-        .expect("a host that is gone from the records is forgotten");
+    let answered = companion.call("hosts_forget", json!({ "reference": reference }));
     drop(refused);
-    assert_eq!(forgotten["connected"], false, "{forgotten}");
+    let told = answered.expect_err("the failure of the write is told, not hidden");
+    assert!(
+        told["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not confirm that the change is saved")),
+        "the failure says what is not confirmed: {told}"
+    );
 
     let view = companion
         .call("pairing_view", json!({}))
