@@ -560,6 +560,17 @@ enum Streams {
     Attached,
 }
 
+/// What an attached command reads: the controlling terminal that setup's own Enter is read from,
+/// whatever this process's standard input is, so that the pairing that setup starts reads the same
+/// terminal as the opening does. Where no such terminal can be opened the command gets standard
+/// input as it is.
+fn attached_input() -> Stdio {
+    ControllingTerminal::open_device()
+        .ok()
+        .and_then(|terminal| terminal.handle().try_clone().ok())
+        .map_or_else(Stdio::inherit, Stdio::from)
+}
+
 /// Runs this release's own `kr` with the fixed arguments of `call`, and ends it when it does not
 /// finish within `bound`: first with a request to end, then without one. It gives what the command
 /// came to, and the code it exited with where it ended on its own. `bound` is one deadline for the
@@ -604,7 +615,7 @@ fn run_own_program(
         }
         Streams::Attached => {
             command
-                .stdin(Stdio::inherit())
+                .stdin(attached_input())
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
         }
