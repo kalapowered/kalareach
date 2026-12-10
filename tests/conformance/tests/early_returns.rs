@@ -122,6 +122,21 @@ const ALLOWED: &[Allowed] = &[
         reason: "the stand-in description program's usage line",
     },
     Allowed {
+        path: "crates/kr-flush/src/lib.rs",
+        said: "first ",
+        reason: "the child half of the home cases, a process of this test program that those cases start: it prints the answer its parent reads and asserts",
+    },
+    Allowed {
+        path: "crates/kr-flush/src/lib.rs",
+        said: "second ",
+        reason: "the child half of the home cases: its second answer, which its parent reads and asserts",
+    },
+    Allowed {
+        path: "crates/kr-flush/src/lib.rs",
+        said: "third ",
+        reason: "the child half of the home cases: its third answer, which its parent reads and asserts; the child's work ends there",
+    },
+    Allowed {
         path: "crates/kr-ipc/src/testing.rs",
         said: "the drop returned",
         reason: "the child half of the case, which the case starts: it prints a line the case reads, and the assertions after it decide",
