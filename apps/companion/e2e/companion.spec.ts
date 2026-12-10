@@ -21,11 +21,6 @@ import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
 import { overrunning, stopWrapping } from './layout'
 
-/**
- * The keys of the platform's own Shift-Tab, which goes back to the control before the focus. WebKit on a Mac passes
- * over a button that has no tab index unless Option is held, so the case holds it there, as the walks of the other
- * specs do.
- */
 /** Opens the phone's retained output where the live screen stands: from the terminal, by the tray's item. */
 async function openPhoneOutput(page: Page): Promise<void> {
   await page.getByRole('tab', { name: 'Terminal' }).click()
@@ -33,6 +28,11 @@ async function openPhoneOutput(page: Page): Promise<void> {
   await page.getByTestId('tray-output').click()
 }
 
+/**
+ * The keys of the platform's own Shift-Tab, which goes back to the control before the focus. WebKit on a Mac passes
+ * over a button that has no tab index unless Option is held, so the case holds it there, as the walks of the other
+ * specs do.
+ */
 function shiftTab(browserName: string): string {
   return `${browserName === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''}Shift+Tab`
 }
@@ -564,7 +564,7 @@ test.describe("a session's retained output", () => {
     }, MAIN)
     await page.getByRole('button', { name: 'Sessions' }).click()
     await page.getByTestId('session-row-1').click()
-    await openPhoneOutput(page)
+    await page.getByRole('tab', { name: 'Output' }).click()
     const scroll = page.getByTestId('output-scroll')
     await expect(scroll).toContainText('line 3999')
     await expect(scroll).toHaveAttribute('data-following', 'true')
@@ -599,9 +599,9 @@ test.describe("a session's retained output", () => {
     const kept = await reading(scroll)
 
     // To the conversation and back: the same page, the same distance from the top.
-    await page.getByRole('tab', { name: 'Chat' }).click()
+    await page.getByRole('tab', { name: 'Conversation' }).click()
     await page.getByTestId('conversation').waitFor()
-    await openPhoneOutput(page)
+    await page.getByRole('tab', { name: 'Output' }).click()
     await expect.poll(() => reading(scroll)).toEqual(kept)
     await page.screenshot({ path: shot(`output-13.15-${test.info().project.name}`) })
 
@@ -643,7 +643,7 @@ test.describe("a paired device's view of a session's retained output", () => {
     }, MAIN)
     await page.getByRole('button', { name: 'Sessions' }).click()
     await page.getByTestId('session-row-1').click()
-    await openPhoneOutput(page)
+    await page.getByRole('tab', { name: 'Output' }).click()
     const scroll = page.getByTestId('output-scroll')
     await expect(scroll).toContainText('line 3999')
 
@@ -689,7 +689,7 @@ test.describe('the semantic view', () => {
     await page.getByTestId('composer-input').fill('half a thought')
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await page.getByTestId('raw-terminal').waitFor()
-    await page.getByRole('tab', { name: 'Chat' }).click()
+    await page.getByRole('tab', { name: 'Conversation' }).click()
     await expect(page.getByTestId('composer-input')).toHaveValue('half a thought')
     await page.screenshot({ path: shot('conversation-13.03'), fullPage: true })
   })
