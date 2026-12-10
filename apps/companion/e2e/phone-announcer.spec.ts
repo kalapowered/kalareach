@@ -122,7 +122,7 @@ test('control revoked by the host is said once by every live region, the status 
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
   await page.getByRole('switch', { name: 'Take control' }).click()
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
-  await expect.poll(async () => (await everyParagraphSaid(page)).length, { message: 'live paragraphs once control is taken' }).toBe(1)
+  await expect.poll(async () => await everyParagraphSaid(page), { message: 'live paragraphs once control is taken' }).toHaveLength(1)
   const reason = 'Another person has taken the control.'
   await page.evaluate((words) => {
     window.krTestHost?.terminalViews.at(-1)?.loseControl(words)
