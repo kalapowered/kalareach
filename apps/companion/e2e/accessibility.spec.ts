@@ -680,10 +680,17 @@ test.describe('the links and the controls of a message in the pane', () => {
           const box = await control.boundingBox()
           if (!box) throw new Error('the control has no box')
           const before = (await clicksSeen(page)).length
-          await tap(page, box.x + box.width / 2, box.y + box.height - inside)
+          const at = [box.x + box.width / 2, box.y + box.height - inside] as const
+          // What the page puts at the point, and the pane's box, are said with the failure: a press that misses the control names the text.
+          const hit = await page.evaluate(([x, y]) => {
+            const found = document.elementFromPoint(x, y)
+            const pane = document.querySelector('.m-pane')?.getBoundingClientRect()
+            return `${found?.tagName ?? '-'}.${found?.className ?? ''} in ${found?.parentElement?.tagName ?? '-'}.${found?.parentElement?.className ?? ''}; pane ${String(pane?.top)} to ${String(pane?.bottom)}`
+          }, at)
+          await tap(page, at[0], at[1])
           await expect.poll(async () => (await clicksSeen(page)).length, `clicks of a press ${String(inside)} px inside`).toBeGreaterThan(before)
           const made = (await clicksSeen(page)).slice(before)
-          expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the edge`).toEqual(['control Load this image'])
+          expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the edge (the control ${JSON.stringify(box)}; the page's hit: ${hit})`).toEqual(['control Load this image'])
           expect(handlers(made), `clicks that the page added ${String(inside)} px inside the edge`).toEqual([])
         }
         // A press that starts on the control gives the pressed look to no link, though a link's words are near.
@@ -1222,7 +1229,9 @@ test.describe('a tap on the plain text near a link of a message', () => {
         // Farther than the reach beside the words and what the pane's edge gave back (the link starts the line, so the area
         // keeps the least size on its right): the browser's click on the text, and nothing more.
         const past = FINGER[surface] + 12
-        const far = await tapAndRead(page, words.right + past, words.y)
+        // The words of the link are read again: the pane was scrolled to the link below them, which moved them.
+        const now = await wordsNow(page, DOCS)
+        const far = await tapAndRead(page, now.right + past, now.y)
         expect(far.opened, `links opened by a tap ${String(past)} px after the words`).toEqual([])
         expect(handlers(far.clicks), `clicks that the page added ${String(past)} px after the words`).toEqual([])
       })
@@ -2871,7 +2880,8 @@ test.describe('a link that the scroll has taken out of view or cut', () => {
       for (const edge of ['top', 'bottom'] as const) {
         for (const outside of [10, 30]) {
           test(`has no area when its words are ${String(outside)} px beyond the pane's ${edge} on ${surface} at ${size} text size`, async ({ page }) => {
-            await pressPage(page, surface, { scale: ratio, only: HIDING })
+            // The link's words lie on one line, as the pane gave them: on two lines one line can stay in view where the other is out of it.
+            await pressPage(page, surface, { scale: ratio, only: HIDING, style: FLUSH })
             // The bottom edge is the one the keyboard moves: the pane is made short.
             if (edge === 'bottom') await page.setViewportSize({ width: 390, height: 540 })
             const { edge: at, words } = await wordsOutside(page, LEAD, edge, outside)
@@ -2996,6 +3006,16 @@ async function wordsInBox(page: Page, href: string, outside: number): Promise<{ 
     },
     { target: href, beyond: outside, room: BOX_ROOM }
   )
+  // The paragraph is one line now, where it was several: the line the words lie on moved up with what was above it, so the pane is
+  // scrolled again, down its length only, to put the words where the box can be tapped (the box's own scroll stays as it is).
+  await page.evaluate((target) => {
+    const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${target}"]`)
+    const pane = document.querySelector<HTMLElement>('.m-pane')
+    if (!link || !pane) throw new Error('the page shows no such link')
+    const own = link.getBoundingClientRect()
+    const view = pane.getBoundingClientRect()
+    pane.scrollTop += (own.top + own.bottom) / 2 - (view.top + view.bottom) / 2
+  }, href)
   const words = await wordsNow(page, href)
   const gap = outside === 0 ? (words.left + words.right) / 2 - edge.left : edge.left - words.right
   expect(Math.abs(gap - outside), `where the scroll left the words of the link against the box’s left edge (${JSON.stringify({ edge, words })})`).toBeLessThan(1.5)
