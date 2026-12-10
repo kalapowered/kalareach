@@ -6005,8 +6005,15 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await takeControl(page)
       await page.locator(PROGRAM_FIELD).focus()
       const scrolled = () => page.evaluate(() => document.querySelector('.m-main')?.scrollTop ?? -1)
-      // Where the platform left the area when the field took the focus: the session's own scrolling
-      // is measured from there.
+      // The platform's own scroll to the field that took the focus is set aside: the area is put at its
+      // top, and the session's own scrolling is measured from there. What stands above the field is not
+      // the same with a keyboard and without (the control beside the view switch and the row of agent
+      // starts stand while none is up and give way to one), so a place measured with them would not be
+      // one that the session's scroll must pass.
+      await page.evaluate(() => {
+        const main = document.querySelector('.m-main')
+        if (main !== null) main.scrollTop = 0
+      })
       const before = await settledScroll(page)
       await move(399, 297)
       await expect.poll(scrolled, { message: 'the session scrolled to its field' }).toBeGreaterThan(before)
