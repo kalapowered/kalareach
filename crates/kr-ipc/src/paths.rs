@@ -6231,10 +6231,11 @@ mod tests {
     }
 
     /// A directory on the way that belongs to the system, and that this account may reach through
-    /// and may not add to or open, is passed over when its flush fails, as `/data` is on Android:
-    /// an application may not open it, and it holds no name the application made. The failure to
-    /// flush a directory this account owns is reported, because a name in it is this account's own,
-    /// whatever the failure was.
+    /// and may not add to or open, is passed over when its flush fails with either of the two
+    /// failures given here, as `/data` is on Android: an application may not open it, and it holds
+    /// no name the application made. The same two failures are reported for a directory this
+    /// account owns, because a name in it is this account's own. [`kr_flush::may_pass_over`] says
+    /// which other failures are passed over, and where.
     #[cfg(unix)]
     #[test]
     fn the_walk_passes_over_a_system_directory_it_may_not_add_to_and_reports_one_of_its_own() {
