@@ -1076,8 +1076,10 @@ mod tests {
         );
     }
 
-    /// A forwarded mutation without a history scope is the frame a worker built before scopes
-    /// travelled with mutations reads, member for member, and a frame a daemon built before then
+    /// A forwarded mutation without a history scope, and with neither item reach set, is the frame
+    /// a worker built before scopes travelled with mutations reads, member for member (the reach
+    /// of a link item and of a file item are written only when set, so a worker that knows
+    /// neither is not refused every device mutation), and a frame a daemon built before then
     /// wrote reads as one without a scope. A scope round-trips, and such a worker could not read
     /// it, which is why a daemon of level 0.74 or earlier sent one only to a worker that stated it
     /// holds results to a scope.
@@ -1143,11 +1145,18 @@ mod tests {
 
         let unscoped = mutation(None);
         let bytes = kr_cbor::to_canonical_vec(&unscoped).expect("encodes");
-        let earlier: Earlier =
-            kr_cbor::from_canonical_slice(&bytes, &limits).expect("an earlier worker reads it");
+        // No scope and neither item reach: no member of any of the three is written, so a worker
+        // that knows none of them reads the frame, and its own bytes for it are these.
+        let earlier = kr_cbor::from_canonical_slice::<Earlier>(&bytes, &limits);
+        assert!(
+            earlier.is_ok(),
+            "an earlier worker reads a frame that says no scope and no item reach: {earlier:?}"
+        );
         assert_eq!(
-            kr_cbor::to_canonical_vec(&earlier).expect("encodes"),
-            bytes,
+            earlier
+                .ok()
+                .and_then(|earlier| kr_cbor::to_canonical_vec(&earlier).ok()),
+            Some(bytes.clone()),
             "no scope, no member"
         );
         let decoded: super::ForwardedMutation =
