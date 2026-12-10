@@ -1,0 +1,180 @@
+/**
+ * Closing a session from the phone.
+ *
+ * The bar of the session screen carries one control, `Session actions`, that opens a sheet with one
+ * action for now: `Close session`. The action asks first, since it ends the session's terminal on the
+ * computer and stops a program that runs in it. The host decides: an applied close leads back to the
+ * list of sessions with a message in passing; a refusal is said in the sheet, which stays.
+ */
+
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+
+import { useApp } from '../../app/state'
+import { Button, Sheet } from '../../components/ui'
+import { failureMessage } from '../../host/port'
+import { answeredState, outcomeMessage } from '../../model/receipts'
+import './close-session.css'
+
+/** The room a control has, in points, at the least. */
+const LEAST_TARGET = 44
+
+/** What the sheet shows: nothing, the list of actions, or the question that closing asks first. */
+type Step = 'shut' | 'actions' | 'ask'
+
+/** The control for a session's actions, and the sheet it opens; nothing where closing is not held. */
+export function CloseSession({
+  sessionId,
+  holdsClose,
+  target,
+  onClosed
+}: {
+  readonly sessionId: string
+  /** Whether this device holds the right to close a session. */
+  readonly holdsClose: boolean
+  /** The size of a target on this platform, in points. */
+  readonly target: number
+  /** Leads back to the list of sessions, once a close is applied. */
+  readonly onClosed: () => void
+}): ReactNode {
+  const { port, say } = useApp()
+  const [step, setStep] = useState<Step>('shut')
+  // The name of the computer the session runs on, read while the sheet is open.
+  const [computer, setComputer] = useState<string | null>(null)
+  const [closing, setClosing] = useState(false)
+  const pressed = useRef(false)
+  const [refusal, setRefusal] = useState<string | null>(null)
+  const opener = useRef<HTMLButtonElement | null>(null)
+  const size = Math.max(LEAST_TARGET, target)
+
+  const open = step !== 'shut'
+  useEffect(() => {
+    if (!open) return
+    let current = true
+    port.pairingView().then(
+      (view) => {
+        if (current) setComputer(view.hosts.find((host) => host.in_use)?.name ?? null)
+      },
+      () => undefined
+    )
+    return () => {
+      current = false
+    }
+  }, [port, open])
+
+  if (!holdsClose) return null
+
+  const shut = (): void => {
+    setStep('shut')
+    setRefusal(null)
+  }
+
+  // Closes the session once: the session is read for its epoch and its number, which the close names.
+  const close = (): void => {
+    if (pressed.current) return
+    pressed.current = true
+    setClosing(true)
+    setRefusal(null)
+    port
+      .sessionRead({ session_id: sessionId })
+      .then((read) =>
+        port
+          .sessionClose(
+            { session_id: sessionId },
+            { sessionId, sessionEpoch: read.session.session_epoch }
+          )
+          .then((result) => ({ result, number: read.session.display_number }))
+      )
+      .then(
+        ({ result, number }) => {
+          pressed.current = false
+          setClosing(false)
+          if (answeredState(result) === 'applied') {
+            shut()
+            say(`Session ${number} closed.`, 'success')
+            onClosed()
+          } else {
+            setRefusal(outcomeMessage('The session is closed', result))
+          }
+        },
+        (failure: unknown) => {
+          pressed.current = false
+          setClosing(false)
+          setRefusal(failureMessage(failure))
+        }
+      )
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        ref={opener}
+        className="icon-btn"
+        style={{ minInlineSize: size, minBlockSize: size }}
+        aria-label="Session actions"
+        aria-haspopup="dialog"
+        data-testid="session-actions"
+        onClick={() => {
+          setStep('actions')
+        }}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+          <circle cx="5" cy="12" r="1.8" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.8" fill="currentColor" />
+          <circle cx="19" cy="12" r="1.8" fill="currentColor" />
+        </svg>
+      </button>
+      <Sheet
+        open={open}
+        title={step === 'ask' ? 'Close this session?' : 'Session actions'}
+        closeLabel={step === 'ask' ? 'Dismiss the question' : 'Dismiss the actions'}
+        returnTo={opener}
+        onClose={shut}
+        footer={
+          step === 'ask' ? (
+            <div className="close-session-controls">
+              <Button
+                tone="danger"
+                disabled={closing}
+                style={{ minBlockSize: size }}
+                data-testid="close-session-confirm"
+                onClick={close}
+              >
+                Close session
+              </Button>
+              <Button disabled={closing} style={{ minBlockSize: size }} onClick={shut}>
+                Cancel
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {step === 'ask' ? (
+          <div className="close-session-body" aria-busy={closing}>
+            <p data-testid="close-session-words">
+              {`Its terminal on ${computer ?? 'this computer'} ends, and a program that runs in it stops.`}
+            </p>
+            {refusal === null ? null : (
+              <p className="warning-text" role="alert" data-testid="close-session-refusal">
+                {refusal}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="close-session-body">
+            <Button
+              tone="danger"
+              style={{ minBlockSize: size }}
+              data-testid="close-session-action"
+              onClick={() => {
+                setStep('ask')
+              }}
+            >
+              Close session
+            </Button>
+          </div>
+        )}
+      </Sheet>
+    </>
+  )
+}
