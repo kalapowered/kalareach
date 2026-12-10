@@ -52,6 +52,7 @@ import type {
   Dimensions,
   EnvironmentCapabilitiesParams,
   EnvironmentCapabilitiesResult,
+  EnvironmentId,
   EnvironmentListResult,
   GrantCreateParams,
   GrantCreateResult,
@@ -79,9 +80,11 @@ import type {
   Question,
   QuestionAnswer,
   QuestionAnswerParams,
+  QuestionId,
   QuestionReadParams,
   QuestionReadResult,
   QuestionResolveResult,
+  QuestionRevision,
   Receipt,
   ReviewAcknowledgeParams,
   ReviewAcknowledgeResult,
@@ -92,6 +95,7 @@ import type {
   SessionCreateResult,
   SessionDescribeParams,
   SessionDescribeResult,
+  SessionId,
   SessionImagesParams,
   SessionImagesResult,
   SessionListResult,
@@ -107,6 +111,7 @@ import type {
   ShellLaunchResult,
   ShellLaunchSurfaceParams,
   ShellLaunchSurfaceResult,
+  TimestampMs,
   VoiceContextResult,
   VoiceAction,
   VoiceGrantResult,
@@ -1672,6 +1677,97 @@ export interface ApprovedLink {
   readonly host: string | null
 }
 
+/** Names one quiet item: the session, the question and the revision the person was shown. */
+export interface LinkItemParams {
+  readonly session_id: SessionId
+  readonly question_id: QuestionId
+  readonly expected_revision: QuestionRevision
+}
+
+/** What `linkItemOpen` is given: the item, and the address line the page drew from its facts. */
+export interface LinkItemOpenParams extends LinkItemParams {
+  readonly drawn: string
+}
+
+/**
+ * What the page draws of one item whose address this phone offers. The host is ASCII and lower
+ * case, and the registrable domain is the span of it from byte `domain_start` up to `domain_end`.
+ * The page marks that span, draws the whole host, and says nothing of who owns the domain.
+ */
+export interface LinkFacts {
+  readonly session_id: SessionId
+  /** The computer's environment, which names the computer the session runs on. */
+  readonly environment_id: EnvironmentId
+  readonly question_id: QuestionId
+  /** The revision these facts were read at. */
+  readonly revision: QuestionRevision
+  /** When the item ends if nothing else ends it. */
+  readonly expires_at_ms: TimestampMs
+  readonly host: string
+  readonly domain_start: number
+  readonly domain_end: number
+  /** The port, when it is not the default one for `https`. */
+  readonly port: number | null
+  /** The path's shortened form. It holds no query and no fragment. */
+  readonly path: string
+  /** The address line as it is drawn: the host, the port when there is one, and `path`. */
+  readonly drawn: string
+}
+
+/**
+ * Why this phone does not offer an item or does not open it. The first group is the address's own:
+ * the item is drawn as plain text with no control that opens it. The second is the item's state on
+ * the computer. The third is what an open can come to.
+ */
+export type LinkRefusalKind =
+  | 'not_https'
+  | 'bytes_outside_the_set'
+  | 'unparsable'
+  | 'credentials'
+  | 'bad_label'
+  | 'trailing_dot'
+  | 'ip_address'
+  | 'punycode'
+  | 'unknown_suffix'
+  | 'no_registrable_domain'
+  | 'own_callback'
+  | 'no_address'
+  | 'ended'
+  | 'changed'
+  | 'unreachable'
+  | 'not_an_item'
+  | 'mismatch'
+  | 'busy'
+  | 'hand_off_failed'
+  | 'not_built'
+
+/**
+ * A refusal. `text` is the address as plain text, present only for the refusals of the address's
+ * own group; no command takes it back, so it opens nothing, and it is never drawn as a link.
+ */
+export interface LinkRefusal {
+  readonly kind: LinkRefusalKind
+  readonly text?: string
+}
+
+/** What `linkItemView` answers. */
+export type LinkItemView =
+  | { readonly outcome: 'facts'; readonly facts: LinkFacts }
+  | { readonly outcome: 'refused'; readonly refusal: LinkRefusal }
+
+/**
+ * What `linkItemOpen` answers. `ended` false means the platform took the address and the end of
+ * the item on the computer was not confirmed: the card stays with Dismiss, and nothing opens again.
+ */
+export type LinkItemOpened =
+  | { readonly outcome: 'opened'; readonly ended: boolean }
+  | { readonly outcome: 'refused'; readonly refusal: LinkRefusal }
+
+/** What `linkItemDismiss` answers. */
+export type LinkItemDismissed =
+  | { readonly outcome: 'ended' }
+  | { readonly outcome: 'refused'; readonly refusal: LinkRefusal }
+
 /** A completed, verified attachment, as `upload.finish` published it. */
 export type { AttachmentHandle }
 
@@ -2717,6 +2813,21 @@ export interface HostPort {
    * removed.
    */
   questionDismissKept(which: KeptRef): Promise<boolean>
+  /**
+   * The facts of one quiet item that asks this phone to open a web address, or the reason this
+   * phone does not offer it. The page draws the facts and never holds the address: the question
+   * that `questionRead` returns for an item carries none.
+   */
+  linkItemView(params: LinkItemParams, opening?: string): Promise<LinkItemView>
+  /**
+   * Opens the address of one item on this phone, once. It takes the line the page drew
+   * (`LinkFacts.drawn`), reads the item again on the computer, and opens the address native code
+   * kept only where the computer says the item is still pending and the line is the one native code
+   * draws. After a good hand-off it ends the item on the computer.
+   */
+  linkItemOpen(params: LinkItemOpenParams, opening?: string): Promise<LinkItemOpened>
+  /** Ends one item on the computer. It refuses every question that is not an item. */
+  linkItemDismiss(params: LinkItemParams, opening?: string): Promise<LinkItemDismissed>
   /** The devices paired with this host, which is who an invitation can go to. */
   deviceList(params: DeviceListParams): Promise<DeviceListResult>
   /**

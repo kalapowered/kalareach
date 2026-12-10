@@ -150,6 +150,11 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ("question_settle", None),
     ("question_send_kept", None),
     ("question_dismiss_kept", None),
+    // The quiet items that ask this phone to open a web address. Native code keeps the address and
+    // reads the item again on the session's worker; the page names an item and the line it drew.
+    ("link_item_view", None),
+    ("link_item_open", None),
+    ("link_item_dismiss", None),
     // The agent. Each goes to the session's own worker, which checks the caller itself: the page
     // supplies the method's parameters, and the link, the envelope and its target are native
     // code's. A prompt that names a draft goes through the host's daemon, which holds the draft.
@@ -358,6 +363,9 @@ pub const SESSION_BOUND_COMMANDS: &[&str] = &[
     "question_answer",
     "question_settle",
     "question_send_kept",
+    "link_item_view",
+    "link_item_open",
+    "link_item_dismiss",
     "action_read",
     "action_cancel",
     "history_page",
@@ -737,6 +745,9 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         question_settle,
         question_send_kept,
         question_dismiss_kept,
+        link_item_view,
+        link_item_open,
+        link_item_dismiss,
         agent_capabilities,
         agent_snapshot,
         agent_commands,
@@ -1901,6 +1912,29 @@ pub async fn question_answer(
     let answer =
         crate::questions::answer(&state, &links, opening.as_deref(), typed, acknowledged).await?;
     encode(&answer)
+}
+
+/// Gives the facts of one quiet item that asks this phone to open a web address, or the reason this
+/// phone does not offer it. The page draws the facts and never holds the address.
+#[tauri::command]
+pub async fn link_item_view(params: Value, opening: Option<String>) -> Result<Value> {
+    let typed: crate::link_item::LinkItemParams = decode(params)?;
+    encode(&crate::link_item::view(&typed, opening.as_deref()))
+}
+
+/// Opens the address of one quiet item on this phone, once, for the line the page drew, and ends the
+/// item on the computer.
+#[tauri::command]
+pub async fn link_item_open(params: Value, opening: Option<String>) -> Result<Value> {
+    let typed: crate::link_item::LinkItemOpenParams = decode(params)?;
+    encode(&crate::link_item::open(&typed, opening.as_deref()))
+}
+
+/// Ends one quiet item on the computer. It refuses every question that is not an item.
+#[tauri::command]
+pub async fn link_item_dismiss(params: Value, opening: Option<String>) -> Result<Value> {
+    let typed: crate::link_item::LinkItemParams = decode(params)?;
+    encode(&crate::link_item::dismiss(&typed, opening.as_deref()))
 }
 
 /// Lists the answers kept on this device, in every environment.

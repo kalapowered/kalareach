@@ -631,6 +631,19 @@ describe('the desktop port and an agent’s questions', () => {
       { command: 'question_dismiss_kept', args: { params: which } }
     ])
   })
+
+  it('views, opens and dismisses a quiet item by naming it, and never sends an address', async () => {
+    const port = tauriPort()
+    const item = { session_id: SESSION, question_id: QUESTION, expected_revision: '2' }
+    await port.linkItemView(item)
+    await port.linkItemOpen({ ...item, drawn: 'example.com/a' })
+    await port.linkItemDismiss(item)
+    expect(shell.invoked).toEqual([
+      { command: 'link_item_view', args: { params: item } },
+      { command: 'link_item_open', args: { params: { ...item, drawn: 'example.com/a' } } },
+      { command: 'link_item_dismiss', args: { params: item } }
+    ])
+  })
 })
 
 describe('the desktop port and the drafts this device keeps', () => {

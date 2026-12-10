@@ -45,6 +45,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod launch;
 pub mod lease;
+pub mod link_item;
 pub mod links;
 pub mod mailbox;
 pub mod open_transfers;

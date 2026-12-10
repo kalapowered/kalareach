@@ -161,6 +161,7 @@ import {
   type LaunchScenario
 } from './fake-launch'
 import { EVERY_RIGHT, ScriptedRecords } from './fake-state'
+import { ScriptedLinkItems, type FakeLinkItems } from './fake-link-items'
 import { ScriptedQuestions, type FakeQuestions } from './fake-questions'
 import { ScriptedRetained, type FakeRetained } from './fake-retained'
 import { ScriptedSharing, type FakeSharing } from './fake-sharing'
@@ -629,6 +630,8 @@ export interface FakeHostControls {
   readonly records: ScriptedRecords
   /** The questions the agents asked, and what can happen to them while a person decides. */
   readonly questions: FakeQuestions
+  /** The quiet items that ask this phone to open a web address, and what the phone opened for them. */
+  readonly linkItems: FakeLinkItems
   /** The grants the host holds, the attempts native code keeps, and what can happen to them. */
   readonly sharing: FakeSharing
   /** What has left the host and this computer's sync, and the person's and the service's part in deleting it. */
@@ -1534,6 +1537,7 @@ export function fakeHost(
     sessions: { main: SESSION_MAIN, build: SESSION_BUILD, offline: SESSION_OFFLINE },
     nowMs: Date.now()
   })
+  const linkItems = new ScriptedLinkItems()
   const sharing = new ScriptedSharing(
     {
       environment: ENVIRONMENT,
@@ -2945,6 +2949,18 @@ export function fakeHost(
       return Promise.resolve(questions.sendKept(which))
     },
     questionDismissKept: (which) => Promise.resolve(questions.dismissKept(which)),
+    linkItemView: (params, opening) => {
+      checkOpening('linkItemView', params.session_id, opening)
+      return Promise.resolve(linkItems.view(params))
+    },
+    linkItemOpen: (params, opening) => {
+      checkOpening('linkItemOpen', params.session_id, opening)
+      return Promise.resolve(linkItems.open(params))
+    },
+    linkItemDismiss: (params, opening) => {
+      checkOpening('linkItemDismiss', params.session_id, opening)
+      return Promise.resolve(linkItems.dismiss(params))
+    },
     deviceList: (params) =>
       reading('deviceList', () => {
         requireConnection()
@@ -4202,6 +4218,7 @@ export function fakeHost(
     },
     records,
     questions,
+    linkItems,
     sharing,
     retained,
     standings: {
