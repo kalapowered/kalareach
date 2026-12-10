@@ -2863,6 +2863,11 @@ test.describe("the phone's room for its terminal", () => {
       )
       const heightOf = (selector: string): number =>
         Math.round((document.querySelector(selector)?.getBoundingClientRect().height ?? -1) * 10) / 10
+      const boxesOf = (selector: string): string[] =>
+        Array.from(document.querySelectorAll(selector)).map((element) => {
+          const box = element.getBoundingClientRect()
+          return `${element.className.toString().slice(0, 40)} ${String(Math.round(box.top * 10) / 10)}+${String(Math.round(box.height * 10) / 10)}`
+        })
       // What each slot of the session takes, so a short room can be read as a sum.
       const slots = {
         bar: heightOf('.m-sessionbar'),
@@ -2884,7 +2889,10 @@ test.describe("the phone's room for its terminal", () => {
           (edge) => Math.round(edge * 10) / 10
         ),
         scrolledTo: Math.round(main.scrollTop * 10) / 10,
-        surfaceDrawn: Math.round(surface.getBoundingClientRect().height * 100) / 100
+        surfaceDrawn: Math.round(surface.getBoundingClientRect().height * 100) / 100,
+        // Each child of the body and of the notices slot: its class, where its top lies and how tall it is.
+        bodyChildren: boxesOf('.ms-body > *'),
+        noticeChildren: boxesOf('.ms-notices > *, .ms-notices > * > *')
       }
       return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [], slots }
     })
