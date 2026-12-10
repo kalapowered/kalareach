@@ -8,6 +8,7 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
+import { cwd } from 'node:process'
 
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
@@ -64,13 +65,24 @@ function readUses(file: string, text: string): Found[] {
   return found
 }
 
+/** Every file under `folder`: a name that cannot be listed as a folder is a file. */
+function filesUnder(folder: string): string[] {
+  let names: string[]
+  try {
+    names = readdirSync(folder)
+  } catch {
+    return [folder]
+  }
+  return names.flatMap((name) => filesUnder(`${folder}/${name}`))
+}
+
 /** Every source of the interface, by its path under `src` with forward slashes, and what it says. */
 function sources(): { readonly file: string; readonly text: string }[] {
-  const root = new URL('../src/', import.meta.url)
-  return readdirSync(root, { recursive: true })
-    .map((file) => file.replaceAll('\\', '/'))
+  // The tests run from the interface's own folder, as the other reads of its sources assume.
+  const root = `${cwd()}/src`
+  return filesUnder(root)
     .filter((file) => /\.(ts|tsx)$/.test(file))
-    .map((file) => ({ file, text: readFileSync(new URL(file, root), 'utf8') }))
+    .map((file) => ({ file: file.slice(root.length + 1), text: readFileSync(file, 'utf8') }))
 }
 
 describe('the interface’s sources', () => {

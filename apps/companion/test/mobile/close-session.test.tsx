@@ -762,7 +762,9 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
   /**
    * Presses Close session, closes the sheet by a Back while the close is out, and opens the sheet again.
    * `wait`, where a case holds the time limit, is read just before the press, so that the case can
-   * fire the limit that the press armed.
+   * fire the limit that the press armed, and again just after it, before anything else is drawn: the
+   * limits that other parts of the screen arm later (a message's, as the sheet opens again) are not the
+   * press's, and are not counted.
    */
   async function backedOutAndBack(
     given: Parameters<typeof draw>[0] = {},
@@ -772,6 +774,7 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
       readonly sheet: HTMLElement
       readonly release: () => void
       readonly armedBefore: number
+      readonly armedByThePress: number
     }
   > {
     const drawn = draw(given)
@@ -783,6 +786,7 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     const release = drawn.hold('close')
     const armedBefore = wait?.armed() ?? 0
     fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const armedByThePress = (wait?.armed() ?? 0) - armedBefore
     await waitFor(() => {
       expect(drawn.closes).toHaveLength(1)
     })
@@ -791,7 +795,7 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
       expect(first).toHaveAttribute('data-open', 'false')
     })
     const sheet = await reopen()
-    return { ...drawn, sheet, release, armedBefore }
+    return { ...drawn, sheet, release, armedBefore, armedByThePress }
   }
 
   it('leaves the sheet open and the person where they are where the close was applied, and says so once', async () => {
@@ -835,8 +839,8 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
 
   it('does not close the sheet that was opened again where the close is of unknown outcome', async () => {
     const wait = bounded()
-    const { sheet, release, closes, armedBefore } = await backedOutAndBack({}, wait)
-    expect(wait.armed() - armedBefore, 'the press armed one time limit').toBe(1)
+    const { sheet, release, closes, armedBefore, armedByThePress } = await backedOutAndBack({}, wait)
+    expect(armedByThePress, 'the press armed one time limit').toBe(1)
     wait.fire(armedBefore)
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe(
@@ -971,11 +975,20 @@ describe('a close that left and of which nobody knows what became', () => {
   })
 
   it('has sent nothing where the failure comes before the call: the sheet stays with its reason and the close is offered again', async () => {
-    // A read of the session with no session in it: the subject of the close cannot be made.
-    const { closes, onClosed } = draw({ read: () => Promise.resolve({} as never) })
+    // The sheet reads the session as it opens, for the name of the agent, and gets an ordinary answer.
+    // The read that the close makes has no session in it: the subject of the close cannot be made.
+    let reads = 0
+    const { closes, onClosed } = draw({
+      read: () => {
+        reads += 1
+        const answer = reads === 1 ? { session: { application: null, application_state: null } } : {}
+        return Promise.resolve(answer as never)
+      }
+    })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     await screen.findByTestId('close-session-refusal')
+    expect(reads, 'one read as the sheet opened, one for the close').toBe(2)
     expect(closes).toHaveLength(0)
     expect(spoken).toEqual([])
     expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
