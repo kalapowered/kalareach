@@ -1365,8 +1365,10 @@ fn account(
         return later();
     };
     // A Mac reached over a remote shell has a desktop, and the browser would open on its own
-    // screen: the person's terminal is what counts.
-    if !host.machine.desktop || host.machine.remote {
+    // screen: the person's terminal is what counts. Where the person cannot see a page open, the
+    // sign-in line gives the address, whatever the launcher answered.
+    let seen = host.machine.desktop && !host.machine.remote;
+    if !seen {
         surface.say(&no_display_sentence());
     }
     // The command asks the host's daemon, opens the browser detached, prints a document that says
@@ -1376,7 +1378,7 @@ fn account(
     // sign-in open: where the command did not finish, a sign-in may be open anyway, so the state is
     // read either way.
     let ran = run_action(surface, &Call::AccountSignIn, go);
-    wait_for_the_sign_in(surface, results, ran.ok.then(|| page_of(&ran)))
+    wait_for_the_sign_in(surface, results, ran.ok.then(|| page_of(&ran, seen)))
 }
 
 /// What the sign-in command says of the page that the person signs in on.
@@ -1388,25 +1390,28 @@ struct SignInDocument {
 
 /// What the person does to sign in.
 enum Page {
-    /// A browser page opened.
+    /// A browser page opened where the person can see it.
     Opened,
-    /// No browser could be opened: the person opens this address.
+    /// No page that the person can see opened: the person opens this address.
     Address(String),
     /// The command ended with success and said something that is not its document.
     Unknown,
 }
 
-/// What the sign-in command, which ended with success, said of the page.
-fn page_of(ran: &Ran) -> Page {
+/// What the sign-in command, which ended with success, said of the page. `seen` is whether the
+/// person can see a page open on this computer: a launcher that says a page opened where the
+/// person cannot see it (no display, a remote shell) opened none for them, and the address is given.
+fn page_of(ran: &Ran, seen: bool) -> Page {
     match serde_json::from_slice::<SignInDocument>(&ran.output) {
-        Ok(document) if document.opened => Page::Opened,
+        Ok(document) if document.opened && seen => Page::Opened,
         Ok(document) => Page::Address(document.authorise_url),
         Err(_) => Page::Unknown,
     }
 }
 
 /// Says what the person does to sign in, and that setup goes on after it. The page that opened is
-/// named only where one opened; where none could open, the address that the command gives is.
+/// named only where one opened and the person can see it; where none could open, or the person
+/// cannot see it, the address that the command gives is.
 fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
     match page {
         Page::Opened => surface.say(&Shown::said(SIGN_IN_WAIT)),
