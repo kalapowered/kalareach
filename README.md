@@ -28,7 +28,7 @@ curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --max-t
 
 On unsupported systems, the script will print an explanation and will not download anything. It will check the downloaded archive against two different digests and then install KalaReach for the current user. If it detects a running terminal, it will run `kr setup`. Otherwise, it tells you to run `kr setup` in a terminal.
 
-`kr setup` is an almost unattended run. It will not run as root. It prints the list of what it will do on this computer and asks once: press Enter to go on, or Ctrl-C to stop. That one Enter is the yes for every line of the list. Keys that you typed while the installer ran do not count; only an empty line goes on. After that it asks nothing of its own: the one value that it waits for is the one that your phone shows when you pair. A run with nothing to do prints no list, asks nothing and changes nothing. Each step that changes something says so in one short line, and a step that is already done says nothing. It does the following things in the listed order:
+Running `kr setup` is intended to be nearly unattended. First, it will not run as root. Then, it prints the list of what it will do on this computer and asks once: press Enter to go on, or Ctrl-C to stop. That one Enter is the yes for every line of the list. Keys that you typed while the installer ran do not count. Only an empty line goes on. After that it asks nothing of its own: the one value that it waits for is the one that your phone shows when you pair. A run with nothing to do prints no list, asks nothing and changes nothing. For each operation it performs, it prints a short line, or nothing if the operation is already done. It does the following things in the listed order:
 
 1. The system check: it reads the system, the program store and whether Git is installed. On a Mac
    without Git it names `xcode-select --install`.
@@ -45,16 +45,17 @@ On unsupported systems, the script will print an explanation and will not downlo
     only. A power value that you set yourself stays.
 11. Claude Code and Codex, when it finds them on the search path: it connects each one. The list
     says that this adds KalaReach's hooks to their settings.
-12. Signing this computer in to a KalaReach account. To use the relay server, you must sign in. Your
-    computer will either open your web browser or print a web address for you to open; in a remote
-    shell or on a computer with no display it always prints the address. On that page
-    you type your email address, and then the code you receive in an email. Setup waits until you
-    are signed in, for up to ten minutes. You can skip it, but then your phone will only be able to
-    connect to your computer when they're both on the same network.
+12. Signing this computer in to a KalaReach account. To use the relay server, you need to sign in.
+    In order to do so, the program will either open a web browser on your computer or print a web
+    address for you to open in a browser. (In a remote shell or on a computer with no display it
+    always prints the address.) In your browser, enter your email address and then the code that you
+    receive in the email you get. The setup will then wait until you've signed in (or ten minutes to
+    pass). You can choose to skip it, but then your phone will only be able to connect to your
+    computer if they're on the same network.
 13. Pairing your phone, only where no device is paired yet: it tells you how to get the
     application, then runs `kr pair` at once.
 
-Pass `--yes` to `kr setup` to run without the opening and without any question. It leaves out the four steps that start by themselves or change power (start at login, start at boot, lingering and the awake choice), and it stops before signing in and pairing, since those steps require you at the keyboard. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. A step that an earlier run did and that you turned off since is not done again. You can run it again at any time: a step that is already done says nothing, and a run with nothing left to do changes nothing. For each step it was not able to complete, it will give you the command to run to do that step yourself. [Setup](docs/host/setup.md) describes each step.
+Pass `--yes` to `kr setup` to run it with no opening or question. It leaves out the four steps that start by themselves or change power (start at login, start at boot, lingering and the awake choice), and it stops before signing in and pairing, since those steps require you at the keyboard. To skip some of these steps, pass `--skip <step>` to `kr setup` where `<step>` is any step from above. If a step fails, `kr setup` will still finish, but will report as having failed. Steps that were done in a previous run but which have been turned off will not be done again. You can run it again at any time: a step that is already done says nothing, and a run with nothing left to do changes nothing. If there are steps it cannot do, it will tell you the command to use to do them. [Setup](docs/host/setup.md) describes each step.
 
 ### Install from a release archive
 
@@ -90,8 +91,7 @@ Add that directory to your `PATH`, open a new terminal and run `kr setup`.
 Install the KalaReach application for iOS or Android on your phone. The tester page has the links:
 `https://reach.kala.to/tester`. Setup prints the same address for this step.
 
-Run `kr pair` in a terminal, outside every KalaReach session. Setup runs it for you as its last
-step, where no device is paired yet; where setup cannot read which devices are paired, it starts no pairing. It follows the sign-in and starts as soon as the sign-in is no longer open: you are signed in, it ended without you, or setup cannot tell where it stands. If the sign-in is still open after ten minutes, setup stops waiting and starts the pairing. One run does the whole pairing:
+To perform pairing from a terminal, run `kr pair` outside of a KalaReach session. Pairing is automatically performed as the last step of the setup process if there is not already a paired device. Where setup cannot read which devices are paired, it starts no pairing. The setup process will start pairing after the sign-in process is no longer open. The sign-in process will be considered no longer open if you are signed in, if the sign-in process was closed without signing in, or if the setup process was not able to determine the state of the sign-in process. If the sign-in is still open after ten minutes, setup stops waiting and starts the pairing. One run does the whole pairing:
 
 1. It issues an invitation for an owner device and shows a code and a QR code. An invitation lasts
    five minutes. On a computer with no owner yet, the line above the code says that the device you
