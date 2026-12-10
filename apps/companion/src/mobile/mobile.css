@@ -712,8 +712,9 @@
   display: none;
 }
 
+/* The space under the row is two of the first gap, the second gap's size. */
 .ms-body > .ms-switch {
-  margin-block-end: var(--gap-3);
+  margin-block-end: var(--gap-2);
 }
 
 /* The notices' stack stays in the page, with its live region, whether it shows a notice or not. */
