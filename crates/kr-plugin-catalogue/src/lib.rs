@@ -544,8 +544,9 @@ impl Catalogue {
 
     /// Whether the enrolment named `id` is the tester catalogue's, the one whose repository sync is
     /// refused: it has the tester mark, or its present root names a key of the tester set this
-    /// build knows. False for an enrolment the owner made, for the shipped catalogue and for one
-    /// that is not enrolled.
+    /// build knows. False for an enrolment that has neither (the owner's own, the shipped
+    /// catalogue) and for one that is not enrolled; an enrolment the owner made whose root names
+    /// such a key is the tester catalogue's.
     ///
     /// # Errors
     ///
@@ -556,6 +557,26 @@ impl Catalogue {
                 return Ok(false);
             };
             tester::bound_to_the_tester_catalogue(&self.trust, records, &enrolled.key)
+        })
+    }
+
+    /// Whether a start of a newer build, which carries a newer generation of the tester catalogue,
+    /// replaces the generation of the enrolment named `id`: the seed made the enrolment under the
+    /// tester root (it has the mark) and nothing pins it to a generation. False for an enrolment
+    /// the owner made, even where its root names a key of the tester set, which the seed does not
+    /// manage; false for a pinned one, whose newer bundle the seed skips; false for one that is not
+    /// enrolled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogueError::StorageUnavailable`] when the records cannot be read.
+    pub fn is_updated_by_the_seed(&self, id: &RepositoryId) -> CatalogueResult<bool> {
+        self.db.read(|records| {
+            let Some(enrolled) = records.enrolment(id)? else {
+                return Ok(false);
+            };
+            Ok(enrolled.enrolment.pinned_generation.is_none()
+                && tester::origin(records, &enrolled.key)? == tester::Origin::Tester)
         })
     }
 

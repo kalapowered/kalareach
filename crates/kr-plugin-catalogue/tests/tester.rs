@@ -350,6 +350,76 @@ async fn a_grant_change_of_an_enrolment_not_honoured_is_not_refused_over_its_ind
     assert_eq!(changed.package_digest, installation.package_digest);
 }
 
+/// A start of a newer build replaces a repository's generation only where the seed manages the
+/// repository and nothing pins it. The control: the repository the seed made under the tester root.
+/// A pin to a generation makes the seed skip the newer bundle, and an enrolment the owner made
+/// whose root names a key of the tester set is the tester catalogue's, whose sync is refused, but
+/// is not the seed's: an update repairs neither.
+#[tokio::test]
+async fn an_update_of_the_host_repairs_only_a_repository_the_seed_manages_and_nothing_pins() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, generation, _installation) = tester_store(home.path()).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    assert!(
+        catalogue
+            .is_the_tester_catalogue(&official)
+            .expect("records")
+    );
+    assert!(
+        catalogue
+            .is_updated_by_the_seed(&official)
+            .expect("records"),
+        "the control: the seed manages the repository and nothing pins it"
+    );
+
+    // The owner enrols the same root under a name of their own: the tester catalogue by its root,
+    // and the owner's by its record.
+    let mine = RepositoryId::new("mine").expect("an identifier");
+    catalogue
+        .enrol(
+            Enrolment::new(
+                mine.clone(),
+                RepositoryKind::Vendor,
+                generation.metadata_url(),
+                generation.targets_url(),
+                generation.root_bytes(),
+                RepositoryBudgets::defaults(),
+                CapabilityCeiling::default_ceiling(),
+            )
+            .expect("an enrolment"),
+            true,
+        )
+        .expect("the owner enrols the root");
+    assert!(
+        catalogue.is_the_tester_catalogue(&mine).expect("records"),
+        "a root that names a key of the tester set is the tester catalogue's"
+    );
+    assert!(
+        !catalogue.is_updated_by_the_seed(&mine).expect("records"),
+        "the seed did not make it, so an update of the host leaves it as it is"
+    );
+
+    let mut enrolment = catalogue
+        .repository(&official)
+        .expect("readable")
+        .expect("enrolled");
+    enrolment.pinned_generation = Some(kr_protocol::ids::RepositoryGeneration::new(1));
+    catalogue
+        .update_enrolment(enrolment, true)
+        .expect("the owner pinned it");
+    assert!(
+        catalogue
+            .is_the_tester_catalogue(&official)
+            .expect("records")
+    );
+    assert!(
+        !catalogue
+            .is_updated_by_the_seed(&official)
+            .expect("records"),
+        "a pin makes the seed skip a newer bundle"
+    );
+}
+
 /// The key a release's state and its holding back go under.
 fn key_of_release(release: &LiveRelease) -> (PluginId, PayloadDigest, ReleaseOrigin) {
     (
@@ -655,7 +725,8 @@ async fn an_unreadable_index_holds_back_only_the_releases_it_decides() {
 
 /// What the doctor advises for an index that cannot be read is true. A repository sync of the
 /// owner's own enrolment writes the damaged index document of the generation it holds again, and
-/// the plan that follows holds nothing back. The tester catalogue refuses a repository sync, so its
+/// the plan that follows holds back none of that enrolment's releases. The tester catalogue refuses
+/// a repository sync, so its
 /// damaged document stays damaged and its release stays held back: no command of this build
 /// repairs it.
 #[tokio::test]
