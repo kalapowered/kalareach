@@ -654,3 +654,60 @@ describe("the composer's facts in the terminal view when the host stops offering
     expect(screen.getByTestId('composer-form')).toBeInTheDocument()
   })
 })
+
+describe('the tray that a finger draws down', () => {
+  const control = {
+    id: 'control',
+    held: false,
+    asking: false,
+    disabled: false,
+    reason: null,
+    reasonId: 'control-reason',
+    onTake: () => undefined,
+    onRelease: () => undefined
+  }
+
+  /** Draws the open tray down by 200 px from its grip and lets the pointer go as `ending` says; returns what the tray did. */
+  function drawn(ending: 'pointerUp' | 'pointerCancel'): { readonly closed: boolean[]; readonly transform: string } {
+    // jsdom lays nothing out: the tray is 200 px high by hand, so that 200 px is far enough to close it.
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(200)
+    try {
+      const closed: boolean[] = []
+      render(
+        <TerminalDock
+          surface="ios"
+          latch={NO_LATCH}
+          keysOff={false}
+          origin={() => ({ session: 'session', take: 1 })}
+          onKey={() => undefined}
+          control={control}
+          stop={null}
+          trayId="tray"
+          trayOpen={true}
+          onTray={(open) => {
+            closed.push(!open)
+          }}
+          tray={null}
+        />
+      )
+      const grip = document.querySelector('.ms-tray-grab')
+      const tray = document.querySelector<HTMLElement>('.ms-tray')
+      if (grip === null || tray === null) throw new Error('the tray is not in the page')
+      fireEvent.pointerDown(grip, { pointerId: 1, isPrimary: true, clientY: 100 })
+      fireEvent.pointerMove(grip, { pointerId: 1, isPrimary: true, clientY: 300 })
+      expect(tray.style.transform, 'the tray follows the finger').toBe('translateY(200px)')
+      fireEvent[ending](grip, { pointerId: 1, isPrimary: true, clientY: 300 })
+      return { closed, transform: tray.style.transform }
+    } finally {
+      height.mockRestore()
+    }
+  }
+
+  it('closes at the release of a drag that far', () => {
+    expect(drawn('pointerUp')).toEqual({ closed: [true], transform: 'translateY(200px)' })
+  })
+
+  it('goes back to its place at a cancel of the same drag, and stays open', () => {
+    expect(drawn('pointerCancel')).toEqual({ closed: [], transform: '' })
+  })
+})

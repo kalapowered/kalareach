@@ -827,10 +827,11 @@
 }
 
 /*
- * The switch with its caption under it, at the least width the caption needs. At the larger text sizes the caption goes
+ * The switch with its caption under it, at the least width the caption needs. At the largest text size the caption goes
  * and the cell is the switch's own width: the caption is 12 px at the most and would not fit in the row at 320 points.
  * The switch keeps its spoken name, which is the caption's words. The size follows the system's text scale and reaches
- * nothing at a scale of two or more (a size that is not above zero, for a scale that is not below two).
+ * nothing at a scale of three or more, which only the largest size of the phone's own text reaches (a size that is not
+ * above zero, for a scale that is not below three).
  */
 .ms-take {
   display: grid;
@@ -838,12 +839,12 @@
   justify-items: center;
   align-content: center;
   gap: 2px;
-  min-inline-size: clamp(52px, calc((2 - var(--text-scale, 1)) * 1000px), 64px);
+  min-inline-size: clamp(52px, calc((3 - var(--text-scale, 1)) * 1000px), 64px);
   min-block-size: var(--target);
 }
 
 .ms-take-label {
-  font-size: clamp(0px, calc((2 - var(--text-scale, 1)) * 1000px), 12px);
+  font-size: clamp(0px, calc((3 - var(--text-scale, 1)) * 1000px), 12px);
   line-height: 1.2;
   color: var(--muted);
   white-space: nowrap;

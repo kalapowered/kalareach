@@ -533,13 +533,59 @@ test.describe('the tray under a finger', () => {
     await expect(page.locator('.ms-tray')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'false')
   })
+
+  test('goes back to its place, and stays open, when the system takes the pointer from a drag down', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    const tray = page.locator('.ms-tray')
+    await expect(tray).toBeVisible()
+    const grip = await page.locator('.ms-tray-grab').boundingBox()
+    const height = (await tray.boundingBox())?.height ?? 0
+    expect(grip !== null && height > 0).toBe(true)
+    const x = (grip?.x ?? 0) + (grip?.width ?? 0) / 2
+    const y = (grip?.y ?? 0) + (grip?.height ?? 0) / 2
+    await page.evaluate(() => {
+      document.addEventListener(
+        'pointerdown',
+        (event) => {
+          const seen = window as unknown as { downId: number }
+          seen.downId = event.pointerId
+        },
+        { once: true, capture: true }
+      )
+    })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // Far enough that a release here would close the tray.
+    await page.mouse.move(x, y + height * 0.6, { steps: 6 })
+    await expect.poll(() => tray.evaluate((node) => (node as HTMLElement).style.transform)).not.toBe('')
+    await page.evaluate(() => {
+      const id = (window as unknown as { downId: number }).downId
+      document.querySelector('.ms-tray-grab')?.dispatchEvent(new PointerEvent('pointercancel', { pointerId: id, bubbles: true }))
+    })
+    await expect.poll(() => tray.evaluate((node) => (node as HTMLElement).style.transform)).toBe('')
+    await page.mouse.up()
+    await expect(tray).toBeVisible()
+    await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  test('puts Hide keyboard first, above the zoom and the moves, while a keyboard is up', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 260)
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await expect(page.locator('.ms-tray')).toBeVisible()
+    await expect(page.locator('.ms-tray-body button').first()).toHaveAttribute('data-testid', 'tray-hide-keyboard')
+  })
 })
 
 // A label that is cut or that overlaps at the largest text is a fault of the screen that draws it: the keys keep their
-// labels inside them and apart, and the switch's caption goes at the largest text while its name stays.
+// labels inside them and apart, and the switch's caption goes at the largest text only, while its name stays.
 test.describe('the keys and the switch of the foot', () => {
   for (const [name, ratio] of [
     ['the default text', 1],
+    ['twice the default text', 2],
     ['the largest text', LARGEST]
   ] as const) {
     test(`hold their labels at 320 by 568 at ${name}`, async ({ page }) => {
@@ -575,10 +621,10 @@ test.describe('the keys and the switch of the foot', () => {
       expect(read.keys, 'the row has its keys').toBeGreaterThan(0)
       expect(read.cut, 'a label that is wider than its key').toEqual([])
       expect(read.overlapping, 'keys that meet').toBe(0)
-      expect(read.caption, "the switch's caption: 12 px, and none at the largest text").toBe(ratio === 1 ? '12px' : '0px')
+      expect(read.caption, "the switch's caption: 12 px, and none at the largest text only").toBe(ratio === LARGEST ? '0px' : '12px')
       // The cell has a least width (64 px, 52 px at the largest text) and takes the caption's words whole where they need more.
-      if (ratio === 1) expect(read.cell?.width ?? 0, "the switch's cell").toBeGreaterThanOrEqual(64)
-      else expect(read.cell?.width ?? 0, "the switch's cell").toBeCloseTo(52, 0)
+      if (ratio === LARGEST) expect(read.cell?.width ?? 0, "the switch's cell").toBeCloseTo(52, 0)
+      else expect(read.cell?.width ?? 0, "the switch's cell").toBeGreaterThanOrEqual(64)
       expect(read.captionInside, "the caption's words lie inside the switch's cell").toBe(true)
       expect(read.cell?.right ?? 1000, 'the cell lies inside the window').toBeLessThanOrEqual(320)
       await expect(page.getByRole('switch', { name: 'Take control' })).toBeVisible()

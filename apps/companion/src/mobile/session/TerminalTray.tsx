@@ -72,6 +72,14 @@ export function TerminalTray({
 }): ReactNode {
   return (
     <div className="ms-tray-body">
+      {/* First, where a tray that scrolls in little room shows it without a scroll: it lowers the keyboard that takes the room. */}
+      {keyboardUp ? (
+        <div className="ms-tray-line">
+          <Button data-testid="tray-hide-keyboard" onClick={onHideKeyboard}>
+            Hide keyboard
+          </Button>
+        </div>
+      ) : null}
       <div className="ms-tray-line">
         <span>{`Zoom ${String(Math.round((ZOOM_STEPS[zoom] ?? 1) * 100))}%`}</span>
         {mode === 'view' ? (
@@ -133,11 +141,6 @@ export function TerminalTray({
         </p>
       </div>
       <div className="ms-tray-line">
-        {keyboardUp ? (
-          <Button data-testid="tray-hide-keyboard" onClick={onHideKeyboard}>
-            Hide keyboard
-          </Button>
-        ) : null}
         <Button data-testid="tray-output" onClick={onOutput}>
           Output
         </Button>

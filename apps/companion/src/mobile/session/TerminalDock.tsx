@@ -175,6 +175,14 @@ export function TerminalDock({
     if (closes) onTray(false)
     else box.style.removeProperty('transform')
   }
+  // A pointer that the system takes away (a scroll, a call) decides nothing: the tray goes back to its place.
+  const cancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragging.current
+    if (drag === null || ignoresPointer(drag.pointer, event.pointerId) || trayBox.current === null) return
+    dragging.current = null
+    trayBox.current.style.removeProperty('transition')
+    trayBox.current.style.removeProperty('transform')
+  }
 
   // The tray rises from the dock and lies whole in the window: its greatest height is the smaller of its own limit and
   // the room above the dock, from the top of what a person sees (the window, or the box that clips the page) down to
@@ -315,7 +323,7 @@ export function TerminalDock({
             onPointerDown={grab}
             onPointerMove={follow}
             onPointerUp={release}
-            onPointerCancel={release}
+            onPointerCancel={cancel}
           >
             <span className="ms-tray-grip" aria-hidden="true" />
           </div>
