@@ -1210,7 +1210,7 @@ impl ContactOwner {
 
     /// Says why the decision that takes a pairing up cannot be made, or, with `None`, that it can.
     /// Where the words are read, and what takes them away besides this, is
-    /// [`State::shown_reason`]. Words that are already the ones said change nothing, so nothing is
+    /// `State::shown_reason`. Words that are already the ones said change nothing, so nothing is
     /// published and nobody is woken.
     pub fn say_takeup(&self, words: Option<&str>) {
         drop(self.commit(|state, _| {
