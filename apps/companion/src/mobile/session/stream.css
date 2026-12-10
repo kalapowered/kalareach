@@ -75,14 +75,19 @@
 }
 
 /*
- * An image that is not loaded is a faint line with its address and a control. Where the two do not fit
- * side by side, the control goes onto a line of its own, and the whole stays within the bubble (or the
- * sheet). The control breaks its label at spaces alone, so a larger text size moves the layout and
+ * An image that is not loaded is a faint line with its address and a control. The two share a row while
+ * the address keeps a column of 8rem beside the control, and the address breaks within that column. Where
+ * they do not fit so, the control goes onto a line of its own, and the whole stays within the bubble (or
+ * the sheet). The control breaks its label at spaces alone, so a larger text size moves the layout and
  * never breaks the control's word; the address keeps the breaks of the text around it.
  */
 :is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder {
   flex-wrap: wrap;
   max-inline-size: 100%;
+}
+
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder > .faint {
+  flex: 1 1 8rem;
 }
 
 :is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder .text-link {
