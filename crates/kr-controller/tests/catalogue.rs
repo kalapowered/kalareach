@@ -3736,6 +3736,56 @@ mod native_bridges {
     /// A daemon-hosted catalogue over a copy of the bridge generation, applying bridges in the
     /// site.
     fn host(site: &Site) -> Host {
+        host_with_broker(site, Arc::new(kr_plugin_catalogue::UnboundBroker))
+    }
+
+    /// A broker that reports the releases a case names as held by a live binding, and no worker as
+    /// still to answer. A daemon's bridge reports what its workers hold; this host has no worker,
+    /// and a release that no broker reports is forgotten when an installation leaves it.
+    #[cfg(unix)]
+    #[derive(Debug, Default)]
+    struct HoldingBroker {
+        held: std::sync::Mutex<Vec<kr_plugin_catalogue::LiveRelease>>,
+    }
+
+    #[cfg(unix)]
+    impl HoldingBroker {
+        /// Reports exactly these releases as live from now on.
+        fn hold(&self, releases: Vec<kr_plugin_catalogue::LiveRelease>) {
+            *self.held.lock().expect("the held releases") = releases;
+        }
+    }
+
+    #[cfg(unix)]
+    impl kr_plugin_catalogue::BrokerBridge for HoldingBroker {
+        fn live_evidence(
+            &self,
+            _request: &kr_plugin_catalogue::broker::EvidenceRequest,
+        ) -> Option<kr_plugin_sdk::capability::CapabilityEvidence> {
+            None
+        }
+
+        fn admit_proxy(
+            &self,
+            request: &kr_plugin_catalogue::broker::ProxyRequest,
+        ) -> kr_plugin_catalogue::CatalogueResult<kr_plugin_catalogue::broker::ProxyAdmission>
+        {
+            kr_plugin_catalogue::BrokerBridge::admit_proxy(
+                &kr_plugin_catalogue::UnboundBroker,
+                request,
+            )
+        }
+
+        fn live_packages(&self, _revision: u64) -> kr_plugin_catalogue::LivePackages {
+            kr_plugin_catalogue::LivePackages {
+                releases: self.held.lock().expect("the held releases").clone(),
+                pending: Vec::new(),
+            }
+        }
+    }
+
+    /// [`host`], over the broker given.
+    fn host_with_broker(site: &Site, broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>) -> Host {
         let temp = kr_ipc::testing::TempHost::create();
         let environment = temp.environment();
         let environment_id = temp.environment_id();
@@ -3743,7 +3793,7 @@ mod native_bridges {
             &environment,
             &kr_controller::config::Outbound::Direct,
             site.bridges(&environment),
-            Arc::new(kr_plugin_catalogue::UnboundBroker),
+            broker,
             kr_protocol::hostinfo::configuration::EnrolmentBudgets::default(),
             None,
             None,
@@ -5708,15 +5758,21 @@ mod native_bridges {
     /// environment is a build with no tester set.
     #[cfg(unix)]
     async fn tester_seeded(site: &Site, home: &Path) -> Host {
-        tester_seeded_signed_by(site, home).await.0
+        tester_seeded_signed_by(site, home, Arc::new(kr_plugin_catalogue::UnboundBroker))
+            .await
+            .0
     }
 
-    /// What [`tester_seeded`] makes, with the keys that signed the generation's root: a later root
-    /// that those keys signed over is the same lineage, which another repository may hold the
-    /// package's publisher under.
+    /// What [`tester_seeded`] makes, over the broker given, with the keys that signed the
+    /// generation's root: a later root that those keys signed over is the same lineage, which
+    /// another repository may hold the package's publisher under.
     #[cfg(unix)]
-    async fn tester_seeded_signed_by(site: &Site, home: &Path) -> (Host, generations::KeySet) {
-        let host = host(site);
+    async fn tester_seeded_signed_by(
+        site: &Site,
+        home: &Path,
+        broker: Arc<dyn kr_plugin_catalogue::BrokerBridge>,
+    ) -> (Host, generations::KeySet) {
+        let host = host_with_broker(site, broker);
         let generation = built_again(&host, home, None, 1, None).await;
         let trust = generations::tester_trust_pinning_the_published(&generation);
         // The wait for the catalogue's lock is bounded: a holder that never lets go fails the case.
@@ -6457,12 +6513,33 @@ mod native_bridges {
 
         let site = Site::new();
         let home = tempfile::tempdir().expect("a temporary directory");
-        let (host, official_keys) = tester_seeded_signed_by(&site, home.path()).await;
+        // The host's bridge would report the release a worker holds; this host has no worker, so
+        // its broker is told which release is held once the package is installed.
+        let holding = Arc::new(HoldingBroker::default());
+        let (host, official_keys) =
+            tester_seeded_signed_by(&site, home.path(), holding.clone()).await;
         let official_digest = seeded_digest(&host).await;
         let _: wire::PluginInstallResult =
             ok(install_from(&host, "official", &official_digest, true).await);
         let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         let environment_id = host.environment_id;
+        {
+            let first = host
+                .module
+                .catalogue()
+                .lock()
+                .await
+                .installation(environment_id, &claude_code())
+                .expect("the installation's record reads")
+                .expect("the package is installed");
+            holding.hold(vec![kr_plugin_catalogue::LiveRelease {
+                plugin_id: first.plugin_id.clone(),
+                publisher_id: first.publisher_id.clone(),
+                version: first.version.clone(),
+                package_digest: first.package_digest,
+                origin: kr_plugin_catalogue::ReleaseOrigin::of(&first),
+            }]);
+        }
         // Only the first catalogue is enrolled so far: these are its documents.
         let official_documents = kept_indexes(&host);
         assert!(
