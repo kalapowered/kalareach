@@ -248,6 +248,23 @@ describe('the sheet that starts a session, while the host is asked', () => {
     expect(sheet.style.transform).toBe(AT_REST)
     expect(controls.sessionCreates).toHaveLength(1)
   })
+
+  it('lets go of a drag that was under the finger when the wait began, and returns to rest', async () => {
+    const { person } = startApp('held')
+    const sheet = await openNewSession(person)
+    const grip = screen.getByTestId('sheet-grip')
+    act(() => {
+      grip.dispatchEvent(gesture('pointerdown', 200, 1_000))
+    })
+    act(() => {
+      grip.dispatchEvent(gesture('pointermove', 320, 1_016))
+    })
+    expect(sheet.style.transform).toBe('translate3d(0, 120px, 0)')
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    await arrived(sheet)
+    expect(sheet.style.transform).toBe(AT_REST)
+  })
 })
 
 describe('the history entry of a sheet', () => {
