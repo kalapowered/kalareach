@@ -167,13 +167,6 @@ async function made(held: HeldReads, count: number): Promise<void> {
   })
 }
 
-/** Lets the settle time of a control that has just taken the place pass, in real time. */
-async function settled(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
-  })
-}
-
 describe("the phone's session view keeps each read to its own session", () => {
   it('shows nothing of the session it has left, from the first render after the change', async () => {
     const person = userEvent.setup()
@@ -536,6 +529,11 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     })
     expect(sent).toHaveLength(1)
 
+    // The settle time is read on a clock of this case's own, which stands still until the case moves it: the press
+    // lies inside the time however long the page takes to draw and to be queried.
+    let now = performance.now()
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+
     // The composer is empty and still names the conversation it was written for. The agent moves
     // on, and the view has read that before anything more is typed.
     const read = controls.hold('agentCapabilities')
@@ -559,13 +557,14 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
 
     // After the settle time, on this case's own clock, the same press writes the new draft.
     await person.type(field, 'econd')
-    await settled()
+    now += SETTLE_MS + 50
     await person.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => {
       expect(sent).toHaveLength(2)
     })
     expect(sent[1]).not.toEqual(sent[0])
     expect(screen.getByTestId('press-dropped').textContent).toBe('')
+    clock.mockRestore()
   })
 
   it('keeps a draft written before the agent was read to the first conversation it learns', async () => {
