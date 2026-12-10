@@ -111,7 +111,7 @@ fn begun(harness: &Harness, offer: &mut Offered) -> DownloadBeginResult {
     };
     match harness
         .service
-        .confirm_offer_snapshot(&staged, &cancel)
+        .confirm_offer_snapshot(*staged, &cancel)
         .expect("confirms")
     {
         Confirmed::Open(result) => result,
@@ -230,7 +230,7 @@ fn an_offered_file_is_staged_confirmed_and_served_in_two_chunks_from_a_row_with_
 
     let Confirmed::Open(result) = harness
         .service
-        .confirm_offer_snapshot(&staged, &cancel)
+        .confirm_offer_snapshot(*staged, &cancel)
         .expect("confirms")
     else {
         panic!("the copy was ended");
@@ -610,7 +610,8 @@ fn a_cancel_after_the_copy_is_whole_and_before_it_is_confirmed_keeps_the_charge_
         .service
         .cancel_offer(offer_id())
         .expect("ends the offer");
-    assert_eq!(cancelled.staging, vec![staged.transfer_id()]);
+    let transfer_id = staged.transfer_id();
+    assert_eq!(cancelled.staging, vec![transfer_id]);
     assert_eq!(harness.service.staged_byte_len().expect("sums"), total);
     assert_eq!(
         harness
@@ -623,13 +624,31 @@ fn a_cancel_after_the_copy_is_whole_and_before_it_is_confirmed_keeps_the_charge_
 
     let confirmed = harness
         .service
-        .confirm_offer_snapshot(&staged, &cancel)
+        .confirm_offer_snapshot(*staged, &cancel)
         .expect("answers");
     assert!(matches!(confirmed, Confirmed::Cancelled));
-    assert!(chunk(&harness, staged.transfer_id(), 0).is_err());
+    assert!(chunk(&harness, transfer_id, 0).is_err());
     assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
     assert_eq!(payloads_on_disk(&harness), 0);
-    assert_eq!(facts(&harness, staged.transfer_id()).state, "released");
+    assert_eq!(facts(&harness, transfer_id).state, "released");
+}
+
+/// A staged copy that is dropped, with no confirm and no refusal, is left as the staging left it.
+#[test]
+fn a_staged_copy_that_is_dropped_stays_reserving_and_charged() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let cancel = AtomicBool::new(false);
+    let Staged::Ready(staged) = stage(&harness, &mut offer, &cancel).expect("stages") else {
+        panic!("the copy was ended");
+    };
+    let transfer_id = staged.transfer_id();
+    drop(staged);
+    let row = facts(&harness, transfer_id);
+    assert_eq!(row.state, "reserving");
+    assert_eq!(row.reserved, 1000, "the charge stays");
+    assert_eq!(payloads_on_disk(&harness), 1);
+    assert!(chunk(&harness, transfer_id, 0).is_err());
 }
 
 #[test]
@@ -937,9 +956,10 @@ fn the_pass_releases_what_ended_and_not_what_a_chunk_just_extended() {
         .expect("stages")
     {
         Staged::Ready(staged) => {
-            let result = harness.service.confirm_offer_snapshot(&staged, &cancel);
+            let transfer_id = staged.transfer_id();
+            let result = harness.service.confirm_offer_snapshot(*staged, &cancel);
             assert!(matches!(result, Ok(Confirmed::Open(_))));
-            staged.transfer_id()
+            transfer_id
         }
         Staged::Cancelled => panic!("the copy was ended"),
     };

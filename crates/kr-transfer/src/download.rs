@@ -872,6 +872,10 @@ pub enum Staged {
 }
 
 /// A copy of an offered file that is whole and not yet readable.
+///
+/// Confirming it or refusing it takes it by value, so a copy is confirmed or refused once and a
+/// row that is already serving is never closed by a second call. Dropping it without either
+/// leaves the copy reserving and charged until the next start.
 #[derive(Debug)]
 pub struct StagedOffer {
     reserved: SnapshotRow,
@@ -1108,14 +1112,15 @@ impl TransferService {
     ///
     /// The mark is tested before the flip and inside it: the flip is the conditional update of the
     /// row, so an end and the flip cannot both win. When the end wins, this call closes the row,
-    /// removes the payload and gives back the charge.
+    /// removes the payload and gives back the charge. It takes the staged copy by value, so a copy
+    /// is confirmed or refused once, and a second call cannot close a row that already serves.
     ///
     /// # Errors
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the row cannot be written.
     pub fn confirm_offer_snapshot(
         &self,
-        staged: &StagedOffer,
+        staged: StagedOffer,
         cancel: &AtomicBool,
     ) -> Result<Confirmed> {
         let transfer_id = staged.transfer_id();
@@ -1164,7 +1169,7 @@ impl TransferService {
     /// # Errors
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the row cannot be written.
-    pub fn refuse_offer_snapshot(&self, staged: &StagedOffer) -> Result<()> {
+    pub fn refuse_offer_snapshot(&self, staged: StagedOffer) -> Result<()> {
         self.end_reservation(
             &staged.reserved,
             SnapshotState::Failed,
