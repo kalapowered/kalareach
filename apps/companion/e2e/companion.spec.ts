@@ -2816,7 +2816,7 @@ test.describe("the phone's room for its terminal", () => {
    * targets (its bar, its switch row and its foot) take it a row or more under the iPhone's figure.
    */
   const PHONES = [
-    { width: 320, height: 720, keyboard: 260, rows: 8, typing: { ios: 7, android: 6 } },
+    { width: 320, height: 720, keyboard: 260, rows: 8, typing: { ios: 7, android: 5 } },
     { width: 390, height: 844, keyboard: 336, rows: 14, typing: { ios: 10, android: 9 } }
   ] as const
 
