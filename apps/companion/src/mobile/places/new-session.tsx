@@ -2,8 +2,9 @@
  * Starting a session from the phone: the control in the sessions place and the sheet it opens.
  *
  * The session is made on the computer this phone is connected to. The sheet names that computer, lets
- * the person choose where the session starts from the home folder and the folders of the sessions
- * the list already shows (no path is typed), and says whether the computer opens a terminal window
+ * the person choose where the session starts from the folders of the sessions the list already shows,
+ * newest first and chosen at first, and the host's default folder (no path is typed), and says
+ * whether the computer opens a terminal window
  * of its own for it. That last choice belongs to this phone and is kept on it. `Start` asks the host
  * for the session with the parameters the desktop's sheet builds, and opens the new session's screen
  * when the host applies it.
@@ -31,7 +32,7 @@ import { ControlRow, Group } from '../settings/rows'
 
 import './new-session.css'
 
-/** The most folders the sheet offers besides the home folder. */
+/** The most folders the sheet offers besides the default folder. */
 export const MOST_FOLDERS = 5
 
 /** The key this phone keeps the choice of a terminal window under. */
@@ -170,7 +171,7 @@ function Choice({
   readonly group: string
   readonly id: string
   readonly name: string
-  /** The whole path, or null for the home folder, whose path only the host knows. */
+  /** The whole path, or null for the default folder, which only the host names. */
   readonly path: string | null
   readonly checked: boolean
   readonly disabled: boolean
@@ -271,7 +272,9 @@ export function NewSessionSheet({
   )
   const group = useId()
   const heading = useId()
-  const [chosen, setChosen] = useState<string | null>(null)
+  // The folder chosen, or null for the host's default. Each opening starts on the newest folder of
+  // the list, and on the default only where the list has none.
+  const [chosen, setChosen] = useState<string | null>(() => folders[0] ?? null)
   const [windowOpen, setWindowOpen] = useState(() => readWindow(store))
   const [starting, setStarting] = useState(false)
   const [failure, setFailure] = useState<Failure | null>(null)
@@ -293,11 +296,11 @@ export function NewSessionSheet({
   const [wasOpen, setWasOpen] = useState(open)
   const [opened, setOpened] = useState<OpenedUnder | null>(() => (open ? { scope, environmentId } : null))
   if (open !== wasOpen) {
-    // Each opening starts on the home folder, with the window as this phone last kept it, with
+    // Each opening starts on the newest folder, with the window as this phone last kept it, with
     // nothing said about an earlier start, and bound to the connection it was opened under.
     setWasOpen(open)
     if (open) {
-      setChosen(null)
+      setChosen(folders[0] ?? null)
       setWindowOpen(readWindow(store))
       setFailure(null)
       setOpened({ scope, environmentId })
@@ -315,7 +318,8 @@ export function NewSessionSheet({
     if (open && opened !== null && (opened.scope !== scope || !mayStart)) onClose()
   }, [open, opened, scope, mayStart, onClose])
 
-  // A folder that has left the list since it was chosen is no longer offered, and is not started in.
+  // A folder that has left the list since it was chosen is no longer offered, and is not started in:
+  // the default stands in its place.
   const selected = chosen !== null && folders.includes(chosen) ? chosen : null
 
   const start = (): void => {
@@ -346,7 +350,7 @@ export function NewSessionSheet({
         const params: SessionCreateParams = {
           // The environment that was read when the sheet opened: the host refuses a request for another.
           environment_id: under.environmentId ?? info.environment_id,
-          // The home folder is the host's own start: the host is told no folder.
+          // The default folder is the host's own start: the host is told no folder.
           cwd: selected,
           presentation: windowOpen ? 'terminal' : 'invisible',
           shell: null,
@@ -505,18 +509,6 @@ export function NewSessionSheet({
             Start in
           </h2>
           <div className="ms-card" role="radiogroup" aria-labelledby={heading}>
-            <Choice
-              surface={surface}
-              group={group}
-              id={`${group}-home`}
-              name="Home folder"
-              path={null}
-              checked={selected === null}
-              disabled={starting}
-              onChoose={() => {
-                setChosen(null)
-              }}
-            />
             {folders.map((path, index) => (
               <Choice
                 key={path}
@@ -532,6 +524,18 @@ export function NewSessionSheet({
                 }}
               />
             ))}
+            <Choice
+              surface={surface}
+              group={group}
+              id={`${group}-default`}
+              name="Default folder"
+              path={null}
+              checked={selected === null}
+              disabled={starting}
+              onChoose={() => {
+                setChosen(null)
+              }}
+            />
           </div>
         </section>
 
