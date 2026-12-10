@@ -5924,9 +5924,10 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // Let the session settle on its field, so what is put back is the whole of what it did.
       await settledField(page, true, 'a keyboard of 399px, panned 297px', PROGRAM_FIELD)
       // Away from the session while the keyboard is still up: what the destination opens on is not
-      // scrolled by what the session did. The tab bar is under the keyboard, so the tab is pressed
-      // as a pointer would press it, not scrolled to.
-      await page.getByRole('button', { name: /^Needs you/ }).dispatchEvent('click')
+      // scrolled by what the session did. A session has no tab bar: its own bar's way back is the way
+      // out, and the platform has panned the page past it, so it is pressed as a pointer would press it,
+      // not scrolled to.
+      await page.getByRole('button', { name: /^Back to / }).dispatchEvent('click')
       await expect(page.locator('.m-session')).toHaveCount(0)
       expect(
         await page.evaluate(() => {
