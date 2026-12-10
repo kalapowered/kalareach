@@ -9,8 +9,8 @@
 
 import { describe, expect, it } from 'vitest'
 
-// Where the worker names the kinds it records an observed history under.
-import bridge from '../../../crates/kr-worker/src/broker/bridge.rs?raw'
+// Where the worker names the kinds it records a history under.
+import semantic from '../../../crates/kr-worker/src/broker/semantic.rs?raw'
 
 import { RENDERED_NODE_KINDS } from '../src/model/controls'
 import {
@@ -21,16 +21,19 @@ import {
 } from '../src/model/entry-label'
 
 /**
- * The kinds the worker records an observed history under, read from where it names them, so a kind
- * the worker gains is a kind this test requires a label for.
+ * The kinds the worker records a history under, read from where it names them (the closed list
+ * `HistoryKind`, which holds every kind but an agent's own message), so a kind the worker gains is
+ * a kind this test requires a label for.
  */
 function recordedKinds(): string[] {
-  const start = bridge.indexOf('pub const fn kind(self)')
-  expect(start, 'the worker names its observed kinds in `ObservedEvent::kind`').toBeGreaterThan(0)
-  const body = bridge.slice(start, bridge.indexOf('\n    }\n', start))
+  const list = semantic.indexOf('impl HistoryKind {')
+  expect(list, 'the worker lists the kinds of its history as `HistoryKind`').toBeGreaterThan(0)
+  const start = semantic.indexOf('pub const fn as_str(self)', list)
+  expect(start, 'the worker names each kind on the wire in `HistoryKind::as_str`').toBeGreaterThan(list)
+  const body = semantic.slice(start, semantic.indexOf('\n    }\n', start))
   // Every arm names its kind as a string, however it is spaced; an arm that does anything else
   // would leave a kind this test cannot read, so there is none.
-  expect(body, 'every arm of `ObservedEvent::kind` is a plain string').not.toMatch(/=>\s*\{/)
+  expect(body, 'every arm of `HistoryKind::as_str` is a plain string').not.toMatch(/=>\s*\{/)
   const arms = body.split('\n').filter((line) => line.includes('=>'))
   const kinds = [...body.matchAll(/=>\s*"([^"]+)"/g)].map((match) => match[1])
   expect(kinds, 'a kind read for every arm').toHaveLength(arms.length)
@@ -48,7 +51,9 @@ const ENTRY_LABELS = {
   'thread.started': 'Conversation started',
   'thread.continued': 'Conversation continued',
   'thread.ended': 'Conversation ended',
+  'turn.started': 'Turn started',
   'turn.ended': 'Turn ended',
+  'turn.dropped': 'Turn dropped',
   'tool.finished': 'Tool finished',
   'tool.failed': 'Tool failed',
   notification: 'Notice'
@@ -94,7 +99,7 @@ describe('the labels of the history entries (KR-REQ-13.19)', () => {
 
   it('has a label in words for every kind the worker records', () => {
     const kinds = recordedKinds()
-    // Seven observed events and the message an agent writes.
+    // Nine kinds on the worker's list, and the message an agent writes, which is not on it.
     expect(kinds).toEqual(
       expect.arrayContaining([
         'thread.started',
@@ -102,9 +107,13 @@ describe('the labels of the history entries (KR-REQ-13.19)', () => {
         'thread.ended',
         'tool.finished',
         'tool.failed',
-        'notification'
+        'notification',
+        'turn.started',
+        'turn.ended',
+        'turn.dropped'
       ])
     )
+    expect(kinds.length, 'a kind the worker gains is read here').toBeGreaterThanOrEqual(9)
     for (const kind of ['message', ...kinds]) {
       const label = entryLabel(kind)
       expect(label, `the label of ${kind}`).not.toBe(UNKNOWN_ENTRY_LABEL)
