@@ -2797,10 +2797,12 @@ fn open_object_as_noting(
 /// This is the open of an offered file. The descent starts at the root of the path and takes one
 /// name at a time with the plain no-follow step, never through [`RelativeName`], whose portable
 /// name rules would refuse a real file named with a colon, a backslash or a trailing dot: the
-/// path's own text is used as given. A link on the way, or at the last name, is refused; the last
-/// name opens without waiting, so a pipe with no writer is refused at once; and only a regular
-/// file is returned. The handle comes back with its identity, its size and its modification time,
-/// all from one reading of that handle, so nothing has to read the file's metadata again. (On
+/// path's own text is used as given, except for the forms that no Windows reader reads the same
+/// way (see [`split_host_path`]). A link on the way, or at the last name, is refused; on Unix a
+/// device is refused by its name before it is opened; the last name opens without waiting, so a
+/// pipe with no writer is refused at once; and only a regular file is returned. The handle comes
+/// back with its identity, its size and its modification time, all from one reading of that
+/// handle (the one `metadata` call below), so nothing has to read the file's metadata again. (On
 /// Windows the refusal of a reparse point reads the attributes of the same handle once more; that
 /// is the handle again, never the path.)
 ///
