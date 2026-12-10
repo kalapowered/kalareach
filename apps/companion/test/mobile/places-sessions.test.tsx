@@ -449,10 +449,16 @@ describe('the way to start a session in the sessions place', () => {
   /** The control at the end of the place, which the empty list's own button shares its name with. */
   const control = (): HTMLElement | null => screen.queryByTestId('new-session-control')
 
+  /** Waits until the list has been read and its rows stand. */
+  const rowsShown = (): Promise<void> =>
+    waitFor(() => {
+      expect(document.querySelector('.pl-row[data-session]')).not.toBeNull()
+    })
+
   it('shows the control where a computer is reached and the right to create a session is held', async () => {
     const { port } = fakeHost()
     showConnected(port, true)
-    await screen.findAllByTestId('status-pill')
+    await rowsShown()
     const found = await screen.findByTestId('new-session-control')
     expect(found).toHaveAccessibleName('New session')
     expect(found.tagName).toBe('BUTTON')
@@ -462,7 +468,7 @@ describe('the way to start a session in the sessions place', () => {
     const { port, controls } = fakeHost()
     controls.setRights(['session.view'])
     showConnected(port, true)
-    await screen.findAllByTestId('status-pill')
+    await rowsShown()
     expect(control()).toBeNull()
   })
 
@@ -482,7 +488,7 @@ describe('the way to start a session in the sessions place', () => {
         <MobileSessions surface="ios" onOpen={() => undefined} onOpenComputers={() => undefined} connected />
       </AppProvider>
     )
-    await screen.findAllByTestId('status-pill')
+    await rowsShown()
     expect(control()).toBeNull()
   })
 
