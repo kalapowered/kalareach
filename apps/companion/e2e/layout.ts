@@ -1,5 +1,6 @@
 /**
- * The one measure of text that runs out of its box.
+ * The measures of what runs out of its box or past the screen's edge: `overrunning` for text, and
+ * `pastTheEdge` for controls.
  *
  * A box does not say where its text is drawn when the text runs out of it, so a check that reads
  * element boxes passes a long word that spills over a card's edge. This reads the page the way the
@@ -107,6 +108,53 @@ export function overrunning(page: Page, roots: string): Promise<string[]> {
     }
     return found
   }, roots)
+}
+
+/**
+ * The elements that `selector` selects whose boxes reach past the screen's right edge, or past the
+ * right edge of the one box that `within` selects, each named by its label, its words or its class.
+ * Empty when all of them lie inside.
+ *
+ * A control inside a row that scrolls sideways is not past the edge: the row's own scroll reaches it.
+ * A row holds a control only while the row's own box lies inside the edge and the control lies inside
+ * the row's scroll width, so the row itself is held to the edge like anything else, and so is a control
+ * that reaches past the edge outside every such row.
+ */
+export function pastTheEdge(page: Page, selector: string, within?: string): Promise<string[]> {
+  return page.evaluate(
+    ({ query, boundary }) => {
+      const frame = boundary === null ? null : document.querySelector(boundary)
+      if (boundary !== null && frame === null) return [`${boundary}: not in the page`]
+      const edge = frame === null ? window.innerWidth : frame.getBoundingClientRect().right
+      // A box that really scrolls sideways: its content is wider than it is, and it lets the person across.
+      const scrollsSideways = (box: Element): boolean => {
+        const { overflowX } = getComputedStyle(box)
+        return (overflowX === 'auto' || overflowX === 'scroll') && box.scrollWidth > box.clientWidth + 1
+      }
+      // Whether the nearest box above `element` that scrolls sideways holds it: it lies inside the edge
+      // itself, and the element lies inside its scroll width, where its scroll can reach it.
+      const heldByARow = (element: Element): boolean => {
+        for (let each = element.parentElement; each !== null; each = each.parentElement) {
+          if (!scrollsSideways(each)) continue
+          const row = each.getBoundingClientRect()
+          if (row.left < -0.5 || row.right > edge + 0.5) return false
+          const across = element.getBoundingClientRect().right - row.left - each.clientLeft + each.scrollLeft
+          return across <= each.scrollWidth + 0.5
+        }
+        return false
+      }
+      return Array.from(document.querySelectorAll<HTMLElement>(query))
+        .filter((element) => element.getBoundingClientRect().right > edge + 0.5 && !heldByARow(element))
+        .map(
+          (element) =>
+            element.getAttribute('aria-label') ||
+            element.textContent?.trim().slice(0, 24) ||
+            element.className ||
+            element.tagName
+        )
+    },
+    { query: selector, boundary: within ?? null }
+  )
 }
 
 /**
