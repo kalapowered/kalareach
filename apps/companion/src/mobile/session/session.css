@@ -397,7 +397,9 @@
 
 /* Shutting: it goes from where it is, which is where a drag left it. */
 .ms-tray[data-leaving] {
-  animation: ms-fall var(--press) var(--ease-out) forwards;
+  animation: ms-fall var(--press) var(--ease-out);
+  /* The tray stays where the fall ends until it is taken out of the page. */
+  animation-fill-mode: forwards;
   pointer-events: none;
 }
 
