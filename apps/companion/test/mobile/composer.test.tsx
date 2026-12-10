@@ -491,6 +491,38 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
     expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
   })
 
+  it('keeps the files of the draft out of the short form, counts them on the opener, and holds their cards in the whole form', async () => {
+    const person = await underTerminal()
+    fireEvent.change(anyFileInput(), {
+      target: { files: [new File([new Uint8Array(12)], 'notes.pdf', { type: 'application/pdf' })] }
+    })
+
+    // The short form stands with no card and no path, and the opener says how many files the draft holds.
+    const opener = await screen.findByRole('button', { name: 'Show all of the composer. 1 file on the draft' })
+    expect(within(opener).getByText('1')).toBeInTheDocument()
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    expect(screen.queryByTestId('attachment-paths')).toBeNull()
+
+    // The whole form holds the card, inside the box that has a bound and a scroll of its own.
+    await person.click(opener)
+    const cards = await screen.findByTestId('draft-attachments')
+    expect(cards).toHaveTextContent('notes.pdf')
+    expect(cards.closest('.ms-compose')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+
+    // Shut again, the cards go and the count comes back.
+    await person.click(screen.getByRole('button', { name: 'Show less of the composer' }))
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show all of the composer. 1 file on the draft' })).toBeInTheDocument()
+  })
+
+  it('names the opener plainly while the draft holds no file', async () => {
+    await underTerminal()
+    const opener = screen.getByRole('button', { name: 'Show all of the composer' })
+    expect(opener).not.toHaveAttribute('data-files')
+    expect(opener.querySelector('.ms-compose-count')).toBeNull()
+  })
+
   it('interrupts the running turn from the terminal view', async () => {
     const interrupted: string[] = []
     const person = await underTerminal((port) => ({

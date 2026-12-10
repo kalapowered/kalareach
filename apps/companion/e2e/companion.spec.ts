@@ -9,6 +9,7 @@
  * Every screenshot goes under the test artefact directory, and each one is named for the requirement row it closes.
  */
 
+import { Buffer } from 'node:buffer'
 import { platform } from 'node:os'
 
 import { expect, test, type Locator, type Page } from './page-errors'
@@ -123,6 +124,24 @@ async function withUnconfirmedAction(page: Page, sessionId: string): Promise<voi
     },
     { key: SUBMISSIONS_KEY, record: { version: RECORD_VERSION, value: [unconfirmed] } }
   )
+}
+
+/**
+ * Puts one file on the open session's draft, as the person does: the conversation's attach control, the
+ * files choice of its sheet and the file the system's picker returns. The draft is one with the terminal
+ * view's, so the file stands on it there too.
+ */
+async function putFileOnDraft(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Chat' }).click()
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Attach a photo or file' }).click()
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await (await chooser).setFiles({
+    name: 'notes-for-the-next-run.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('a picked file')
+  })
+  await expect(page.getByTestId('draft-attachments')).toBeVisible()
 }
 
 /**
@@ -2920,6 +2939,28 @@ test.describe("the phone's room for its terminal", () => {
     })
   }
 
+  /**
+   * What a finger meets at each of `controls`: the control whole in the window and above `above` px from its top
+   * (where a keyboard begins), and the control itself, or a part of it, under the centre of its box.
+   */
+  async function expectWholeAndFound(controls: ReadonlyArray<readonly [string, Locator]>, above: number): Promise<void> {
+    for (const [name, control] of controls) {
+      await expect(control, `${name} is drawn`).toBeVisible()
+      expect(await hiddenPart(control), `${name} is whole in view`).toBeLessThanOrEqual(1)
+      const read = await control.evaluate((node) => {
+        const box = node.getBoundingClientRect()
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        return {
+          bottom: box.bottom,
+          found: hit !== null && node.contains(hit),
+          at: hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
+        }
+      })
+      expect(read.bottom, `${name} lies above the keyboard`).toBeLessThanOrEqual(above + 1)
+      expect(read.found, `${name}: a hit test at the centre of its box finds ${read.at}`).toBe(true)
+    }
+  }
+
   /** Waits for the page to tell the host the grid its surface shows, and checks the rows it holds. */
   async function expectRoom(page: Page, rows: number, what: string): Promise<void> {
     await expect
@@ -3191,14 +3232,22 @@ test.describe("the phone's room for its terminal", () => {
   // field's line, the key row and the state line keep the height of their content and never overlap, and each lies inside
   // the foot and the window. Both without an action held back and with one (the state line and the reasons then stand).
   for (const surface of ['ios', 'android'] as const) {
-    for (const held of [false, true]) {
-      test(`keeps the field's line, the key row and the state line whole and apart at 320×568 with the largest text on ${surface}${held ? ', sending held back' : ''}`, async ({
+    for (const [held, withFile] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true]
+    ] as const) {
+      test(`keeps the field's line, the key row and the state line whole and apart at 320×568 with the largest text on ${surface}${held ? ', sending held back' : ''}${withFile ? ', with a file on the draft' : ''}`, async ({
         page
       }) => {
         if (held) await withUnconfirmedAction(page, SESSION_MAIN)
         await withTextSize(page, '312%')
         await page.setViewportSize({ width: 320, height: 568 })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        // The draft is one with the conversation's: the file goes on it there, and the terminal view's short form
+        // shows no card of it.
+        if (withFile) await putFileOnDraft(page)
         await page.getByRole('tab', { name: 'Terminal' }).click()
         await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
         await takeControl(page)
@@ -3246,7 +3295,53 @@ test.describe("the phone's room for its terminal", () => {
         } else {
           await expectRoom(page, 1, `text at 312% at 320×568 on ${surface}`)
         }
-        await still(page, `foot-13.19-${surface}-320x568-312${held ? '-held' : ''}`)
+        await still(page, `foot-13.19-${surface}-320x568-312${held ? '-held' : ''}${withFile ? '-file' : ''}`)
+      })
+    }
+  }
+
+  // KR-REQ-13.12, KR-REQ-13.19: a file on the draft, sending held back and a keyboard up, at 320 by 568 at the
+  // largest text. The file's card stands in the composer's whole form, in the box that has a bound, so the short
+  // form takes no more of the foot than it did without the file: every control of the foot is whole above the
+  // keyboard, a hit test at the centre of each finds it, and the terminal keeps the row that it is held to. The
+  // opener says that the draft holds a file.
+  for (const surface of ['ios', 'android'] as const) {
+    for (const typing of ['program', 'composer'] as const) {
+      test(`keeps the foot's controls whole and reached with a file on the draft, sending held back and the keyboard up for the ${typing} on ${surface}`, async ({
+        page
+      }) => {
+        const covered = 260
+        await withUnconfirmedAction(page, SESSION_MAIN)
+        await withTextSize(page, '312%')
+        await page.setViewportSize({ width: 320, height: 568 })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+        await putFileOnDraft(page)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+        await takeControl(page)
+        await expect(page.getByTestId('draft-attachments'), 'the short form holds no card').toHaveCount(0)
+        await expect(page.getByTestId('composer-form'), 'the opener counts the file').toHaveAttribute('data-files', '1')
+        await page.getByLabel(typing === 'program' ? 'Type to the program' : 'Message this session').focus()
+        await keyboard(page, covered)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-typing', typing)
+        const controls: Array<readonly [string, Locator]> = [
+          ['the Chat tab', page.getByRole('tab', { name: 'Chat' })],
+          ...(typing === 'program'
+            ? ([
+                ['the key row', page.getByRole('group', { name: 'Terminal keys' })],
+                ['the control that opens the tray', page.getByRole('button', { name: 'More keys and options' })],
+                ['the switch that takes control', page.getByRole('switch', { name: 'Take control' })]
+              ] as const)
+            : ([
+                ['the field', page.getByLabel('Message this session')],
+                ['the opener of the whole form', page.getByTestId('composer-form')],
+                ['the attach control', page.getByRole('button', { name: 'Attach a photo or file' })],
+                ['Send', page.getByRole('button', { name: 'Send', exact: true })]
+              ] as const))
+        ]
+        await expectWholeAndFound(controls, 568 - covered)
+        await expectRoom(page, 1, `a file on the draft, sending held back, the keyboard up, text at 312% on ${surface}`)
+        await still(page, `foot-13.19-${surface}-320x568-312-held-file-${typing}`)
       })
     }
   }

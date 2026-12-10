@@ -1605,6 +1605,12 @@ export function MobileSession({
   const showsComposer = pane === 'semantic' || (dockStands && submitOffer.offered)
   // The short form is the conversation's with a keyboard up, and the terminal view's until it is opened.
   const shortForm = pane === 'terminal' ? !composerOpen : keyboardUp
+  // The draft's files stand as cards and paths in the composer. In the terminal view they stand only in its whole
+  // form, inside the box that has a bound and a scroll of its own: a card can be taller than the screen at a large
+  // text size, and nothing in the foot outside that box has a bound. The short form shows their count on the control
+  // that opens the whole form.
+  const draftFileCount = draft.attachments.length + pairedFiles.found.length
+  const showsFiles = pane !== 'terminal' || (showsComposer && composerOpen)
   // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
   // the change waits for the pointer's release.
   const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
@@ -1950,7 +1956,22 @@ export function MobileSession({
           {/* The status line stands first in the foot, the composer's short form under it, the keys last. */}
           {dockStands ? thinLine : null}
 
-          {draft.attachments.length > 0 || pairedFiles.found.length > 0 ? (
+          {/*
+           * The composer: in the conversation its whole form or, with a keyboard up, its short form; in the terminal
+           * view, where the host offers a send, its short form above the keys, one draft with the conversation. The
+           * session says which of the field and the keys stands while a keyboard is up (`data-typing`). The draft's
+           * files stand first in it.
+           */}
+          <div
+            className="ms-compose"
+            onFocus={(event) => {
+              if (event.target instanceof HTMLTextAreaElement) setInComposer(true)
+            }}
+            onBlur={(event) => {
+              if (event.target instanceof HTMLTextAreaElement) setInComposer(false)
+            }}
+          >
+          {showsFiles && draftFileCount > 0 ? (
             <div className="m-attachments" data-testid="draft-attachments">
               {draft.attachments.map((attachment) => {
                 const row = paired ? (pairedFiles.rows.get(attachment.localId) ?? waitingRow(attachment, filesShown)) : null
@@ -2008,7 +2029,7 @@ export function MobileSession({
             </div>
           ) : null}
           {/* A paired host gives no path for a file: its files are on the draft as cards above. */}
-          {paired ? null : (
+          {paired || !showsFiles ? null : (
             <AttachmentPaths
               sessionId={sessionId}
               subject={nameSession}
@@ -2016,21 +2037,6 @@ export function MobileSession({
               target={target}
             />
           )}
-
-          {/*
-           * The composer: in the conversation its whole form or, with a keyboard up, its short form; in the terminal
-           * view, where the host offers a send, its short form above the keys, one draft with the conversation. The
-           * session says which of the field and the keys stands while a keyboard is up (`data-typing`).
-           */}
-          <div
-            className="ms-compose"
-            onFocus={(event) => {
-              if (event.target instanceof HTMLTextAreaElement) setInComposer(true)
-            }}
-            onBlur={(event) => {
-              if (event.target instanceof HTMLTextAreaElement) setInComposer(false)
-            }}
-          >
           {showsComposer ? (
             <label className="visually-hidden" htmlFor={`composer-${sessionId}`}>
               Message this session
@@ -2137,8 +2143,15 @@ export function MobileSession({
                     type="button"
                     className="ms-attach-button ms-compose-more"
                     data-testid="composer-form"
-                    aria-label={composerOpen ? 'Show less of the composer' : 'Show all of the composer'}
+                    aria-label={
+                      composerOpen
+                        ? 'Show less of the composer'
+                        : draftFileCount === 0
+                          ? 'Show all of the composer'
+                          : `Show all of the composer. ${String(draftFileCount)} ${draftFileCount === 1 ? 'file' : 'files'} on the draft`
+                    }
                     aria-expanded={composerOpen}
+                    data-files={composerOpen || draftFileCount === 0 ? undefined : draftFileCount}
                     style={{ minBlockSize: target, minInlineSize: target }}
                     onPointerDown={guard.pressed}
                     onClick={() => {
@@ -2146,6 +2159,11 @@ export function MobileSession({
                     }}
                   >
                     <span aria-hidden="true">{composerOpen ? '▾' : '▴'}</span>
+                    {composerOpen || draftFileCount === 0 ? null : (
+                      <span className="ms-compose-count" aria-hidden="true">
+                        {draftFileCount}
+                      </span>
+                    )}
                   </button>
                 ) : null}
                 <AttachControl

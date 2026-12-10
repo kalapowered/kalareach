@@ -408,6 +408,22 @@
   line-height: 1;
 }
 
+/*
+ * While the whole form is shut, the opener carries the count of the draft's files under its mark: their cards stand
+ * in the whole form, and this is how the short form says that they are there. The count has the mark's own size, so
+ * the opener keeps its round target at every text size.
+ */
+.ms-compose-more[data-files] {
+  gap: 1px;
+}
+
+.ms-compose-count {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
 .ms-attach-button:focus-visible,
 .ms-send-more:focus-visible,
 .ms-key:focus-visible {
