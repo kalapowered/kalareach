@@ -1203,6 +1203,126 @@ async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
     host.stop().await;
 }
 
+/// A phone that has host `kept` in use and host `other` listed and seen, and an attempt that waits
+/// for host `stopped`, whose pairing is recorded: the state in which a stop writes the file.
+struct BeforeAStop {
+    phone: Phone,
+    kept: Host,
+    other: Host,
+    stopped: Host,
+}
+
+/// Makes the phone of [`BeforeAStop`], with `kept` taken up.
+async fn before_a_stop(owner: &DeviceKeys) -> BeforeAStop {
+    let kept = Host::start(owner).await;
+    let other = Host::start(owner).await;
+    let stopped = Host::start(owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record_kept = list_without_an_application(data.path(), &kept, "Studio");
+    let record_other = list_without_an_application(data.path(), &other, "Desk");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record_kept))),
+        seen: marks_of(&[record_kept, record_other]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &kept);
+    assert_eq!(
+        until_in_use(&phone.companion, TAKEN_WITHIN).await,
+        Some(declared_by(&kept)),
+        "the first host is the one in use"
+    );
+    until_no_choice_is_under_way(&phone.companion).await;
+    let record_stopped = paired_with(&stopped, "Dock");
+    let device = phone.companion.device();
+    device
+        .pairing()
+        .hosts
+        .keep_attempt(&attempt_for(&record_stopped))
+        .expect("the attempt waits for its owner");
+    device
+        .pairing()
+        .hosts
+        .record(record_stopped)
+        .expect("the pairing is recorded");
+    BeforeAStop {
+        phone,
+        kept,
+        other,
+        stopped,
+    }
+}
+
+/// A stop that finds the file of the earlier form migrates it first: the host the person chose stays
+/// in use, every listed pairing is seen, and no decision takes another host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_over_a_use_file_of_the_earlier_form_keeps_the_choice_and_owes_no_other_host() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let before = before_a_stop(&owner).await;
+    let companion = &before.phone.companion;
+    std::fs::write(
+        before.phone.data.path().join("command-host"),
+        declared_by(&before.kept).to_string(),
+    )
+    .expect("the file of the earlier build is written");
+
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop ends the attempt");
+    let listed = listed_by(companion);
+    let kept = listed
+        .iter()
+        .find(|each| each.host_device_id == declared_by(&before.kept))
+        .expect("the chosen host is listed");
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: Some(Mark::of(&PairingId::of(kept))),
+            seen: marks_of(&listed),
+        }),
+        "the file is migrated and the stop applied: the choice stands and every pairing is seen"
+    );
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&before.kept)),
+        "no decision takes another host"
+    );
+    before.kept.stop().await;
+    before.other.stop().await;
+    before.stopped.stop().await;
+}
+
+/// A stop that finds a damaged file replaces it as an absent file is made: nothing in use and every
+/// listed pairing seen, so no decision takes a host that the person did not choose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_over_a_damaged_use_file_sees_every_pairing_and_no_decision_takes_a_host() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let before = before_a_stop(&owner).await;
+    let companion = &before.phone.companion;
+    std::fs::write(before.phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop ends the attempt");
+    let listed = listed_by(companion);
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed),
+        }),
+        "the damaged file is replaced: nothing in use and every pairing seen"
+    );
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes a host");
+    before.kept.stop().await;
+    before.other.stop().await;
+    before.stopped.stop().await;
+}
+
 /// The words of the connection's state that say why no connection is held, or none.
 fn reason_of(companion: &Companion) -> String {
     companion

@@ -1003,13 +1003,36 @@ impl Device {
             if named.is_empty() {
                 return Ok(());
             }
-            let mut state = match usefile::read(&self.use_file) {
+            // A file of the earlier form is brought to the shape this build reads first, so the
+            // choice it holds stays and every listed pairing is seen; the stop is applied to that.
+            let mut read = usefile::read(&self.use_file);
+            if matches!(read, UseRead::Old(_)) {
+                self.migrate_now()?;
+                read = usefile::read(&self.use_file);
+            }
+            // A damaged file is replaced as an absent one is made: nothing in use and every listed
+            // pairing seen, so no pairing that the person did not choose is owed afterwards.
+            let mut replaces = false;
+            let mut state = match read {
                 UseRead::State(state) => state,
                 UseRead::Absent => usefile::UseState {
                     in_use: None,
                     seen: marks_of(&listed),
                 },
-                UseRead::Invalid(_) | UseRead::Old(_) => usefile::UseState::default(),
+                UseRead::Old(_) => {
+                    return Err(unsaved("the saved choice of host is still of an earlier shape"));
+                }
+                UseRead::Invalid(words) => {
+                    tracing::warn!(
+                        %words,
+                        "the file that keeps the host in use is replaced: no host is in use and every listed pairing is seen"
+                    );
+                    replaces = true;
+                    usefile::UseState {
+                        in_use: None,
+                        seen: marks_of(&listed),
+                    }
+                }
                 UseRead::Unreadable(words) => {
                     return Err(CommandError::local_failure(format!(
                         "this computer could not read its saved choice of host: {words}"
@@ -1018,10 +1041,14 @@ impl Device {
             };
             let before = state.seen.len();
             state.seen.extend(named);
-            if state.seen.len() == before {
+            if state.seen.len() == before && !replaces {
                 return Ok(());
             }
-            let cached = *lock(&self.in_use);
+            let cached = if replaces {
+                None
+            } else {
+                *lock(&self.in_use)
+            };
             if self.write_use_if(&listed, &state, cached)? {
                 Ok(())
             } else {
@@ -1040,10 +1067,20 @@ impl Device {
     /// Returns a local failure with the words of the failure while the file is not on disk, and
     /// then an attempt stays refused.
     pub fn migrate(&self) -> Result<()> {
-        let mut unmigrated = lock(&self.unmigrated);
-        if unmigrated.is_none() {
+        if lock(&self.unmigrated).is_none() {
             return Ok(());
         }
+        self.migrate_now()
+    }
+
+    /// Brings the file to the shape this build reads, whether or not the device opened without it:
+    /// a stop that finds a file of the earlier shape does this before it writes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure with the words of the failure while the file is not on disk.
+    fn migrate_now(&self) -> Result<()> {
+        let mut unmigrated = lock(&self.unmigrated);
         match migrated(&self.pairing, &self.use_file) {
             Ok(in_use) => {
                 *lock(&self.in_use) = in_use;
