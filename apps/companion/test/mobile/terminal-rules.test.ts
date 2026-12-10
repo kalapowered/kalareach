@@ -1,7 +1,7 @@
 /**
- * The rules of the terminal view that need no screen: which fact its one status line says, the room
- * the program's screen has and the floor under it, what a composition may send, and when a drag
- * closes the tray.
+ * The rules of the terminal view that need no screen: which fact its one status line says, where the
+ * body rests under the program's screen and how many keys stand whole, what a composition may send,
+ * and when a drag closes the tray.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { compositionSends } from '../../src/terminal/composition'
 import { dismissByDrag, dragOffset, ignoresPointer, speedOf } from '../../src/mobile/model/tray-drag'
 import { statusLineOf, lostWords, type StatusFacts } from '../../src/mobile/model/terminal-status'
-import { bodyRoom, endRest, keysInView, rowsThatFit, toldFits } from '../../src/mobile/model/terminal-room'
+import { endRest, keysInView } from '../../src/mobile/model/terminal-room'
 
 const NOTHING: StatusFacts = {
   lost: null,
@@ -77,24 +77,6 @@ describe('the status line', () => {
 })
 
 describe('the room of the program’s screen', () => {
-  it('counts the whole rows that fit once the grid’s padding is taken', () => {
-    expect(rowsThatFit(100, 10, 10)).toBe(9)
-    expect(rowsThatFit(5, 10, 10)).toBe(0)
-    expect(rowsThatFit(100, 0, 0)).toBe(0)
-  })
-
-  it('tells the size that fits the room from one that is a row short or a row over', () => {
-    expect(toldFits(9, 100, 10, 10)).toBe(true)
-    expect(toldFits(8, 100, 10, 10)).toBe(false)
-    expect(toldFits(10, 100, 10, 10)).toBe(false)
-  })
-
-  it('keeps the view at its floor and says how far the body scrolls for it', () => {
-    expect(bodyRoom(300, 90)).toEqual({ view: 300, scroll: 0 })
-    expect(bodyRoom(60, 90)).toEqual({ view: 90, scroll: 30 })
-    expect(bodyRoom(-5, 90)).toEqual({ view: 90, scroll: 90 })
-  })
-
   it('rests a scrolling body at its end and leaves one that does not scroll alone', () => {
     expect(endRest(100, 160, 0)).toBe(60)
     expect(endRest(100, 160, 60)).toBeNull()
