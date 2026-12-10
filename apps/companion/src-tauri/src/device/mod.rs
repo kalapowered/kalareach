@@ -1308,14 +1308,18 @@ impl Device {
     }
 
     /// Tries again to bring the file that keeps the host in use to the shape this build reads, when
-    /// the device opened without it. Nothing happens when it did not.
+    /// the device opened without it, and when the file is now of the earlier form: a file that could
+    /// not be read at the open and can be read in that form later is migrated here, so the choice
+    /// does not stay unknown until a person acts. Nothing happens otherwise.
     ///
     /// # Errors
     ///
     /// Returns why the file is not on disk, the list of hosts that could not be read or the file that
     /// could not be written, and then an attempt stays refused.
     pub fn migrate(&self) -> std::result::Result<(), NotMigrated> {
-        if lock(&self.unmigrated).is_none() {
+        if lock(&self.unmigrated).is_none()
+            && !matches!(usefile::read(&self.use_file), UseRead::Old(_))
+        {
             return Ok(());
         }
         self.migrate_now()

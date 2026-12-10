@@ -741,6 +741,39 @@ async fn a_file_that_cannot_be_read_is_not_migrated_and_a_pairing_is_still_allow
     host.stop().await;
 }
 
+/// A file that could not be read when the application opened and can be read in the earlier form
+/// later is migrated by the next decision: the choice does not stay unknown until a person acts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_later_is_migrated() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    let file = data.path().join("command-host");
+    std::fs::create_dir(&file).expect("a directory stands where the file is read");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    assert!(
+        matches!(companion.device().use_read(), UseRead::Unreadable(_)),
+        "the file cannot be read at the start"
+    );
+
+    std::fs::remove_dir(&file).expect("the place is free");
+    std::fs::write(&file, declared_by(&host).to_string())
+        .expect("the file of the earlier build can be read now");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the host that the earlier build chose is in use without a person's act"
+    );
+    assert!(
+        matches!(companion.device().use_read(), UseRead::State(_)),
+        "the file is migrated to the shape this build reads"
+    );
+    host.stop().await;
+}
+
 /// A forget whose first write fails removes nothing: the host stays listed and in use, its
 /// connection stays, and the words say why. Once the write can be made the forget goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
