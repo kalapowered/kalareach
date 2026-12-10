@@ -560,12 +560,13 @@ fn copy_into(source: &Path, directory: &Path, name: &str) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_first_owner_invitation_is_confirmed_at_the_terminal() {
     let host = Host::start().await;
-    let mut terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
-    terminal
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    terminal.writer.write_all(b"pair\r").expect("typed");
-    terminal.writer.flush().expect("flushed");
+    let terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    terminal.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     terminal
         .output
         .expect("kr pair confirm ", "kr issues the invitation");
@@ -693,12 +694,13 @@ async fn the_first_owner_is_not_confirmed_where_an_environment_cannot_be_read() 
 async fn the_first_owner_is_confirmed_outside_a_live_session() {
     let host = Host::start().await;
     let _session = host.session("exec cat");
-    let mut terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
-    terminal
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    terminal.writer.write_all(b"pair\r").expect("typed");
-    terminal.writer.flush().expect("flushed");
+    let terminal = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    terminal.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     let (succeeded, printed) = terminal.finish();
     assert!(succeeded, "kr pair invite: {printed}\n{}", host.log());
     assert!(printed.contains("kr pair confirm "), "{printed}");
@@ -825,12 +827,13 @@ async fn the_guided_pairing_is_not_started_inside_a_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_it_is_withdrawn() {
     let host = Host::start().await;
-    let mut terminal = host.on_terminal(&["pair", "--direct"], &[]);
-    terminal
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    terminal.writer.write_all(b"pair\r").expect("typed");
-    terminal.writer.flush().expect("flushed");
+    let terminal = host.on_terminal(&["pair", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    terminal.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     terminal.output.expect(
         "Scan this QR code with the new device",
         "kr issues the invitation",
@@ -877,12 +880,11 @@ async fn the_guided_pairing_issues_the_owner_invitation_and_ends_cancelled_when_
     );
 
     // The invitation the subcommand issues is the same one: what the host holds of it is the same.
-    let mut plain = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
-    plain
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    plain.writer.write_all(b"pair\r").expect("typed");
-    plain.writer.flush().expect("flushed");
+    let plain = host.on_terminal(&["pair", "invite", "--owner", "--direct"], &[]);
+    plain.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     plain
         .output
         .expect("kr pair confirm ", "kr issues the invitation");
@@ -915,12 +917,11 @@ fn invitation_in(printed: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_guided_pairing_is_refused_while_the_first_runs() {
     let host = Host::start().await;
-    let mut first = host.on_terminal(&["pair", "--direct"], &[]);
-    first
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    first.writer.write_all(b"pair\r").expect("typed");
-    first.writer.flush().expect("flushed");
+    let first = host.on_terminal(&["pair", "--direct"], &[]);
+    first.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     first.output.expect(
         "Scan this QR code with the new device",
         "kr issues the invitation",

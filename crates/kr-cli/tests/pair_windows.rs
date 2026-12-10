@@ -218,7 +218,7 @@ impl Host {
         OnConsole {
             child,
             output,
-            writer,
+            _writer: writer,
             _master: pty.master,
         }
     }
@@ -360,21 +360,12 @@ async fn the_first_owner_is_not_confirmed_without_a_terminal() {
 struct OnConsole {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     output: ConsoleOutput,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// Kept so that the console's input stays open while the command runs.
+    _writer: Arc<Mutex<Box<dyn Write + Send>>>,
     _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
 impl OnConsole {
-    /// Types some bytes at the console.
-    fn type_in(&mut self, bytes: &[u8]) {
-        let mut writer = self
-            .writer
-            .lock()
-            .expect("the console writer is not poisoned");
-        writer.write_all(bytes).expect("typed");
-        writer.flush().expect("flushed");
-    }
-
     /// Waits for the command to end and its console to show `last`, and returns whether it
     /// succeeded and what it printed.
     ///
@@ -511,11 +502,13 @@ impl ConsoleOutput {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_first_owner_invitation_is_confirmed_at_a_console() {
     let host = Host::start().await;
-    let mut console = host.on_console(&["pair", "invite", "--owner", "--direct"], &[]);
-    console
-        .output
-        .expect("Type pair to issue the invitation", "kr asks the person");
-    console.type_in(b"pair\r");
+    let console = host.on_console(&["pair", "invite", "--owner", "--direct"], &[]);
+    // No word is asked: the invitation is issued at once, with the first owner's sentence above
+    // its code.
+    console.output.expect(
+        "The device that you approve becomes its owner",
+        "kr says what the device becomes",
+    );
     let (succeeded, printed) = console.finish("kr pair confirm ");
     assert!(succeeded, "kr pair invite: {printed}\n{}", host.log());
     assert!(

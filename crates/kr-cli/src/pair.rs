@@ -11,9 +11,11 @@
 //!   and asks for the effect again every second until the host spends that confirmation, or until
 //!   the challenge runs out.
 //! * **A host with no owner yet.** The first owner is established here, at this terminal. The
-//!   person confirms at the controlling terminal, typing `pair` to issue the owner invitation and,
-//!   to approve the device that answers it, the verification value that device shows; to establish
-//!   the host's clock the person reads the time the host gives and types `clock`. The command
+//!   person confirms at the controlling terminal: the owner invitation is issued at once, because
+//!   the person has typed the command at this terminal under the guard below, and is shown with a
+//!   sentence that says what the device that answers becomes; to approve the device that answers
+//!   it the person types the verification value that device shows; to establish the host's clock
+//!   the person reads the time the host gives and types `clock`. The command
 //!   then answers the challenge on the `local_bootstrap_terminal` channel with a key it makes for
 //!   that one answer. The host takes that channel only while it has no owner, and only for issuing
 //!   a personal owner invitation, approving the device that answers it and establishing its
@@ -77,9 +79,6 @@ use crate::stdout_line;
 
 /// How often the command asks again while an owner device has not confirmed yet.
 pub const OWNER_DEVICE_POLL: Duration = Duration::from_secs(1);
-
-/// What a person types to issue a host's first owner invitation.
-pub const ISSUE_WORD: &str = "pair";
 
 /// What a person types to establish the host's clock again.
 pub const CLOCK_WORD: &str = "clock";
@@ -145,11 +144,11 @@ async fn invite(
     build_id: &BuildId,
 ) -> Result<()> {
     let environment = resolve::select(paths, arguments.environment.as_deref())?;
-    let invited = issue(&environment, arguments, build_id).await?;
+    let issued = issue(&environment, arguments, build_id).await?;
     if json {
-        output::document(&invitation_document(&invited));
+        output::document(&invitation_document(&issued.invited));
     } else {
-        show_invitation(&invited, arguments, &environment)?;
+        show_invitation(&issued, arguments, &environment)?;
     }
     Ok(())
 }
@@ -160,7 +159,7 @@ async fn issue(
     environment: &resolve::KnownEnvironment,
     arguments: &PairInviteArguments,
     build_id: &BuildId,
-) -> Result<PairInviteResult> {
+) -> Result<IssuedInvitation> {
     let (grant_kind, mut proposed_grant) = proposal(
         arguments,
         kr_ipc::now_ms().get(),
@@ -186,27 +185,41 @@ async fn issue(
     });
     let ceremony = Ceremony::Issue {
         owner: grant_kind == InviteGrantKind::PersonalOwner,
+        first_owner: std::cell::Cell::new(false),
     };
     let answer = confirmed(&mut client, target, subject, &ceremony, &effect, build_id)
         .await
         .map_err(capacity_in_its_own_words)?;
-    decode(&answer)
+    let invited = decode(&answer)?;
+    let first_owner = matches!(&ceremony, Ceremony::Issue { first_owner, .. } if first_owner.get());
+    Ok(IssuedInvitation {
+        invited,
+        first_owner,
+    })
+}
+
+/// An invitation that was issued, and whether it is the first owner's: the host had no owner and
+/// the confirmation was made at this terminal.
+struct IssuedInvitation {
+    invited: PairInviteResult,
+    first_owner: bool,
 }
 
 /// Shows an invitation, as `kr pair invite` shows it without `--json`.
 fn show_invitation(
-    invited: &PairInviteResult,
+    issued: &IssuedInvitation,
     arguments: &PairInviteArguments,
     environment: &resolve::KnownEnvironment,
 ) -> Result<()> {
     output::lines(&describe_invitation(
-        invited,
+        &issued.invited,
         kr_ipc::now_ms().get(),
         true,
         arguments
             .environment
             .is_some()
             .then_some(environment.environment_id),
+        issued.first_owner,
     )?);
     Ok(())
 }
@@ -446,8 +459,13 @@ enum Effect {
 
 /// What the person at this terminal confirms, when the host has no owner yet.
 enum Ceremony<'a> {
-    /// Issuing an invitation; `owner` when it proposes a personal owner grant.
-    Issue { owner: bool },
+    /// Issuing an invitation; `owner` when it proposes a personal owner grant. `first_owner` is set
+    /// where the host had no owner and this terminal confirmed: the invitation is then shown with
+    /// the sentence that says what the device that answers becomes.
+    Issue {
+        owner: bool,
+        first_owner: std::cell::Cell<bool>,
+    },
     /// Approving the device that answered an invitation.
     Approve { candidate: &'a PairCandidateView },
     /// Trusting this host's clock again, which reads `reading_ms` now.
@@ -461,11 +479,11 @@ impl Ceremony<'_> {
     /// asked of the person.
     fn bootstrap_permits(&self) -> Result<()> {
         match self {
-            Self::Issue { owner: false } => Err(refused(
+            Self::Issue { owner: false, .. } => Err(refused(
                 ErrorCode::PermissionDenied,
                 "this host has no owner yet: pair its first owner with `kr pair invite --owner`",
             )),
-            Self::Issue { owner: true }
+            Self::Issue { owner: true, .. }
             | Self::Approve { .. }
             | Self::EstablishClock { .. }
             | Self::EndExclusive => Ok(()),
@@ -514,19 +532,10 @@ impl Ceremony<'_> {
         display: Option<&ConfirmationDisplay>,
     ) -> Result<()> {
         match self {
-            Self::Issue { .. } => {
-                terminal.say(&stdout_line!(
-                    "This host has no owner yet. The device that answers this invitation becomes \
-                     its first owner, with every right over this host until it is revoked."
-                ))?;
-                let typed = terminal.ask(&stdout_line!(
-                    "Type {} to issue the invitation: ",
-                    ISSUE_WORD
-                ))?;
-                if typed.trim() != ISSUE_WORD {
-                    return Err(not_confirmed("the invitation was not issued"));
-                }
-            }
+            // The person already typed this command at this terminal, under the guard that the
+            // first owner's confirmation has: no word is asked. The invitation is shown with the
+            // sentence that says what the device that answers becomes.
+            Self::Issue { first_owner, .. } => first_owner.set(true),
             Self::Approve { candidate } => {
                 terminal.say(&stdout_line!(
                     "{} ({}) answered this invitation, and becomes this host's first owner if you \
@@ -1069,8 +1078,15 @@ pub fn describe_invitation(
     now_ms: u64,
     draw: bool,
     environment: Option<EnvironmentId>,
+    first_owner: bool,
 ) -> Result<Vec<Line>> {
-    invitation_lines(invited, now_ms, draw, Next::Commands(environment))
+    invitation_lines(
+        invited,
+        now_ms,
+        draw,
+        Next::Commands(environment),
+        first_owner,
+    )
 }
 
 /// What an invitation's description says after the invitation itself.
@@ -1085,27 +1101,37 @@ enum Next {
 
 /// Shows an invitation as the guided pairing shows it: as `kr pair invite` shows it, without the
 /// commands that approve the device by hand.
-fn show_guided_invitation(invited: &PairInviteResult) -> Result<()> {
+fn show_guided_invitation(invited: &PairInviteResult, first_owner: bool) -> Result<()> {
     output::lines(&invitation_lines(
         invited,
         kr_ipc::now_ms().get(),
         true,
         Next::Nothing,
+        first_owner,
     )?);
     Ok(())
 }
+
+/// What the person is told about the first owner, directly above the code.
+const FIRST_OWNER_SENTENCE: &str = "This computer has no owner yet. The device that you approve \
+    becomes its owner, with full control until you revoke it.";
 
 fn invitation_lines(
     invited: &PairInviteResult,
     now_ms: u64,
     draw: bool,
     next: Next,
+    first_owner: bool,
 ) -> Result<Vec<Line>> {
     let mut lines = vec![stdout_line!(
         "Invitation {}, open {}.",
         invited.invitation_id,
         remaining(invited.expires_at_ms.get(), now_ms)
     )];
+    // The sentence is the last line before the code, so that it stays on the screen with it.
+    if first_owner {
+        lines.push(stdout_line!("{}", FIRST_OWNER_SENTENCE));
+    }
     let qr = match &invited.entry {
         InviteEntry::Code {
             rendezvous_origin,
@@ -1621,7 +1647,7 @@ mod tests {
                 qr_text: QrText::new(text.as_str()).expect("QR text"),
             },
         };
-        let shown = describe_invitation(&invited, now, true, None)
+        let shown = describe_invitation(&invited, now, true, None, false)
             .expect("a description")
             .iter()
             .map(|line| line.text().to_owned())
@@ -1642,6 +1668,53 @@ mod tests {
         assert_eq!(document["mode"], "code");
         assert_eq!(document["code"], "4XkP-Qm7-Zr2");
         assert_eq!(document["rendezvous_origin"], "https://reach.kala.to");
+    }
+
+    /// The first owner's invitation says what the device that answers becomes, and the sentence is
+    /// the last line before the code, so that a terminal of 24 rows shows both.
+    #[test]
+    fn the_first_owner_sentence_is_the_line_directly_above_the_code() {
+        let now = 1_764_000_000_000;
+        let origin = RendezvousOrigin::new("https://reach.kala.to").expect("an origin");
+        let code = ShortCode::new("4XkP-Qm7-Zr2").expect("a code");
+        let text = QrPayload::Code(CodeQrPayload {
+            rendezvous_origin: origin.clone(),
+            code: code.clone(),
+        })
+        .to_text()
+        .expect("the payload's text");
+        let invited = PairInviteResult {
+            invitation_id: InvitationId::new(Uuid::from_bytes([9; 16])),
+            expires_at_ms: TimestampMs::new(now + 5 * 60_000),
+            entry: InviteEntry::Code {
+                rendezvous_origin: origin,
+                code,
+                qr_text: QrText::new(text.as_str()).expect("QR text"),
+            },
+        };
+        let lines_of = |first_owner: bool, next: Next| {
+            invitation_lines(&invited, now, false, next, first_owner)
+                .expect("a description")
+                .iter()
+                .map(|line| line.text().to_owned())
+                .collect::<Vec<_>>()
+        };
+        for next in [Next::Nothing, Next::Commands(None)] {
+            let with = lines_of(true, next);
+            let code_line = with
+                .iter()
+                .position(|line| line.starts_with("Code: "))
+                .expect("the code line");
+            assert_eq!(
+                with[code_line - 1],
+                "This computer has no owner yet. The device that you approve becomes its owner, with full control until you revoke it."
+            );
+            let without = lines_of(false, next);
+            assert!(
+                without.iter().all(|line| !line.contains("no owner yet")),
+                "{without:?}"
+            );
+        }
     }
 
     /// KR-REQ-10.18: the issuing text shows the rendezvous origin with the action that changes it.
@@ -1665,7 +1738,7 @@ mod tests {
                 qr_text: QrText::new(text.as_str()).expect("QR text"),
             },
         };
-        let shown = describe_invitation(&invited, now, false, None)
+        let shown = describe_invitation(&invited, now, false, None, false)
             .expect("a description")
             .iter()
             .map(|line| line.text().to_owned())
@@ -1685,7 +1758,7 @@ mod tests {
         // Issued in an environment the person named, the commands the text offers name it too: a
         // cancel or a confirm without it would look in this installation's own.
         let environment = EnvironmentId::new(Uuid::from_bytes([7; 16]));
-        let named = describe_invitation(&invited, now, false, Some(environment))
+        let named = describe_invitation(&invited, now, false, Some(environment), false)
             .expect("a description")
             .iter()
             .map(|line| line.text().to_owned())
