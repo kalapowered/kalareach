@@ -1008,24 +1008,26 @@ test.describe('nothing claimed before the first answer', () => {
   }
 
   // KR-REQ-13.02: a phone session opened from a notification claims no loss of contact before the
-  // shell has answered, and neither does the bar above it.
+  // shell has answered. A session has a bar of its own that says nothing of the connection, and the
+  // shell's line of connection words is not drawn there, so nothing on the screen claims it either way.
   test('a phone session opened from a notification claims nothing before its first answer', async ({
     page
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await holdFirstConnectionRead(page)
     await page.goto('/harness.html?surface=ios&session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
-    await page.getByRole('tab', { name: 'Chat' }).click()
-    await expect(page.getByLabel('Message this session')).toBeVisible()
-    const connection = page.locator('.m-connection')
+    const bar = page.locator('.m-sessionbar')
+    await expect(bar).toBeVisible()
 
-    await expect(connection).toHaveText('Checking the connection…')
-    await expect(connection.locator('.status-dot')).toHaveCount(0)
+    await expect(page.locator('.m-connection')).toHaveCount(0)
+    await expect(bar).not.toContainText(/connect|contact/i)
     await expect(page.getByText('Not in contact with this host')).toHaveCount(0)
     await page.screenshot({ path: shotFor('phone-session-13.02-before-answer'), fullPage: true })
 
     await answerConnection(page)
-    await expect(connection).toHaveText('')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByLabel('Message this session')).toBeVisible()
+    await expect(page.locator('.m-connection')).toHaveCount(0)
     await expect(page.getByText('Not in contact with this host')).toHaveCount(0)
   })
 })
