@@ -114,8 +114,8 @@ export function StandingBanner({
           tabIndex={-1}
         >
           <div className="spacer">
-            <strong>{words.title}</strong>
-            {words.detail}
+            {/* The space is the line's own: where the title stands in a block of its own it is not drawn. */}
+            <strong>{words.title}</strong> {words.detail}
           </div>
           <Button style={{ minBlockSize: target }} onClick={onBack}>
             Back

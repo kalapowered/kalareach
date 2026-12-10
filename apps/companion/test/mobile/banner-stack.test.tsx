@@ -151,4 +151,30 @@ describe("a notice's title and its detail are two words apart", () => {
       expect(said()).toEqual([`Started. ${DETAIL}`])
     })
   })
+
+  it("keeps the same space in the notice that says a session's opening is over, and says it as it did", async () => {
+    const { port, controls } = fakeHost()
+    controls.standings.answerOpens(SESSION_MAIN, OPEN)
+    render(
+      <AppProvider port={port}>
+        <OutOfContact />
+      </AppProvider>
+    )
+    await screen.findByLabelText('Message this session')
+    act(() => {
+      controls.standings.say(SESSION_MAIN, { state: 'closed' })
+    })
+    const standing = await screen.findByTestId('standing-banner')
+    const words = standing.querySelector('.spacer')
+    const title = 'This session has closed'
+    const detail = /^What you read is still here, and nothing more can be sent\. Heard at .+\.$/
+    expect(words?.querySelector('strong')?.textContent).toBe(title)
+    // The text a copy takes: the title, one space, and the detail.
+    expect(words?.textContent?.startsWith(`${title} `)).toBe(true)
+    expect(words?.textContent?.slice(title.length + 1)).toMatch(detail)
+    // What a screen reader is told is the title as a sentence and the detail, as before.
+    const spoken = screen.getByTestId('standing-status').textContent ?? ''
+    expect(spoken.startsWith(`${title}. `)).toBe(true)
+    expect(spoken.slice(title.length + 2)).toMatch(detail)
+  })
 })

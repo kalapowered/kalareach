@@ -18,6 +18,7 @@ import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, keyboard } from './keyboard'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 
 const PHONES = [
   { label: '390 by 844', width: 390, height: 844 },
@@ -75,6 +76,47 @@ async function openWithNotices(page: Page, phone: Phone, size: string): Promise<
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await page.getByRole('tab', { name: 'Conversation' }).click()
   await expect(page.locator('.ms-banners-list > .banner', { hasText: DETAIL })).toHaveCount(1)
+}
+
+/**
+ * Opens the session on the phone with a share that the host then says has ended: the notice that says
+ * the opening is over stands first in the stack's list.
+ */
+async function openWithEndedShare(page: Page, phone: Phone): Promise<void> {
+  await page.addInitScript(
+    ([session, scripted]) => {
+      // The harness builds the host as the page loads, before anything asks it for a session: the host is
+      // told what its opens answer the moment it is made.
+      let host: unknown
+      Object.defineProperty(window, 'krTestHost', {
+        configurable: true,
+        get: () => host,
+        set: (controls: { standings: { answerOpens: (session: string, answer: object) => void } }) => {
+          host = controls
+          controls.standings.answerOpens(session, scripted)
+        }
+      })
+    },
+    [
+      SESSION,
+      {
+        state: 'open',
+        via: 'share',
+        grant_id: SHARE,
+        actions: ['session.view', 'agent.prompt', 'terminal.input'],
+        includes_live_screen: true,
+        history_from_ms: null,
+        ends_at_ms: null
+      }
+    ] as const
+  )
+  await page.setViewportSize({ width: phone.width, height: phone.height })
+  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.evaluate((session) => {
+    window.krTestHost?.standings.say(session, { state: 'ended', reason: 'revoked' })
+  }, SESSION)
+  await expect(page.getByTestId('standing-banner')).toBeVisible()
 }
 
 /** The notice of the restart, in the stack's list. */
@@ -150,6 +192,30 @@ for (const phone of PHONES) {
     expect(line?.drawn, 'the line as it is drawn').toBe(`${TITLE} ${DETAIL}`)
     expect(line?.gap ?? 0, 'the room between the title and the first letter of the detail').toBeGreaterThan(1.5)
     expect(line?.below ?? 99, "the detail stands on the title's line").toBeLessThan(0)
+
+    await openStack(page)
+    const block = await titleAndDetail(notice)
+    expect(block?.below ?? -99, 'the detail stands under the title').toBeGreaterThanOrEqual(-1)
+    expect(Math.abs(block?.indent ?? 99), 'the detail starts where the title starts: no space is drawn before it').toBeLessThanOrEqual(1)
+  })
+
+  // The notice that says a session's opening is over is the first of the list when it stands: its title and
+  // its detail are two words apart in the same way, in the text that a copy takes and in the line as drawn.
+  test(`the notice of an opening that is over keeps its title and its detail two words apart, in the one-line form and in the open form, on ${phone.label}`, async ({
+    page
+  }) => {
+    await openWithEndedShare(page, phone)
+    const notice = page.getByTestId('standing-banner')
+    const sentence = /^This share ended The person who shared it stopped sharing it\. What you read is still here, and nothing more can be sent\. Heard at .+\.$/
+    await expect(notice.locator('.spacer')).toHaveText(sentence)
+    const line = await titleAndDetail(notice)
+    expect(line?.drawn, 'the line as it is drawn').toMatch(sentence)
+    expect(line?.gap ?? 0, 'the room between the title and the first letter of the detail').toBeGreaterThan(1.5)
+    expect(line?.below ?? 99, "the detail stands on the title's line").toBeLessThan(0)
+    // Said to a screen reader as it was: the title as a sentence, then the detail.
+    await expect(page.getByTestId('standing-status')).toHaveText(
+      /^This share ended\. The person who shared it stopped sharing it\. What you read is still here, and nothing more can be sent\. Heard at .+\.$/
+    )
 
     await openStack(page)
     const block = await titleAndDetail(notice)
