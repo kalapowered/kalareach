@@ -17,7 +17,6 @@ pub mod plan;
 pub mod start;
 pub mod steps;
 
-use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -80,9 +79,9 @@ pub fn refuse_root() -> Result<()> {
 }
 
 /// Whether a run that asks the person can do so: it needs the person's keys and the person's
-/// screen, so its input and its output are both a terminal.
-const fn can_ask(input_is_terminal: bool, output_is_terminal: bool) -> bool {
-    input_is_terminal && output_is_terminal
+/// screen, so it has a controlling terminal to read from and its output is a terminal.
+const fn can_ask(has_controlling_terminal: bool, output_is_terminal: bool) -> bool {
+    has_controlling_terminal && output_is_terminal
 }
 
 /// Refuses `--json` without `--yes`, from the arguments alone: a script cannot press Enter.
@@ -115,7 +114,12 @@ pub async fn first_run(
 ) -> Result<Completion> {
     let plan = Plan::new(&arguments.skip, arguments.yes).map_err(CliError::Usage)?;
     refuse_json_without_yes(arguments, json)?;
-    if !arguments.yes && !can_ask(std::io::stdin().is_terminal(), output::is_terminal()) {
+    if !arguments.yes
+        && !can_ask(
+            ControllingTerminal::open_device().is_ok(),
+            output::is_terminal(),
+        )
+    {
         return Err(CliError::Usage(Shown::said(
             "setup waits for your Enter before it starts, so it needs a terminal: run it in one, or add --yes",
         )));
@@ -444,10 +448,11 @@ impl Surface for Console {
     }
 
     fn ask(&self, prompt: &Shown) -> Option<String> {
-        // The line comes from the controlling terminal, and what was typed before the prompt, such
-        // as keys pressed while the installer ran, is thrown away first. The terminal's modes stay
-        // as they are, so an interrupt ends the run as it ends any command.
-        let terminal = ControllingTerminal::open().ok()?;
+        // The line comes from the controlling terminal itself, never from a terminal that was given
+        // as standard input, and what was typed before the prompt, such as keys pressed while the
+        // installer ran, is thrown away first. The terminal's modes stay as they are, so an
+        // interrupt ends the run as it ends any command.
+        let terminal = ControllingTerminal::open_device().ok()?;
         terminal.discard_input().ok()?;
         output::say(prompt);
         whole_line(&mut std::io::BufReader::new(terminal.handle()))
@@ -688,7 +693,7 @@ mod reading {
     use super::{can_ask, whole_line};
 
     #[test]
-    fn a_run_that_asks_needs_a_terminal_for_its_input_and_for_its_output() {
+    fn a_run_that_asks_needs_a_controlling_terminal_and_a_terminal_for_its_output() {
         assert!(can_ask(true, true));
         assert!(
             !can_ask(true, false),
@@ -696,7 +701,7 @@ mod reading {
         );
         assert!(
             !can_ask(false, true),
-            "input that comes from a file or a pipe"
+            "no controlling terminal to read the person's keys from"
         );
         assert!(!can_ask(false, false));
     }

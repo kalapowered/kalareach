@@ -608,6 +608,15 @@ mod console {
     }
 
     impl ControllingTerminal {
+        /// Opens this process's console, the one terminal there is: as [`Self::open`].
+        ///
+        /// # Errors
+        ///
+        /// Returns [`CliError::NotATerminal`] when this process has no console.
+        pub fn open_device() -> Result<Self> {
+            Self::open()
+        }
+
         /// Opens this process's console.
         ///
         /// # Errors

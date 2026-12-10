@@ -643,6 +643,17 @@ mod unix {
                     handle: File::from(duplicate),
                 });
             }
+            Self::open_device()
+        }
+
+        /// Opens the controlling terminal itself, `/dev/tty`, whatever the command's standard
+        /// input is: for a command whose keys must come from the person's own terminal and from no
+        /// other, even where another terminal is given as its input.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`CliError::NotATerminal`] when the command has no controlling terminal.
+        pub fn open_device() -> Result<Self> {
             let handle = File::options()
                 .read(true)
                 .write(true)
