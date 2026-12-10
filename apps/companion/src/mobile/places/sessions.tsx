@@ -114,7 +114,7 @@ function NoSessions({
   onStart
 }: {
   readonly surface: Surface
-  readonly onStart: (() => void) | null
+  readonly onStart: ((opener: HTMLElement) => void) | null
 }): ReactNode {
   if (onStart === null) {
     return (
@@ -130,7 +130,14 @@ function NoSessions({
     <div className="m-empty">
       <p>No sessions yet.</p>
       <div className="pl-empty-start">
-        <Button tone="primary" size="large" style={{ minBlockSize: minimumTarget(surface) }} onClick={onStart}>
+        <Button
+          tone="primary"
+          size="large"
+          style={{ minBlockSize: minimumTarget(surface) }}
+          onClick={(event) => {
+            onStart(event.currentTarget)
+          }}
+        >
           New session
         </Button>
       </div>
@@ -212,7 +219,10 @@ export function MobileSessions({
   // right to create one: the host checks the right again when the request arrives.
   const mayStart = connected === true && rights !== null && rights.includes('session.create')
   const [sheetOpen, setSheetOpen] = useState(false)
-  const openStart = useCallback(() => {
+  // The control that opened the sheet, which the focus goes back to as the sheet closes.
+  const opener = useRef<HTMLElement | null>(null)
+  const openStart = useCallback((from: HTMLElement) => {
+    opener.current = from
     setSheetOpen(true)
   }, [])
   const closeStart = useCallback(() => {
@@ -549,6 +559,7 @@ export function MobileSessions({
         scope={key}
         environmentId={environmentId ?? null}
         mayStart={mayStart}
+        opener={opener}
         onClose={closeStart}
         onOpenComputers={onOpenComputers}
         onStarted={onOpenStarted}
