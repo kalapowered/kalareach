@@ -456,6 +456,19 @@ mod tests {
         assert_eq!(answer.err(), Some(OpenRefusal::Pipe));
     }
 
+    // A socket does not open (the platform answers that no device stands behind it), so the object
+    // is named by its kind, without following it, and not read as another failure.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_socket_is_refused_as_not_a_regular_file() {
+        let (_held, base) = folder();
+        // A short name: a socket's path has a length limit of about a hundred bytes.
+        let path = base.join("s.sock");
+        // A socket file of the case's own folder, made by binding; nothing connects to it.
+        let _socket = std::os::unix::net::UnixListener::bind(&path).expect("a socket");
+        assert_eq!(refused(&path).await, Some(OpenRefusal::NotRegular));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_device_is_refused() {
