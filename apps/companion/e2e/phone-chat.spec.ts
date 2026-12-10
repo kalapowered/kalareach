@@ -545,27 +545,83 @@ test('starts no animation or transition on or around a host row, and one fade on
   await settle('a row arrives above the end under reduced motion')
 })
 
-test('shows a send that the host holds as sending, and says nothing of it once the host did it', async ({ page }) => {
-  await open(page)
+/** What the stand-in host holds of the sends of a case, kept on the window between its steps. */
+interface SendHolds {
+  heldSends: { release(): void }
+  receivedSends: { readonly count: number; settle(): void }
+}
+
+/** Has the stand-in host hold every send as sending, and then answer it as received and not done. */
+async function holdSendsThenReceive(page: Page): Promise<void> {
   const held = await page.evaluate(() => {
     const host = window.krTestHost
     if (host === undefined) return false
-    Object.assign(window, { heldSends: host.holdMutation() })
+    Object.assign(window, { heldSends: host.holdMutation(), receivedSends: host.holdSendsAsReceived() })
     return true
   })
-  expect(held).toBe(true)
+  expect(held, 'the stand-in host holds sends').toBe(true)
+}
+
+/** Has the host answer the sends it holds as sending: with a receipt that says received. */
+function answerHeldSends(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    ;(window as unknown as SendHolds).heldSends.release()
+  })
+}
+
+/** Has the host say that it did the sends it answered as received, and makes the page read what it says at once. */
+function settleReceivedSends(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    ;(window as unknown as SendHolds).receivedSends.settle()
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+}
+
+/** How many sends the host has answered as received so far, as the stand-in host counts them. */
+function receivedSendCount(page: Page): Promise<number> {
+  return page.evaluate(() => (window as unknown as SendHolds).receivedSends.count)
+}
+
+test('shows a send that the host holds as sending, and says nothing of it once the host did it', async ({ page }) => {
+  await open(page)
+  await holdSendsThenReceive(page)
   await sendWords(page, 'Please run the tests.')
   const mine = page.locator('.m-own', { hasText: 'Please run the tests.' })
+  // The host has the send and has said nothing: it is sending, and nothing says the host has it.
   await expect(mine).toHaveAttribute('data-phase', 'pending')
   await expect(mine.getByText('Sending…')).toBeVisible()
-  await page.evaluate(() => {
-    ;(window as unknown as { heldSends: { release(): void } }).heldSends.release()
-  })
-  await expect(mine).toHaveAttribute('data-phase', 'applied')
+  await expect(page.getByText('Received by the host')).toHaveCount(0)
+  // The host answers that it received it, and has not done it: the row says so, in those words, once, and no more of sending.
+  await answerHeldSends(page)
+  await expect(mine).toHaveAttribute('data-phase', 'held', { timeout: READ })
+  await expect(mine.getByText('Received by the host', { exact: true })).toBeVisible()
+  await expect(page.getByText('Received by the host')).toHaveCount(1)
+  await expect(mine.getByText('Sending…')).toHaveCount(0)
+  expect(await receivedSendCount(page), 'the host answered the send as received, once').toBe(1)
+  // The host does it: the row says nothing of the send any more.
+  await settleReceivedSends(page)
+  await expect(mine).toHaveAttribute('data-phase', 'applied', { timeout: READ })
+  await expect(page.getByText('Received by the host')).toHaveCount(0)
   await expect(mine.getByText('Sending…')).toHaveCount(0)
   await expect(mine.getByTestId('own-state')).toHaveCount(0)
   // The agent's host rows are not the person's own, and the person's own words are not an agent's row.
   await expect(page.locator('.m-node', { hasText: 'Please run the tests.' })).toHaveCount(0)
+  // A send that was queued behind the turn the first one began stands with the host's word for it, once. Then the conversation
+  // changes: each send says that it was for an earlier conversation, once each, and the queue line is still drawn once.
+  const queued = page.locator('.m-own', { hasText: 'Then run the linter.' })
+  await page.getByLabel('Message this session').fill('Then run the linter.')
+  await expect(page.getByTestId('composer-queue')).toBeVisible({ timeout: READ })
+  await page.getByTestId('composer-queue').click()
+  await expect(queued).toHaveAttribute('data-phase', 'queued', { timeout: READ })
+  await expect(page.getByText('Sent to the agent’s queue.')).toHaveCount(1)
+  await expect(page.getByText('For an earlier conversation.')).toHaveCount(0)
+  await page.evaluate((session) => {
+    window.krTestHost?.records.moveBinding(session)
+  }, SESSION)
+  await expect(page.getByText('For an earlier conversation.')).toHaveCount(2, { timeout: READ })
+  await expect(mine.getByText('For an earlier conversation.')).toHaveCount(1)
+  await expect(queued.getByText('For an earlier conversation.')).toHaveCount(1)
+  await expect(page.getByText('Sent to the agent’s queue.')).toHaveCount(1)
 })
 
 test('says that a send the host refused was not sent, with the host’s reason', async ({ page }) => {

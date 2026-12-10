@@ -847,6 +847,12 @@ export interface FakeHostControls {
    */
   holdMutation(): HeldMutations
   /**
+   * Has the host answer every composer send from now on with a receipt that says it received the
+   * action, as a host does that has the request and is still working on it, until the test settles
+   * them: a read of each action's record says received until then, and applied after.
+   */
+  holdSendsAsReceived(): ReceivedSends
+  /**
    * Has the host answer the next composer send, or interrupt, with only the action's identity, as
    * a host does that took the request and lost the receipt: nobody knows what became of the action.
    */
@@ -1293,6 +1299,14 @@ export interface HeldMutations {
   readonly count: number
   /** Answers every send still held, with what the host did with it, and holds no more. */
   release(): void
+}
+
+/** The sends a test holds as received: the host has each, and has not said it did it. */
+export interface ReceivedSends {
+  /** How many sends the host has answered as received so far. */
+  readonly count: number
+  /** Has the host say that it did each of them, and answer later sends as it does without a hold. */
+  settle(): void
 }
 
 /** The shells a fake stock session can run. */
@@ -2021,6 +2035,9 @@ export function fakeHost(
   let heldSends: (() => void)[] | null = null
   let nextSendUnconfirmed = false
   let nextApprovalUnconfirmed = false
+  /** Whether the host answers a composer send as received, and what a read of each such action says. */
+  let holdingAsReceived = false
+  const receivedActions = new Map<string, Receipt['state']>()
   const readActions: string[] = []
   /** What the next reads of a receipt the worker holds say, in order, before it reads unknown. */
   const scriptedReceiptStates: Receipt['state'][] = []
@@ -2040,6 +2057,20 @@ export function fakeHost(
             resolve(answer)
           })
         })
+  }
+  /**
+   * The answer to a composer send: the host's own, or, while a test holds sends as received, a
+   * receipt that says the host has the action and has not done it.
+   */
+  const answeredOrReceived = <
+    T extends { readonly receipt: Receipt | null; readonly action_id: string | null; readonly value: unknown }
+  >(
+    answer: T
+  ) => {
+    if (!holdingAsReceived) return answer
+    const action = nextActionId()
+    receivedActions.set(action, 'received')
+    return { ...answer, receipt: receipt(action, 'received', 'agent.prompt'), action_id: action, value: null }
   }
   /**
    * Answers a read with what the host holds now: at once, or when the test answers it while it
@@ -2655,7 +2686,7 @@ export function fakeHost(
         nextSendUnconfirmed = false
         return answeredWhenReleased({ ...answer, receipt: null, value: null })
       }
-      return answeredWhenReleased(answer)
+      return answeredWhenReleased(answeredOrReceived(answer))
     },
     composerQueue: (params, opening) => {
       requireConnection()
@@ -2669,7 +2700,7 @@ export function fakeHost(
         nextSendUnconfirmed = false
         return answeredWhenReleased({ ...answer, receipt: null, value: null })
       }
-      return answeredWhenReleased(answer)
+      return answeredWhenReleased(answeredOrReceived(answer))
     },
     composerSteer: (params, opening) => {
       requireConnection()
@@ -2828,6 +2859,11 @@ export function fakeHost(
         )
       }
       readActions.push(params.action_id)
+      // A send the host answered as received reads as it stands until the test settles it.
+      const received = receivedActions.get(params.action_id)
+      if (received !== undefined) {
+        return Promise.resolve({ receipt: receipt(params.action_id, received, 'agent.prompt'), result: null })
+      }
       // The answers the host could not confirm are the only receipts the scripted host keeps, and
       // each reads unknown unless a test scripts what the next reads say before it does.
       if (records.holdsUnknownReceipt(params.action_id)) {
@@ -4557,6 +4593,18 @@ export function fakeHost(
         release() {
           if (heldSends === waiting) heldSends = null
           for (const settle of waiting) settle()
+        }
+      }
+    },
+    holdSendsAsReceived() {
+      holdingAsReceived = true
+      return {
+        get count() {
+          return receivedActions.size
+        },
+        settle() {
+          holdingAsReceived = false
+          for (const action of receivedActions.keys()) receivedActions.set(action, 'applied')
         }
       }
     },
