@@ -489,6 +489,15 @@ test('starts no animation or transition on or around a host row, and one fade on
   await reviseEntry(page, 'First words.', 'First words, put at more length.')
   await expect(page.getByText('First words, put at more length.')).toBeVisible({ timeout: READ })
   await settle('the host revises a row')
+  // Opening a row held the reader's place and left the end below the view, and a row that arrives then is told of by the control
+  // for new messages, which fades in. The acts that follow are of rows that arrive at the end, so the reader goes to the end first.
+  const toEnd = async (): Promise<void> => {
+    await page.locator('.m-pane').evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight
+    })
+    await frames(page)
+  }
+  await toEnd()
   // A sheet opens on the words of a long message, and shuts: its words do not move or fade.
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
@@ -503,6 +512,7 @@ test('starts no animation or transition on or around a host row, and one fade on
   await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
   await settle('the sheet shuts')
   // A send made by a key fades nothing.
+  await toEnd()
   await page.getByLabel('Message this session').fill('Sent by a key.')
   await page.getByRole('button', { name: 'Send', exact: true }).focus()
   await page.keyboard.press('Enter')
@@ -516,6 +526,7 @@ test('starts no animation or transition on or around a host row, and one fade on
   expect((await startsSoFar(page))[0]?.on, 'the fade is on the bubble of the message').toContain('m-own-bubble')
   await settle('a send made by a press')
   // Rows arrive while the reader is at the end: nothing starts. Above the end the control for new messages fades in once, on itself.
+  await toEnd()
   await sayMany(page, 60)
   await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
   await settle('rows arrive at the end')
