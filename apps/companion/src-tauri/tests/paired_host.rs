@@ -96,7 +96,9 @@ async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_cho
     let handle = companion.app.handle().clone();
     let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
 
-    // The first goes on, inside the gate, and takes the pairing.
+    // The first goes on, inside the gate, and takes the pairing. The count of choices is read
+    // before it does, so a choice made by either ask is counted.
+    let before = state.contact_owner().stand().choice;
     let mut inside = state.hold_the_choice_at(ChoicePoint::BeforeStart);
     waiting.release();
     inside.reached().await;
@@ -106,7 +108,6 @@ async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_cho
         .expect("the second ask is answered")
         .expect("the second ask ends");
     connection(companion, true).await;
-    let chosen = state.contact_owner().stand().choice;
     let handle = companion.app.handle().clone();
     tokio::task::spawn_blocking(move || {
         handle
@@ -117,8 +118,8 @@ async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_cho
     .expect("the gate is taken once the decisions are over");
     assert_eq!(
         state.contact_owner().stand().choice,
-        chosen,
-        "the decision that went on later made no choice of its own"
+        before + 1,
+        "the two asks made exactly one choice"
     );
     host.stop().await;
 }
