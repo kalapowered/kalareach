@@ -5,7 +5,7 @@
  * The scripted host stands in for native code and answers what the page asks of it.
  */
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -504,18 +504,17 @@ describe('the way to start a session in the sessions place', () => {
     expect(control()).toBeNull()
   })
 
-  it('says, in an empty list, that there are none, then offers the button, then the terminal', async () => {
+  it('says, in an empty list, that there are none, then offers the button, and nothing about a terminal', async () => {
     const { port } = fakeHost()
     showConnected(listing(port, []), true)
     const first = await screen.findByText('No sessions yet.')
     const empty = first.parentElement
     if (empty === null) throw new Error('the empty list stands in a box')
-    const [none, start, terminal] = Array.from(empty.children)
+    const [none, start] = Array.from(empty.children)
     expect(none).toHaveTextContent('No sessions yet.')
     expect(within(start as HTMLElement).getByRole('button', { name: 'New session' })).toBeInTheDocument()
-    expect(terminal).toHaveTextContent('Or type kr in a terminal on your computer.')
-    expect(terminal?.querySelector('code')).toHaveTextContent('kr')
-    expect(empty.children).toHaveLength(3)
+    expect(empty.children).toHaveLength(2)
+    expect(empty).not.toHaveTextContent('terminal')
   })
 
   it('keeps the old line, with no button, in an empty list where a session cannot be started', async () => {
@@ -530,12 +529,27 @@ describe('the way to start a session in the sessions place', () => {
     expect(empty).not.toHaveTextContent('Or type')
   })
 
-  it('opens the sheet from the control and from the empty list’s button', async () => {
+  it('opens the sheet from the control and from the empty list’s button, and gives the focus back to each', async () => {
     const { port } = fakeHost()
     showConnected(listing(port, []), true)
     const [bar, empty] = await screen.findAllByRole('button', { name: 'New session' })
     if (bar === undefined || empty === undefined) throw new Error('the place has both')
-    await userEvent.click(empty)
-    expect(await screen.findByRole('dialog', { name: 'New session' })).toHaveAttribute('data-open', 'true')
+    for (const opener of [bar, empty]) {
+      // A press that gives its button no focus, as touch Safari does.
+      fireEvent.click(opener)
+      const dialog = await screen.findByRole('dialog', { name: 'New session' })
+      expect(dialog).toHaveAttribute('data-open', 'true')
+      expect(opener).not.toHaveFocus()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Close new session' }))
+      await waitFor(
+        () => {
+          expect(screen.queryByRole('dialog')).toBeNull()
+        },
+        { timeout: 3000 }
+      )
+      await waitFor(() => {
+        expect(opener).toHaveFocus()
+      })
+    }
   })
 })
