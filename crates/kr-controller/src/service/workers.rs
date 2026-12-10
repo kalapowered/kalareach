@@ -609,7 +609,12 @@ impl Controller {
     /// The link is taken out of its slot for the exchange under one deadline, which covers the wait
     /// for the slot, the opening of the link and the exchange.
     ///
-    /// The level comes first: a worker whose level cannot read the parameters is sent nothing, and
+    /// Only a read goes over this path, because a worker can be sent one request twice (a cut
+    /// answer, a peer that closed after it read the request, the read's own bound), which only a
+    /// read survives. A call whose method is not a read is refused first, with no slot, no link and
+    /// no write.
+    ///
+    /// The level comes next: a worker whose level cannot read the parameters is sent nothing, and
     /// takes no slot and no link. `still_admitted` is asked immediately before each write, the
     /// retry on an old link included, and its refusal is the read's: nothing is sent after it. It
     /// is a saving. It stops a request from leaving after the caller's authority moved; the guards
@@ -641,6 +646,17 @@ impl Controller {
         P: serde::Serialize + Sync + ?Sized,
         R: WireMessage,
     {
+        // A worker can be sent one forwarded request twice: after an answer that was cut, after a
+        // peer that closed once it had read the request, and after this read's own bound. That is
+        // harmless for a read alone, so no other call goes over this path, and a call that is not a
+        // read is refused before a link is opened or a byte is written.
+        let entry = call.method.entry();
+        if entry.effect != kr_protocol::authority::EffectClass::Read {
+            return Err(ControllerError::InvalidArgument(format!(
+                "{} is not a read, and only a read goes over the read link",
+                entry.name
+            )));
+        }
         worker
             .level
             .encode_params(call.method, call.params)

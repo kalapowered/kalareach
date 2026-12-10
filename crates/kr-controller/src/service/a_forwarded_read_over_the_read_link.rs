@@ -760,3 +760,59 @@ async fn a_read_the_check_refuses_is_not_sent() {
     .await
     .expect("the case ends in time");
 }
+
+/// Only a read goes over the read link, because a worker can be sent one request twice and only a
+/// read survives that: an `input.write`, which the worker serves as a keystroke, is refused before
+/// a link is opened or a byte is written, and a read goes over the link as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(Vec::new()).await;
+        let params = kr_protocol::input::InputWriteParams {
+            session_id: silent.session_id,
+            attachment_id: kr_protocol::ids::AttachmentId::new(
+                kr_protocol::scalars::Uuid::from_bytes([9; 16]),
+            ),
+            epoch: kr_protocol::ids::InputLeaseEpoch::new(1),
+            sequence: kr_protocol::ids::InputSequence::new(1),
+            input: kr_protocol::input::InputContent::Bytes {
+                bytes: kr_protocol::scalars::Bytes::new(b"x".to_vec()),
+            },
+        };
+        let scope = the_scope();
+        let call = ForwardedCall {
+            method: Method::InputWrite,
+            params: &params,
+            actor: &silent.actor,
+            authority_deadline_boot_ms: Nullable::some(U64::new(9)),
+            history: Some(&scope),
+        };
+        let refused = silent
+            .controller
+            .forwarded_over_the_read_link::<kr_protocol::input::InputWriteParams, SessionReadResult>(
+                &silent.worker,
+                &call,
+                &always,
+                LONG_PATIENCE,
+            )
+            .await
+            .expect_err("a write does not go over the read link");
+        assert!(
+            matches!(&refused, ControllerError::InvalidArgument(text)
+                if text.contains("input.write is not a read")),
+            "{refused}"
+        );
+        assert_eq!(script.connections(), 0, "no link was opened");
+        assert_eq!(script.reads().len(), 0, "nothing was sent");
+        assert!(!slot_holds_a_link(&silent).await, "no link is in the slot");
+
+        let read = read_within(&silent, LONG_PATIENCE, &always)
+            .await
+            .expect("a read goes over the link");
+        assert_eq!(which(&read), "read 1");
+        assert_eq!(script.connections(), 1);
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
