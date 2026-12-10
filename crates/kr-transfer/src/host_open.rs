@@ -566,6 +566,33 @@ mod tests {
         );
     }
 
+    // The look at a name, by itself: it refuses a device and leaves a regular file and a name that
+    // is not there to the open that follows. It opens nothing but folders.
+    #[cfg(unix)]
+    #[test]
+    fn the_look_at_a_name_refuses_a_device_and_leaves_the_rest_to_the_open() {
+        use cap_std::ambient_authority;
+        use cap_std::fs::Dir;
+
+        let devices =
+            Dir::open_ambient_dir("/dev", ambient_authority()).expect("the device folder");
+        assert_eq!(
+            crate::authority::refuse_device_by_name(&devices, "null"),
+            Err(OpenRefusal::Device)
+        );
+        let (_held, base) = folder();
+        std::fs::write(base.join("file.txt"), b"x").expect("a file");
+        let here = Dir::open_ambient_dir(&base, ambient_authority()).expect("the case's folder");
+        assert_eq!(
+            crate::authority::refuse_device_by_name(&here, "file.txt"),
+            Ok(())
+        );
+        assert_eq!(
+            crate::authority::refuse_device_by_name(&here, "absent"),
+            Ok(())
+        );
+    }
+
     // A device that is named directly is refused by the look at its name, before any open of it.
     // The case needs a device node that this account may not read: an open of it would fail for
     // permission, so the answer 'device' can only come from the look. It finds one by asking the
