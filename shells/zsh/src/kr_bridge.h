@@ -141,8 +141,8 @@ typedef enum {
     KR_WORD_GLOBAL_ALIAS,
     /* An abbreviation of the word as the line writes it would be replaced. */
     KR_WORD_ABBREVIATION,
-    /* The builtin of the word's name is disabled or replaced, so the shell would look for a
-     * program of that name instead. */
+    /* The builtin of the word's name is disabled, so the shell would start a program of that
+     * name from its search path, or replaced, so the shell would run the replacement. */
     KR_WORD_BUILTIN_CHANGED,
     /* A hash entry that the person made by hand names the program of the word, so the shell
      * would start that file. */

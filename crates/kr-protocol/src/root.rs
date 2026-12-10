@@ -1207,12 +1207,13 @@ pub struct ShellLaunchSurfaceResult {
     /// without the check. The tables are read once, at the empty primary prompt, before the line is
     /// installed. A launch can still meet code of the person's own shell that runs after that read
     /// and before the program (a Zsh `zle-line-finish`, `zshaddhistory` or `preexec` function, a
-    /// Bash DEBUG trap, a Fish `fish_preexec` handler), a Bash hash entry made by hand, and a
-    /// program that is not found (the shell's not-found handler); none of these is checked. A
-    /// reader that states no check still receives a `command` launch (PowerShell writes the
-    /// application's own path instead). False where the bridge does not state the check, and where
-    /// the session has no managed bridge. It is absent from the wire when false, so an answer reads
-    /// as one of a worker that has no such member.
+    /// Bash DEBUG trap, a Fish `fish_preexec` handler), a Bash hash entry made by hand, a builtin
+    /// loaded under the program's name (Bash `enable -f`), and a program that is not found (the
+    /// shell's not-found handler); none of these is checked. A reader that states no check still
+    /// receives a `command` launch (PowerShell writes the application's own path instead). False
+    /// where the bridge does not state the check, and where the session has no managed bridge. It
+    /// is absent from the wire when false, so an answer reads as one of a worker that has no such
+    /// member.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refuses_shadowed_command: bool,
 }

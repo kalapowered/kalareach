@@ -103,8 +103,9 @@ kr_shell_word_table (word, first)
     return KR_WORD_FUNCTION;
   /*
    * The first word names a builtin that the launch counts on. One that `enable -n` has switched
-   * off is not found, and one that `enable -f` has replaced has lost its static mark, so in either
-   * case the shell starts a program of that name from the search path instead.
+   * off is not found, so the shell starts a program of that name from the search path instead. One
+   * that `enable -f` has replaced has lost its static mark, and the shell runs the replacement, not
+   * the builtin the launch means. Either way the launch is refused.
    */
   if (first)
     {

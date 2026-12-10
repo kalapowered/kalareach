@@ -541,13 +541,16 @@ named. The reason decides what the caller is told:
 A launch whose first word is `command` is the caller's way to say "run the program of this name",
 and the Bash, Zsh and Fish readers ask the shell's own tables before they install it. Bash and Zsh
 refuse it where a function of that name would run in the builtin's place
-(`function_shadows_launch_word`), and where the builtin itself is gone: Bash `enable -n command` or
-`enable -f` and Zsh `disable command` leave the first word to be read as a program of that name from the
-search path (`command_builtin_changed`). Zsh also refuses it where a hash entry made by hand (`hash
-name=file`) names a word of the line, because `command` starts the file the entry names; the entry
-that the shell makes for a program it found on the search path is no reason to refuse, and it carries
-no mark of the person's hand (`hashed_program_shadows_launch_word`). The Bash hash table keeps no such
-mark, so a Bash reader cannot tell an entry made by hand from the shell's own and asks nothing of it.
+(`function_shadows_launch_word`), and where the builtin itself is gone or replaced
+(`command_builtin_changed`): Bash `enable -n command` and Zsh `disable command` leave the first word
+to be read as a program of that name from the search path, and Bash `enable -f` over `command` makes
+the shell run the loaded builtin in its place, with no search of the path. Zsh also refuses it where a
+hash entry made by hand (`hash name=file`) names a word of the line, because `command` starts the file
+the entry names; the entry that the shell makes for a program it found on the search path is no reason
+to refuse, and it carries no mark of the person's hand (`hashed_program_shadows_launch_word`). The Bash
+hash table keeps no such mark, so a Bash reader cannot tell an entry made by hand from the shell's own
+and asks nothing of it. Nor does a Bash reader ask for a builtin loaded under the program's name
+(`enable -f`): `command` skips a function of that name and still runs a builtin of it.
 Zsh also refuses it where an alias holds the first word as the line
 writes it, quotes included (`alias_shadows_launch_word`), or a global alias holds any later word as the
 line writes it (`global_alias_shadows_launch_word`). Zsh looks an alias up by a word with its quotes on,

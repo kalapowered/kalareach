@@ -178,8 +178,9 @@ pub enum LaunchRejectionReason {
     /// The shell's own state refuses the launch, and the same launch is refused again until the
     /// abbreviation is gone.
     AbbreviationShadowsLaunchWord,
-    /// The builtin that the line's first word names is disabled or replaced in the shell, so the
-    /// shell would start a program of that name from its search path instead.
+    /// The builtin that the line's first word names is disabled in the shell, so the shell would
+    /// start a program of that name from its search path, or is replaced, so the shell would run
+    /// the replacement.
     ///
     /// The shell's own state refuses the launch, and the same launch is refused again until the
     /// builtin is back.
