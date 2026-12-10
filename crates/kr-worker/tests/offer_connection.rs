@@ -213,6 +213,8 @@ async fn refusal(link: &mut BoundLink, frame: ControlFrame) -> (RequestId, Error
                     other => panic!("the worker answered {other:?}"),
                 },
                 ControlFrame::Notification(_) | ControlFrame::Event(_) => {}
+                // An attention connection's worker states its privacy fence before anything else.
+                ControlFrame::AttentionBarrier(_) => {}
                 other => panic!("the worker answered {other:?}"),
             }
         }
