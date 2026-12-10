@@ -103,6 +103,7 @@ export function useReaderPlace({
     const element = root.current
     const pane = paneOf(element)
     if (element === null || pane === null) return
+    if (typeof ResizeObserver === 'undefined') return
     const watch = new ResizeObserver(() => {
       settle(element, pane, latest.current.following, keeper, put)
     })

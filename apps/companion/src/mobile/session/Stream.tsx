@@ -437,10 +437,10 @@ function Clipped({
         else if (own.top < frame.top) pane.scrollTop -= frame.top - own.top
       })
     }
-    const watch = new ResizeObserver(measure)
-    watch.observe(element)
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    watch?.observe(element)
     return () => {
-      watch.disconnect()
+      watch?.disconnect()
     }
   }, [more, signature])
   return (
