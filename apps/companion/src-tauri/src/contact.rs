@@ -2364,6 +2364,17 @@ pub mod testing {
                 .and_then(|record| record.read.as_ref().map(|read| read.serial()))
         }
 
+        /// Aborts the task that keeps the connection of the choice in force and leaves its handle in
+        /// the choice's record, so that the record reads the task as one that has not finished until
+        /// it is gone, as it does for a task that ends by itself. Says whether a task stood.
+        pub fn abort_task(&self) -> bool {
+            self.lock()
+                .task
+                .as_ref()
+                .map(|task| task.get().abort())
+                .is_some()
+        }
+
         /// Ends the task that keeps the connection of the choice in force, as the end of the
         /// application does, and gives its handle back, so that a suite can wait until the task is
         /// gone. The choice's record stays as it is.

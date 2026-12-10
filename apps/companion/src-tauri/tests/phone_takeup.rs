@@ -2410,6 +2410,80 @@ async fn a_decision_that_runs_after_a_keeper_recorded_its_end_starts_the_keeper_
     host.stop().await;
 }
 
+/// A keeper that is ended records its end before it wakes the decision: where the wake is made, the
+/// choice in force is not kept, so the decision that the wake gives starts the keeper again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_keeper_that_is_ended_records_its_end_before_the_wake_and_a_new_keeper_follows() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    until_no_choice_is_under_way(companion).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let owner_of_the_choice = Arc::clone(state.contact_owner());
+    let id = PairingId::of(&record);
+    assert!(
+        owner_of_the_choice.keeps_pairing(&id),
+        "a keeper runs for the pairing"
+    );
+    let chosen = owner_of_the_choice.stand().choice;
+    let kept_at_the_wake = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let owner_of_the_choice = Arc::clone(&owner_of_the_choice);
+        let kept_at_the_wake = Arc::clone(&kept_at_the_wake);
+        state.takeup().run_at_wake(move || {
+            kept_at_the_wake
+                .lock()
+                .expect("the list of what was read")
+                .push(owner_of_the_choice.keeps_pairing(&id));
+        });
+    }
+
+    // The task stays in the choice's record, as one that ends by itself does, so the record reads
+    // it as running until the end is recorded.
+    assert!(owner_of_the_choice.abort_task(), "the keeper's task stands");
+    tokio::time::timeout(TAKEN_WITHIN, async {
+        while kept_at_the_wake
+            .lock()
+            .expect("the list of what was read")
+            .is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the keeper's end woke the decision");
+    assert_eq!(
+        kept_at_the_wake
+            .lock()
+            .expect("the list of what was read")
+            .first(),
+        Some(&false),
+        "the end is recorded where the decision is woken"
+    );
+    tokio::time::timeout(TAKEN_WITHIN, async {
+        while !owner_of_the_choice.keeps_pairing(&id) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the decision that the wake gives starts a keeper again");
+    assert_eq!(
+        owner_of_the_choice.stand().choice,
+        chosen + 1,
+        "one choice made the new keeper"
+    );
+    host.stop().await;
+}
+
 /// A host that is paired with again while its connection stands stays in use: the new pairing
 /// replaces the old in the saved choice, and the next start takes it up. The first pairing is made
 /// by the pairing flow and the connection is up when the second record replaces it; the host keeps

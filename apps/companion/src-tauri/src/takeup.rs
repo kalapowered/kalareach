@@ -80,6 +80,21 @@ pub struct Slot {
     /// that waits for it does not end it.
     #[cfg(feature = "testing")]
     blocking: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// What a suite runs where the end of a keeper wakes the decision.
+    #[cfg(feature = "testing")]
+    at_wake: WakeHook,
+}
+
+/// The work a suite sets to run in [`WakeOnDrop`]'s drop, before the wake.
+#[cfg(feature = "testing")]
+#[derive(Default)]
+struct WakeHook(std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>);
+
+#[cfg(feature = "testing")]
+impl std::fmt::Debug for WakeHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WakeHook")
+    }
 }
 
 impl Slot {
@@ -96,7 +111,20 @@ impl Slot {
             task: std::sync::Mutex::new(None),
             #[cfg(feature = "testing")]
             blocking: std::sync::Mutex::new(None),
+            #[cfg(feature = "testing")]
+            at_wake: WakeHook::default(),
         }
+    }
+
+    /// Sets `hook` to run where the end of a keeper wakes the decision, just before the wake, in
+    /// the task that ends. A suite reads there what the decision that the wake gives will find.
+    #[cfg(feature = "testing")]
+    pub fn run_at_wake(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self
+            .at_wake
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(hook));
     }
 
     /// Gives the blocking task of the last decision back, so that a suite can wait until it is
@@ -172,6 +200,19 @@ impl WakeOnDrop {
 
 impl Drop for WakeOnDrop {
     fn drop(&mut self) {
+        #[cfg(feature = "testing")]
+        {
+            let hook = self
+                .0
+                .at_wake
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         self.0.wake();
     }
 }
