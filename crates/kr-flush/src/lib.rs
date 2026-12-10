@@ -1152,16 +1152,16 @@ mod tests {
     }
 
     /// Off a device, above the home, the first ground alone decides, whatever the write test
-    /// answers and however the flush failed, as where the directory is not above the home.
+    /// answers and however the flush failed, as where the directory is not above the home: only
+    /// the directory of another account that the permissions refuse is passed over.
     #[cfg(unix)]
     #[test]
     fn off_a_device_above_the_home_the_first_ground_alone_decides() {
         for write_test in WRITE_TESTS {
-            assert_eq!(
-                answers_on(System::Other, Home::StrictAncestor, write_test),
-                answers_for(write_test),
-                "{write_test:?}"
-            );
+            let refused = write_test == WriteTest::Denied;
+            let answers = answers_on(System::Other, Home::StrictAncestor, write_test);
+            assert_eq!(answers, [false, false, refused, refused], "{write_test:?}");
+            assert_eq!(answers, answers_for(write_test), "{write_test:?}");
         }
     }
 
