@@ -2881,20 +2881,30 @@ test.describe("the phone's room for its terminal", () => {
 
   /** Waits for the page to tell the host the grid its surface shows, and checks the rows it holds. */
   async function expectRoom(page: Page, rows: number, what: string): Promise<void> {
-    await expect
-      .poll(async () => {
-        const seen = await shownAndTold(page)
-        const told = seen?.told.at(-1)
-        return seen === null
-          ? 'nothing drawn'
-          : `shown ${seen.shown.columns}×${seen.shown.rows}, told ${told?.columns}×${told?.rows}`
-      }, { message: what })
-      .toMatch(/^shown (\d+)×(\d+), told \1×\2$/)
-    const seen = await shownAndTold(page)
-    const sized = page.viewportSize()
-    console.log(
-      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}, slots ${JSON.stringify(seen?.slots)}`
-    )
+    // What the page shows and tells, written to the log whether the two agree or not.
+    const report = async () => {
+      const seen = await shownAndTold(page)
+      const sized = page.viewportSize()
+      console.log(
+        `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}, slots ${JSON.stringify(seen?.slots)}`
+      )
+      return seen
+    }
+    try {
+      await expect
+        .poll(async () => {
+          const seen = await shownAndTold(page)
+          const told = seen?.told.at(-1)
+          return seen === null
+            ? 'nothing drawn'
+            : `shown ${seen.shown.columns}×${seen.shown.rows}, told ${told?.columns}×${told?.rows}`
+        }, { message: what })
+        .toMatch(/^shown (\d+)×(\d+), told \1×\2$/)
+    } catch (error) {
+      await report()
+      throw error
+    }
+    const seen = await report()
     // With a keyboard up the host's statement keeps its one line, and the terminal gives that line up:
     // one row fewer where the statement stands.
     const statement = what.includes('keyboard up') && (await page.locator('.ms-thin-statement:visible').count()) > 0
