@@ -2873,7 +2873,17 @@ test.describe("the phone's room for its terminal", () => {
         scrollArea: main.clientHeight,
         scrollHeight: main.scrollHeight,
         window: window.innerHeight,
-        covered
+        covered,
+        // Where the surface and the boxes that clip it lie, and how far the scroll area is scrolled.
+        surfaceEdges: [top, top + surface.clientHeight].map((edge) => Math.round(edge * 10) / 10),
+        paneEdges: [pane.getBoundingClientRect().top, pane.getBoundingClientRect().bottom].map(
+          (edge) => Math.round(edge * 10) / 10
+        ),
+        scrollAreaEdges: [main.getBoundingClientRect().top, main.getBoundingClientRect().bottom].map(
+          (edge) => Math.round(edge * 10) / 10
+        ),
+        scrolledTo: Math.round(main.scrollTop * 10) / 10,
+        surfaceDrawn: Math.round(surface.getBoundingClientRect().height * 100) / 100
       }
       return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [], slots }
     })
