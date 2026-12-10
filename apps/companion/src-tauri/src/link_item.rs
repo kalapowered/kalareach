@@ -623,3 +623,78 @@ pub async fn dismiss(
     state.link_items().forget(params.question_id);
     LinkItemDismissed::Ended
 }
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::scalars::Uuid;
+
+    use super::*;
+
+    /// A word that no rule of this module may print: every case looks for it.
+    const SENTINEL: &str = "sentinel";
+
+    fn facts() -> LinkFacts {
+        LinkFacts {
+            session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+            environment_id: EnvironmentId::new(Uuid::from_bytes([2; 16])),
+            question_id: QuestionId::new(Uuid::from_bytes([3; 16])),
+            revision: QuestionRevision::new(4),
+            expires_at_ms: TimestampMs::new(5),
+            host: "sentinelhost.example.com".to_owned(),
+            domain_start: 13,
+            domain_end: 24,
+            port: Some(8443),
+            path: "/sentinelpath".to_owned(),
+            drawn: "sentinelhost.example.com:8443/sentinelpath".to_owned(),
+        }
+    }
+
+    fn kept_entry() -> Kept {
+        let parsed = read_link("https://sentinelhost.example.com/sentinelpath?q=sentinelquery")
+            .expect("the address is read");
+        Kept {
+            session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+            environment_id: EnvironmentId::new(Uuid::from_bytes([2; 16])),
+            revision: QuestionRevision::new(4),
+            expires_at_ms: TimestampMs::new(u64::MAX),
+            parsed,
+            taken: Taken::Idle,
+        }
+    }
+
+    /// No form that a log or a panic message may print holds a word of the address: not the facts, not
+    /// what an open is given, not a view's or an open's answer, not the desk that keeps the parsed
+    /// value.
+    #[test]
+    fn nothing_that_can_be_printed_holds_a_word_of_the_address() {
+        let open = LinkItemOpenParams {
+            session_id: SessionId::new(Uuid::from_bytes([1; 16])),
+            question_id: QuestionId::new(Uuid::from_bytes([3; 16])),
+            expected_revision: QuestionRevision::new(4),
+            drawn: "sentinelhost.example.com/sentinelpath".to_owned(),
+        };
+        let desk = LinkDesk::default();
+        desk.keep(QuestionId::new(Uuid::from_bytes([3; 16])), kept_entry());
+        assert_eq!(
+            desk.kept.lock().expect("the desk").len(),
+            1,
+            "the desk holds the parsed value this case looks through"
+        );
+        let printed = [
+            format!("{:?}", facts()),
+            format!("{:#?}", facts()),
+            format!("{:?}", LinkItemView::Facts { facts: facts() }),
+            format!("{open:?}"),
+            format!("{open:#?}"),
+            format!("{desk:?}"),
+            format!("{desk:#?}"),
+            format!("{:?}", LinkRefusal::of(LinkRefusalKind::Changed)),
+        ];
+        for text in printed {
+            assert!(
+                !text.contains(SENTINEL),
+                "a printed form holds a word of the address: {text}"
+            );
+        }
+    }
+}
