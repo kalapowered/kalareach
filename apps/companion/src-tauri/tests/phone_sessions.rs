@@ -5829,14 +5829,20 @@ async fn phone_viewing(
     channel: u32,
 ) -> (Phone, String) {
     let phone = phone_under(adopted, pairing(rights)).await;
-    let session = adopted.workers[0].session_id;
+    let view = view_shown(&phone, adopted.workers[0].session_id, opening, channel).await;
+    (phone, view)
+}
+
+/// The view that the screen `opening` of `phone` makes of `session`, publishing on `channel`, once
+/// it is showing.
+async fn view_shown(phone: &Phone, session: SessionId, opening: &str, channel: u32) -> String {
     open(&phone.companion, session, None, opening).expect("the session opens");
     let view = open_view(&phone.companion, session, opening, channel).expect("the view opens");
     phone
         .companion
         .state_where(channel, |state| state["state"] == "showing")
         .await;
-    (phone, view)
+    view
 }
 
 /// The view takes the input, and the reader proves the fence the take asks for.
@@ -6185,6 +6191,65 @@ async fn kr_req_13_11_a_phone_whose_link_is_lost_after_the_reader_has_the_reques
         "the reader is asked no second time"
     );
     assert_eq!(worker.launches_received(), 1, "the press is not replayed");
+    adopted.stop().await;
+}
+
+/// KR-REQ-13.11: a press that the session took and installed, and whose answer the phone cannot
+/// read as the answer to a launch, is told the outcome is unknown: the command is in the editor, so
+/// the page must not offer the press again as one that sent nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_press_whose_answer_cannot_be_read_after_the_command_was_installed_is_told_the_outcome_is_unknown()
+ {
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start_managed().await;
+    let worker = &adopted.workers[0];
+    reader_enters_the_prompt(worker).await;
+    let (phone, control) = phone_governed(
+        &adopted,
+        pairing(&[ActionRight::SessionView, ActionRight::TerminalInput]),
+    )
+    .await;
+    let view = view_shown(&phone, worker.session_id, "unreadable-screen", 67).await;
+    view_takes_control_and_the_reader_proves_the_fence(&adopted, &phone, &view, 67).await;
+    let surface = launch_surface(&phone, &view);
+    assert_eq!(
+        surface["surface"]["editor"]["state"], "verified",
+        "{surface}"
+    );
+
+    // The session answers the launch, and what reaches the phone is no result of a launch.
+    control.garble_the_answer_to(Some(Method::ShellLaunch));
+    let pressing = start_press(&phone, &view, &["claude"], PROMPT, BUFFER);
+    let asked = tokio::time::timeout(WATCHDOG, async {
+        worker.reader().await.install_asked().await
+    })
+    .await
+    .expect("the reader is asked")
+    .expect("a request");
+    worker
+        .reader()
+        .await
+        .installs(&asked)
+        .await
+        .expect("the reader installs");
+    let told = pressing
+        .await
+        .expect("ran")
+        .expect_err("the answer to the launch cannot be read");
+    assert_eq!(told["outcome"], "unknown", "{told}");
+    assert!(
+        told["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not be read")),
+        "the words say the answer was not read: {told}"
+    );
+    assert_eq!(
+        worker.launches_received(),
+        1,
+        "the press reached the worker once"
+    );
+    control.garble_the_answer_to(None);
     adopted.stop().await;
 }
 
