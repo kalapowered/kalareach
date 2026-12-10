@@ -128,6 +128,29 @@ test('cuts a long message at twelve lines, opens it in place and holds all of it
   await expect(clip).not.toHaveAttribute('data-more', '')
 })
 
+/** Where the pane is read once it has stopped moving: two readings, two frames apart, that agree within half a pixel. */
+async function restingReading(page: Page): Promise<Awaited<ReturnType<typeof reading>>> {
+  let last = await reading(page)
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await frames(page)
+    const now = await reading(page)
+    const still = now.first === last.first && Math.abs(now.top - last.top) <= 0.5 && Math.abs(now.offset - last.offset) <= 0.5
+    if (still) return now
+    last = now
+  }
+  throw new Error(`the pane did not come to rest: ${JSON.stringify(last)}`)
+}
+
+/** Expects the pane to read as `held` does: the same row first in view, at the same place, and the list scrolled as far (within a pixel). */
+async function expectPlaceKept(page: Page, held: Awaited<ReturnType<typeof reading>>, words: string): Promise<void> {
+  await frames(page)
+  const now = await reading(page)
+  const both = JSON.stringify([held, now])
+  expect(now.first, `${words}: the same row is first in view (${both})`).toBe(held.first)
+  expect(Math.abs(now.top - held.top), `${words}: the list is scrolled as far (${both})`).toBeLessThanOrEqual(1)
+  expect(Math.abs(now.offset - held.offset), `${words}: the first row lies where it did (${both})`).toBeLessThanOrEqual(1)
+}
+
 /** The identity of each row that the pane draws, in the order drawn. */
 function drawnIds(page: Page): Promise<string[]> {
   return page
@@ -326,8 +349,11 @@ test('closes a sheet with the focus on the pane where its opener is still drawn 
       return frame !== undefined && box.bottom > frame.top && box.top < frame.bottom
     })
   await expect.poll(inBox, { message: 'the opener lies out of the pane’s box' }).toBe(false)
+  // The focus that falls back to the pane must not move the reader: the place is read as it stands before the dismissal.
+  const held = await restingReading(page)
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
+  await expectPlaceKept(page, held, 'the dismissal')
   const focused = await page.evaluate(() => document.activeElement?.className ?? '')
   expect(focused, 'the focus went to the pane').toContain('m-pane')
 })
@@ -345,8 +371,11 @@ test('closes a sheet whose opener has left the window with the focus on the pane
   await sayMany(page, 90)
   await expect(page.getByText('Entry 90 said.')).toHaveCount(1, { timeout: READ })
   await expect(page.locator('.m-node[data-row="message"]', { hasText: 'Row 1 of the long output.' })).toHaveCount(0)
+  // The focus that falls back to the pane must not move the reader: the place is read as it stands before the dismissal.
+  const held = await restingReading(page)
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
+  await expectPlaceKept(page, held, 'the dismissal')
   const focused = await page.evaluate(() => document.activeElement?.className ?? '')
   expect(focused, 'the focus went to the pane').toContain('m-pane')
 })
