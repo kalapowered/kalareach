@@ -4658,6 +4658,48 @@ fn a_later_run_with_nothing_to_do_shows_no_list_and_asks_for_no_enter() {
 }
 
 #[test]
+fn a_step_that_finds_work_that_the_course_did_not_take_changes_nothing() {
+    // The course is read where the work of every step stands, so it takes no step. The steps then
+    // run where none of that work stands: each one finds work, and none has the course's right to
+    // change anything, so none does.
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    path::add(&profile, &world.home(), &host.kr_directory).expect("the block");
+    let plan = skipping(&["network"]);
+    let done = Stand::new()
+        .already(&[
+            "shell",
+            "startup",
+            "claude-code",
+            "codex",
+            "daemon",
+            "signed-in",
+        ])
+        .holding("paired");
+    let mut record = Record::default();
+    let course = Course::read(&host, &plan, &record, &done);
+    assert!(course.changes_nothing());
+    let bare = Stand::new();
+    let results = kr_cli::setup::steps::execute(
+        &host,
+        &plan,
+        &course,
+        &bare,
+        &mut record,
+        false,
+        &mut |_, _| {},
+    );
+    assert!(
+        bare.actions().is_empty() && bare.attached().is_empty(),
+        "{:?} {:?}",
+        bare.actions(),
+        bare.attached()
+    );
+    assert!(!acted(&results), "{results:?}");
+}
+
+#[test]
 fn the_opening_has_no_sign_in_and_no_pairing_line_inside_a_session() {
     let world = World::new();
     let mut host = world.with_everything();
