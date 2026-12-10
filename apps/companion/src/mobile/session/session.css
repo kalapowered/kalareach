@@ -80,15 +80,33 @@
 
 /*
  * Under the terminal the composer is the dock, which is as tall as it is and never scrolls: the
- * terminal has all the rest, down to its floor. Where the screen cannot hold the floor and the dock,
- * the page scrolls rather than squeeze the dock into less room than it needs. The tray opens over
- * the terminal's foot, so it must not be clipped.
+ * terminal has all the rest, down to its floor. The floor is the room the foot never takes: where
+ * the screen cannot hold the floor and the whole foot, the composer's group (the field and what
+ * stands with it) is the part that gives, and the status line, the keys and the dock keep their
+ * height. The tray opens over the terminal's foot, so it must not be clipped.
  */
 .m-session[data-pane='terminal'] > .m-composer.ms-composer {
-  display: block;
+  display: flex;
+  flex-direction: column;
   overflow: visible;
   scroll-snap-type: none;
-  min-block-size: auto;
+  min-block-size: 0;
+}
+
+.m-session[data-pane='terminal'] .m-composer-body {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-block-size: 0;
+}
+
+.m-session[data-pane='terminal'] .m-composer-body > * {
+  flex: none;
+}
+
+.m-session[data-pane='terminal'] .m-composer-body > .ms-compose {
+  flex: 0 1 auto;
+  min-block-size: 0;
 }
 
 /* While a keyboard covers the session the dock lies against the terminal. */
@@ -294,6 +312,48 @@
 
 .m-session .ms-compose:empty {
   display: none;
+}
+
+/*
+ * What stands above the field's line (the reasons sending is held back, the control that belongs to them, the earlier
+ * sends) is a group of its own, which takes no box wherever the composer is laid out as a whole.
+ */
+.ms-compose-above {
+  display: contents;
+}
+
+/*
+ * In the terminal view's short form the line and the state of the newest send keep their height, and the group above
+ * them takes the room that is left: its own box, which scrolls. The words are whole at every text size and are reached by
+ * scrolling, never cut; the field is never under them. A scroll that reaches the box's end does not carry on into the
+ * screen, and the ring of a control in the box is drawn inside the control, which the box's scrolling would cut at its
+ * edges.
+ */
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose:not(:empty) {
+  display: flex;
+  flex-direction: column;
+}
+
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose > * {
+  flex: none;
+}
+
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  flex: 0 1 auto;
+  min-block-size: 0;
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
+}
+
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose > .ms-compose-above:empty {
+  display: none;
+}
+
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose-above .btn:focus-visible {
+  outline-offset: -2px;
 }
 
 /* With a keyboard up one of the field and the keys stands: the one whose field has the focus. */

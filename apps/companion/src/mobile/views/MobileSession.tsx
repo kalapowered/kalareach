@@ -2077,21 +2077,24 @@ export function MobileSession({
           )}
           {showsComposer ? (
             <>
-              {reasonFirst === null && release === null && retarget === null ? null : (
-                <div className="ms-reason-line">
-                  {reasonFirst}
-                  {release}
-                  {retarget}
-                </div>
-              )}
-              {reasonRest}
-              {earlierActions}
-              {steerNote}
-              {fileOffer.offered || connected !== true || over ? null : (
-                <p className="small muted ms-guidance" data-testid="attach-reason">
-                  {fileOffer.reason}
-                </p>
-              )}
+              {/* What stands above the line: in the terminal view's short form it is the one part that scrolls. */}
+              <div className="ms-compose-above">
+                {reasonFirst === null && release === null && retarget === null ? null : (
+                  <div className="ms-reason-line">
+                    {reasonFirst}
+                    {release}
+                    {retarget}
+                  </div>
+                )}
+                {reasonRest}
+                {earlierActions}
+                {steerNote}
+                {fileOffer.offered || connected !== true || over ? null : (
+                  <p className="small muted ms-guidance" data-testid="attach-reason">
+                    {fileOffer.reason}
+                  </p>
+                )}
+              </div>
               <div className="m-composer-line ms-composer-line" ref={lineRef} tabIndex={-1}>
                 <div className="ms-field">
                   {field}

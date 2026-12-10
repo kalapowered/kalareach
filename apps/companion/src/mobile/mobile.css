@@ -761,16 +761,20 @@
  * While the terminal shows, it is the content and the composer is its bar. The terminal never has
  * less than four rows at its type's own size, whatever the keyboard covers: four lines, the grid's
  * padding, the surface's border and a pixel over, so rounding never takes the fourth. The composer
- * takes what it needs of the rest, never less than the field's line, and the terminal all that is
- * left. Where the screen cannot hold both, the page scrolls rather than cut either.
+ * takes what it needs of the rest, and the terminal all that is left. Where the screen cannot hold
+ * the floor and the whole composer, the composer gives: its group of rows has its own scroll area
+ * (session.css), and the field's line keeps its height.
  */
 .m-session[data-pane='terminal'] {
   --terminal-floor: calc(
     4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
   );
   --view-floor: var(--terminal-floor);
-  /* The foot is fixed under the body, which takes what is left and is the one thing that scrolls. */
-  grid-template-rows: minmax(0, 1fr) auto;
+  /*
+   * The foot is fixed under the body, which takes what is left and never less than the floor; the body is the one
+   * thing that scrolls. The foot takes its own height where the body's floor leaves it that, and less where it does not.
+   */
+  grid-template-rows: minmax(var(--view-floor), 1fr) minmax(0, auto);
 }
 
 /*
@@ -1080,7 +1084,9 @@
 /*
  * Under the terminal the foot is fixed: it takes what its rows need and never scrolls, so a press on
  * one of its controls ends on that control. The padding that carries the home indicator's inset, or
- * lifts the foot over a keyboard, is the rule above and the same as in the conversation.
+ * lifts the foot over a keyboard, is the rule above and the same as in the conversation. Where the
+ * screen is too short for the terminal's floor and the whole foot, the foot as a whole still does not
+ * scroll: the composer's group of rows gives room, within its own scroll area (session.css).
  */
 .m-session[data-pane='terminal'] > .m-composer {
   box-sizing: content-box;
@@ -1107,7 +1113,8 @@
  * the line or pushes the reason out of view, and no intrinsic keyword can stand for the content's
  * height on every engine (WebKit takes a block-size `min-content` for `auto`). Where the screen
  * cannot hold the composer and the conversation's three lines, the page scrolls, as it does for the
- * whole form.
+ * whole form. (Under the terminal the page does not scroll: there the reasons above the line are
+ * their own scroll box, and the line is never in it; see session.css.)
  */
 
 /* The field in the whole composer: laid out as the composer's other rows are. */
