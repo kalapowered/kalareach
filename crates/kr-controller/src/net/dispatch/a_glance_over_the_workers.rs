@@ -746,7 +746,8 @@ async fn the_raw_members_of_an_entry_are_exactly_its_own_for_each_state() {
                 .map(|(name, _)| name.as_str())
                 .collect();
             members.sort_unstable();
-            assert_eq!(members, ["age_ms", "session_id", "state", "stands_for_ms"]);
+            // In byte order, as `sort_unstable` leaves them.
+            assert_eq!(members, ["age_ms", "session_id", "stands_for_ms", "state"]);
             assert_eq!(
                 entry.get("state"),
                 Some(&CanonicalValue::Text(state.to_owned()))
