@@ -41101,7 +41101,7 @@
     },
     "StartDirectoryIdentity": {
       "additionalProperties": false,
-      "description": "The identity of one directory on the chain of a session's start: the device and the object\nnumber that the host's file system reports for it, as this boot numbers them.\n\nThe numbers are compared and never an authority: the worker compares each one with what it\nreads from the directory it opened. A remount gives a directory new numbers.",
+      "description": "The identity of one directory on the chain of a session's start: the device and the object\nnumber that the host's file system reports for it, as this boot numbers them.\n\nThe numbers are compared and never an authority: the worker compares each one with what it\nreads from the directory it opened. A remount can give a directory new numbers; a start after\none is then refused as changed.",
       "properties": {
         "device": {
           "$ref": "#/$defs/U64",
@@ -46071,7 +46071,7 @@
           "description": "The qualified shell package the controller resolved, as an absolute directory.\n\nNull for a create that launches no managed package. Where it is present the worker launches\nthat package and no other: the daemon and the worker can be configured with different\npackage roots, and a session must run the package its create was admitted against rather\nthan whichever one the worker's own environment would have found."
         },
         "start_chain": {
-          "description": "The identities of the directory the session is to start in and of every directory above\nit, nearest first, as the daemon read them before it launched this worker.\n\nAbsent from the wire when absent. A worker that is given a chain opens the directory,\nreads the same chain from what it opened, and starts no root shell when the two differ,\nwhen it cannot read its own or when the directory does not open; a worker that is given\nnone starts in the directory the create named and reads nothing above it. The whole list\ntravels and never a digest of it, so the worker compares each identity in its place.",
+          "description": "The identities of the directory the session is to start in and of every directory above\nit, nearest first, as the daemon read them before it launched this worker.\n\nAbsent from the wire when absent. A worker that is given a chain opens the directory,\nreads the same chain from what it opened, and starts no root shell when the two differ,\nwhen it cannot read its own or when the directory does not open; a worker that is given\nnone starts in the directory the create named, or in the home folder when that folder is not\nthere, and reads nothing above it. The whole list travels and never a digest of it, so the\nworker compares each identity in its place.\n\nA reader of an older release refuses a specification that carries it, so the member is\nadditive only because the daemon sends it where a launch carried a chain, to a worker of\nthis release.",
           "items": {
             "$ref": "#/$defs/StartDirectoryIdentity"
           },
@@ -46198,7 +46198,7 @@
           "type": "string"
         },
         "start_chain": {
-          "description": "The identities of the directory the root shell started in and of every directory above it,\nnearest first, as the worker read them from the directory it opened before the root shell's\nprocess existed.\n\nAbsent from the wire when absent: a worker that was given no chain to compare reads none,\nand a report without it is a start that was not held to a chain.",
+          "description": "The identities of the directory the root shell started in and of every directory above it,\nnearest first, as the worker read them from the directory it opened before the root shell's\nprocess existed.\n\nAbsent from the wire when absent: a worker that was given no chain to compare reads none,\nand a report without it is a start that was not held to a chain. A reader of an older\nrelease refuses a report that carries it, so the member is additive only because a worker\nstates it after a launch that carried a chain, to the daemon of its own release.",
           "items": {
             "$ref": "#/$defs/StartDirectoryIdentity"
           },
