@@ -31,6 +31,7 @@ use kr_client::answers::{
     self, AnswerDraft, AnswerDrafts, AnswerError, AnswerFailure, Answered, Dispatch, Earlier,
     Keeper, Leave, QuestionHost, Quoting, ReadFailure, Retired, SendState,
 };
+use kr_client::error::Known;
 use kr_client::{ClientError, Session};
 use kr_ipc::install::Writing;
 use kr_protocol::envelope::ActionTarget;
@@ -1006,7 +1007,8 @@ pub async fn answer(
             "nothing was sent, and no copy of your answer could be kept on this device: {}; it \
              is still in the form",
             keeper.refusal()
-        ))),
+        ))
+        .not_sent()),
         (
             Err(
                 error @ (AnswerError::Store { .. }
@@ -1027,7 +1029,13 @@ pub async fn answer(
             } else {
                 format!("nothing was sent: {error}; it is still in the form")
             },
-        )),
+        )
+        // The computer's own answer when the send reached it; otherwise nothing left the phone.
+        .with_outcome(if host.sent() {
+            Known::Refused
+        } else {
+            Known::NotSent
+        })),
         (Err(error), _) => Err(failure(error)),
     }
 }
@@ -1254,8 +1262,11 @@ pub async fn send(
                 "nothing was sent, and the send could not be recorded on this device: {}",
                 keeper.refusal()
             ))
+            .not_sent()
         })?
-        .map_err(|error| CommandError::new(error.code(), format!("nothing was sent: {error}")))?;
+        .map_err(|error| {
+            CommandError::new(error.code(), format!("nothing was sent: {error}")).not_sent()
+        })?;
     let sent = host
         .answer(
             draft.target.clone(),
@@ -1292,7 +1303,10 @@ pub async fn send(
                     refused: Some(send),
                 });
             }
-            return Err(CommandError::from(*failed.error));
+            // What is known comes from the evidence the answer's own path holds: whether the send
+            // was written and whether the computer answered it.
+            let known = failed.known();
+            return Err(CommandError::from(*failed.error).with_outcome(known));
         }
     };
     // The worker has the answer. The earlier sends of it are moot, so the link stops holding them.

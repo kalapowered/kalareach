@@ -1689,9 +1689,29 @@ pub(super) fn sync_failure(error: SyncError) -> CommandError {
             user_action: error.user_action().as_str().into(),
             message: error.to_string(),
             retry: error.code().retry_category(),
-            outcome: kr_client::error::Known::Unknown,
+            outcome: local_sync_outcome(&error),
             start_again_for: None,
         },
+    }
+}
+
+/// What is known of a request that this device's own sync store refused.
+///
+/// Only a refusal that the store gives from what it holds, before anything is sent, is `NotSent`: an
+/// object too large to encode, a decision for another request's dispatch, a draft where a settings
+/// object belongs, and production that privacy mode fences. The others (a file that could not be
+/// used, a request already dispatched or in flight, an answer that came back late or behind the
+/// service's own record) may come at or after a send, so the stage is not known and they are
+/// `Unknown`, as is every variant that a later release adds.
+fn local_sync_outcome(error: &SyncError) -> kr_client::error::Known {
+    use kr_client::error::Known;
+
+    match error {
+        SyncError::TooLarge { .. }
+        | SyncError::OtherRequest { .. }
+        | SyncError::DraftElsewhere { .. }
+        | SyncError::Fenced { .. } => Known::NotSent,
+        _ => Known::Unknown,
     }
 }
 

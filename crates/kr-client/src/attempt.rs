@@ -147,6 +147,13 @@ impl Reply {
     /// The code of a [`ClientError`] is not used: `ClientError::code()` maps a lost answer to an
     /// unknown outcome. A receipt is not the method's result for these methods, so it counts as an
     /// answer not yet known.
+    ///
+    /// This is the input of the repeat machine, and it is deliberately more cautious than what a
+    /// person is told: a connection that ended is `Lost` here because a repeat under the same action
+    /// identity settles it, and a refusal keeps the retry category that the machine acts on. What a
+    /// failed request has left known, for a caller that decides whether to offer the act again, is
+    /// [`ClientError::known`]; the two are not folded because that would end attempts that the
+    /// machine repeats.
     #[must_use]
     pub fn of(outcome: &std::result::Result<Settled, ClientError>) -> Self {
         match outcome {

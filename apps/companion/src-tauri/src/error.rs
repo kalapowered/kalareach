@@ -62,6 +62,15 @@ impl CommandError {
         self
     }
 
+    /// This failure with the value that the caller's own evidence gives it, where the caller holds
+    /// that evidence in a form the other constructors do not take (the question path's account of
+    /// whether a send was written and whether the computer answered).
+    #[must_use]
+    pub fn with_outcome(mut self, outcome: Known) -> Self {
+        self.outcome = outcome;
+        self
+    }
+
     /// The failure for the computer's own answer to a request, which refused it.
     ///
     /// Only a caller that holds an answer read off the wire says it: a protocol error value alone
