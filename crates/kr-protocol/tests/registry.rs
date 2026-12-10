@@ -1311,6 +1311,16 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         );
     }
 
+    // Two methods section 23's table does not list: the owner's phone begins the copy of an offered
+    // file and acknowledges it.
+    let offers = ["offer.begin", "offer.acknowledge"];
+    for name in offers {
+        assert!(
+            lookup(name).is_some(),
+            "{name} is missing from the registry"
+        );
+    }
+
     assert_eq!(
         REGISTRY.len(),
         required.len()
@@ -1342,6 +1352,7 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             + test_reports.len()
             + streams.len()
             + agent_programs.len()
+            + offers.len()
             + launch_commands.len()
             // `backup.checkpoint`, which its own case asserts: a paired device reads it.
             + 1
