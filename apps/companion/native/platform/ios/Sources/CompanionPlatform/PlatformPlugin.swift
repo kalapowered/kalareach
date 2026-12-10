@@ -57,6 +57,13 @@ struct Capabilities: Encodable {
   let privateKeychainGroup: String?
 }
 
+/// What the system says of the device, as it says it: the name an application is given for it, and
+/// the model.
+struct DeviceFacts: Encodable {
+  let name: String
+  let model: String
+}
+
 /// One result, in the platform's own terms, with the attempt it belongs to.
 struct SessionEvent: Encodable {
   let attempt: String
@@ -90,6 +97,16 @@ class PlatformPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
     let httpsCallback = takesHttpsCallback(ProcessInfo.processInfo.operatingSystemVersion)
     let group = Bundle.main.object(forInfoDictionaryKey: "KRPrivateKeychainGroup") as? String
     invoke.resolve(Capabilities(httpsCallback: httpsCallback, privateKeychainGroup: group))
+  }
+
+  /// What the system says of this device, for the name it offers a host when it pairs. From iOS 16
+  /// the name an application is given is the generic `iPhone` or `iPad`, unless the application
+  /// holds the entitlement for the person's own name for the device, which this one does not. The
+  /// plugin's Rust crate decides what the two mean. The answer is read here and not on the main
+  /// thread, because the caller may be waiting on it from there.
+  @objc public func deviceFacts(_ invoke: Invoke) {
+    let device = UIDevice.current
+    invoke.resolve(DeviceFacts(name: device.name, model: device.model))
   }
 
   /// Marks a directory as not to be backed up, and answers only when the system says it is: the

@@ -604,6 +604,27 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    /**
+     * What the system says of this device, for the name it offers a host when it pairs: the name the
+     * person gave it in the system's settings, which an application may read without asking, and the
+     * maker and model. The plugin's Rust crate decides what they mean. A name the settings do not
+     * hold, or do not let this application read, is left out.
+     */
+    @Command
+    fun deviceFacts(invoke: Invoke) {
+        val given = try {
+            Settings.Global.getString(activity.contentResolver, Settings.Global.DEVICE_NAME)
+        } catch (refused: SecurityException) {
+            null
+        }
+        invoke.resolve(
+            JSObject()
+                .put("name", given ?: JSONObject.NULL)
+                .put("maker", Build.MANUFACTURER)
+                .put("model", Build.MODEL),
+        )
+    }
+
     @Command
     fun capabilities(invoke: Invoke) {
         val facts = JSObject()
