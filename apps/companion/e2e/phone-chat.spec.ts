@@ -1348,12 +1348,25 @@ for (const screen of SCREENS) {
       const many = Array.from({ length: 420 }, (_, index) => ['message', `Message ${String(index + 1)} said.`] as const)
       await say(page, many)
       await expect(page.getByText('Message 420 said.')).toBeVisible({ timeout: READ })
+      // The approval's notice first, and alone: it stands inside the notices above the list before the read is refused, so a
+      // notice that is put into the list instead has no box here to be found in.
       await page.evaluate((session) => {
         window.krTestHost?.records.withoutCapability(session, 'agent.approval')
-        window.krTestHost?.records.refuseHistory('The host cannot be contacted right now.')
       }, SESSION)
       const notices = page.getByTestId('chat-notices')
+      const offer = notices.getByTestId('approval-offer')
+      await expect(offer).toBeVisible({ timeout: READ })
+      await expect(offer.getByText('Claude Code asks for approvals in its terminal. Answer them there.')).toBeVisible()
+      await expect(notices.getByText('This conversation could not be read')).toHaveCount(0)
+      // Then the read is refused: both notices stand in the box, and the approval's does not leave it.
+      await page.evaluate(() => {
+        window.krTestHost?.records.refuseHistory('The host cannot be contacted right now.')
+      })
       await expect(notices.getByText('This conversation could not be read')).toBeVisible({ timeout: READ })
+      await expect(offer).toBeVisible()
+      await expect(page.locator('.m-pane [data-testid="approval-offer"]'), 'the approval’s notice is not in the list').toHaveCount(0)
+      // What the approval's notice offers is drawn: the way to the terminal where it can be taken, and where it cannot, the reason.
+      await expect(offer.getByRole('button', { name: 'Open the terminal' }).or(offer.getByTestId('approval-offer-terminal'))).toHaveCount(1)
       // The notices take at most a quarter of the screen: their words scroll in their own box, so the list and the composer stay in reach.
       const block = await notices.boundingBox()
       expect(block?.height ?? Number.POSITIVE_INFINITY, 'the notices take no more than a quarter of the screen').toBeLessThanOrEqual(screen.height / 4 + 1)
@@ -1369,16 +1382,33 @@ for (const screen of SCREENS) {
           pane.scrollTop = where * (pane.scrollHeight - pane.clientHeight)
           const at = block.getBoundingClientRect()
           const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+          // Each notice and each control in the box: a notice that is drawn in the box is a box of its own that a touch at its
+          // middle reaches, scrolled into the notices' view first, and so is every control (the box scrolls in itself).
+          const reach = (element: HTMLElement): boolean => {
+            element.scrollIntoView({ block: 'center', behavior: 'instant' })
+            const box = element.getBoundingClientRect()
+            const found = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+            return found !== null && element.contains(found)
+          }
+          const offerBox = block.querySelector<HTMLElement>('[data-testid="approval-offer"]')
+          const refusalBox = [...block.children].find((child): child is HTMLElement => child instanceof HTMLElement && child !== offerBox)
+          const controls = [...block.querySelectorAll<HTMLElement>('button, a[href], [role="button"]')]
           return {
             above: at.bottom <= pane.getBoundingClientRect().top + 1,
             reached: hit !== null && block.contains(hit),
-            height: at.height
+            height: at.height,
+            offerReached: offerBox === null ? null : reach(offerBox),
+            refusalReached: refusalBox === undefined ? null : reach(refusalBox),
+            controlsMissed: controls.filter((control) => !reach(control)).map((control) => control.textContent?.trim() ?? '')
           }
         }, place)
         expect(seen, `the notices exist at the scroll place ${String(place)}`).not.toBeNull()
         expect(seen?.height ?? 0, 'the notices have a height').toBeGreaterThan(0)
         expect(seen?.above, `the notices lie above the list at the scroll place ${String(place)}`).toBe(true)
         expect(seen?.reached, `the notices are in view at the scroll place ${String(place)}`).toBe(true)
+        expect(seen?.offerReached, `a touch at the middle of the approval’s notice reaches it at the scroll place ${String(place)}`).toBe(true)
+        expect(seen?.refusalReached, `a touch at the middle of the refusal reaches it at the scroll place ${String(place)}`).toBe(true)
+        expect(seen?.controlsMissed, `a touch at the middle of each control of the notices reaches it at the scroll place ${String(place)}`).toEqual([])
       }
     })
   }
