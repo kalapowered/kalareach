@@ -545,6 +545,11 @@ test('starts no animation or transition on or around a host row, and one fade on
   await settle('a row arrives above the end under reduced motion')
 })
 
+/** How many reads of the session's conversation the page has made, as the stand-in host's log of the calls it carried holds them. */
+function conversationReads(page: Page): Promise<number> {
+  return page.evaluate(() => window.krTestHost?.standings.carried.filter((call) => call.command === 'sessionConversation').length ?? 0)
+}
+
 /** The calls to the host that answer an approval, steer or interrupt the agent, or run a plugin's action. */
 const HOST_CHANGES = ['approvalRespond', 'composerSteer', 'composerInterrupt', 'pluginActionInvoke'] as const
 
@@ -1032,6 +1037,7 @@ test('draws at most 400 of 450 host rows and says that the rest stays on the com
 })
 
 test('keeps the reader’s place while the terminal is shown and tells them of what came when they return', async ({ page }) => {
+  await watchLiveRegions(page)
   await open(page)
   await sayMany(page, 60)
   await expect(page.getByText('Entry 60 said.')).toBeVisible({ timeout: READ })
@@ -1043,9 +1049,17 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   const before = await reading(page)
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+  // The sixty entries were said as news long before this: a live region already holds the words for them, so the words
+  // alone would pass for the three that follow. The record starts again here, and the three must be what adds to it.
+  await forgetInsertedWords(page)
+  const readsBefore = await conversationReads(page)
   await sayMany(page, 3, 61)
-  // The page reads the log while the stream is not drawn; its one speaker says that the agent wrote.
-  await expect.poll(async () => (await spoken(page)).includes('New message from the agent.'), { timeout: READ }).toBe(true)
+  // The page reads the log while the stream is not drawn: a read is made after the three entries stood in the host's log,
+  // and its one speaker says, in its fixed words and once, that the agent wrote. All of it happens before the return.
+  await expect.poll(() => conversationReads(page), { timeout: READ }).toBeGreaterThan(readsBefore)
+  await expect.poll(() => insertedWords(page), { timeout: READ }).toEqual(['New message from the agent.'])
+  await frames(page)
+  expect(await insertedWords(page), 'the three entries were said once while the terminal was shown').toEqual(['New message from the agent.'])
   await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible()
