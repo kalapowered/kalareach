@@ -20,10 +20,10 @@ use companion_tauri::device::{HOSTS_DIRECTORY, UseRead};
 use companion_tauri::state::testing::ChoicePoint;
 use kr_client::pairing::candidate::CandidateRoom;
 use kr_client::pairing::checkpoint::PairingId;
-use kr_client::pairing::paired::{PairedHost, PairedHosts};
+use kr_client::pairing::paired::{AttemptMode, PairedHost, PairedHosts, PendingAttempt, Resumable};
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::{MemoryStore, SecretStore};
-use kr_protocol::ids::{DeviceId, DeviceKeyRevision, GrantId};
+use kr_protocol::ids::{DeviceId, DeviceKeyRevision, GrantId, InvitationId};
 use kr_protocol::invitation::{InviteEntry, InviteGrantKind};
 use kr_protocol::rights::ActionRight;
 use net_support::pairing::{self as calls, Signer};
@@ -112,11 +112,10 @@ async fn until_no_choice_is_under_way(companion: &Companion) {
     .expect("the gate is taken once the choices are over");
 }
 
-/// Records `host` as a host this computer is paired with, as a device that is not its owner, in the
-/// records under `data`, with no application running.
-fn list_without_an_application(data: &Path, host: &Host, name: &str) -> PairedHost {
+/// The record of a pairing with `host`, as a device that is not its owner makes it.
+fn paired_with(host: &Host, name: &str) -> PairedHost {
     let identity = host.network().pairing().identity();
-    let record = PairedHost {
+    PairedHost {
         host_device_id: identity.device_id,
         host_key_revision: DeviceKeyRevision::new(1),
         host_keys: identity.keys,
@@ -128,12 +127,38 @@ fn list_without_an_application(data: &Path, host: &Host, name: &str) -> PairedHo
         name: Some(name.to_owned()),
         paired_at_ms: 1_000,
         device_key_revision: DeviceKeyRevision::new(1),
-    };
+    }
+}
+
+/// Records `host` as a host this computer is paired with, as a device that is not its owner, in the
+/// records under `data`, with no application running.
+fn list_without_an_application(data: &Path, host: &Host, name: &str) -> PairedHost {
+    let record = paired_with(host, name);
     PairedHosts::open(data.join(HOSTS_DIRECTORY))
         .expect("the records open")
         .record(record.clone())
         .expect("the host is recorded");
     record
+}
+
+/// A waiting attempt for the pairing `record`, as the attempt that made the pairing keeps it until
+/// it clears its file: it names the host and the host's endpoint.
+fn attempt_for(record: &PairedHost) -> PendingAttempt {
+    PendingAttempt {
+        mode: AttemptMode::Code,
+        invitation_id: InvitationId::new(kr_ipc::new_uuid()),
+        host_device_id: record.host_device_id,
+        host_key_revision: record.host_key_revision,
+        host_keys: record.host_keys,
+        host_endpoint_id: record.host_endpoint_id,
+        network_config: record.network_config.clone(),
+        proposed_grant: record.proposed_grant.clone(),
+        verification_value: "f3c146fd".to_owned(),
+        value_confirmed: false,
+        expires_at_ms: None,
+        recover_until_ms: kr_ipc::now_ms().get() + 300_000,
+        tries_left: None,
+    }
 }
 
 /// The file that the first start of a fresh install writes: no host in use and nothing seen, so a
@@ -813,4 +838,300 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
     );
     a.stop().await;
     b.stop().await;
+}
+
+/// Whether the file that keeps the host in use holds the pairing `record` as seen.
+fn is_seen(companion: &Companion, record: &PairedHost) -> bool {
+    matches!(
+        companion.device().use_read(),
+        UseRead::State(state) if state.seen.contains(&Mark::of(&PairingId::of(record)))
+    )
+}
+
+/// Waits until no attempt's file stands in the records of `companion`, for at most `within`.
+async fn until_no_attempt_stands(companion: &Companion, within: Duration) -> bool {
+    tokio::time::timeout(within, async {
+        loop {
+            if matches!(
+                companion.device().pairing().hosts.waiting_attempt(),
+                Ok(None)
+            ) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// The application started again over the records of `phone`, as a launch after the first
+/// application ended.
+fn started_again(phone: &Phone) -> Companion {
+    Companion::start(
+        phone.data.path(),
+        support::parts(Arc::clone(&phone.secrets), Arc::clone(&phone.room)),
+        Arc::new(NoOwner),
+        StubIntake::holding("", false),
+    )
+}
+
+/// A forget ends the attempt that waits for the host, in the hold that removes the host's record:
+/// a later start has no attempt to resume, so no record of a host that the person forgot comes
+/// back, and nothing is taken up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let kept = Host::start(&owner).await;
+    let waited_for = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record_kept = list_without_an_application(data.path(), &kept, "Studio");
+    let record_waited_for = list_without_an_application(data.path(), &waited_for, "Desk");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record_kept))),
+        seen: marks_of(&[record_kept, record_waited_for.clone()]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &kept);
+    let companion = &phone.companion;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&kept)),
+        "the first host is the one in use"
+    );
+    let device = companion.device();
+    device
+        .pairing()
+        .hosts
+        .keep_attempt(&attempt_for(&record_waited_for))
+        .expect("an attempt waits for the second host");
+
+    companion
+        .call(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &waited_for) }),
+        )
+        .expect("the second host is forgotten");
+    assert!(
+        matches!(device.pairing().hosts.waiting_attempt(), Ok(None)),
+        "the forget ended the attempt that waited for the host"
+    );
+    companion
+        .call(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &kept) }),
+        )
+        .expect("the host in use is forgotten");
+    assert_eq!(in_use(companion), None);
+
+    let restarted = started_again(&phone);
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    until_no_choice_is_under_way(&restarted).await;
+    assert!(
+        listed_by(&restarted).is_empty(),
+        "no record of a forgotten host comes back"
+    );
+    assert_eq!(in_use(&restarted), None, "nothing is taken up");
+    assert!(
+        matches!(
+            restarted.device().pairing().hosts.waiting_attempt(),
+            Ok(None)
+        ),
+        "no attempt is left to resume"
+    );
+    kept.stop().await;
+    waited_for.stop().await;
+}
+
+/// A pairing whose attempt still stands is not owed: a decision that is asked for while the attempt
+/// waits takes nothing, and the pairing is taken, once, when the attempt has cleared its file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_whose_attempt_still_stands_is_taken_once_its_file_is_cleared() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    let attempt = attempt_for(&record);
+    records
+        .keep_attempt(&attempt)
+        .expect("the attempt waits for its owner");
+    records.record(record).expect("the pairing is recorded");
+
+    for _ in 0..2 {
+        companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    }
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        in_use(companion),
+        None,
+        "a pairing whose attempt stands is not taken"
+    );
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: BTreeSet::new(),
+        }),
+        "and it is not seen: it is still to be taken"
+    );
+
+    records
+        .clear_attempt_of(&attempt.key())
+        .expect("the attempt clears its file");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken once its attempt has cleared its file"
+    );
+    until_no_choice_is_under_way(companion).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let chosen = state.contact_owner().stand().choice;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        state.contact_owner().stand().choice,
+        chosen,
+        "a later decision chooses nothing again"
+    );
+    host.stop().await;
+}
+
+/// A stop after the pairing's first write sees the pairing before it clears the stopped file, so no
+/// decision and no later start takes a pairing that the person stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_after_the_first_write_takes_nothing_in_any_decision_or_start() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop ends the attempt");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    assert!(is_seen(companion, &record), "its pairing is seen");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes the pairing");
+
+    let restarted = started_again(&phone);
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    until_no_choice_is_under_way(&restarted).await;
+    assert_eq!(in_use(&restarted), None, "no start takes the pairing");
+    host.stop().await;
+}
+
+/// A stop whose write fails keeps the stopped file and is refused: a pairing under a stopped file is
+/// not owed, and the next start does the same two steps, so it takes nothing either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    let blocked = phone.data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+
+    let refused = companion
+        .call("pairing_stop", json!({}))
+        .expect_err("the stop is refused");
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not save its choice")),
+        "the refusal says why: {refused}"
+    );
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Stopped),
+        "the stopped file stands"
+    );
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        in_use(companion),
+        None,
+        "a pairing under a stopped file is not taken"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    let restarted = started_again(&phone);
+    assert!(
+        until_no_attempt_stands(&restarted, TAKEN_WITHIN).await,
+        "the start ends the stopped attempt"
+    );
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    until_no_choice_is_under_way(&restarted).await;
+    assert!(is_seen(&restarted, &record), "its pairing is seen");
+    assert_eq!(in_use(&restarted), None, "the start takes nothing");
+    host.stop().await;
+}
+
+/// A stop marks the file, and the attempt's own clear then leaves the mark: a decision between the
+/// two finds a pairing under a stopped file, which is not owed, and takes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    let attempt = attempt_for(&record);
+    records
+        .keep_attempt(&attempt)
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    assert_eq!(
+        records.mark_stopped().ok(),
+        Some(Some(attempt.key())),
+        "the stop marks the attempt's file"
+    );
+    records
+        .clear_attempt_of(&attempt.key())
+        .expect("the attempt's own clear is let through");
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Stopped),
+        "the mark stands after the attempt's clear"
+    );
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "the decision takes nothing");
+    host.stop().await;
 }
