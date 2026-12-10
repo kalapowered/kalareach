@@ -2974,7 +2974,7 @@ fn refusal_of(escape: &Escape, kind: Option<std::io::ErrorKind>, last_name: bool
 /// kind of the opened handle stays the decision: an entry replaced between this look and the open
 /// is opened, and is refused by its handle's kind afterwards. That is the limit that remains.
 #[cfg(unix)]
-fn refuse_device_by_name(directory: &Dir, name: &str) -> Result<(), OpenRefusal> {
+pub(crate) fn refuse_device_by_name(directory: &Dir, name: &str) -> Result<(), OpenRefusal> {
     let Ok(metadata) = directory.symlink_metadata(name) else {
         // The open says why there is nothing to look at.
         return Ok(());
