@@ -3561,14 +3561,11 @@ pub const MAX_PATH_LINKS: usize = 40;
 /// the kernel applies rather than a count of repeated work.
 ///
 /// A failure is reported: a caller that cannot open the directories its own path is made of cannot
-/// establish that the path survives a crash. One failure is not: a directory this account may not
-/// add to and that is not its own holds no name any caller running as this account made, and
-/// [`kr_flush::may_pass_over`] says which those are. On Windows a directory is flushed only through
-/// a handle that may add to it, and `C:\Users` is one an account that does not administer the
-/// machine may not add a directory to; on Android `/data` and the directories below it down to an
-/// application's own are the system's, which the application may reach through and may not open.
-/// So a directory on the way whose flush fails for that reason is passed over. The directory at the
-/// end of the path is not: that is where the caller adds its files.
+/// establish that the path survives a crash. One failure is not, and [`kr_flush::may_pass_over`]
+/// says which: the failure to flush a directory on the way that the system keeps this process out
+/// of, as the system's own directories above an application's are on Windows, on Android and on an
+/// iPhone. The directory at the end of the path is not asked: that is where the caller adds its
+/// files, and a failure there is always reported.
 ///
 /// # Errors
 ///
