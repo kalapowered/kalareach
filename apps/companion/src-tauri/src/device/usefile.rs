@@ -195,12 +195,29 @@ pub fn read(path: &Path) -> UseRead {
 /// reader finds the old file or the new one and never a torn one. A staged file that an earlier
 /// write left is written over.
 ///
+/// The staged file is flushed to the disk before the rename, so a power loss leaves the old file or
+/// the new one whole and never an empty one, which would read as damaged and stop every take-up. The
+/// folder is flushed after the rename, so the new name survives too.
+///
 /// # Errors
 ///
-/// Returns the failure of the write or of the rename, and then the file at `path` is as it was.
+/// Returns the failure of the write, of the flush of the staged file or of the rename, and then the
+/// file at `path` is as it was. Returns the failure of the flush of the folder after the rename too,
+/// and then the file at `path` is the new one, which a power loss may take back.
 pub fn write(path: &Path, state: &UseState) -> std::io::Result<()> {
+    use std::io::Write as _;
+
     let staging = path.with_extension("new");
-    std::fs::write(&staging, state.to_bytes()).and_then(|()| std::fs::rename(&staging, path))
+    let mut staged = std::fs::File::create(&staging)?;
+    staged.write_all(&state.to_bytes())?;
+    staged.sync_all()?;
+    drop(staged);
+    std::fs::rename(&staging, path)?;
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    kr_flush::flush_directory(folder, kr_flush::NameKind::File)
 }
 
 #[cfg(test)]
@@ -212,6 +229,41 @@ mod tests {
 
     fn parse(text: &str) -> Result<UseState, &'static str> {
         UseState::from_bytes(text.as_bytes())
+    }
+
+    /// A write leaves the whole new file and no staged file. A flush of the folder that is refused is
+    /// reported, and the file is then the new one, as the write says.
+    #[test]
+    fn a_write_reports_a_refused_flush_of_its_folder_and_leaves_the_new_file() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("command-host");
+        let first = UseState::default();
+        write(&path, &first).expect("the file is written");
+        assert_eq!(std::fs::read(&path).expect("the file"), first.to_bytes());
+        assert!(
+            !path.with_extension("new").exists(),
+            "no staged file is left"
+        );
+
+        let mark = Mark::from_hex(DIGEST_A);
+        let second = UseState {
+            in_use: mark,
+            seen: mark.into_iter().collect(),
+        };
+        let refused = kr_flush::testing::refuse_flushes_of(folder.path());
+        let error = write(&path, &second).expect_err("the flush of the folder is refused");
+        drop(refused);
+        assert!(
+            error.to_string().contains("a test made this flush fail"),
+            "the failure is the flush's: {error}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file"),
+            second.to_bytes(),
+            "the rename was made before the folder was flushed"
+        );
+        write(&path, &first).expect("a write goes through once the flush can be made");
+        assert_eq!(std::fs::read(&path).expect("the file"), first.to_bytes());
     }
 
     /// The bytes of each state that a write can make, held as literal values written by hand: a
