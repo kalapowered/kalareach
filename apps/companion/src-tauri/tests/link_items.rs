@@ -13,6 +13,7 @@ mod scripted_worker;
 
 use question_page::{Page, answered};
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -568,5 +569,70 @@ async fn a_read_of_the_sessions_questions_gives_the_page_no_address() {
     assert!(
         !read.to_string().contains("example.com"),
         "no part of the address reaches the page: {read}"
+    );
+}
+
+/// Every byte stored under `folder`, the files of every depth joined.
+fn stored_under(folder: &Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).expect("a folder of the kept answers") {
+            let path = entry.expect("an entry of the folder").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                bytes.extend(std::fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    bytes
+}
+
+/// After a view, an open and a dismissal, nothing this application stores holds a word of the
+/// address, and what the desk prints holds none either. The case looks at the content of what is
+/// stored, not at whether files exist.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_an_open_and_a_dismissal_leave_no_word_of_the_address_in_what_is_stored() {
+    const SECRET: &str = "https://sentinelhost.example.com/sentinelpath?token=sentinelquery";
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let _opened = opener(&page, true);
+    let listed = item(&worker, 2, QuestionState::Pending, SECRET);
+    let (mut link, told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    assert_eq!(told["outcome"], "facts", "{told}");
+    let drawn = told["facts"]["drawn"]
+        .as_str()
+        .expect("the line the page draws")
+        .to_owned();
+    let asked = press(&page, &worker, &mut link, 2, &drawn, listed.clone()).await;
+    takes_the_end(&worker, &mut link, 2).await;
+    let opened = answered(asked).await.expect("the open's answer");
+    assert_eq!(opened["outcome"], "opened", "{opened}");
+
+    // The same item is shown again and dismissed.
+    let asked = page.call("link_item_view", params(&worker, 2));
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed.clone())).await;
+    answered(asked).await.expect("the facts");
+    let asked = page.call("link_item_dismiss", params(&worker, 2));
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed)).await;
+    takes_the_end(&worker, &mut link, 2).await;
+    let dismissed = answered(asked).await.expect("the dismissal's answer");
+    assert_eq!(dismissed["outcome"], "ended", "{dismissed}");
+
+    let stored = String::from_utf8_lossy(&stored_under(page.kept.path())).into_owned();
+    assert!(
+        !stored.contains("sentinel"),
+        "a word of the address is stored on this device"
+    );
+    let desk = format!(
+        "{:?}",
+        page.app.state::<companion_tauri::AppState>().link_items()
+    );
+    assert!(
+        !desk.contains("sentinel"),
+        "the desk prints a word of the address: {desk}"
     );
 }
