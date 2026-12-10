@@ -78,8 +78,9 @@ fn lines(host: &Host, plan: &Plan, surface: &dyn Surface) -> Vec<&'static str> {
     lines
 }
 
-/// Says what this run will do and asks once. Gives true where the person pressed Enter. The end of
-/// the input and a read error are no Enter: nothing has been changed, and the run stops. A run
+/// Says what this run will do and asks once. Gives true where the person sent an empty line: what
+/// was typed before the prompt is thrown away, and any other line shows the prompt again. The end
+/// of the input and a read error are no answer: nothing has been changed, and the run stops. A run
 /// with nothing to do asks nothing.
 pub(super) fn opening(host: &Host, plan: &Plan, surface: &dyn Surface) -> bool {
     let lines = lines(host, plan, surface);
@@ -90,5 +91,11 @@ pub(super) fn opening(host: &Host, plan: &Plan, surface: &dyn Surface) -> bool {
     for line in lines {
         surface.say(&shown!("  - {}", line));
     }
-    surface.pause(&Shown::said(PROMPT))
+    loop {
+        match surface.ask(&Shown::said(PROMPT)) {
+            Some(typed) if typed.is_empty() => return true,
+            Some(_) => {}
+            None => return false,
+        }
+    }
 }

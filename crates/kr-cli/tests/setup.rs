@@ -8,7 +8,7 @@
 #![cfg(unix)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ enum Event {
     /// A line that a command of this program wrote on the terminal as it ran.
     Printed(String),
     Ran(Call),
-    Paused(String),
+    Asked(String),
     Attached(Call),
 }
 
@@ -45,8 +45,14 @@ struct Stand {
     world: RefCell<BTreeSet<String>>,
     failing: BTreeSet<&'static str>,
     exit: Option<i32>,
-    /// Whether `pause` ends with an Enter. False is the end of the input.
-    enter: bool,
+    /// The lines the person types after a prompt shows, one to each time it is asked. Where none is
+    /// left, the input has ended.
+    typed: RefCell<VecDeque<String>>,
+    /// The lines that stand in the terminal's queue before the prompt shows: typed while an
+    /// installer ran. A prompt throws them away, and nothing reads them.
+    queued: RefCell<Vec<String>>,
+    /// How many queued lines the prompts threw away.
+    discarded: Cell<usize>,
     /// The status commands, by the command that does their step again, that end with a failure.
     unreadable: BTreeSet<&'static str>,
     /// The status commands, by the same name, that end with success and say this document.
@@ -59,12 +65,6 @@ struct Stand {
     account: Vec<Ran>,
     /// How many times `kr account show --json` was read.
     account_reads: Cell<usize>,
-    /// A line that the person typed while the sign-in command ran, and that no question has read.
-    line_in_queue: Cell<bool>,
-    /// Whether a question read what was typed while the sign-in command ran.
-    typed_reached_a_question: Cell<bool>,
-    /// Whether the person presses Enter while the sign-in command runs.
-    enter_during_sign_in: bool,
     /// The lines that the sign-in command writes on the terminal. A command run through `act`
     /// shows them as written; a command run through `invoke` has its output captured, and they are
     /// lost.
@@ -101,15 +101,14 @@ impl Stand {
             world: RefCell::new(BTreeSet::new()),
             failing: BTreeSet::new(),
             exit: None,
-            enter: true,
+            typed: RefCell::new(VecDeque::from([String::new()])),
+            queued: RefCell::new(Vec::new()),
+            discarded: Cell::new(0),
             unreadable: BTreeSet::new(),
             replies: BTreeMap::new(),
             enable: None,
             account: Vec::new(),
             account_reads: Cell::new(0),
-            line_in_queue: Cell::new(false),
-            typed_reached_a_question: Cell::new(false),
-            enter_during_sign_in: false,
             sign_in_prints: Vec::new(),
         }
     }
@@ -131,25 +130,26 @@ impl Stand {
         self.account_reads.get()
     }
 
-    /// A stand-in whose person presses Enter while the sign-in command runs.
-    fn pressing_enter_during_the_sign_in(mut self) -> Self {
-        self.enter_during_sign_in = true;
+    /// A stand-in whose person types these lines, one to each time a prompt asks.
+    fn typing(self, lines: &[&str]) -> Self {
+        *self.typed.borrow_mut() = lines.iter().map(|line| (*line).to_owned()).collect();
         self
     }
 
-    /// Whether a question read what the person typed while the sign-in command ran.
-    fn typed_reached_a_question(&self) -> bool {
-        self.typed_reached_a_question.get()
+    /// A stand-in whose terminal holds these lines in its queue before the first prompt shows.
+    fn with_queued(self, lines: &[&str]) -> Self {
+        *self.queued.borrow_mut() = lines.iter().map(|line| (*line).to_owned()).collect();
+        self
     }
 
-    /// What the terminal's input gives the next question: says whether a line that stands in it
-    /// answers it by itself, and notes that a question read what was typed.
-    fn read_the_queue(&self) -> bool {
-        let line = self.line_in_queue.replace(false);
-        if line {
-            self.typed_reached_a_question.set(true);
-        }
-        line
+    /// How many queued lines the prompts threw away.
+    fn discarded(&self) -> usize {
+        self.discarded.get()
+    }
+
+    /// The lines still in the terminal's queue.
+    fn still_queued(&self) -> usize {
+        self.queued.borrow().len()
     }
 
     /// Whether a sign-in was started: the sign-in command ran.
@@ -170,8 +170,8 @@ impl Stand {
     }
 
     /// A stand-in whose input ends where setup waits for Enter.
-    fn at_the_end_of_input(mut self) -> Self {
-        self.enter = false;
+    fn at_the_end_of_input(self) -> Self {
+        self.typed.borrow_mut().clear();
         self
     }
 
@@ -220,11 +220,12 @@ impl Stand {
             .collect()
     }
 
-    fn pauses(&self) -> usize {
+    /// How many times a prompt asked the person for a line.
+    fn asks(&self) -> usize {
         self.events
             .borrow()
             .iter()
-            .filter(|event| matches!(event, Event::Paused(_)))
+            .filter(|event| matches!(event, Event::Asked(_)))
             .count()
     }
 
@@ -450,10 +451,6 @@ impl Surface for Stand {
     }
 
     fn act(&self, call: &Call) -> bool {
-        // The person pressed Enter while the sign-in command ran, and nothing read it.
-        if *call == Call::AccountSignIn && self.enter_during_sign_in {
-            self.line_in_queue.set(true);
-        }
         let ran = self.invoke(call);
         // The command's own lines reach the terminal as it writes them.
         if *call == Call::AccountSignIn {
@@ -465,12 +462,14 @@ impl Surface for Stand {
         ran.ok
     }
 
-    fn pause(&self, prompt: &Shown) -> bool {
+    fn ask(&self, prompt: &Shown) -> Option<String> {
+        // What stood in the terminal's queue is thrown away before the prompt, and never read.
+        let thrown = std::mem::take(&mut *self.queued.borrow_mut()).len();
+        self.discarded.set(self.discarded.get() + thrown);
         self.events
             .borrow_mut()
-            .push(Event::Paused(prompt.to_string()));
-        // A line that stands in the terminal's input answers the pause by itself.
-        self.read_the_queue() || self.enter
+            .push(Event::Asked(prompt.to_string()));
+        self.typed.borrow_mut().pop_front()
     }
 
     fn attach(&self, call: &Call) -> Option<i32> {
@@ -1044,7 +1043,7 @@ fn root_changes_nothing_and_says_so() {
         "no command runs: {:?}",
         stand.calls()
     );
-    assert!(stand.attached().is_empty() && stand.pauses() == 0);
+    assert!(stand.attached().is_empty() && stand.asks() == 0);
     assert!(!world.zshrc().exists(), "no profile is made");
     assert_eq!(record, Record::default());
     assert!(
@@ -1131,7 +1130,7 @@ fn a_skipped_step_changes_nothing() {
         &mut Record::default(),
     );
     assert!(stand.calls().is_empty() && stand.attached().is_empty());
-    assert_eq!(stand.pauses(), 0);
+    assert_eq!(stand.asks(), 0);
     assert!(!world.zshrc().exists());
 }
 
@@ -1150,7 +1149,7 @@ fn yes_and_a_run_at_the_keyboard_do_the_same_steps() {
     let host = world.with_everything();
     let by_yes = Stand::new();
     execute(&host, &yes(), &by_yes, &mut Record::default());
-    assert_eq!(by_yes.pauses(), 0, "--yes waits for nothing");
+    assert_eq!(by_yes.asks(), 0, "--yes waits for nothing");
 
     let world = World::new();
     let host = world.with_everything();
@@ -1206,7 +1205,7 @@ fn no_step_says_what_it_does_before_it_acts_and_no_step_reads_the_input() {
     execute(&host, &asking(), &stand, &mut Record::default());
     // After the opening no step waits for the person: the one wait left is the pairing's, which
     // the next change removes.
-    assert!(stand.pauses() <= 1, "{:?}", stand.events.borrow());
+    assert!(stand.asks() <= 1, "{:?}", stand.events.borrow());
     let said = stand.said().join("\n");
     for old in [
         "[Y/n]",
@@ -1283,7 +1282,7 @@ fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only()
         execute(&host, &yes(), &by_yes, &mut Record::default());
         let by_hand = make();
         execute(&host, &asking(), &by_hand, &mut Record::default());
-        assert_eq!(by_yes.pauses(), 0, "--yes waits for nothing");
+        assert_eq!(by_yes.asks(), 0, "--yes waits for nothing");
         for stand in [&by_yes, &by_hand] {
             let actions = stand.actions();
             for call in [Call::LoginItemInstall, Call::LingerEnable, Call::PowerMains] {
@@ -1438,7 +1437,7 @@ fn power_is_set_to_mains_power_only_and_never_to_the_battery_too() {
             .collect();
         assert_eq!(changes, [Call::PowerMains], "--yes {yes_plan}");
         assert!(matches!(outcome(&results, Step::Power), Outcome::Done));
-        assert_eq!(stand.pauses(), 0, "--yes {yes_plan}");
+        assert_eq!(stand.asks(), 0, "--yes {yes_plan}");
     }
 }
 
@@ -1911,7 +1910,7 @@ fn the_login_item_is_made_on_a_desktop_and_a_mac_and_left_alone_where_it_stands(
         );
         (
             format!("{:?}", outcome(&results, Step::Login)),
-            stand.pauses(),
+            stand.asks(),
             stand.calls(),
             stand.said(),
         )
@@ -2170,7 +2169,7 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
         stand.calls()
     );
     assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
-    assert_eq!(stand.pauses(), 1, "setup waits for Enter once");
+    assert_eq!(stand.asks(), 1, "setup waits for Enter once");
     let events = stand.events.borrow();
     let said = |needle: &str| {
         events
@@ -2180,7 +2179,7 @@ fn the_pairing_runs_attached_and_setup_reads_how_it_ended() {
     };
     let paused = events
         .iter()
-        .position(|event| matches!(event, Event::Paused(_)))
+        .position(|event| matches!(event, Event::Asked(_)))
         .expect("a pause");
     let attached = events
         .iter()
@@ -2274,14 +2273,14 @@ fn yes_and_a_session_stop_before_the_pairing() {
             .to_string()
             .contains("kr pair")
     );
-    assert!(stand.attached().is_empty() && stand.pauses() == 0);
+    assert!(stand.attached().is_empty() && stand.asks() == 0);
 
     let mut host = world.with_everything();
     host.in_session = true;
     let stand = Stand::new();
     let results = execute(&host, &asking(), &stand, &mut Record::default());
     assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
-    assert!(stand.attached().is_empty() && stand.pauses() == 0);
+    assert!(stand.attached().is_empty() && stand.asks() == 0);
     assert!(
         stand
             .said()
@@ -2334,7 +2333,7 @@ fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
             .contains("kr account sign-in")
     );
     assert!(!stand.sign_in_started());
-    assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
+    assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
     assert!(
         stand
             .said()
@@ -2351,7 +2350,7 @@ fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
         Outcome::Pending(_)
     ));
     assert!(!stand.sign_in_started());
-    assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
+    assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
     assert!(
         stand
             .said()
@@ -2390,7 +2389,7 @@ fn a_computer_that_is_signed_in_is_not_asked_and_starts_no_sign_in() {
             outcome(&results, Step::Account),
             Outcome::AlreadyDone
         ));
-        assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
+        assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
         assert!(!stand.sign_in_started());
         assert_eq!(stand.account_reads(), 1);
         assert!(
@@ -2426,7 +2425,7 @@ fn a_signed_in_computer_without_the_relays_right_is_not_done_and_the_words_say_w
     let sign_in = words.find("kr account sign-in").expect("the sign-in");
     assert!(restart < sign_in, "{words}");
     assert!(!stand.sign_in_started());
-    assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
+    assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
     // After the sign-in, on a host that was running before this run: a read that finds the account
     // and not the right is no 'done', and the host may have asked before its configuration named
     // the account service, so the restart comes first. (A host that this run started has the
@@ -2734,7 +2733,7 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
             "{account:?}"
         );
         assert!(!stand.sign_in_started());
-        assert!(stand.pauses() <= 1, "the sign-in waits for no Enter");
+        assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
         // After the sign-in started: the one read after the pairing cannot read it, and it is
         // never done. A command that failed has no daemon behind it, which the host comes first
         // for; any other answer that is not the document is pending.
@@ -2764,7 +2763,7 @@ fn account_order(stand: &Stand) -> Vec<&'static str> {
         .filter_map(|event| match event {
             Event::Ran(Call::AccountShow) => Some("read"),
             Event::Ran(Call::AccountSignIn) => Some("sign-in"),
-            Event::Paused(_) => Some("pause"),
+            Event::Asked(_) => Some("pause"),
             Event::Attached(Call::Pair) => Some("pair"),
             _ => None,
         })
@@ -2902,45 +2901,6 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
 }
 
 #[test]
-fn the_next_whole_line_after_the_sign_in_reaches_the_pairings_pause() {
-    let world = World::new();
-    // The person presses Enter while the sign-in runs; the input ends at the pairing's pause. The
-    // pairing starts only if that line reached the pause: nothing was thrown away.
-    let stand = Stand::new()
-        .account_says(vec![
-            account_document("signed_out"),
-            account_document("signed_in"),
-        ])
-        .pressing_enter_during_the_sign_in()
-        .at_the_end_of_input();
-    let results = execute(
-        &world.with_everything(),
-        &asking(),
-        &stand,
-        &mut Record::default(),
-    );
-    assert!(stand.typed_reached_a_question());
-    assert_eq!(stand.attached(), [Call::Pair]);
-    assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
-    // The control: with no line typed, the end of the input is no Enter and the pairing waits.
-    let stand = Stand::new()
-        .account_says(vec![
-            account_document("signed_out"),
-            account_document("signed_in"),
-        ])
-        .at_the_end_of_input();
-    let results = execute(
-        &world.with_everything(),
-        &asking(),
-        &stand,
-        &mut Record::default(),
-    );
-    assert!(!stand.typed_reached_a_question());
-    assert!(stand.attached().is_empty());
-    assert!(matches!(outcome(&results, Step::Pair), Outcome::Pending(_)));
-}
-
-#[test]
 fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
     let world = World::new();
     for (desktop, remote) in [(true, false), (false, false), (true, true), (false, true)] {
@@ -3001,7 +2961,7 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
                     .expect("a printed line");
                 let paused = events
                     .iter()
-                    .position(|event| matches!(event, Event::Paused(_)))
+                    .position(|event| matches!(event, Event::Asked(_)))
                     .expect("the pairing's pause");
                 assert!(
                     started < last_printed && last_printed < paused,
@@ -3990,11 +3950,11 @@ fn said_before_the_first_prompt(host: &Host, plan: &Plan, stand: &Stand) -> Vec<
     let events = stand.events.borrow();
     let prompt = events
         .iter()
-        .position(|event| matches!(event, Event::Paused(_)))
+        .position(|event| matches!(event, Event::Asked(_)))
         .expect("the opening asks");
     assert_eq!(
         events[prompt],
-        Event::Paused(OPENING_PROMPT.to_owned()),
+        Event::Asked(OPENING_PROMPT.to_owned()),
         "the first prompt is the opening's"
     );
     events[..prompt]
@@ -4106,7 +4066,7 @@ fn a_run_with_yes_says_no_opening_and_waits_for_nothing() {
     let world = World::new();
     let stand = Stand::new();
     let _completion = run_steps(&world.with_everything(), &yes(), &stand, false);
-    assert_eq!(stand.pauses(), 0);
+    assert_eq!(stand.asks(), 0);
     assert!(
         stand
             .said()
@@ -4127,7 +4087,7 @@ fn after_the_opening_only_the_pairing_waits_for_the_person() {
         .borrow()
         .iter()
         .filter_map(|event| match event {
-            Event::Paused(prompt) => Some(prompt.clone()),
+            Event::Asked(prompt) => Some(prompt.clone()),
             _ => None,
         })
         .collect();
@@ -4239,7 +4199,7 @@ fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
         matches!(completion, Completion::Done),
         "a stop that the person chose is no failure"
     );
-    assert_eq!(stand.pauses(), 1, "the opening asks once");
+    assert_eq!(stand.asks(), 1, "the opening asks once");
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
     assert!(stand.attached().is_empty());
     assert_eq!(
@@ -4260,6 +4220,93 @@ fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
     assert!(
         said.iter().all(|line| !line.contains("Setup is done")),
         "{said:?}"
+    );
+}
+
+/// Asserts that a run changed nothing: no command that changes anything, no attached command, no
+/// state folder and no profile.
+fn assert_nothing_was_changed(world: &World, stand: &Stand) {
+    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
+    assert!(stand.attached().is_empty());
+    assert!(!world.state().join("setup.json").exists(), "no record");
+    assert!(!world.zshrc().exists(), "no profile is made");
+}
+
+#[test]
+fn a_line_that_was_queued_before_the_prompt_is_thrown_away_and_starts_nothing() {
+    let world = World::new();
+    // An Enter pressed while the installer ran stands in the terminal's queue. The input then
+    // ends: the run stops, because the queued line was never the person's answer.
+    let stand = Stand::new().with_queued(&[""]).at_the_end_of_input();
+    let completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    assert!(matches!(completion, Completion::Done));
+    assert_eq!(stand.discarded(), 1, "the queued line was thrown away");
+    assert_eq!(stand.still_queued(), 0);
+    assert_eq!(stand.asks(), 1);
+    assert_nothing_was_changed(&world, &stand);
+    assert_eq!(
+        stand.said().last().map(String::as_str),
+        Some(
+            "Nothing was changed. Run kr setup when you are ready; kr setup --help names each step's own command."
+        )
+    );
+}
+
+#[test]
+fn a_line_with_text_does_not_start_the_run_and_the_prompt_shows_again() {
+    let world = World::new();
+    // Text, then a line of spaces, then the end of the input: no empty line came.
+    let stand = Stand::new().typing(&["go", "  "]);
+    let completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    assert!(matches!(completion, Completion::Done));
+    assert_eq!(stand.asks(), 3, "the prompt shows again after each line");
+    assert_nothing_was_changed(&world, &stand);
+    let said = stand.said();
+    assert_eq!(
+        said.iter()
+            .filter(|line| line.as_str() == "KalaReach setup will:")
+            .count(),
+        1,
+        "the list shows once: only the prompt's last line shows again: {said:?}"
+    );
+    let prompts: Vec<_> = stand
+        .events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Asked(prompt) => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(prompts.iter().all(|prompt| prompt == OPENING_PROMPT));
+}
+
+#[test]
+fn an_empty_line_after_a_line_with_text_starts_the_run() {
+    let world = World::new();
+    let stand = Stand::new().typing(&["go", ""]);
+    let plan = skipping(&["account", "pair"]);
+    let completion = run_steps(&world.with_everything(), &plan, &stand, false);
+    assert!(matches!(completion, Completion::Done));
+    assert_eq!(stand.asks(), 2);
+    assert!(
+        stand.calls().contains(&Call::Restart),
+        "the run went on after the empty line: {:?}",
+        stand.calls()
+    );
+}
+
+#[test]
+fn a_run_without_a_prompt_discards_nothing_and_reads_nothing() {
+    let world = World::new();
+    let stand = Stand::new().with_queued(&["", ""]);
+    let _completion = run_steps(&world.with_everything(), &yes(), &stand, false);
+    assert_eq!(stand.asks(), 0);
+    assert_eq!(stand.discarded(), 0);
+    assert_eq!(
+        stand.still_queued(),
+        2,
+        "a run with --yes never touches the queue"
     );
 }
 
@@ -4576,7 +4623,7 @@ fn the_end_of_input_at_the_pause_starts_no_pairing() {
         &stand,
         &mut Record::default(),
     );
-    assert_eq!(stand.pauses(), 1, "setup waits for Enter once");
+    assert_eq!(stand.asks(), 1, "setup waits for Enter once");
     assert!(
         !stand.attached().contains(&Call::Pair),
         "no pairing starts without an Enter: {:?}",

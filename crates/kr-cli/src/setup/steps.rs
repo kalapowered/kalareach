@@ -205,9 +205,11 @@ pub trait Surface {
     /// Its own summary lines go to the terminal as the command writes them. Says whether it ended
     /// with success.
     fn act(&self, call: &Call) -> bool;
-    /// Says a prompt and waits until the person presses Enter. Says whether Enter came: the end of
-    /// the input, a read error and an interrupt are not an answer.
-    fn pause(&self, prompt: &Shown) -> bool;
+    /// Throws away what the person typed before now and has not been read, says a prompt, and reads
+    /// one line from the person's own terminal, never from standard input. Gives the line without
+    /// its line ending, or nothing where the input ended, the read failed or no terminal could be
+    /// opened. An interrupt is not an answer: it ends the run.
+    fn ask(&self, prompt: &Shown) -> Option<String>;
     /// Runs one command of this program as ONE child that holds the terminal's own input, output
     /// and errors, and gives the code it exited with, or nothing where it did not end on its own
     /// within its bound. Nothing is piped, and nothing it shows or reads is captured: a command
@@ -869,9 +871,12 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         PHONE_PAGE
     ));
     // Only an Enter starts the pairing: the end of the input, a read error and an interrupt do not.
-    if !surface.pause(&Shown::said(
-        "   Press Enter when the app is on your phone, and `kr pair` starts.",
-    )) {
+    if surface
+        .ask(&Shown::said(
+            "   Press Enter when the app is on your phone, and `kr pair` starts.",
+        ))
+        .is_none()
+    {
         return later();
     }
     // The one step that runs its command attached to the terminal: the person types the word and
