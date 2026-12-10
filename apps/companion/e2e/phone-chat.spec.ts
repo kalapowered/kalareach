@@ -128,10 +128,35 @@ test('cuts a long message at twelve lines, opens it in place and holds all of it
   await expect(clip).not.toHaveAttribute('data-more', '')
 })
 
+/**
+ * Has the host revise one entry that the page has already read. The host's log only gains entries, so the page's next
+ * read of the log is answered with that entry once more, carrying `now` where it carried `was`: the page takes it as a
+ * later revision of the same row when it is longer.
+ */
+function reviseEntry(page: Page, was: string, now: string): Promise<void> {
+  return page.evaluate(
+    ({ session, was, now }) => {
+      const records = window.krTestHost?.records
+      if (records === undefined) throw new Error('the page has no host')
+      const entry = records.agentOf(session).entries.find((each) => each.text === was)
+      if (entry === undefined) throw new Error(`the host holds no entry that says: ${was}`)
+      const read = records.snapshot.bind(records)
+      records.snapshot = (params) => {
+        // The one read: the next read is the host's own again.
+        records.snapshot = read
+        const answer = read(params)
+        return { ...answer, entries: [{ ...entry, text: now }, ...answer.entries] }
+      }
+    },
+    { session: SESSION, was, now }
+  )
+}
+
 test('holds the text of a sheet as it was when the sheet opened', async ({ page }) => {
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Part ${String(index + 1)} of it.`)
-  await say(page, [['message', paragraphs.join('\n\n')]])
+  const opened = paragraphs.join('\n\n')
+  await say(page, [['message', opened]])
   // The page reads the log every second and a half: the row is the last one only once it has arrived, and the seeded
   // message before it has a Show more of its own.
   await expect(page.getByText('Part 70 of it.')).toHaveCount(1, { timeout: READ })
@@ -140,11 +165,22 @@ test('holds the text of a sheet as it was when the sheet opened', async ({ page 
   await row.getByRole('button', { name: 'Show all' }).click()
   const sheet = page.getByTestId('stream-sheet')
   await expect(sheet.getByText('Part 70 of it.')).toBeVisible()
+  await expect(sheet).toContainText(opened)
   // The agent says one more thing while the sheet is open: the sheet keeps what it held.
   await say(page, [['message', 'A later thing the agent said.']])
   await expect(page.getByText('A later thing the agent said.')).toHaveCount(1, { timeout: READ })
   await expect(sheet.getByText('Part 70 of it.')).toBeVisible()
   await expect(sheet.getByText('A later thing the agent said.')).toHaveCount(0)
+  // The host revises the entry that the sheet shows: the row says the new words, and the sheet still says the words that
+  // it opened with. 'Part 1 of it.' is not a part of the revised words, so each is told from the other by its own text.
+  const revised = 'Part 1 of it, as the host revised it.'
+  await reviseEntry(page, opened, [revised, ...paragraphs.slice(1)].join('\n\n'))
+  // The row is told by its words, for the entry that came after it is the last row now.
+  const listed = page.locator('.m-node[data-row="message"]', { hasText: 'Part 70 of it.' })
+  await expect(listed, 'the row shows the revised words').toContainText(revised, { timeout: READ })
+  await expect(listed, 'the row no longer shows the words it had').not.toContainText('Part 1 of it.')
+  await expect(sheet, 'the sheet holds the words it opened with').toContainText(opened)
+  await expect(sheet, 'and none of the revised words').not.toContainText(revised)
 })
 
 /** Where the pane is scrolled, and what lies in its first view. */
