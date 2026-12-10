@@ -1689,6 +1689,7 @@ pub(super) fn sync_failure(error: SyncError) -> CommandError {
             user_action: error.user_action().as_str().into(),
             message: error.to_string(),
             retry: error.code().retry_category(),
+            outcome: kr_client::error::Known::Unknown,
             start_again_for: None,
         },
     }

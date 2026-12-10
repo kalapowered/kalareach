@@ -342,20 +342,22 @@ impl TerminalViews {
         command: impl FnOnce(view::Reply<T>) -> view::Command,
     ) -> Result<T, crate::error::CommandError> {
         let ended = || crate::error::CommandError::stated(ended_as, VIEW_ENDED);
+        // A view that was never open, or whose task took no command, was handed nothing.
         let Ok(id) = view.parse::<u64>() else {
-            return Err(ended());
+            return Err(ended().not_sent());
         };
         let (reply, answered) = tokio::sync::oneshot::channel();
         {
             let held = self.lock();
             let Some(entry) = held.get(&id) else {
-                return Err(ended());
+                return Err(ended().not_sent());
             };
             if entry.commands.send(command(reply)).is_err() {
-                return Err(ended());
+                return Err(ended().not_sent());
             }
         }
-        // A task that ends before it answers drops the answer: its view has ended.
+        // A task that ends before it answers drops the answer: its view has ended, and the command
+        // was handed over, so what became of it is not known.
         answered.await.unwrap_or_else(|_| Err(ended()))
     }
 

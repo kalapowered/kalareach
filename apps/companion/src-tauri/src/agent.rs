@@ -348,7 +348,7 @@ impl WorkerLinks {
         );
         target
             .validate()
-            .map_err(|error| CommandError::invalid(error.to_string()))?;
+            .map_err(|error| CommandError::invalid(error.to_string()).not_sent())?;
         let answer = self
             .submit(link.link(), method, target, expected, params)
             .await;
@@ -620,7 +620,21 @@ impl WorkerLinks {
     /// On this machine's own host that is the link over the worker's descriptor. On a host this
     /// device is paired with it is the link of the opening the call names, which is refused when
     /// it is no longer the session's, or, for a call that names none, the session's ambient link.
+    ///
+    /// A link that cannot be had carried nothing, so its failure is proven not sent, whatever
+    /// the host said at the opening of the connection.
     pub(crate) async fn link(
+        &self,
+        state: &AppState,
+        session_id: SessionId,
+        opening: Option<&str>,
+    ) -> Result<Leased> {
+        self.open_link(state, session_id, opening)
+            .await
+            .map_err(CommandError::not_sent)
+    }
+
+    async fn open_link(
         &self,
         state: &AppState,
         session_id: SessionId,

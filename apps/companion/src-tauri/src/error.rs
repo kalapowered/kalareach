@@ -4,6 +4,7 @@
 //! can translate the code into a direct action rather than showing an internal message. Section 23
 //! fixes that vocabulary; nothing here invents a code of its own.
 
+use kr_client::error::{Evidence, Known};
 use kr_protocol::error::{ErrorCode, RetryCategory};
 use serde::Serialize;
 
@@ -20,6 +21,12 @@ pub struct CommandError {
     /// for now (`transient`: nothing took effect, and the same send may be tried again) and from an
     /// outcome the host could not establish (`outcome_unknown`).
     pub retry: RetryCategory,
+    /// What is known of the request that failed: the computer refused it, nothing of it left this
+    /// device, or neither is known. The page decides whether to offer the act again by this and by
+    /// nothing else; it is never read back from the code or the words. Every constructor says
+    /// `unknown` until the place that holds the evidence says more ([`Self::not_sent`],
+    /// [`Self::answered`], [`Self::of_submission`]).
+    pub outcome: Known,
     /// The earlier voice start that a refusal of `voice.start` names, which this device keeps, so
     /// that a start can name it. Only for that refusal, and only when this device keeps the start.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,8 +47,41 @@ impl CommandError {
             message: message.into(),
             user_action: kr_client::retry::user_action(code).as_str().into(),
             retry: code.retry_category(),
+            outcome: Known::Unknown,
             start_again_for: None,
         }
+    }
+
+    /// This failure, for a request that is proven not to have left this device.
+    ///
+    /// Only a place that holds the evidence says it: a step before the request was written, or the
+    /// opening of a link that carried nothing.
+    #[must_use]
+    pub fn not_sent(mut self) -> Self {
+        self.outcome = Known::NotSent;
+        self
+    }
+
+    /// The failure for the computer's own answer to a request, which refused it.
+    ///
+    /// Only a caller that holds an answer read off the wire says it: a protocol error value alone
+    /// proves nothing, because this application builds them too.
+    #[must_use]
+    pub fn answered(error: kr_protocol::error::ProtocolError) -> Self {
+        let mut failure = Self::new(error.code, error.message);
+        failure.outcome = Known::Refused;
+        failure
+    }
+
+    /// The failure of a request submitted as a mutation, read with the evidence of that stage: a
+    /// connection that ended or a value that could not be encoded before a frame left is not sent,
+    /// and the computer's refusal is its answer.
+    #[must_use]
+    pub fn of_submission(error: kr_client::ClientError) -> Self {
+        let outcome = error.known(Evidence::Submission);
+        let mut failure = Self::from(error);
+        failure.outcome = outcome;
+        failure
     }
 
     /// Builds a failure this application refuses with, for a cause it knows, in words that say what
@@ -58,6 +98,7 @@ impl CommandError {
             message: message.into(),
             user_action: kr_client::retry::UserAction::Nothing.as_str().into(),
             retry: code.retry_category(),
+            outcome: Known::Unknown,
             start_again_for: None,
         }
     }
@@ -137,6 +178,9 @@ impl From<kr_client::ClientError> for CommandError {
     /// the failure then asks for nothing more, and the page adds no line to it. The fields decide,
     /// never the words.
     fn from(error: kr_client::ClientError) -> Self {
+        // The stage of the failure is lost in this general conversion; a place that holds it says
+        // so ([`CommandError::of_submission`], [`CommandError::not_sent`]).
+        let outcome = error.known(Evidence::Unplaced);
         let code = error.code();
         let mut message = error.to_string();
         if let Some(told) = error.alternatives().until_then() {
@@ -153,6 +197,7 @@ impl From<kr_client::ClientError> for CommandError {
             message,
             user_action: action.as_str().into(),
             retry: code.retry_category(),
+            outcome,
             start_again_for: None,
         }
     }
@@ -451,5 +496,61 @@ mod tests {
             "wait"
         );
         assert_eq!(action(&CommandError::not_connected()), "fix_configuration");
+    }
+
+    /// What is known of the request comes from the place that holds the evidence: a constructor
+    /// and the general conversion say `unknown` (the stage is lost), a wire answer is `refused`, and
+    /// a submission's own evidence is read by the library's one classifier. The page reads the
+    /// member as its snake case word.
+    #[test]
+    fn what_is_known_of_the_request_is_said_by_the_place_that_holds_the_evidence() {
+        use kr_client::ClientError;
+        use kr_protocol::error::ProtocolError;
+
+        let word = |failure: &CommandError| {
+            serde_json::to_value(failure).expect("serialises")["outcome"]
+                .as_str()
+                .map(str::to_owned)
+        };
+        for failure in [
+            CommandError::new(ErrorCode::ResourceUnavailable, "said"),
+            CommandError::stated(ErrorCode::InvalidArgument, "said"),
+            CommandError::invalid("said"),
+            CommandError::local_failure("said"),
+            CommandError::unavailable("said"),
+            CommandError::not_connected(),
+            CommandError::from(ProtocolError::new(ErrorCode::PermissionDenied, "said")),
+            CommandError::from(ClientError::ConnectionEnded),
+            CommandError::from(ClientError::Host(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "its own check",
+            ))),
+        ] {
+            assert_eq!(word(&failure).as_deref(), Some("unknown"), "{failure}");
+        }
+        assert_eq!(
+            word(&CommandError::not_connected().not_sent()).as_deref(),
+            Some("not_sent")
+        );
+        let answer = ProtocolError::new(ErrorCode::DraftConflict, "the prompt moved");
+        assert_eq!(
+            word(&CommandError::answered(answer)).as_deref(),
+            Some("refused")
+        );
+        // A submission's evidence: a connection that ended before a frame left is not sent, and
+        // the computer's refusal is its answer.
+        let submitted = |error: ClientError| word(&CommandError::of_submission(error));
+        assert_eq!(
+            submitted(ClientError::ConnectionEnded).as_deref(),
+            Some("not_sent")
+        );
+        assert_eq!(
+            submitted(ClientError::Host(ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                "the host said"
+            )))
+            .as_deref(),
+            Some("refused")
+        );
     }
 }

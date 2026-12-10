@@ -984,7 +984,9 @@ fn submitted(
             Ok(unestablished(&error))
         }
         Err(error @ kr_client::ClientError::OutcomeUnknown { .. }) => Ok(unestablished(&error)),
-        Err(error) => Err(CommandError::from(error)),
+        // A refusal is the computer's answer, and a connection that ended or a value that could not
+        // be encoded before a frame left is proven not sent: this funnel holds that evidence.
+        Err(error) => Err(CommandError::of_submission(error)),
     }
 }
 
@@ -1045,7 +1047,7 @@ where
             Ok(unestablished(&error))
         }
         Err(error @ kr_client::ClientError::OutcomeUnknown { .. }) => Ok(unestablished(&error)),
-        Err(error) => Err(CommandError::from(error)),
+        Err(error) => Err(CommandError::of_submission(error)),
     }
 }
 
@@ -1082,9 +1084,12 @@ macro_rules! mutate_command {
             subject: Subject,
             params: Value,
         ) -> Result<Settled> {
-            let typed: $params = decode(params)?;
-            let target = subject.target(state.environment_id()?)?;
-            let session = state.session()?;
+            // Every step before the request is written is proven not sent.
+            let typed: $params = decode(params).map_err(CommandError::not_sent)?;
+            let target = subject
+                .target(state.environment_id().map_err(CommandError::not_sent)?)
+                .map_err(CommandError::not_sent)?;
+            let session = state.session().map_err(CommandError::not_sent)?;
             submitted(
                 session
                     .mutate($method, target, None, &NoPreconditions {}, &typed, MUTATION_TTL)
@@ -1104,9 +1109,12 @@ macro_rules! mutate_result_command {
             subject: Subject,
             params: Value,
         ) -> Result<Settled> {
-            let typed: $params = decode(params)?;
-            let target = subject.target(state.environment_id()?)?;
-            let session = state.session()?;
+            // Every step before the request is written is proven not sent.
+            let typed: $params = decode(params).map_err(CommandError::not_sent)?;
+            let target = subject
+                .target(state.environment_id().map_err(CommandError::not_sent)?)
+                .map_err(CommandError::not_sent)?;
+            let session = state.session().map_err(CommandError::not_sent)?;
             submitted_as::<$result>(
                 session
                     .mutate($method, target, None, &NoPreconditions {}, &typed, MUTATION_TTL)
@@ -1158,10 +1166,14 @@ macro_rules! session_mutate_command {
             params: Value,
             opening: Option<String>,
         ) -> Result<Settled> {
-            let typed: $params = decode(params)?;
+            // Every step before the request is written is proven not sent, the opening of the
+            // link included.
+            let typed: $params = decode(params).map_err(CommandError::not_sent)?;
             if state.paired_context().is_none() {
-                let target = subject.target(state.environment_id()?)?;
-                let session = state.session()?;
+                let target = subject
+                    .target(state.environment_id().map_err(CommandError::not_sent)?)
+                    .map_err(CommandError::not_sent)?;
+                let session = state.session().map_err(CommandError::not_sent)?;
                 return submitted(
                     session
                         .mutate($method, target, None, &NoPreconditions {}, &typed, MUTATION_TTL)
@@ -1171,17 +1183,25 @@ macro_rules! session_mutate_command {
             let session_id: kr_protocol::ids::SessionId = subject
                 .session_id
                 .as_deref()
-                .ok_or_else(|| CommandError::invalid("this is about a session, and names none"))?
+                .ok_or_else(|| {
+                    CommandError::invalid("this is about a session, and names none").not_sent()
+                })?
                 .parse()
-                .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
+                .map_err(|_| CommandError::invalid("that is not a session identifier").not_sent())?;
             let Some(opening) = opening.as_deref() else {
                 return Err(CommandError::invalid(
                     "over a host this device is paired with, this is asked from the session's \
                      own screen",
-                ));
+                )
+                .not_sent());
             };
-            let link = links.link(&state, session_id, Some(opening)).await?;
-            let target = subject.target(link.ids.environment_id)?;
+            let link = links
+                .link(&state, session_id, Some(opening))
+                .await
+                .map_err(CommandError::not_sent)?;
+            let target = subject
+                .target(link.ids.environment_id)
+                .map_err(CommandError::not_sent)?;
             let answer = links
                 .submit(link.link(), $method, target, &NoPreconditions {}, &typed)
                 .await;
@@ -1237,9 +1257,11 @@ macro_rules! agent_mutate_command {
             params: Value,
             opening: Option<String>,
         ) -> Result<Settled> {
-            let typed: $params = decode(params)?;
+            // Every step before the request is written is proven not sent, the opening of the
+            // worker's link included (`WorkerLinks::mutate`).
+            let typed: $params = decode(params).map_err(CommandError::not_sent)?;
             let check: fn(&$params) -> std::result::Result<(), &'static str> = $check;
-            check(&typed).map_err(CommandError::invalid)?;
+            check(&typed).map_err(|reason| CommandError::invalid(reason).not_sent())?;
             let target = typed.target;
             submitted(
                 links
@@ -1277,8 +1299,11 @@ async fn send_prompt(
     supersedes: Option<&Supersedes>,
     mark: Option<&str>,
 ) -> Result<Settled> {
-    let typed: kr_protocol::agent::AgentPromptParams = decode(params)?;
-    typed.validate().map_err(CommandError::invalid)?;
+    let typed: kr_protocol::agent::AgentPromptParams =
+        decode(params).map_err(CommandError::not_sent)?;
+    typed
+        .validate()
+        .map_err(|reason| CommandError::invalid(reason).not_sent())?;
     let target = typed.target;
     let expected = PromptPreconditions(supersedes);
     if typed.draft_id.is_present() {
@@ -1288,7 +1313,12 @@ async fn send_prompt(
         // draft end. A mark that is not the account's is refused here, at the command's entry; a
         // host that cannot be reached is not (the prompt goes on the session's own link).
         let who = if state.paired_context().is_some() {
-            Some(state.paired_who_for(mark).await?)
+            Some(
+                state
+                    .paired_who_for(mark)
+                    .await
+                    .map_err(CommandError::not_sent)?,
+            )
         } else {
             None
         };

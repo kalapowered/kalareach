@@ -89,6 +89,23 @@ const STILL_OPENING: &str = "This view is still opening.";
 const LAUNCH_UNANSWERED: &str =
     "This view ended before the session said whether the launch was installed.";
 
+/// How far the write of one request on the link got.
+enum Written {
+    /// The frame could not be built: nothing of the request left.
+    NotBuilt,
+    /// The write failed, and may have left in part.
+    Failed,
+    /// The whole frame was written.
+    Whole,
+}
+
+impl Written {
+    /// Whether the whole frame was written.
+    fn whole(&self) -> bool {
+        matches!(self, Self::Whole)
+    }
+}
+
 /// How many recoveries in a row may pass without a complete screen before the view ends.
 ///
 /// A recovery asks the session for a fresh screen. A host whose screens never decode would have the
@@ -218,13 +235,15 @@ pub(super) async fn run(
                         let _ = reply.send(Err(CommandError::stated(
                             ErrorCode::TerminalUnavailable,
                             STILL_OPENING,
-                        )));
+                        )
+                        .not_sent()));
                     }
                     Some(Command::Launch(_, reply)) => {
                         let _ = reply.send(Err(CommandError::stated(
                             ErrorCode::TerminalUnavailable,
                             STILL_OPENING,
-                        )));
+                        )
+                        .not_sent()));
                     }
                     // A close while the view opens cancels the open. The link goes with it, and a
                     // closed connection detaches whatever the attach had made.
@@ -884,7 +903,8 @@ impl View {
                         Shown::cbor(&error)
                     ))
                 }),
-                Outcome::Error(refusal) => Err(CommandError::from(refusal)),
+                // The session's own answer to the launch, read off the wire.
+                Outcome::Error(refusal) => Err(CommandError::answered(refusal)),
             });
             return None;
         }
@@ -1002,6 +1022,7 @@ impl View {
             if !self
                 .mutation(request_id, Method::AttachmentViewport, &params)
                 .await
+                .whole()
             {
                 return Some(self.lost());
             }
@@ -1032,7 +1053,7 @@ impl View {
                         .await
                 }
             };
-            if !sent {
+            if !sent.whole() {
                 return Some(self.lost());
             }
             self.lease.sent(owed, request_id);
@@ -1423,13 +1444,26 @@ impl View {
         // Kept before the write: a write that failed may have left in part, and the launch is then
         // not known to have failed.
         self.launches.insert(request_id, reply);
-        if !self
+        match self
             .mutation(request_id, Method::ShellLaunch, &params)
             .await
         {
-            return Some(self.lost());
+            Written::Whole => None,
+            // The frame was never built, so nothing of the launch left: the view stays open and
+            // the person is told that nothing was sent.
+            Written::NotBuilt => {
+                if let Some(reply) = self.launches.remove(&request_id) {
+                    let _ = reply.send(Err(CommandError::local_failure(
+                        "This launch could not be written.",
+                    )
+                    .not_sent()));
+                }
+                None
+            }
+            // A write that failed may have left in part, so the launch is answered as unknown
+            // when the view ends.
+            Written::Failed => Some(self.lost()),
         }
-        None
     }
 
     /// Answers every launch still waiting when the view ends: the session may have installed it
@@ -1480,22 +1514,29 @@ impl View {
             .await;
     }
 
-    /// Writes one mutation on the link without waiting for its answer. Returns whether it left.
+    /// Writes one mutation on the link without waiting for its answer. Says how far it got: a
+    /// frame that could not be built left nothing, and a write that failed may have left in part.
     async fn mutation<T: serde::Serialize>(
         &mut self,
         request_id: RequestId,
         method: Method,
         params: &T,
-    ) -> bool {
+    ) -> Written {
         let Ok(mutation) = self
             .wire
             .mutation(request_id, method, self.target.clone(), params)
         else {
-            return false;
+            return Written::NotBuilt;
         };
-        self.wire
+        if self
+            .wire
             .send(&ControlFrame::Mutation(Box::new(mutation)))
             .await
+        {
+            Written::Whole
+        } else {
+            Written::Failed
+        }
     }
 
     fn next_id(&mut self) -> RequestId {
