@@ -917,6 +917,63 @@ async fn a_forget_whose_first_write_fails_at_the_flush_puts_the_earlier_choice_b
     host.stop().await;
 }
 
+/// A choice by hand whose write renamed the file into place and then failed to flush its folder is
+/// not made, and the file goes back to the choice it held, so a restart takes up the host that was
+/// in use. The put-back's own flush is refused too here, and the words say so. Once the flush can
+/// be made the choice is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_choice_by_hand_whose_write_fails_at_the_flush_puts_the_earlier_choice_back() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let first = Host::start(&owner).await;
+    let second = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&first, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &first, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&first)),
+        "the first host is taken up"
+    );
+    pair(&phone, &second, &owner, &[ActionRight::SessionView]).await;
+    until_no_choice_is_under_way(companion).await;
+    let kept = companion.device().use_read();
+    assert!(
+        matches!(&kept, UseRead::State(state) if state.in_use.is_some()),
+        "the file names the host in use"
+    );
+
+    let reference = reference_for(companion, &second);
+    let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
+    let refused = companion
+        .call("hosts_use", json!({ "reference": reference }))
+        .expect_err("the choice is refused");
+    drop(refused_flush);
+    assert!(
+        refused["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not keep its choice of host")
+                && words.contains("could not be put back")),
+        "the refusal says why and that the file was not made durable: {refused}"
+    );
+    assert_eq!(
+        companion.device().use_read(),
+        kept,
+        "the file holds the choice it held"
+    );
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&first)),
+        "the first host stays in use"
+    );
+
+    companion
+        .call("hosts_use", json!({ "reference": reference }))
+        .expect("the choice is kept once the folder can be flushed");
+    assert_eq!(in_use(companion), Some(declared_by(&second)));
+    first.stop().await;
+    second.stop().await;
+}
+
 /// A host that is forgotten and paired with again is a new pairing, under another identity that the
 /// host gives this device: it is taken up once. The host keeps its side of the first pairing, so the
 /// second is made with the records' own functions.
