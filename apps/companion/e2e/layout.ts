@@ -174,9 +174,9 @@ export function brokenWords(page: Page, roots: string): Promise<string[]> {
  * The room is the session's height from its top edge, under the top bar, to the keyboard's top edge (to the
  * window's foot where no keyboard stands). The parts' floors are the switch row (or, where none is drawn, the room
  * kept for it), one row of the terminal (the conversation's body keeps the switch row alone), and in the foot the
- * status line at one line, the field's line with the state of the last send and the files on the draft, the key
- * row, the place of the program's field, and the air between and around them as the page has trimmed it. The
- * reasons above the field are not a floor: that box scrolls inside itself and gives way first.
+ * status line at one line, the composer as drawn (the reasons above the field at their bound, which the box scrolls
+ * inside, then the field's line, the state of the last send and the files on the draft), the key row, the place of
+ * the program's field, and the air between and around them as the page has trimmed it.
  */
 export interface RoomSums {
   /** Whether the floors lie within the room. */
@@ -278,14 +278,9 @@ export function roomSums(page: Page): Promise<RoomSums> {
                 floor: Math.max(line, link === null ? 0 : px(getComputedStyle(link).minBlockSize))
               })
             } else if (child.matches('.ms-compose')) {
-              // The reasons box above the field's line scrolls inside itself and is not a floor.
-              const above = child.querySelector<HTMLElement>(':scope > .ms-compose-above')
-              const aboveStyle = above === null ? null : getComputedStyle(above)
-              const given =
-                above !== null && aboveStyle !== null && aboveStyle.display !== 'none' && aboveStyle.display !== 'contents'
-                  ? above.getBoundingClientRect().height + px(style.rowGap)
-                  : 0
-              rows.push({ name: "the field's line with its state and files", floor: height - given })
+              // The composer as drawn: the reasons box above the field's line stands at its bound (it scrolls inside
+              // itself, and the foot's row is as tall as its parts), then the field's line, the state and the files.
+              rows.push({ name: "the composer (reasons, field's line, state, files)", floor: height })
             } else {
               rows.push({
                 name: child.matches('.ms-keyrow')
@@ -348,8 +343,9 @@ export function roomSums(page: Page): Promise<RoomSums> {
  * The foot never gives way: the field's line, the key row and the rest of the foot lie whole inside the foot and
  * inside the window above the keyboard's top edge, with a hit test at the centre of each finding it. Where the sum
  * of the floors fits, the body keeps its floor (the switch row and one terminal row). Where it cannot fit, the body
- * is given less than its floor, and the switch row, where a switch is drawn, is reached by one scroll of the session's
- * body, or, where that leaves it covered, by closing the keyboard. Returns whether the keyboard was closed
+ * is given less than its floor, and the switch row, where a switch is drawn, stands in reach, or is reached by one
+ * scroll of the session view (its body and the scrolling area that holds it, taken to their start), or, where that
+ * leaves it covered, by closing the keyboard. Returns whether the keyboard was closed
  * to reach it, so that a case that goes on reads the keyboard's edge anew.
  */
 export async function expectGivingWay(page: Page, sums: RoomSums, what: string): Promise<{ readonly keyboardClosed: boolean }> {
@@ -424,15 +420,22 @@ export async function expectGivingWay(page: Page, sums: RoomSums, what: string):
       }
       return missed
     })
-  // One scroll of the session's body to its start. The page's own scrolling area is left where it stands: the terminal
-  // view never scrolls it.
+  // Where the row stands in reach as the page left it, nothing scrolls. Where it does not (the foot is taller than the
+  // room and the session has been carried up under the top bar), one scroll of the session view, the body and the
+  // scrolling area that holds it, to their start.
+  const standing = await unreached()
+  if (standing.length === 0) return { keyboardClosed: false }
   await page.evaluate(() => {
-    const body = document.querySelector<HTMLElement>('.ms-body')
-    if (body !== null) body.scrollTop = 0
+    for (const area of [document.querySelector<HTMLElement>('.ms-body'), document.querySelector<HTMLElement>('.m-main')]) {
+      if (area !== null) area.scrollTop = 0
+    }
   })
   const first = await unreached()
   if (first.length === 0) return { keyboardClosed: false }
-  expect(sums.covered, `${what}: the switch row is covered after one scroll (${first.join('; ')}) and no keyboard stands to close; ${sums.said}`).toBeGreaterThan(0)
+  expect(
+    sums.covered,
+    `${what}: the switch row is covered as the page left it (${standing.join('; ')}) and after one scroll of the session view (${first.join('; ')}), and no keyboard stands to close; ${sums.said}`
+  ).toBeGreaterThan(0)
   await keyboard(page, 0)
   await expectKeyboardDown(page, `${what}: the keyboard goes down so that the switch row is reached`)
   const after = await roomSums(page)
