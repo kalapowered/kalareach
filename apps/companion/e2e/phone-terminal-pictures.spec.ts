@@ -64,41 +64,47 @@ async function takeControl(page: Page): Promise<void> {
 }
 
 /**
- * How many lines the page draws beyond the lines of the frame the host returned for the size told, or short of them
- * (zero where it draws them all). The stand-in host's main screen has 8 rows, and the frame for a window of the size
- * told holds the lesser of the two. A page with no live screen has no frame, and draws no line.
+ * How many lines the page draws beyond the lines of the frame the host returned, or short of them (zero where it draws
+ * them all). `frame` is `'told'` where the frame is the one for the size last told: the stand-in host's main screen has
+ * 8 rows, and the frame for a window of the size told holds the lesser of the two. A view that has ended is sent no more
+ * frames, and the size told after its banner took room has none: its frame is the last one returned, whose lines are
+ * counted by the case and given as a number. A page with no live screen has no frame, and draws no line (zero).
  */
-function linesOff(page: Page, screenShown: boolean): Promise<number | null> {
+function linesOff(page: Page, frame: 'told' | number): Promise<number | null> {
   return page.evaluate(
-    ([rowsOfScreen, shown]) => {
+    ([rowsOfScreen, returned]) => {
       const drawn = document.querySelectorAll('[data-testid="mobile-terminal-line"]').length
-      if (!shown) return drawn
+      if (returned !== 'told') return drawn - returned
       const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
       return told === undefined ? null : drawn - Math.min(told.rows, rowsOfScreen)
     },
-    [8, screenShown] as const
+    [8, frame] as const
   )
 }
 
-/** Whether the bottom of the first element that `selector` names lies above the keyboard's top edge. */
-function liesAboveKeyboard(page: Page, selector: string): Promise<boolean> {
+/**
+ * Where the bottom of the first element that `selector` names lies against the keyboard's top edge, in words that give
+ * the measure where it lies below it: `above`, or `below by N px`.
+ */
+function againstKeyboard(page: Page, selector: string): Promise<string> {
   return page.evaluate((chosen) => {
     const element = document.querySelector(chosen)
+    if (element === null) return `no element ${chosen}`
     const viewport = window.visualViewport
-    if (element === null) return false
-    const bottom = viewport === null ? window.innerHeight : viewport.offsetTop + viewport.height
-    return element.getBoundingClientRect().bottom <= bottom + 0.5
+    const edge = viewport === null ? window.innerHeight : viewport.offsetTop + viewport.height
+    const bottom = element.getBoundingClientRect().bottom
+    return bottom <= edge + 0.5 ? 'above' : `below by ${String(Math.round((bottom - edge) * 10) / 10)} px (bottom ${String(Math.round(bottom))}, edge ${String(Math.round(edge))})`
   }, selector)
 }
 
 /**
  * Asserts what the picture claims, then waits until no animation or transition runs and two frames have passed, and
- * takes the picture: every line of the frame the host returned is drawn (none where the page has no live screen),
- * and `fact`, the one visible fact that the picture's name says, holds.
+ * takes the picture: every line of the frame the host returned is drawn (see `linesOff` for `frame`), and `fact`, the
+ * one visible fact that the picture's name says, holds.
  */
-async function take(page: Page, name: string, fact: () => Promise<void>, screenShown = true): Promise<void> {
+async function take(page: Page, name: string, fact: () => Promise<void>, frame: 'told' | number = 'told'): Promise<void> {
   await expect
-    .poll(() => linesOff(page, screenShown), { message: `the lines drawn, less the lines of the frame, before the picture ${name}` })
+    .poll(() => linesOff(page, frame), { message: `the lines drawn, less the lines of the frame, before the picture ${name}` })
     .toBe(0)
   await fact()
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0)
@@ -126,6 +132,8 @@ interface Kind {
   readonly arrange: ((page: Page) => Promise<void>) | null
   /** The one visible fact that the kind's name claims. */
   readonly shows: (page: Page) => Promise<void>
+  /** Whether the host sends no more frames once the kind is arranged, so that the screen stays as the last frame drew it. */
+  readonly framesStop?: true
 }
 
 const KINDS: readonly Kind[] = [
@@ -158,7 +166,8 @@ const KINDS: readonly Kind[] = [
       })
       await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
     },
-    shows: (page) => expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+    shows: (page) => expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible(),
+    framesStop: true
   }
 ]
 
@@ -168,14 +177,19 @@ for (const screen of SCREENS) {
     for (const kind of KINDS) {
       test(`the terminal view of a ${kind.name} session at ${screen.name} at ${text.name}`, async ({ page }) => {
         await open(page, screen.width, screen.height, text.scale)
+        // The frame the host returned for the size told is drawn whole before the kind is arranged. A view that ends is
+        // sent no more frames, so its screen keeps the lines of that frame, whatever size is told after its banner.
+        await expect.poll(() => linesOff(page, 'told'), { message: `the lines drawn before the session is ${kind.name}` }).toBe(0)
+        const returned = await page.getByTestId('mobile-terminal-line').count()
+        expect(returned, 'the lines of the frame the host returned').toBeGreaterThan(0)
         if (kind.arrange !== null) await kind.arrange(page)
-        await take(page, `${kind.name}-${size}`, () => kind.shows(page))
+        await take(page, `${kind.name}-${size}`, () => kind.shows(page), kind.framesStop === true ? returned : 'told')
       })
     }
 
     test(`the terminal view of a share with no live screen at ${screen.name} at ${text.name}`, async ({ page }) => {
       await openShared(page, screen.width, screen.height, text.scale)
-      await take(page, `no-live-screen-${size}`, () => expect(page.getByTestId('no-live-screen')).toBeVisible(), false)
+      await take(page, `no-live-screen-${size}`, () => expect(page.getByTestId('no-live-screen')).toBeVisible(), 0)
     })
 
     test(`the tray open and under a finger at ${screen.name} at ${text.name}`, async ({ page }) => {
@@ -222,7 +236,7 @@ for (const where of WITH_KEYBOARD) {
     await keyboard(page, where.covered)
     await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
     await take(page, `keys-under-keyboard-${size}`, () =>
-      expect.poll(() => liesAboveKeyboard(page, '.ms-keys-row'), { message: 'the key row lies above the keyboard' }).toBe(true)
+      expect.poll(() => againstKeyboard(page, '.ms-keys-row'), { message: 'the key row against the keyboard' }).toBe('above')
     )
     await field.evaluate((node) => {
       node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
@@ -243,10 +257,10 @@ for (const where of WITH_KEYBOARD) {
     await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'composer')
     await take(page, `composer-short-${size}`, () =>
       expect
-        .poll(() => liesAboveKeyboard(page, '.m-composer textarea:not([data-program-keyboard])'), {
-          message: 'the composer field lies above the keyboard'
+        .poll(() => againstKeyboard(page, '.m-composer textarea:not([data-program-keyboard])'), {
+          message: 'the composer field against the keyboard'
         })
-        .toBe(true)
+        .toBe('above')
     )
   })
 }
