@@ -899,18 +899,21 @@ test('puts the focus on the line that ends the earlier rows when the last Show e
 
 test('puts the focus on the first row when the last Show earlier is pressed by a key and no limit is reached', async ({ page }) => {
   await open(page)
+  // The session already holds some entries of its own: the rows of the whole conversation are those and the hundred.
+  const own = await page.locator('.m-stream .m-node').count()
+  const firstOwn = (await page.locator('.m-stream [data-row]').first().innerText()).trim()
   await sayMany(page, 100)
   await expect(page.getByText('Entry 100 said.')).toBeVisible({ timeout: READ })
   const earlier = page.getByRole('button', { name: 'Show earlier' })
   await earlier.focus()
   await expect(earlier).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(page.locator('.m-stream .m-node')).toHaveCount(100)
+  await expect(page.locator('.m-stream .m-node')).toHaveCount(own + 100)
   await expect(earlier).toHaveCount(0)
   await expect(page.getByTestId('earlier-limit')).toHaveCount(0)
   const first = page.locator('.m-stream [data-row]').first()
   await expect(first, 'the first row holds the focus').toBeFocused()
-  await expect(first).toContainText('Entry 1 said.')
+  await expect(first, 'and it is the first row of the whole conversation').toContainText(firstOwn)
 })
 
 test('tells a reader above the end of messages only, and not of the end of a turn or of a tool', async ({ page }) => {
