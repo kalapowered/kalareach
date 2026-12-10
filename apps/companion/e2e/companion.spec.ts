@@ -5898,6 +5898,8 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // not scrolled to.
       await page.getByRole('button', { name: /^Back to / }).dispatchEvent('click')
       await expect(page.locator('.m-session')).toHaveCount(0)
+      // The way back opened the list of sessions: its own heading stands where the session's bar stood.
+      await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
       expect(
         await page.evaluate(() => {
           const main = document.querySelector('.m-main')
