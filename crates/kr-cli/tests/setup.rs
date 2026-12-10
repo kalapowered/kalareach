@@ -627,6 +627,15 @@ impl Surface for Stand {
     }
 }
 
+/// The commands of `calls` as a person types them, for a case's message: a call's own debug form
+/// hides its arguments.
+fn typed(calls: &[Call]) -> Vec<String> {
+    calls
+        .iter()
+        .map(|call| format!("kr {}", call.arguments().join(" ")))
+        .collect()
+}
+
 /// Runs the steps of `plan` as a run does after its opening, with the notice of the daily read not
 /// shown yet, and with nothing that keeps the record before the sign-in.
 fn execute(
@@ -4700,10 +4709,12 @@ fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
     assert_eq!(stand.asks(), 1, "the opening asks once");
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
     assert!(stand.attached().is_empty());
-    assert_eq!(
-        stand.reads(),
-        [Call::ShellStatus],
-        "no host has started, so the opening reads only what makes no identity"
+    // The path step has work here (no profile holds the block), and the list then needs no read of
+    // the shell: the one read that may stand is the shell's, which makes no identity.
+    assert!(
+        stand.reads().iter().all(|call| *call == Call::ShellStatus),
+        "no host has started, so the opening reads only what makes no identity: {:?}",
+        typed(&stand.reads())
     );
     assert!(!world.state().exists(), "no state folder is made");
     assert!(!world.zshrc().exists(), "no profile is made");
