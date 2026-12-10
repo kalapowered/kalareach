@@ -51,12 +51,45 @@ async function paragraphsSaid(page: Page): Promise<string[]> {
   return (await liveParagraphs(page)).map((each) => each.words)
 }
 
-/** Waits until the page holds `count` live paragraphs, and where it does not names each one with the region that holds it. */
-async function expectParagraphs(page: Page, count: number, message: string): Promise<void> {
+/** The paragraphs of `now` that `standing` does not account for: each standing paragraph accounts for one of the same words. */
+function newSince(standing: readonly string[], now: readonly string[]): string[] {
+  const left = [...standing]
+  const fresh: string[] = []
+  for (const words of now) {
+    const at = left.indexOf(words)
+    if (at === -1) fresh.push(words)
+    else left.splice(at, 1)
+  }
+  return fresh
+}
+
+/**
+ * What the live regions hold before a fact is said. Only the terminal dock's status line may hold words then, its own
+ * statement of how the view is shown, which is a fact of its own and one the line says once as the view opens; the
+ * announcer's region holds nothing. The words that stand are what the paragraphs said after are counted against.
+ */
+async function standingAtRest(page: Page): Promise<string[]> {
+  const standing = await liveParagraphs(page)
+  expect(
+    standing.filter((each) => !each.where.startsWith('p.ms-thin')).map((each) => each.words),
+    `live paragraphs at rest outside the terminal dock's status line (${JSON.stringify(standing)})`
+  ).toEqual([])
+  const words = standing.map((each) => each.words)
+  await expectSaidStays(page, words, 'live paragraphs at rest, a settled interval on')
+  return words
+}
+
+/**
+ * Waits until the page holds `count` live paragraphs beside those that `standing` holds, and where it does not names
+ * every live paragraph with the region that holds it.
+ */
+async function expectParagraphs(page: Page, standing: readonly string[], count: number, message: string): Promise<void> {
   try {
-    await expect.poll(async () => (await paragraphsSaid(page)).length, { message }).toBe(count)
+    await expect.poll(async () => newSince(standing, await paragraphsSaid(page)).length, { message }).toBe(count)
   } catch (failure) {
-    throw new Error(`${message}: the live paragraphs were ${JSON.stringify(await liveParagraphs(page))}`, { cause: failure })
+    throw new Error(`${message}: the live paragraphs were ${JSON.stringify(await liveParagraphs(page))}, of which ${JSON.stringify(standing)} stood before`, {
+      cause: failure
+    })
   }
 }
 
@@ -96,7 +129,7 @@ test('a loss of contact is said once, and nothing was said before it', async ({ 
   await page.evaluate(() => {
     window.krTestHost?.setConnected(false)
   })
-  await expectParagraphs(page, 1, 'live paragraphs after contact was lost')
+  await expectParagraphs(page, [], 1, 'live paragraphs after contact was lost')
   await expectSaidStays(page, await paragraphsSaid(page), 'live paragraphs a settled interval after contact was lost')
 })
 
@@ -155,9 +188,10 @@ test('control revoked by the host is said once by every live region, the status 
   await openSession(page)
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+  const standing = await standingAtRest(page)
   await page.getByRole('switch', { name: 'Take control' }).click()
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
-  await expectParagraphs(page, 1, 'live paragraphs once control is taken')
+  await expectParagraphs(page, standing, 1, 'live paragraphs once control is taken')
   const reason = 'Another person has taken the control.'
   await page.evaluate((words) => {
     window.krTestHost?.terminalViews.at(-1)?.loseControl(words)
@@ -166,26 +200,26 @@ test('control revoked by the host is said once by every live region, the status 
   // The reason is on the screen for the eye.
   await expect(page.getByTestId('terminal-status')).toHaveText(reason)
   await expect
-    .poll(async () => await paragraphsSaid(page), { message: 'every live paragraph after control was revoked' })
+    .poll(async () => newSince(standing, await paragraphsSaid(page)), { message: 'every live paragraph after control was revoked, beside those that stood before' })
     .toEqual(['Control of the terminal ended.'])
-  await expectSaidStays(page, ['Control of the terminal ended.'], 'every live paragraph a settled interval after control was revoked')
+  await expectSaidStays(page, await paragraphsSaid(page), 'every live paragraph a settled interval after control was revoked')
 })
 
 test('control taken is said once and control ended is said once, in the same one paragraph', async ({ page }) => {
   await openSession(page)
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-  expect(await paragraphsSaid(page), 'live paragraphs at rest').toEqual([])
+  const standing = await standingAtRest(page)
 
   await page.getByRole('switch', { name: 'Take control' }).click()
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
-  await expectParagraphs(page, 1, 'live paragraphs after control was taken')
+  await expectParagraphs(page, standing, 1, 'live paragraphs after control was taken')
   const taken = await paragraphsSaid(page)
   await expectSaidStays(page, taken, 'live paragraphs a settled interval after control was taken')
 
   await page.getByRole('switch', { name: 'Take control', checked: true }).click()
   await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
-  await expectParagraphs(page, 1, 'live paragraphs after control ended')
+  await expectParagraphs(page, standing, 1, 'live paragraphs after control ended')
   const ended = await paragraphsSaid(page)
   expect(ended, 'what is said once control has ended replaces what was said when it was taken').not.toEqual(taken)
   await expectSaidStays(page, ended, 'live paragraphs a settled interval after control ended')
