@@ -676,6 +676,17 @@ test.describe('the links and the controls of a message in the pane', () => {
         await pressPage(page, surface, { scale: ratio })
         const control = page.getByRole('button', { name: 'Load this image' }).nth(1)
         await control.scrollIntoViewIfNeeded()
+        // A larger text size moves the layout; it does not break the control's words: the label stands on one line for each word at most.
+        const label = await control.evaluate((element) => {
+          const range = document.createRange()
+          range.selectNodeContents(element)
+          const rect = element.getBoundingClientRect()
+          return { lines: new Set(Array.from(range.getClientRects(), (line) => Math.round(line.top))).size, width: rect.width, height: rect.height }
+        })
+        const drawn = `${String(label.lines)} lines, ${label.width.toFixed(1)} x ${label.height.toFixed(1)} px`
+        test.info().annotations.push({ type: 'control', description: drawn })
+        console.log(`load control ${surface} ${size}: ${drawn}`)
+        expect(label.lines, `lines of the label of "Load this image" (${drawn})`).toBeLessThanOrEqual(3)
         for (const inside of [1, 2, 3]) {
           const box = await control.boundingBox()
           if (!box) throw new Error('the control has no box')

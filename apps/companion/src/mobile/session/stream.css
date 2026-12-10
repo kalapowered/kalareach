@@ -74,6 +74,21 @@
   margin-block-end: 0;
 }
 
+/*
+ * An image that is not loaded is a faint line with its address and a control. Where the two do not fit
+ * side by side, the control goes onto a line of its own, and the whole stays within the bubble (or the
+ * sheet). The control breaks its label at spaces alone, so a larger text size moves the layout and
+ * never breaks the control's word; the address keeps the breaks of the text around it.
+ */
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder {
+  flex-wrap: wrap;
+  max-inline-size: 100%;
+}
+
+:is(.m-node[data-row='message'], .m-sheet-text) .md-image-placeholder .text-link {
+  overflow-wrap: normal;
+}
+
 /* ---- What the person sent from here: a bubble on the trailing side, and what became of it ------------- */
 
 .m-own {
