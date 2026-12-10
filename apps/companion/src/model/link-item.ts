@@ -60,6 +60,7 @@ const OTHER_WORDS: Record<Exclude<LinkRefusalKind, AddressKind>, string> = {
   mismatch: CHANGED,
   unreachable: 'The computer cannot be reached.',
   busy: 'This is already opening.',
+  no_browser: 'This phone has no default browser.',
   hand_off_failed: 'This phone could not open it.',
   not_built: 'This phone cannot open links yet.'
 }

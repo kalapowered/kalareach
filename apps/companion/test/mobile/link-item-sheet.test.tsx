@@ -301,6 +301,7 @@ describe('Open on a link item', () => {
   it.each<[LinkRefusalKind, string]>([
     ['ended', NO_LONGER_WAITING],
     ['unreachable', 'The computer cannot be reached.'],
+    ['no_browser', 'This phone has no default browser.'],
     ['hand_off_failed', 'This phone could not open it.'],
     ['not_built', 'This phone cannot open links yet.'],
     ['busy', 'This is already opening.']
@@ -320,6 +321,26 @@ describe('Open on a link item', () => {
       expect(inFoot().getByRole('button', { name: 'Dismiss' })).toBeEnabled()
     }
     expect(world.controls.linkItems.opened, 'a refused open leaves no open').toEqual([])
+  })
+
+  it('keeps_the_item_and_offers_open_again_where_the_phone_has_no_default_browser', async () => {
+    const world = linkWorld()
+    world.controls.linkItems.answerNextOpen({ outcome: 'refused', refusal: { kind: 'no_browser' } })
+    start(world.port)
+    await openSheet()
+    await stoodStill()
+    await userEvent.click(inFoot().getByRole('button', { name: 'Open' }))
+    await screen.findByTestId('link-said')
+    expect(screen.getByTestId('link-said')).toHaveTextContent('This phone has no default browser.')
+    expect(screen.queryByTestId('needs-you-ended'), 'the item is not ended').toBeNull()
+    expect(world.controls.linkItems.dismissed, 'nothing is dismissed or ended for it').toEqual([])
+    expect(world.controls.linkItems.opened).toEqual([])
+    expect(inFoot().getByRole('button', { name: 'Dismiss' })).toBeEnabled()
+    // The person chose a browser and came back: Open stands again, and a press after the sheet's time opens.
+    await stoodStill()
+    await userEvent.click(inFoot().getByRole('button', { name: 'Open' }))
+    await screen.findByTestId('needs-you-ended')
+    expect(world.controls.linkItems.opened, 'the second press opened the line that was drawn').toHaveLength(1)
   })
 
   it('says_the_failure_in_its_own_words_where_the_request_itself_failed_and_opens_nothing', async () => {
