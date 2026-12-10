@@ -12,6 +12,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::paired::PairedHost;
 use tauri::{AppHandle, Manager as _, Runtime};
 
@@ -38,36 +39,6 @@ const FIRST_ATTEMPT_WITHIN: Duration = Duration::from_secs(60);
 /// panic, which is logged: the failure then says so and sends the person to the connection's state,
 /// because the choice may or may not have been made.
 pub async fn use_host<R: Runtime>(app: &AppHandle<R>, host: PairedHost) -> Result<Publication> {
-    choose(app, host, false).await
-}
-
-/// Makes `host` the one this application's commands go to when none is in use and none is reached,
-/// and says where that stands once the first attempt to reach it has ended. It is what a computer
-/// does with the first host it pairs with.
-///
-/// Whether a host is in use or reached is read inside the step that makes the choice, under the
-/// choice gate, so two changes of the pairing that ask for the first choice together make one:
-/// the second finds the host in use and does nothing, instead of choosing again and replacing the
-/// connection the first one made.
-///
-/// # Errors
-///
-/// Returns a refusal when a host is in use or reached, and then nothing has changed; otherwise
-/// what [`use_host`] returns.
-pub async fn use_first_host<R: Runtime>(
-    app: &AppHandle<R>,
-    host: PairedHost,
-) -> Result<Publication> {
-    choose(app, host, true).await
-}
-
-/// The choice [`use_host`] and [`use_first_host`] make; `first_only` is whether it is made only
-/// while no host is in use and none is reached.
-async fn choose<R: Runtime>(
-    app: &AppHandle<R>,
-    host: PairedHost,
-    first_only: bool,
-) -> Result<Publication> {
     let state = app.state::<AppState>();
     let device = state.device()?;
     let (first, reached) = tokio::sync::oneshot::channel();
@@ -88,12 +59,6 @@ async fn choose<R: Runtime>(
                     // connect to.
                     if device.paired_as(host.host_device_id)? != Some(host.device_id) {
                         return Err(unknown_host());
-                    }
-                    if first_only
-                        && (device.host_in_use()?.is_some()
-                            || handle.state::<AppState>().connection_state().connected)
-                    {
-                        return Err(CommandError::refused("a host is already in use"));
                     }
                     device.use_host(&host)?;
                     Ok(Started {
@@ -125,8 +90,7 @@ fn unfinished(error: &tauri::Error) -> CommandError {
 /// device in the pairing, what the page names it by and what people call it.
 pub(crate) fn target_of(host: &PairedHost) -> Target {
     Target::Paired {
-        host: host.host_device_id,
-        pairing: host.device_id,
+        id: PairingId::of(host),
         reference: reference_of(host),
         name: host.name.clone().unwrap_or_else(|| UNNAMED_HOST.to_owned()),
     }
@@ -208,45 +172,28 @@ pub fn pairing_known<R: Runtime>(
     }
 }
 
-/// Takes up the host this application's commands went to the last time, when there was one and
-/// this computer is still paired with it. Nothing is waited for.
-pub fn resume<R: Runtime>(app: &AppHandle<R>) {
-    let state = app.state::<AppState>();
-    let Ok(device) = state.device() else {
-        return;
-    };
-    // The host is read inside the step that makes the choice, so a choice the person made a moment
-    // earlier is not replaced by the one read before it.
-    let handle = app.clone();
-    let _ = state.choose_host(
-        "this application is reaching the host you chose",
-        move || {
-            let host = device
-                .host_in_use()?
-                .ok_or_else(CommandError::not_connected)?;
-            Ok(Started {
-                target: target_of(&host),
-                spawn: Box::new(move |choice| {
-                    tauri::async_runtime::spawn(keep(handle, host, choice, None))
-                }),
-            })
-        },
-    );
+/// Decides from the device's records which host this application's commands go to, takes up a
+/// pairing that is owed, and answers once a decision that began after this call has ended, not when
+/// the retries of a failed one end. A return to the application, and the phone's start, ask for it.
+///
+/// A host in use whose connection ended is reached again by the keeper that the decision starts;
+/// a failed decision is tried again by itself, at the pace of the keeper's own ladder, which this
+/// call cuts once.
+pub async fn take_up_now<R: Runtime>(app: &AppHandle<R>) {
+    let slot = Arc::clone(app.state::<AppState>().takeup());
+    slot.take_up_now().await;
 }
 
-/// Decides from the records which host this application's commands go to, takes up a pairing that
-/// is owed, and answers once the next decision has ended. It does nothing yet: the cases that need
-/// it fail until it does.
-pub async fn take_up_now<R: Runtime>(_app: &AppHandle<R>) {}
-
 /// Keeps a connection to `host` for `choice`: reaches it, forwards what it publishes, and when it
-/// ends reaches it again. `first` is told once the first attempt has ended either way.
-async fn keep<R: Runtime>(
+/// ends reaches it again. `first` is told once the first attempt has ended either way. When the task
+/// ends, is aborted or panics, the decision that takes a connection up is asked to look again.
+pub(crate) async fn keep<R: Runtime>(
     app: AppHandle<R>,
     host: PairedHost,
     choice: u64,
     first: Option<tokio::sync::oneshot::Sender<()>>,
 ) {
+    let _wakes = crate::takeup::WakeOnDrop::of(&app.state::<AppState>());
     let kept = app.clone();
     connection::keep(app, choice, first, move || {
         let kept = kept.clone();

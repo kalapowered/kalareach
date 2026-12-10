@@ -2075,7 +2075,7 @@ async fn kr_req_01_01_a_phone_that_exited_finds_the_session_it_left_and_attaches
         Arc::new(support::NoOwner),
         support::StubIntake::holding("", false),
     );
-    companion_tauri::hosts::resume(again.app.handle());
+    companion_tauri::hosts::take_up_now(again.app.handle()).await;
     connected(&again).await;
 
     // The session is still the host's, live, and the screen attaches to it again.

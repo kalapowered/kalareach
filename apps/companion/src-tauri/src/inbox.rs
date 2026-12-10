@@ -928,8 +928,11 @@ mod tests {
 
     fn a() -> Target {
         Target::Paired {
-            host: host(5),
-            pairing: host(6),
+            id: kr_client::pairing::checkpoint::PairingId {
+                host_device_id: host(5),
+                host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([5; 32]),
+                device_id: host(6),
+            },
             reference: "reference-5".to_owned(),
             name: "host 5".to_owned(),
         }

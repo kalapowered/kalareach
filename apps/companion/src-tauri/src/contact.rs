@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use kr_client::Session;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_protocol::attention::AttentionReadResult;
 use kr_protocol::attention_rule::HOST_CONTACT_ESCALATION_MS;
 use kr_protocol::envelope::Notification;
@@ -264,10 +265,9 @@ pub enum Target {
     Local,
     /// A host this device is paired with.
     Paired {
-        /// The identity the host has.
-        host: DeviceId,
-        /// The identity the host gave this device in the pairing this record belongs to.
-        pairing: DeviceId,
+        /// The pairing this record belongs to: the identity the host has, its endpoint and the
+        /// identity the host gave this device. A host paired again is another pairing.
+        id: PairingId,
         /// What the page names the host by.
         reference: String,
         /// What people call the host.
@@ -279,14 +279,14 @@ impl Target {
     const fn key(&self) -> HostKey {
         match self {
             Self::Local => HostKey::Local,
-            Self::Paired { host, .. } => HostKey::Paired(*host),
+            Self::Paired { id, .. } => HostKey::Paired(id.host_device_id),
         }
     }
 
-    const fn pairing(&self) -> Option<DeviceId> {
+    const fn pairing(&self) -> Option<PairingId> {
         match self {
             Self::Local => None,
-            Self::Paired { pairing, .. } => Some(*pairing),
+            Self::Paired { id, .. } => Some(*id),
         }
     }
 }
@@ -501,7 +501,7 @@ pub type Gate = Arc<tokio::sync::Mutex<()>>;
 struct Record {
     /// Taken from the owner's counter: a new pairing with the same host is a new record.
     generation: u64,
-    pairing: Option<DeviceId>,
+    pairing: Option<PairingId>,
     reference: Option<String>,
     name: String,
     contact: HostContact,
@@ -937,14 +937,17 @@ pub struct VisitTicket {
     key: HostKey,
     generation: u64,
     epoch: u64,
-    pairing: Option<DeviceId>,
+    pairing: Option<PairingId>,
 }
 
 impl VisitTicket {
     /// The identity the host gave this device in the pairing the ticket is for.
     #[must_use]
     pub const fn pairing(&self) -> Option<DeviceId> {
-        self.pairing
+        match self.pairing {
+            Some(id) => Some(id.device_id),
+            None => None,
+        }
     }
 }
 
@@ -1730,7 +1733,7 @@ impl ContactOwner {
             .filter_map(|(key, record)| match (key, record.pairing) {
                 (HostKey::Paired(host), Some(pairing)) => Some(Listed {
                     host: *host,
-                    pairing,
+                    pairing: pairing.device_id,
                     key: *key,
                     generation: record.generation,
                     epoch: record.inbox_epoch,
@@ -1754,6 +1757,29 @@ impl ContactOwner {
             }
             current
         })
+    }
+
+    /// Whether the choice in force is for exactly the pairing `id` and the task that keeps its
+    /// connection has not ended.
+    #[must_use]
+    pub fn keeps_pairing(&self, id: &PairingId) -> bool {
+        let state = self.lock();
+        let key = HostKey::Paired(id.host_device_id);
+        state.in_use == Some(key)
+            && state
+                .hosts
+                .get(&key)
+                .is_some_and(|record| record.pairing.as_ref() == Some(id))
+            && state
+                .task
+                .as_ref()
+                .is_some_and(|task| !task.get().inner().is_finished())
+    }
+
+    /// Whether the choice in force is the host on this machine.
+    #[must_use]
+    pub fn keeps_own_host(&self) -> bool {
+        self.lock().in_use == Some(HostKey::Local)
     }
 
     // The readers of the slot.
@@ -2514,8 +2540,11 @@ pub mod tests {
     /// The host `byte`, as this device is paired with it under the identity `pairing`.
     fn paired(byte: u8, pairing: u8) -> Target {
         Target::Paired {
-            host: host(byte),
-            pairing: host(pairing),
+            id: PairingId {
+                host_device_id: host(byte),
+                host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([byte; 32]),
+                device_id: host(pairing),
+            },
             reference: format!("reference-{byte}"),
             name: format!("host {byte}"),
         }

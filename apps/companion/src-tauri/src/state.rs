@@ -39,6 +39,8 @@ pub struct AppState {
     /// other and what the device records is never at odds with the choice the owner holds. It holds
     /// no fact.
     choice_gate: Mutex<()>,
+    /// What asks for the decision that takes a paired phone's connection up.
+    takeup: Arc<crate::takeup::Slot>,
     device: OnceLock<Arc<Device>>,
     /// Why the pairing records are not open, when they are not.
     records_failure: RwLock<Option<RecordsNotOpen>>,
@@ -143,6 +145,7 @@ impl AppState {
             inbox: Arc::new(crate::inbox::InboxDesk::with_owner(Arc::clone(&contact))),
             contact,
             choice_gate: Mutex::new(()),
+            takeup: Arc::new(crate::takeup::Slot::new()),
             device: OnceLock::new(),
             records_failure: RwLock::new(None),
             opening_records: Mutex::new(()),
@@ -175,6 +178,12 @@ impl AppState {
     #[must_use]
     pub const fn contact_owner(&self) -> &Arc<ContactOwner> {
         &self.contact
+    }
+
+    /// What asks for the decision that takes a paired phone's connection up.
+    #[must_use]
+    pub const fn takeup(&self) -> &Arc<crate::takeup::Slot> {
+        &self.takeup
     }
 
     /// Makes a new choice of host: `start` makes the choice ready (it may write the device's

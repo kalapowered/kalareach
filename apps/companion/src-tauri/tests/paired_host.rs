@@ -73,9 +73,10 @@ async fn connection(companion: &Companion, connected: bool) -> serde_json::Value
 }
 
 /// KR-REQ-13.12: the first host a computer pairs with is chosen once, however many changes of the
-/// pairing ask for it. The choice the pairing makes of its own accord waits before the gate while a
-/// second change asks for the same choice and makes it; when the first goes on it finds the host in
-/// use and chooses nothing, so the connection the second one made is not replaced by a third.
+/// pairing ask for it. The decision the pairing asks for waits before the gate while a second ask
+/// arrives for the same decision; when the first goes on it takes the pairing, and the second finds
+/// the host in use with its keeper running and chooses nothing, so the connection the first one made
+/// is not replaced by a second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_choice() {
     use companion_tauri::state::testing::ChoicePoint;
@@ -86,34 +87,26 @@ async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_cho
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
 
-    // The choice the pairing makes of its own accord waits before it takes the gate.
+    // The decision the pairing asks for waits before it takes the gate.
     let mut waiting = state.hold_the_choice_at(ChoicePoint::BeforeGate);
     pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
     waiting.reached().await;
-    let paired = companion
-        .device()
-        .newest_host()
-        .expect("the pairing is listed");
 
-    // Another change of the pairing asks for the same choice. The pairing may have asked for it
-    // again of its own accord, and then this one is refused: either way a host is in use.
-    let _ = companion_tauri::hosts::use_first_host(companion.app.handle(), paired).await;
-    assert!(
-        companion
-            .device()
-            .host_in_use()
-            .expect("the records read")
-            .is_some(),
-        "the choice that did not wait was made"
-    );
-    connection(companion, true).await;
-    let chosen = state.contact_owner().stand().choice;
+    // Another ask arrives for the same decision, and waits for a decision that begins after it.
+    let handle = companion.app.handle().clone();
+    let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
 
-    // The first one goes on, inside the gate, and finds the host in use.
+    // The first goes on, inside the gate, and takes the pairing.
     let mut inside = state.hold_the_choice_at(ChoicePoint::BeforeStart);
     waiting.release();
     inside.reached().await;
     inside.release();
+    tokio::time::timeout(WATCHDOG, asked)
+        .await
+        .expect("the second ask is answered")
+        .expect("the second ask ends");
+    connection(companion, true).await;
+    let chosen = state.contact_owner().stand().choice;
     let handle = companion.app.handle().clone();
     tokio::task::spawn_blocking(move || {
         handle
@@ -121,11 +114,11 @@ async fn two_changes_of_a_new_pairing_that_ask_for_the_first_choice_make_one_cho
             .under_the_choice_gate(|| ());
     })
     .await
-    .expect("the gate is taken once the first choice is over");
+    .expect("the gate is taken once the decisions are over");
     assert_eq!(
         state.contact_owner().stand().choice,
         chosen,
-        "the choice that went on later made no choice of its own"
+        "the decision that went on later made no choice of its own"
     );
     host.stop().await;
 }
@@ -425,7 +418,7 @@ async fn a_host_chosen_before_is_reached_again_when_the_application_starts() {
         false,
         "nothing is reached until the application takes the host up"
     );
-    companion_tauri::hosts::resume(restarted.app.handle());
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
     let back = connection(&restarted, true).await;
     assert_eq!(back["rights"], json!(["session.view"]));
     restarted
@@ -1247,7 +1240,7 @@ async fn a_phone_its_host_revoked_can_forget_that_host() {
         Arc::new(NoOwner),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::resume(restarted.app.handle());
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
     assert_eq!(
         restarted
             .call("pairing_view", json!({}))
@@ -1394,7 +1387,7 @@ async fn a_choice_made_from_a_listing_that_has_since_forgotten_the_host_is_refus
         Arc::new(NoOwner),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::resume(restarted.app.handle());
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
     assert_eq!(
         restarted
             .call("connection_state", json!({}))
@@ -1545,11 +1538,17 @@ async fn every_accepted_change_is_told_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resuming_the_host_in_use_is_told_once_with_its_host() {
     let (host, phone) = a_host_that_comes_back_and_its_phone().await;
-    let companion = &phone.companion;
-    connection(companion, true).await;
+    connection(&phone.companion, true).await;
+    // The application starts again over the same records and the same secrets.
+    let companion = &Companion::start(
+        phone.data.path(),
+        support::parts(Arc::clone(&phone.secrets), Arc::clone(&phone.room)),
+        Arc::new(NoOwner),
+        StubIntake::holding("", false),
+    );
     companion.told_everything().await;
     let before = companion.told_connection().len();
-    companion_tauri::hosts::resume(companion.app.handle());
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     connection(companion, true).await;
     companion.told_everything().await;
     let told = companion.told_connection();

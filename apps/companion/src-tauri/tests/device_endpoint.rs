@@ -464,7 +464,7 @@ async fn a_paired_host_the_run_did_not_dial_is_not_in_the_map() {
         Arc::new(Confirms),
         StubIntake::holding("", false),
     );
-    companion_tauri::hosts::resume(companion.app.handle());
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     connected(&companion).await;
     assert_eq!(
         control.relay_urls().await,

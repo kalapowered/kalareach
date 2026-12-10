@@ -2690,8 +2690,11 @@ async fn ever_reached_survives_a_choice_of_another_host() {
         .choose_host("another host", || {
             Ok(companion_tauri::state::Started {
                 target: companion_tauri::contact::Target::Paired {
-                    host: other,
-                    pairing: other,
+                    id: kr_client::pairing::checkpoint::PairingId {
+                        host_device_id: other,
+                        host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([7; 32]),
+                        device_id: other,
+                    },
                     reference: "another".to_owned(),
                     name: "another host".to_owned(),
                 },

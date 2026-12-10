@@ -34,7 +34,7 @@ use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
-use kr_client::pairing::paired::{PairedHost, PairedHosts, Resumable};
+use kr_client::pairing::paired::{PairedHost, PairedHosts, Records, Resumable};
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::matrix::Pins;
 use kr_client::services::matrix::reader::{MatrixReader, PERIOD, RealPace, Seen, Wall};
@@ -856,6 +856,60 @@ impl Device {
         usefile::read(&self.use_file)
     }
 
+    /// Remembers `in_use` as the pairing the file names, after a read of the file and of the list
+    /// that both succeeded, and tells the page when that changes what it shows.
+    pub fn remember_in_use(&self, in_use: Option<PairingId>) {
+        let changed = std::mem::replace(&mut *lock(&self.in_use), in_use) != in_use;
+        if changed {
+            (self.changed)();
+        }
+    }
+
+    /// Writes `state` as the file that keeps the host in use, only while the records still list
+    /// exactly the pairings of `listed`, in that order, and remembers `in_use` as the pairing it
+    /// names. The check and the write are made under the records' writer lock, so no record is
+    /// written between them in this process. The caller holds the choice gate, which is the file's
+    /// one lock against another writer of the file.
+    ///
+    /// The answer is whether it was written: `false` when the records are no longer those that
+    /// were read, and then nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when the file could not be written, and then it is as it was.
+    pub fn write_use_if(
+        &self,
+        listed: &[PairedHost],
+        state: &usefile::UseState,
+        in_use: Option<PairingId>,
+    ) -> Result<bool> {
+        let same = |hosts: &[PairedHost]| {
+            hosts.len() == listed.len()
+                && hosts
+                    .iter()
+                    .zip(listed)
+                    .all(|(held, read)| PairingId::of(held) == PairingId::of(read))
+        };
+        let written = self.pairing.hosts.act_if(
+            |records| match records {
+                Records::Present(hosts) => same(hosts),
+                Records::Absent => listed.is_empty(),
+                Records::Unreadable(_) => false,
+            },
+            || usefile::write(&self.use_file, state),
+        );
+        match written {
+            None => Ok(false),
+            Some(Err(error)) => Err(CommandError::local_failure(format!(
+                "this device could not save its choice of computer: {error}"
+            ))),
+            Some(Ok(())) => {
+                self.remember_in_use(in_use);
+                Ok(true)
+            }
+        }
+    }
+
     /// Tries again to bring the file that keeps the host in use to the shape this build reads, when
     /// the device opened without it. Nothing happens when it did not.
     ///
@@ -882,17 +936,6 @@ impl Device {
                 Err(refusal)
             }
         }
-    }
-
-    /// The host this computer paired with last, when it has paired with any.
-    #[must_use]
-    pub fn newest_host(&self) -> Option<PairedHost> {
-        self.pairing
-            .hosts
-            .list()
-            .unwrap_or_default()
-            .into_iter()
-            .last()
     }
 
     /// Records that this application's commands go to `host`, and keeps it for the next run.
