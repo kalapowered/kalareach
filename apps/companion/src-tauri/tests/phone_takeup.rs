@@ -2590,6 +2590,8 @@ async fn a_keeper_that_is_ended_records_its_end_before_the_wake_and_a_new_keeper
 /// A host that is paired with again while its connection stands stays in use: the new pairing
 /// replaces the old in the saved choice, and the next start takes it up. Both pairings are made by
 /// the pairing flow, the owner approving each, and the connection is up when the second one ends.
+/// The flow refuses a host that the records still list, so the store removes the first record, as
+/// it does when a host ends a pairing, before the second pairing begins; the connection stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_at_the_next_start() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -2611,6 +2613,12 @@ async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_a
     let first = listed_by(companion)
         .pop()
         .expect("the first pairing is listed");
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .forget(declared_by(&host))
+        .expect("the store removes the first pairing");
     pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
     let again = listed_by(companion)
         .pop()
