@@ -286,7 +286,8 @@ describe('the buttons that start something', () => {
               code: 'A_CODE_FROM_A_NEWER_HOST',
               message: 'The reader could not say.',
               user_action: 'nothing',
-              retry: 'outcome_unknown'
+              retry: 'outcome_unknown',
+              outcome: 'unknown'
             })
         }
       }
@@ -537,7 +538,8 @@ describe('what a read is taken to say', () => {
                 ? Promise.reject({
                     code: 'INTERNAL',
                     message: 'The shell did not register the listener.',
-                    user_action: 'retry'
+                    user_action: 'retry',
+                    outcome: 'not_sent'
                   })
                 : port.onConnection(listener),
             // The shell's own follow of the connection could not be registered either: the rights
