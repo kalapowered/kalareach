@@ -6,6 +6,7 @@
  * only where its text did.
  */
 
+import type { AgentSnapshotEntry } from '@kalareach/protocol'
 import { useEffect, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
@@ -13,6 +14,8 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import { agentEntry } from '../../src/model/agent'
+import type { ConversationItem } from '../../src/model/conversation'
 import type { InputState } from '../../src/model/receipts'
 import type { Where } from '../../src/mobile/model/where'
 import type { Aim, OwnSend } from '../../src/mobile/model/stream'
@@ -69,12 +72,36 @@ function Hand({ onAnswers }: { readonly onAnswers: (answers: Answers) => void })
   return null
 }
 
-/** The sends of this device, drawn alone: a conversation with no row of the host's. */
-function Sends({ sends, aim }: { readonly sends: readonly OwnSend[]; readonly aim: Aim | null }): ReactNode {
+/** A log of `count` messages of the agent. */
+function log(count: number): ConversationItem[] {
+  return Array.from({ length: count }, (_, node) => {
+    const body: AgentSnapshotEntry = {
+      binding_revision: '1',
+      kind: 'message',
+      node: String(node),
+      observed_at: '0',
+      omitted_text_bytes: '0',
+      text: `row ${String(node)}`,
+      turn_id: null
+    }
+    return { source: 'entry', ...agentEntry('instance', body) }
+  })
+}
+
+/** The sends of this device, drawn under the rows of the host's log, which is none unless the case gives one. */
+function Sends({
+  items = [],
+  sends,
+  aim
+}: {
+  readonly items?: readonly ConversationItem[]
+  readonly sends: readonly OwnSend[]
+  readonly aim: Aim | null
+}): ReactNode {
   const keeper = useStreamKeeper()
   return (
     <Stream
-      items={[]}
+      items={items}
       sends={sends}
       aim={aim}
       earlierRun={false}
@@ -167,6 +194,48 @@ describe('the words that a send says of itself, in every phase', () => {
     )
     expect(screen.getAllByText('Sent to the agent’s queue.')).toHaveLength(1)
     expect(screen.queryByText('Queued for the agent')).toBeNull()
+  })
+})
+
+describe('the fade of the person’s own message', () => {
+  it('does not run for an older send that Show earlier brings in, and runs for a send made now', async () => {
+    const { port } = fakeHost()
+    const items = log(100)
+    const after = (at: number) => items[at]?.id ?? null
+    const old: OwnSend = {
+      localId: 'old',
+      text: 'an old question',
+      state: 'applied',
+      error: null,
+      shown: { after: after(5), files: false, queued: false }
+    }
+    const made: OwnSend = {
+      localId: 'made',
+      text: 'a new question',
+      state: 'queued',
+      error: null,
+      shown: { after: after(99), files: false, queued: false }
+    }
+    const view = render(
+      <AppProvider port={port}>
+        <Sends items={items} sends={[old]} aim={null} />
+      </AppProvider>
+    )
+    // The send follows a row that the window does not hold, and it is settled: it is not drawn.
+    expect(screen.queryByText('an old question')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Show earlier' }))
+    const older = (await screen.findByText('an old question')).closest('.m-own-bubble')
+    expect(older, 'the bubble of the older send').not.toBeNull()
+    expect(older).not.toHaveAttribute('data-fresh')
+
+    view.rerender(
+      <AppProvider port={port}>
+        <Sends items={items} sends={[old, made]} aim={null} />
+      </AppProvider>
+    )
+    const now = (await screen.findByText('a new question')).closest('.m-own-bubble')
+    expect(now).toHaveAttribute('data-fresh')
+    expect(older).not.toHaveAttribute('data-fresh')
   })
 })
 

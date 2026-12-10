@@ -170,7 +170,7 @@ export function Stream({
     sendCount: sends.length,
     rowsKey: `${String(stream.rows.length)}|${first}|${last}`
   })
-  // The person's own message fades in once, where it first stands, for a press or a touch and never for a key: whether the
+  // The person's own message fades in once, when it is made, for a press or a touch and never for a key: whether the
   // last input was a key is read as the rows change, not while drawing.
   const typed = useRef(false)
   useLayoutEffect(() => {
@@ -192,11 +192,13 @@ export function Stream({
   useLayoutEffect(() => {
     const own = stream.rows.flatMap((row) => (row.kind === 'own' ? [row.id] : []))
     const known = seen.current
-    seen.current = new Set([...(known ?? []), ...own])
+    // Every send of this device counts as seen, drawn or not: an older send that 'Show earlier' brings into the window
+    // has not just been made, and does not fade in.
+    seen.current = new Set([...(known ?? []), ...sends.map((send) => send.localId)])
     if (known === null) return
     const added = own.filter((id) => !known.has(id))
     if (added.length > 0 && !typed.current) setFading((current) => new Set([...current, ...added]))
-  }, [stream.rows])
+  }, [stream.rows, sends])
   // The last press of 'Show earlier' takes the control away. The focus it had goes to what the press brought in: the line
   // that says why there are no more, or else the first row, which takes the focus by script and no key reaches.
   const limitLine = useRef<HTMLParagraphElement | null>(null)
