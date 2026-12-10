@@ -318,8 +318,9 @@ export function MobileSession({
   // The last row of the host's log: where a send that is made now stands among the rows.
   const lastRow = lastRowOf(session.conversation.nodes)
   // A new message from the agent is said once, here and not by the stream, so that it is said while the
-  // terminal is shown too: the words that stand on the screen for it are not live.
-  useSayNewReply(lastReplyOf(session.conversation.nodes), read !== null)
+  // terminal is shown too: the words that stand on the screen for it are not live. What the first good
+  // read holds is the baseline: a refused read on an empty store has answered, and holds no history.
+  useSayNewReply(lastReplyOf(session.conversation.nodes), session.loaded)
   const openLink = useCallback(
     (url: string) => {
       ask(() => port.openExternal(url)).catch((failure: unknown) => {

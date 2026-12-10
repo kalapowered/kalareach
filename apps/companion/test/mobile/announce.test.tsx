@@ -129,6 +129,20 @@ describe('what a session says of the agent’s messages', () => {
     expect(said()).toEqual([])
   })
 
+  it('says_nothing_for_the_history_that_a_later_read_brings_after_a_refused_first_read', () => {
+    // The first read is refused: the store holds nothing and the read has not loaded.
+    const view = render(replies(null, false))
+    view.rerender(replies(null, false))
+    // The next read answers with the whole history: it is the baseline, not news.
+    view.rerender(replies('a', true))
+    expect(said()).toEqual([])
+    view.rerender(replies('a', true))
+    expect(said()).toEqual([])
+    // Only an entry that comes after it is said.
+    view.rerender(replies('b', true))
+    expect(said()).toEqual([SESSION_FACTS['reply-new']])
+  })
+
   it('says_the_first_message_that_comes_after_a_read_that_held_none', () => {
     const view = render(replies(null))
     view.rerender(replies('a'))
