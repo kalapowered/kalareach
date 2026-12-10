@@ -460,20 +460,28 @@ describe('the clock of Open on the page’s own time', () => {
     start(world.port)
     await openSheet()
     await stoodStill()
+    let views = 0
+    const view = world.port.linkItemView.bind(world.port)
+    world.port.linkItemView = (params, opening) => {
+      views += 1
+      return view(params, opening)
+    }
     // The item is revised on the computer: the next read lists a new revision, and the facts are read again.
     world.controls.questions.revise(world.questionId, { question: 'A program opened a link, again.' })
     world.controls.linkItems.script(world.questionId, {
       outcome: 'facts',
       facts: factsOf(world.questionId, { revision: '3' })
     })
-    // The read comes within one cadence; the facts that arrive start the time again.
+    // The read comes within one cadence. The page draws nothing of the old facts while the new ones are read,
+    // so Open is away; it comes back with the facts that arrive, and those start the time again.
     await waitFor(
       () => {
-        expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'false')
+        expect(views, 'the facts of the new revision are asked for').toBeGreaterThan(0)
       },
       { timeout: AGENT_READ_CADENCE_MS * 3 }
     )
-    await userEvent.click(inFoot().getByRole('button', { name: 'Open' }))
+    const open = await inFoot().findByRole('button', { name: 'Open' })
+    await userEvent.click(open)
     expect(world.controls.linkItems.opened, 'a press just after the facts arrive opens nothing').toEqual([])
     await stoodStill()
     await userEvent.click(inFoot().getByRole('button', { name: 'Open' }))
