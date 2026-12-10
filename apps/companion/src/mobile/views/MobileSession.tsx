@@ -1684,9 +1684,10 @@ export function MobileSession({
   // The draft's files stand as cards and paths in the composer. In the terminal view they stand only in its whole
   // form, inside the box that has a bound and a scroll of its own: a card can be taller than the screen at a large
   // text size, and nothing in the foot outside that box has a bound. The short form shows their count on the control
-  // that opens the whole form.
+  // that opens the whole form, and that control stands wherever the dock does, so where the host offers no send the
+  // whole form still holds the cards: a file on the draft can always be seen and taken off.
   const draftFileCount = draft.attachments.length + pairedFiles.found.length
-  const showsFiles = pane !== 'terminal' || (showsComposer && composerOpen)
+  const showsFiles = pane !== 'terminal' || (showsFacts && composerOpen)
   // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
   // the change waits for the pointer's release.
   const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
