@@ -2545,10 +2545,16 @@ test.describe('how the host presents a raw view', () => {
         const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
         expect(y, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
         const found = await page.evaluate(
-          ([px, py]) => document.elementFromPoint(px, py)?.closest('[data-testid="show-conversation"]') !== null,
+          ([px, py]) => {
+            const hit = document.elementFromPoint(px, py)
+            return {
+              control: hit?.closest('[data-testid="show-conversation"]') !== null,
+              at: hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`
+            }
+          },
           [x, y] as const
         )
-        expect(found, 'what a hit test at its centre finds').toBe(true)
+        expect(found.control, `what a hit test at its centre finds: ${found.at}, the centre at ${String(Math.round(y))}`).toBe(true)
         await control.click()
         await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
         // And back: the conversation draws its tab row at every height.
