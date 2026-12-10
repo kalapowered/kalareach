@@ -285,9 +285,9 @@ time-limit is a deadline: setup will ensure that it has waited for the command t
 all its output within two seconds of the time limit. Where waiting for a command fails, the command
 may be collected already and its number may belong to another process, so setup treats it as ended,
 says so, and sends it no signal. Of the output that setup holds or captures, it keeps the first
-megabyte; after the command has ended it will wait for two seconds for the output pipe to close, but
-after a forced termination it will not wait at all; if, when it gives up waiting, the pipe has not
-closed, setup will consider the answer to have failed and not to have been done. Under `--yes` the
+megabyte of each stream; after the command has ended on its own it will wait for two seconds, at
+most, for its pipes to close, both together, but after an end at the limit it will not wait at all;
+if, when it gives up waiting, the output pipe has not closed, setup will consider the answer to have failed and not to have been done. Under `--yes` the
 lines of an action, and the pairing's lines, are the command's own and are not limited by setup.
 
 ## After a restart: login, boot and sleep
