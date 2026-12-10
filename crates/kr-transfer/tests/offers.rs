@@ -609,6 +609,11 @@ fn the_life_is_fifteen_minutes_after_each_chunk_and_never_past_two_hours() {
     harness.clock.advance(12 * MINUTE);
     assert!(chunk(&harness, begun.transfer_id, 0).is_ok(), "minute 110");
     // Fifteen minutes after that chunk would be minute 125: the ceiling is minute 120.
+    assert_eq!(
+        u64::try_from(facts(&harness, begun.transfer_id).expires_at_ms).expect("positive"),
+        START_MS + 120 * MINUTE,
+        "the renewed end stops at the ceiling"
+    );
     harness.clock.advance(11 * MINUTE);
     let refused =
         chunk(&harness, begun.transfer_id, 0).expect_err("minute 121 is past the ceiling");
@@ -658,7 +663,8 @@ fn a_row_of_another_boot_ends_by_its_wall_time_and_is_never_renewed() {
     let mut offer = offer_of(&harness, &pattern(1000));
     let begun = begun(&harness, &mut offer);
     let expiry = facts(&harness, begun.transfer_id).expires_at_ms;
-    harness.clock.set_boot(2, 100);
+    // The other boot's counter is past the end of the first boot's life, which says nothing of it.
+    harness.clock.set_boot(2, 20 * MINUTE);
     harness.clock.set(START_MS + 10 * MINUTE);
     assert!(
         chunk(&harness, begun.transfer_id, 0).is_ok(),
