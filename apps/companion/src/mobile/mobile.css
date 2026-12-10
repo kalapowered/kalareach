@@ -775,27 +775,20 @@
 /*
  * While the terminal shows, it is the content and the composer is its bar. The terminal's own floor is
  * one row at its type's own size: a line, the grid's padding, the surface's border and a pixel over,
- * so rounding never takes it. The composer takes what it needs of the rest, and the terminal all that
- * is left. Where the screen cannot hold both, the parts give way in an order: the terminal's rows
- * first, down to that one, then the reasons box above the field (it scrolls inside itself, see
- * session.css). The switch row and the field's line, the key row and the state line keep their
- * height and never overlap.
+ * so rounding never takes it. The foot takes what its rows need, and the body all that is left. Where the
+ * room is short the parts give way in one order, with a keyboard up or without: the air between the parts
+ * (below), the reasons box above the field (it scrolls inside itself, see session.css), the terminal's
+ * rows down to that one, and last the body's floor, the switch row and the one row: the body is given less
+ * than its floor, down to nothing, and what it holds is reached by scrolling it or by lowering the keyboard.
+ * The field's line, the key row and the state line keep their height, never overlap, and never lie under the
+ * keyboard. Where the room holds the floor, the body has it, since it takes all that the foot leaves.
  */
 .m-session[data-pane='terminal'] {
   --terminal-floor: calc(
     1 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
   );
   --view-floor: var(--terminal-floor);
-  /* The switch row: its target, the control's padding and border, the space under it, and a little over. */
-  --switch-room: calc(var(--target) + 8px + var(--gap-2) + 6px);
-  /* The least the body is given: the switch row and the terminal's one row. */
-  --body-floor: calc(var(--switch-room) + var(--terminal-floor));
-  /*
-   * The body takes what is left of the foot, and never less than its floor, so the switch row always has its
-   * own room. The foot takes what its rows need, and where that is more than the body's floor leaves, the
-   * room it has: its reasons box gives way inside it (see session.css).
-   */
-  grid-template-rows: minmax(var(--body-floor), 1fr) minmax(0, auto);
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 /*
