@@ -106,7 +106,7 @@ export async function expectKeyboardDown(page: Page, message: string): Promise<v
  * keyboard (`SETTLE_MS`, 150 ms, in the session's view): a scroll made before that is undone when the
  * field is put on the keyboard's edge again.
  */
-async function settled(page: Page): Promise<void> {
+export async function settled(page: Page): Promise<void> {
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
