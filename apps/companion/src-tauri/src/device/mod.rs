@@ -246,8 +246,10 @@ impl Ending {
     /// pairing and the settling of a checkpoint keep their own rules. The mark waits for the records' writer lock, with no bound, as the task's own writes
     /// do. An attempt that ended before this mark, by a process end or a mark the store refused,
     /// is not protected: a launch takes it up. A refused mark does not hold the stop back, and it
-    /// does not let the stop skip what is seen: the attempt is read again, and its pairing is seen
-    /// before the file is cleared.
+    /// does not let the stop skip what is seen: the mark is made once more after the task has
+    /// ended, and when it is refused again the attempt is read, and its pairing is seen before the
+    /// file is cleared. A file that cannot be read has every listed pairing seen before it is
+    /// cleared, since no key names its pairing.
     async fn run(mut self, task: Option<tauri::async_runtime::JoinHandle<()>>) {
         // Inline, as the records' other writes are.
         let marked = self.device.pairing.hosts.mark_stopped();
@@ -258,11 +260,20 @@ impl Ending {
         let marked = match marked {
             Err(failure) => {
                 tracing::warn!(%failure, "the stop could not mark the waiting attempt");
-                self.device
-                    .pairing
-                    .hosts
-                    .waiting_attempt()
-                    .map(|waiting| waiting.map(|attempt| attempt.key()))
+                // The task has ended, so only this stop writes the file now: the mark is made once
+                // more before the file is read, because a seen write that is refused after it ends
+                // the stop with the file unmarked, and a restart would take the attempt up.
+                match self.device.pairing.hosts.mark_stopped() {
+                    Ok(key) => Ok(key),
+                    Err(failure) => {
+                        tracing::warn!(%failure, "the stop could not mark the waiting attempt again");
+                        self.device
+                            .pairing
+                            .hosts
+                            .waiting_attempt()
+                            .map(|waiting| waiting.map(|attempt| attempt.key()))
+                    }
+                }
             }
             marked => marked,
         };
@@ -284,7 +295,7 @@ impl Ending {
                 Ok(()) => cleared(self.device.pairing.hosts.clear_stopped_attempt_of(&key)),
                 Err(refusal) => Ended::Refused(refusal),
             },
-            Ok(None) | Err(_) => cleared(self.device.pairing.hosts.clear_attempt()),
+            Ok(None) | Err(_) => self.clear_unnamed(),
         });
         self.device.progress.send_replace(AttemptState::Idle);
         let device = Arc::clone(&self.device);
@@ -295,6 +306,20 @@ impl Ending {
         // released and the outcome told.
         tokio::task::yield_now().await;
         (device.changed)();
+    }
+
+    /// The clear of a file that no key names. A file that cannot be read may hold an attempt that
+    /// recorded its pairing, and the pairing cannot be found without the file, so every listed
+    /// pairing is seen before the file is cleared: no decision then takes up a pairing that the
+    /// person stopped. A write that fails ends the step with the file in place, as for an attempt
+    /// that is named.
+    fn clear_unnamed(&self) -> Ended {
+        if self.device.pairing.hosts.waiting_attempt().is_err()
+            && let Err(refusal) = self.device.see_every_listed()
+        {
+            return Ended::Refused(refusal);
+        }
+        cleared(self.device.pairing.hosts.clear_attempt())
     }
 }
 
@@ -1150,60 +1175,90 @@ impl Device {
             if named.is_empty() {
                 return Ok(());
             }
-            // A file of the earlier form is brought to the shape this build reads first, so the
-            // choice it holds stays and every listed pairing is seen; the stop is applied to that.
-            let mut read = usefile::read(&self.use_file);
-            if matches!(read, UseRead::Old(_)) {
-                self.migrate_now().map_err(|error| error.refusal())?;
-                read = usefile::read(&self.use_file);
-            }
-            // A damaged file is replaced as an absent one is made: nothing in use and every listed
-            // pairing seen, so no pairing that the person did not choose is owed afterwards.
-            let mut replaces = false;
-            let mut state = match read {
-                UseRead::State(state) => state,
-                UseRead::Absent => usefile::UseState {
-                    in_use: None,
-                    seen: marks_of(&listed),
-                },
-                UseRead::Old(_) => {
-                    return Err(unsaved("the saved choice of host is still of an earlier shape"));
-                }
-                UseRead::Invalid(words) => {
-                    tracing::warn!(
-                        %words,
-                        "the file that keeps the host in use is replaced: no host is in use and every listed pairing is seen"
-                    );
-                    replaces = true;
-                    usefile::UseState {
-                        in_use: None,
-                        seen: marks_of(&listed),
-                    }
-                }
-                UseRead::Unreadable(words) => {
-                    return Err(CommandError::local_failure(format!(
-                        "this computer could not read its saved choice of host: {words}"
-                    )));
-                }
-            };
-            let before = state.seen.len();
-            state.seen.extend(named);
-            if state.seen.len() == before && !replaces {
+            self.see_marks(&listed, named)
+        })
+    }
+
+    /// Writes every listed pairing into the pairings seen, under the choice gate, for a stop whose
+    /// attempt file could not be read: no key names its pairing, so no listed pairing is left to a
+    /// decision. Nothing is written when every one is seen already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::see_stopped`].
+    fn see_every_listed(&self) -> Result<()> {
+        self.under_gate(|| {
+            let listed = self
+                .pairing
+                .hosts
+                .list()
+                .map_err(|failure| failed(&failure))?;
+            let every = marks_of(&listed);
+            if every.is_empty() {
                 return Ok(());
             }
-            let cached = if replaces {
-                None
-            } else {
-                self.pairing_in_use(&state, &listed)
-            };
-            if self.write_use_if(&listed, &state, cached, UseWrite::Stop)? {
-                Ok(())
-            } else {
-                Err(CommandError::refused(
-                    "the list of computers changed while the attempt was stopped: stop it again",
-                ))
-            }
+            self.see_marks(&listed, every)
         })
+    }
+
+    /// Adds `named` to the pairings seen that the file holds, with the choice gate held and `listed`
+    /// read under it, and writes the file when that changes it.
+    fn see_marks(&self, listed: &[PairedHost], named: BTreeSet<usefile::Mark>) -> Result<()> {
+        // A file of the earlier form is brought to the shape this build reads first, so the
+        // choice it holds stays and every listed pairing is seen; the stop is applied to that.
+        let mut read = usefile::read(&self.use_file);
+        if matches!(read, UseRead::Old(_)) {
+            self.migrate_now().map_err(|error| error.refusal())?;
+            read = usefile::read(&self.use_file);
+        }
+        // A damaged file is replaced as an absent one is made: nothing in use and every listed
+        // pairing seen, so no pairing that the person did not choose is owed afterwards.
+        let mut replaces = false;
+        let mut state = match read {
+            UseRead::State(state) => state,
+            UseRead::Absent => usefile::UseState {
+                in_use: None,
+                seen: marks_of(listed),
+            },
+            UseRead::Old(_) => {
+                return Err(unsaved(
+                    "the saved choice of host is still of an earlier shape",
+                ));
+            }
+            UseRead::Invalid(words) => {
+                tracing::warn!(
+                    %words,
+                    "the file that keeps the host in use is replaced: no host is in use and every listed pairing is seen"
+                );
+                replaces = true;
+                usefile::UseState {
+                    in_use: None,
+                    seen: marks_of(listed),
+                }
+            }
+            UseRead::Unreadable(words) => {
+                return Err(CommandError::local_failure(format!(
+                    "this computer could not read its saved choice of host: {words}"
+                )));
+            }
+        };
+        let before = state.seen.len();
+        state.seen.extend(named);
+        if state.seen.len() == before && !replaces {
+            return Ok(());
+        }
+        let cached = if replaces {
+            None
+        } else {
+            self.pairing_in_use(&state, listed)
+        };
+        if self.write_use_if(listed, &state, cached, UseWrite::Stop)? {
+            Ok(())
+        } else {
+            Err(CommandError::refused(
+                "the list of computers changed while the attempt was stopped: stop it again",
+            ))
+        }
     }
 
     /// Tries again to bring the file that keeps the host in use to the shape this build reads, when

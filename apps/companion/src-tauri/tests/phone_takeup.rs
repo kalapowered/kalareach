@@ -1340,6 +1340,91 @@ async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_
     host.stop().await;
 }
 
+/// An attempt file that cannot be read names no pairing, so a stop sees every listed pairing before
+/// it clears the file: no decision takes up the pairing that the attempt recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_over_an_attempt_that_cannot_be_read_sees_every_listed_pairing() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    std::fs::write(
+        phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json"),
+        b"this is not an attempt",
+    )
+    .expect("the attempt's file is spoiled");
+    assert!(
+        records.waiting_attempt().is_err(),
+        "the attempt cannot be read"
+    );
+
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop goes through");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    assert!(is_seen(companion, &record), "its pairing is seen");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes the pairing");
+    host.stop().await;
+}
+
+/// A stop whose first mark the store refuses makes the mark again once the attempt's task has ended:
+/// when the seen write then fails, the file stands marked, so a restart before the next stop ends
+/// the attempt and does not take it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_first_mark_is_refused_marks_the_file_again_before_its_seen_write_fails() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    let blocked = phone.data.path().join("command-host.new");
+    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
+
+    records.fail_next_attempt_mark();
+    companion
+        .call("pairing_stop", json!({}))
+        .expect_err("the stop is refused: the seen write fails");
+    assert!(
+        matches!(records.resumable_attempt(), Resumable::Stopped),
+        "the file is marked, so a restart does not take the attempt up"
+    );
+    assert!(!is_seen(companion, &record), "the pairing is not seen");
+
+    std::fs::remove_dir(&blocked).expect("the place is free");
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop goes through once the write can be made");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    assert!(is_seen(companion, &record), "its pairing is seen");
+    host.stop().await;
+}
+
 /// A stop marks the file, and the attempt's own clear then leaves the mark: a decision between the
 /// two finds a pairing under a stopped file, which is not owed, and takes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

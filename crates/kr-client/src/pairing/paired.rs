@@ -796,7 +796,9 @@ impl PairedHosts {
     /// The mark, with the writer lock held.
     fn mark_locked(&self) -> Result<Option<AttemptKey>, PairingFailure> {
         #[cfg(any(test, feature = "testing"))]
-        if seams::is_on(&self.seams.attempt_mark_fault) {
+        if seams::is_on(&self.seams.attempt_mark_fault)
+            || seams::take(&self.seams.attempt_mark_fault_once)
+        {
             return Err(store_failed(crate::shown!(
                 "{}: a test made this mark fail",
                 Shown::within(&self.directory, ATTEMPT_FILE)
@@ -1223,6 +1225,9 @@ mod seams {
         pub(super) after_stop_mark: Mutex<Option<Gate>>,
         /// In the mark, where it fails before it writes anything.
         pub(super) attempt_mark_fault: AtomicBool,
+        /// In the mark, where the next one fails before it writes anything and the ones after it
+        /// do not.
+        pub(super) attempt_mark_fault_once: AtomicBool,
         /// In `write_hosts`, before the file is written.
         pub(super) hosts_write_fault: AtomicBool,
     }
@@ -1256,6 +1261,11 @@ mod seams {
 
     pub(super) fn is_on(flag: &AtomicBool) -> bool {
         flag.load(Ordering::SeqCst)
+    }
+
+    /// Whether the flag was on, and turns it off: a failure that happens once.
+    pub(super) fn take(flag: &AtomicBool) -> bool {
+        flag.swap(false, Ordering::SeqCst)
     }
 }
 
@@ -1311,6 +1321,14 @@ impl PairedHosts {
     #[must_use]
     pub fn fail_attempt_mark(&self) -> Fault<'_> {
         seams::fault(&self.seams.attempt_mark_fault)
+    }
+
+    /// Makes the next mark of a stop fail before it writes anything. The mark after it is not
+    /// affected.
+    pub fn fail_next_attempt_mark(&self) {
+        self.seams
+            .attempt_mark_fault_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Makes a write of the paired-host file fail before it writes anything, until the fault is
