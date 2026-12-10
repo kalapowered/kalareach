@@ -930,17 +930,18 @@ mod tests {
     }
 
     /// A program of the case that prints a line on its output and a line on its errors, and ends
-    /// with `code`.
+    /// with `code`. A copier process places it: no thread of this test writes the file that is
+    /// started, so no process that another case starts beside this one can hold it open for writing,
+    /// and the system never refuses its start with "Text file busy".
     fn printing_program(directory: &std::path::Path, code: i32) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let program = directory.join(format!("prints-and-exits-{code}"));
+        let text = directory.join(format!("prints-and-exits-{code}.sh"));
         std::fs::write(
-            &program,
+            &text,
             format!("#!/bin/sh\necho 'on the output'\necho 'on the errors' >&2\nexit {code}\n"),
         )
-        .expect("a program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+        .expect("a script");
+        let program = directory.join(format!("prints-and-exits-{code}"));
+        kr_ipc::testing::place_program(&text, &program);
         program
     }
 
