@@ -297,14 +297,41 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
     let newer = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let record_older = list_without_an_application(data.path(), &older, "Older");
-    list_without_an_application(data.path(), &newer, "Newer");
 
     let phone = phone_on(data, &older);
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    // The start's own decision owes nothing, and has ended: the pairings arrive after it, so the
+    // first decision that sees them is the one that waits at its start below, and the one that its
+    // write wakes waits there after it. What the first writes is read before another decision can
+    // repair it, in every order.
+    until_no_choice_is_under_way(companion).await;
+    let mut first = state.hold_the_choice_at(ChoicePoint::BeforeStart);
+    let record_older = paired_with(&older, "Older");
+    let device = companion.device();
+    device
+        .pairing()
+        .hosts
+        .record(record_older.clone())
+        .expect("the older pairing arrives");
+    device
+        .pairing()
+        .hosts
+        .record(paired_with(&newer, "Newer"))
+        .expect("the newer pairing arrives");
+    let handle = companion.app.handle().clone();
+    let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
+    tokio::time::timeout(TAKEN_WITHIN, first.reached())
+        .await
+        .expect("a decision reaches its start");
+    let next = state.hold_the_choice_at(ChoicePoint::BeforeStart);
+    first.release();
+    tokio::time::timeout(TAKEN_WITHIN, asked)
+        .await
+        .expect("the decision ends")
+        .expect("the ask ends");
     assert_eq!(
-        until_in_use(companion, TAKEN_WITHIN).await,
+        in_use(companion),
         Some(declared_by(&newer)),
         "the newer pairing is the one taken up"
     );
@@ -312,6 +339,7 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
         is_seen(companion, &record_older),
         "the older pairing is seen by the write that takes the newer one"
     );
+    next.release();
 
     let reference = reference_for(companion, &newer);
     companion
@@ -837,7 +865,15 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
         .hosts
         .record(record_a.clone())
         .expect("A is recorded again with the same identities");
+    // The decision then waits at its start, and the next one that its write wakes waits there after
+    // it: what the first writes is read before another decision can repair it.
+    let mut at_start = state.hold_the_choice_at(ChoicePoint::BeforeStart);
     waiting.release();
+    tokio::time::timeout(TAKEN_WITHIN, at_start.reached())
+        .await
+        .expect("the decision reaches its start");
+    let next = state.hold_the_choice_at(ChoicePoint::BeforeStart);
+    at_start.release();
     tokio::time::timeout(TAKEN_WITHIN, asked)
         .await
         .expect("the decision ends")
@@ -856,6 +892,7 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
         }),
         "the other pairing is seen by the same write"
     );
+    next.release();
     a.stop().await;
     b.stop().await;
 }
