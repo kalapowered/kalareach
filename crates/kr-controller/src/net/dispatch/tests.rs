@@ -1045,6 +1045,8 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
 
     use kr_protocol::envelope::{ControlFrame, Outcome, Request, Response};
     use kr_protocol::error::ErrorCode;
+    use kr_protocol::ids::{OfferId, TransferId};
+    use kr_protocol::offer::{OfferAcknowledgeParams, OfferBeginParams};
 
     use super::routes::{DeviceRead, Unserved};
     use super::writes::DeviceWrite;
@@ -1068,12 +1070,23 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
     let device = paired_with_every_right(controller, 9);
     let connection = super::RemoteConnection::for_test(controller, device);
 
+    // Parameters that read as the method's own, so that only the refusal stops either call.
+    let begin_params = OfferBeginParams {
+        environment_id: world.environment_id,
+        session_id: world.session_id,
+        offer_id: OfferId::new(Uuid::from_bytes([3; 16])),
+    };
+    let acknowledge_params = OfferAcknowledgeParams {
+        environment_id: world.environment_id,
+        session_id: world.session_id,
+        transfer_id: TransferId::new(Uuid::from_bytes([4; 16])),
+    };
     let begun = connection
         .read(&Request {
             request_id: RequestId::new(1),
             method: Method::OfferBegin.into(),
             method_version: MethodVersion::V1,
-            params: ParamsValue::empty(),
+            params: ParamsValue::from_typed(&begin_params).expect("encodes"),
         })
         .await;
     let acknowledged = connection
@@ -1082,7 +1095,7 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
             &connection,
             Method::OfferAcknowledge,
             2,
-            ParamsValue::empty(),
+            ParamsValue::from_typed(&acknowledge_params).expect("encodes"),
         ))
         .await;
     for (answer, method) in [
@@ -1103,16 +1116,16 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
         .lock()
         .expect("the worker's record")
         .iter()
-        .any(|frame| match frame {
-            ControlFrame::Mutation(mutation) => matches!(
-                mutation.method.method(),
-                Some(Method::OfferBegin | Method::OfferAcknowledge)
-            ),
-            ControlFrame::Request(request) => matches!(
-                request.method.method(),
-                Some(Method::OfferBegin | Method::OfferAcknowledge)
-            ),
-            _ => false,
+        .any(|frame| {
+            // The daemon forwards a device's calls as `Forwarded` and `ForwardedRead`.
+            let method = match frame {
+                ControlFrame::Forwarded(forwarded) => forwarded.mutation.method.method(),
+                ControlFrame::ForwardedRead(forwarded) => forwarded.request.method.method(),
+                ControlFrame::Mutation(mutation) => mutation.method.method(),
+                ControlFrame::Request(request) => request.method.method(),
+                _ => None,
+            };
+            matches!(method, Some(Method::OfferBegin | Method::OfferAcknowledge))
         });
     assert!(!reached, "an offer method reached a worker");
     world.serving.abort();
