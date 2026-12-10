@@ -9,7 +9,9 @@
  * to the box that lays it out only.
  */
 
-import type { Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
+
+import { expectKeyboardDown, keyboard } from './keyboard'
 
 /**
  * What is drawn past the sides of the screen or of its own root, for each element that `roots`
@@ -164,4 +166,277 @@ export function brokenWords(page: Page, roots: string): Promise<string[]> {
     }
     return found
   }, roots)
+}
+
+/**
+ * The room a session has and what its parts need of it at their least, read from the page as it stands.
+ *
+ * The room is the session's height from its top edge, under the top bar, to the keyboard's top edge (to the
+ * window's foot where no keyboard stands). The parts' floors are the switch row (or, where none is drawn, the room
+ * kept for it), one row of the terminal (the conversation's body keeps the switch row alone), and in the foot the
+ * status line at one line, the field's line with the state of the last send and the files on the draft, the key
+ * row, the place of the program's field, and the air between and around them as the page has trimmed it. The
+ * reasons above the field are not a floor: that box scrolls inside itself and gives way first.
+ */
+export interface RoomSums {
+  /** Whether the floors lie within the room. */
+  readonly fits: boolean
+  /** The room, in px. */
+  readonly room: number
+  /** The floors and the air, in px. */
+  readonly floors: number
+  /** The body's own floor: the switch row and one terminal row, or the switch row alone in the conversation. */
+  readonly bodyFloor: number
+  /** What the body is given, in px. */
+  readonly bodyHeight: number
+  /** Where the keyboard's top edge lies, in px from the top of the window. */
+  readonly keyboardTop: number
+  /** What the keyboard covers, in px: 0 where none stands. */
+  readonly covered: number
+  /** Whether a switch is drawn in the switch row. */
+  readonly switchDrawn: boolean
+  /** The figures in words, for a message: the branch that a case takes and what it is measured from. */
+  readonly said: string
+}
+
+/**
+ * Measures [`RoomSums`] once the layout has not moved for a few frames in a row (a page answers a keyboard in
+ * steps). The parts that give way inside the foot are read at their floor: a probe element of the page's own
+ * variables stands in for the terminal's one row and for one line of the status line, and is taken away at once.
+ */
+export function roomSums(page: Page): Promise<RoomSums> {
+  return page.evaluate(
+    () =>
+      new Promise<RoomSums>((resolve, reject) => {
+        const px = (value: string): number => Number.parseFloat(value) || 0
+        const tenth = (value: number): number => Math.round(value * 10) / 10
+        const drawn = (node: Element | null): node is HTMLElement =>
+          node instanceof HTMLElement && getComputedStyle(node).display !== 'none'
+        /** The height of an element of the given style and text, put under `parent` and taken away again. */
+        const probe = (parent: HTMLElement, style: string, text = ''): number => {
+          const node = document.createElement('div')
+          node.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;${style}`
+          node.textContent = text
+          parent.appendChild(node)
+          const height = node.getBoundingClientRect().height
+          node.remove()
+          return height
+        }
+        /** The boxes that stand in `parent`'s place: a group that takes no box of its own (`display: contents`) gives its children. */
+        const boxesIn = (parent: Element): HTMLElement[] =>
+          Array.from(parent.children).flatMap((child) => {
+            if (!(child instanceof HTMLElement)) return []
+            return getComputedStyle(child).display === 'contents' ? boxesIn(child) : [child]
+          })
+        const read = (): RoomSums => {
+          const session = document.querySelector<HTMLElement>('.m-session')
+          const main = document.querySelector<HTMLElement>('.m-main')
+          const shell = document.querySelector<HTMLElement>('.m-shell')
+          const body = document.querySelector<HTMLElement>('.ms-body')
+          const foot = document.querySelector<HTMLElement>('.m-session > .m-composer')
+          const footBody = foot?.querySelector<HTMLElement>(':scope > .m-composer-body') ?? null
+          if (session === null || main === null || shell === null || body === null || foot === null || footBody === null) {
+            throw new Error('the session, its scrolling area, its body or its foot is not in the page')
+          }
+          const covered = px(getComputedStyle(document.documentElement).getPropertyValue('--keyboard'))
+          const keyboardTop = shell.getBoundingClientRect().bottom - covered
+          const top = session.getBoundingClientRect().top + main.scrollTop
+          const bottom = Math.min(keyboardTop, main.getBoundingClientRect().bottom - px(getComputedStyle(main).paddingBottom))
+          const room = bottom - top
+
+          // The body: the switch row, and under the terminal one row of it.
+          const slot = body.querySelector<HTMLElement>(':scope > .ms-switch')
+          const reserve = body.querySelector<HTMLElement>(':scope > .ms-switch-room')
+          const switchDrawn = drawn(slot) && slot.childElementCount > 0
+          const switchRow = drawn(slot)
+            ? slot.getBoundingClientRect().height + px(getComputedStyle(slot).marginBottom)
+            : drawn(reserve)
+              ? reserve.getBoundingClientRect().height
+              : 0
+          const terminalRow = probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)')
+          const bodyFloor =
+            session.dataset.pane === 'terminal'
+              ? switchRow + terminalRow
+              : session.dataset.pane === 'semantic'
+                ? probe(session, 'inline-size:1px;block-size:var(--switch-room, 0px)')
+                : switchRow
+
+          // The foot: its rows at their floor, the gaps between them and its own padding beyond the keyboard's lift.
+          const footStyle = getComputedStyle(foot)
+          const footPadding = px(footStyle.paddingTop) + Math.max(0, px(footStyle.paddingBottom) - covered)
+          const rows: Array<{ name: string; floor: number }> = []
+          for (const child of boxesIn(footBody)) {
+            const style = getComputedStyle(child)
+            if (style.display === 'none' || style.position === 'absolute') continue
+            const height = child.getBoundingClientRect().height
+            if (child.matches('.ms-thin-row')) {
+              // One line of the status line's own size (a link that is a control keeps its touch target).
+              const link = child.querySelector<HTMLElement>('.ms-thin-link')
+              const line = probe(child, 'font-size:var(--text-caption, 0.8125rem);white-space:nowrap', 'x')
+              rows.push({
+                name: 'the status line',
+                floor: Math.max(line, link === null ? 0 : px(getComputedStyle(link).minBlockSize))
+              })
+            } else if (child.matches('.ms-compose')) {
+              // The reasons box above the field's line scrolls inside itself and is not a floor.
+              const above = child.querySelector<HTMLElement>(':scope > .ms-compose-above')
+              const aboveStyle = above === null ? null : getComputedStyle(above)
+              const given =
+                above !== null && aboveStyle !== null && aboveStyle.display !== 'none' && aboveStyle.display !== 'contents'
+                  ? above.getBoundingClientRect().height + px(style.rowGap)
+                  : 0
+              rows.push({ name: "the field's line with its state and files", floor: height - given })
+            } else {
+              rows.push({
+                name: child.matches('.ms-keyrow')
+                  ? 'the key row'
+                  : child.matches('.ms-program')
+                    ? "the program's field"
+                    : child.className,
+                floor: height
+              })
+            }
+          }
+          const footGap = px(getComputedStyle(footBody).rowGap)
+          const sessionGap = px(getComputedStyle(session).rowGap)
+          const air = sessionGap + footPadding + footGap * Math.max(0, rows.length - 1)
+          const floors = bodyFloor + air + rows.reduce((sum, row) => sum + row.floor, 0)
+          const fits = floors <= room + 0.5
+          const bodyHeight = body.getBoundingClientRect().height
+          const said =
+            `${fits ? 'the sum fits' : 'the sum cannot fit'}: floors ${tenth(floors).toFixed(1)} px over a room of ${tenth(room).toFixed(1)} px ` +
+            `(switch row ${tenth(switchRow).toFixed(1)}, terminal row ${tenth(terminalRow).toFixed(1)}, ` +
+            `${rows.map((row) => `${row.name} ${tenth(row.floor).toFixed(1)}`).join(', ')}, air ${tenth(air).toFixed(1)}; ` +
+            `the body is given ${tenth(bodyHeight).toFixed(1)} px of a floor of ${tenth(bodyFloor).toFixed(1)}, the keyboard's top edge at ${tenth(keyboardTop).toFixed(1)})`
+          return {
+            fits,
+            room: tenth(room),
+            floors: tenth(floors),
+            bodyFloor: tenth(bodyFloor),
+            bodyHeight: tenth(bodyHeight),
+            keyboardTop: tenth(keyboardTop),
+            covered: tenth(covered),
+            switchDrawn,
+            said
+          }
+        }
+        let last = ''
+        let steady = 0
+        let frames = 0
+        const step = (): void => {
+          try {
+            const now = read()
+            const key = JSON.stringify(now)
+            steady = key === last ? steady + 1 : 1
+            last = key
+            frames += 1
+            // The wait is bounded: a page that is still moving after this many frames is measured as it is.
+            if (steady >= 6 || frames >= 240) resolve(now)
+            else requestAnimationFrame(step)
+          } catch (error) {
+            reject(error instanceof Error ? error : new Error(String(error)))
+          }
+        }
+        requestAnimationFrame(step)
+      })
+  )
+}
+
+/**
+ * Asserts how the session's parts gave way at the size [`roomSums`] measured, and says which branch it took.
+ *
+ * The foot never gives way: the field's line, the key row and the rest of the foot lie whole inside the foot and
+ * inside the window above the keyboard's top edge, with a hit test at the centre of each finding it. Where the sum
+ * of the floors fits, the body keeps its floor (the switch row and one terminal row). Where it cannot fit, the body
+ * is given less than its floor, and the switch row, where a switch is drawn, is reached by one scroll of the session's
+ * scrolling areas, or, where that leaves it covered, by closing the keyboard. Returns whether the keyboard was closed
+ * to reach it, so that a case that goes on reads the keyboard's edge anew.
+ */
+export async function expectGivingWay(page: Page, sums: RoomSums, what: string): Promise<{ readonly keyboardClosed: boolean }> {
+  const placed = await page.evaluate(() => {
+    const px = (value: string): number => Number.parseFloat(value) || 0
+    const shell = document.querySelector<HTMLElement>('.m-shell')
+    const foot = document.querySelector<HTMLElement>('.m-session > .m-composer')
+    if (shell === null || foot === null) throw new Error('the session or its foot is not in the page')
+    const covered = px(getComputedStyle(document.documentElement).getPropertyValue('--keyboard'))
+    const keyboardTop = shell.getBoundingClientRect().bottom - covered
+    const footBox = foot.getBoundingClientRect()
+    const named = [
+      ['the status line', '.ms-thin-row'],
+      ['the composer', '.ms-compose'],
+      ["the field's line", '.ms-composer-line'],
+      ['the key row', '.ms-keyrow'],
+      ["the program's field", '.ms-program']
+    ] as const
+    const problems: string[] = []
+    for (const [name, selector] of named) {
+      const node = foot.querySelector<HTMLElement>(selector)
+      if (node === null) continue
+      const style = getComputedStyle(node)
+      // A group that takes no box of its own (the composer's rows in the conversation) has nothing to place.
+      if (style.display === 'none' || style.display === 'contents' || style.position === 'absolute') continue
+      const box = node.getBoundingClientRect()
+      if (box.bottom > keyboardTop + 1) problems.push(`${name} lies ${(box.bottom - keyboardTop).toFixed(1)} px under the keyboard's top edge`)
+      if (box.top < -1 || box.bottom > window.innerHeight + 1) problems.push(`${name} lies outside the window`)
+      if (box.top < footBox.top - 1 || box.bottom > footBox.bottom + 1) problems.push(`${name} lies outside the foot`)
+      // The field's line and the key row take a finger: the centre of each is theirs.
+      if (name === "the field's line" || name === 'the key row') {
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+        if (hit === null || !node.contains(hit)) problems.push(`a hit test at the centre of ${name} finds ${hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${String(hit.className)}`}`)
+      }
+    }
+    return problems
+  })
+  expect(placed, `${what}: nothing of the foot lies under the keyboard or outside the foot; ${sums.said}`).toEqual([])
+  if (sums.fits) {
+    expect(
+      sums.bodyHeight,
+      `${what}: the sum fits, so the body keeps its floor of ${sums.bodyFloor.toFixed(1)} px; ${sums.said}`
+    ).toBeGreaterThanOrEqual(sums.bodyFloor - 0.5)
+    return { keyboardClosed: false }
+  }
+  expect(
+    sums.bodyHeight,
+    `${what}: the sum cannot fit, so the body is given less than its floor of ${sums.bodyFloor.toFixed(1)} px; ${sums.said}`
+  ).toBeLessThan(sums.bodyFloor)
+  if (!sums.switchDrawn) return { keyboardClosed: false }
+  /** The tabs of the switch row that a finger does not find at their centre inside what the body shows above the keyboard. */
+  const unreached = (): Promise<string[]> =>
+    page.evaluate(() => {
+      const px = (value: string): number => Number.parseFloat(value) || 0
+      const shell = document.querySelector<HTMLElement>('.m-shell')
+      const body = document.querySelector<HTMLElement>('.ms-body')
+      if (shell === null || body === null) throw new Error('the session or its body is not in the page')
+      const covered = px(getComputedStyle(document.documentElement).getPropertyValue('--keyboard'))
+      const shown = body.getBoundingClientRect()
+      const bottom = Math.min(shown.bottom, shell.getBoundingClientRect().bottom - covered)
+      const missed: string[] = []
+      for (const tab of Array.from(body.querySelectorAll<HTMLElement>(':scope > .ms-switch [role="tab"]'))) {
+        const box = tab.getBoundingClientRect()
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        const hit = document.elementFromPoint(x, y)
+        if (y < shown.top - 0.5 || y > bottom + 0.5 || hit === null || hit.closest('[role="tab"]') !== tab) {
+          missed.push(`${(tab.textContent ?? '').trim()} (centre at ${y.toFixed(1)}, the body shows ${shown.top.toFixed(1)} to ${bottom.toFixed(1)})`)
+        }
+      }
+      return missed
+    })
+  // One scroll of the session's scrolling areas to their start.
+  await page.evaluate(() => {
+    for (const area of [document.querySelector<HTMLElement>('.ms-body'), document.querySelector<HTMLElement>('.m-main')]) {
+      if (area !== null) area.scrollTop = 0
+    }
+  })
+  const first = await unreached()
+  if (first.length === 0) return { keyboardClosed: false }
+  expect(sums.covered, `${what}: the switch row is covered after one scroll (${first.join('; ')}) and no keyboard stands to close; ${sums.said}`).toBeGreaterThan(0)
+  await keyboard(page, 0)
+  await expectKeyboardDown(page, `${what}: the keyboard goes down so that the switch row is reached`)
+  const after = await roomSums(page)
+  expect(
+    await unreached(),
+    `${what}: the switch row is reached by closing the keyboard; the sum then reads: ${after.said}`
+  ).toEqual([])
+  return { keyboardClosed: true }
 }
