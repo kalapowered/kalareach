@@ -16,7 +16,7 @@
  * the screen, and a passing message says what it was.
  */
 
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import type { SessionCreateParams } from '@kalareach/protocol'
 
@@ -137,7 +137,8 @@ export function NewSessionControl({
   onPress
 }: {
   readonly surface: Surface
-  readonly onPress: () => void
+  /** Given the control that was pressed, which the sheet gives the focus back to as it closes. */
+  readonly onPress: (opener: HTMLElement) => void
 }): ReactNode {
   const target = minimumTarget(surface)
   return (
@@ -148,7 +149,9 @@ export function NewSessionControl({
         aria-label="New session"
         data-testid="new-session-control"
         style={{ minBlockSize: target, minInlineSize: target }}
-        onClick={onPress}
+        onClick={(event) => {
+          onPress(event.currentTarget)
+        }}
       >
         <PlusGlyph />
       </button>
@@ -239,6 +242,7 @@ export function NewSessionSheet({
   scope,
   environmentId,
   mayStart,
+  opener,
   onClose,
   onOpenComputers,
   onStarted,
@@ -258,6 +262,8 @@ export function NewSessionSheet({
   readonly environmentId: string | null
   /** Whether this phone may start a session on that computer now: where it may not, the sheet closes. */
   readonly mayStart: boolean
+  /** The control that opened the sheet, which the focus goes back to as it closes (a touch browser gives a pressed button none). */
+  readonly opener: RefObject<HTMLElement | null>
   readonly onClose: () => void
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
@@ -469,6 +475,7 @@ export function NewSessionSheet({
       open={open}
       title="New session"
       closeLabel="Close new session"
+      returnTo={opener}
       // While the host is being asked, nothing leaves the sheet: the answer says where the person goes.
       onClose={starting ? () => undefined : onClose}
       footer={
