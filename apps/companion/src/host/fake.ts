@@ -871,6 +871,8 @@ export interface FakeHostControls {
   readonly openedLinks: string[]
   /** What the interface explicitly imported, in order. */
   readonly importedImages: string[]
+  /** Holds every image import from now on until the returned function is called, as a slow link does. */
+  holdImageImports(): () => void
   /** The files the interface sent to the host, in order. */
   readonly uploaded: string[]
   /**
@@ -1520,6 +1522,8 @@ export function fakeHost(
   const exportedCasts: Parameters<HostPort['exportAsciicast']>[0][] = []
   const openedLinks: string[] = []
   const importedImages: string[] = []
+  // Set while the host holds image imports: each import waits for it.
+  let heldImports: Promise<void> | null = null
   const uploaded: string[] = []
   // How many presentation nodes the host has published.
   let presentation = 0
@@ -3369,11 +3373,14 @@ export function fakeHost(
         refuse('PERMISSION_DENIED', 'An image is imported over https and nothing else.')
       }
       importedImages.push(url)
-      return Promise.resolve({
-        url,
-        media_type: 'image/png',
-        bytes: [137, 80, 78, 71]
-      } satisfies ImportedImage)
+      return (heldImports ?? Promise.resolve()).then(
+        () =>
+          ({
+            url,
+            media_type: 'image/png',
+            bytes: [137, 80, 78, 71]
+          }) satisfies ImportedImage
+      )
     },
     exportSemanticJson: (request) => {
       exportedArchives.push(request)
@@ -4564,6 +4571,13 @@ export function fakeHost(
     exportedCasts,
     openedLinks,
     importedImages,
+    holdImageImports() {
+      let finish: () => void = () => undefined
+      heldImports = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      return finish
+    },
     uploaded,
     pairedUploads,
     promptParams,

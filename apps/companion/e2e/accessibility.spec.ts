@@ -598,6 +598,11 @@ test.afterEach(({ page }, info) => {
 })
 
 const openedLinks = (page: Page): Promise<string[]> => page.evaluate(() => window.krTestHost?.openedLinks.slice() ?? [])
+/** Makes the stand-in host hold every import of an image for the rest of the case: the page's controls for them stay. */
+const holdImageImports = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    window.krTestHost?.holdImageImports()
+  })
 const pressedLooks = (page: Page): Promise<number> => page.evaluate(() => document.querySelectorAll('.md-link[data-pressed]').length)
 
 /**
@@ -674,6 +679,9 @@ test.describe('the links and the controls of a message in the pane', () => {
         page
       }) => {
         await pressPage(page, surface, { scale: ratio })
+        // A press on the control loads its image and the control goes: the host holds the loading, so that every press
+        // of the case is a press on the control.
+        await holdImageImports(page)
         const control = page.getByRole('button', { name: 'Load this image' }).nth(1)
         await control.scrollIntoViewIfNeeded()
         // A larger text size moves the layout; it does not break the control's words: the label stands on one line for each word at most.
@@ -720,6 +728,9 @@ test.describe('the links and the controls of a message in the pane', () => {
         page
       }) => {
         await pressPage(page, surface, { scale: ratio, only: [SHORT_BESIDE_CONTROL] })
+        // A press on the control loads its image and the control goes: the host holds the loading, so that every press
+        // of the case is a press on the control.
+        await holdImageImports(page)
         const control = page.getByRole('button', { name: 'Load this image' })
         await control.scrollIntoViewIfNeeded()
         const first = await control.boundingBox()
