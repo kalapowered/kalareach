@@ -12,6 +12,10 @@
 //! item. Nothing here prints an address: the facts' type, the refusal's type and the open's
 //! parameters show none in their `Debug` form.
 
+mod address;
+
+pub use address::{ParsedLink, read_link};
+
 use std::fmt;
 
 use kr_protocol::ids::{EnvironmentId, QuestionId, QuestionRevision, SessionId};
