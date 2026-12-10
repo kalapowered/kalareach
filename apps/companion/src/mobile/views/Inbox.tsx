@@ -363,7 +363,7 @@ export function Inbox({
     (entry: HostedRow) => {
       void (async () => {
         if (!(await takeIntoUse(entry))) return
-        if (entry.row.actionable) setOpen(entry)
+        if (entry.row.actionable || isQuietItem(entry.row.item)) setOpen(entry)
         else if (entry.row.item.session_id) onOpenSession(entry.row.item.session_id)
       })()
     },

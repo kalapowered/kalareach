@@ -707,6 +707,57 @@ li:has(> .nu-line) {
   margin: 0;
 }
 
+/*
+ * The item that asks this phone to open a link: the whole host, then the path's short form, then one line.
+ * The address is plain text in a face where "l", "1", "0" and "o" differ, never a link, and it wraps
+ * anywhere and is never cut: the end of a domain names the site. The registrable domain is marked by weight
+ * and by the full text colour, and the rest of the host is quieter; nothing underlines it.
+ */
+.nu-link-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+}
+
+.nu-link-host,
+.nu-link-path,
+.nu-link-asks,
+.nu-link-said {
+  margin: 0;
+  min-inline-size: 0;
+}
+
+.nu-link-host,
+.nu-link-path {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.nu-link-host {
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.nu-link-host span {
+  color: var(--muted);
+}
+
+.nu-link-domain {
+  color: var(--text);
+  font-weight: 800;
+}
+
+.nu-link-path {
+  color: var(--muted);
+}
+
+/* Dismiss is a quiet answer at the foot's full width, a full target. */
+.nu-link-quiet .btn {
+  inline-size: 100%;
+  min-block-size: 48px;
+  font-size: var(--pair-text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nu-card,
   .nu-line,

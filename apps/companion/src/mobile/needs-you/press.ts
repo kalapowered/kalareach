@@ -22,8 +22,29 @@ export const TURN_UPRIGHT_LINE = 'Turn the phone upright to answer.'
 /** What a request says on an upright screen with no keyboard, where no scroll can make what the answer needs whole. */
 export const NO_ROOM_LINE = 'There is no room to answer here.'
 
+/** What a refused press on a link says: Open sent nothing, and the sheet had just moved. */
+export const MOVED_LINK_LINE = 'Nothing opened: the sheet had just moved. Press again.'
+
+/** What a refused press on a link says once a scroll has brought the address and Open whole into view. */
+export const SHOWN_LINK_LINE = 'Nothing opened. The address now shows in full. Press again.'
+
+/** What a link says where the screen is wider than it is high and no scroll can make what Open needs whole. */
+export const TURN_UPRIGHT_LINK_LINE = 'Turn the phone upright to open it.'
+
+/** What a link says on an upright screen, where no scroll can make what Open needs whole. */
+export const NO_ROOM_LINK_LINE = 'There is no room to open it here.'
+
+/** What a request is: an approval, a question, or a quiet item that asks to open a link. */
+export type RequestKind = 'approval' | 'question' | 'link'
+
+/** The control that opens a link: the one answer of a link's sheet that a press guards. */
+export const LINK_OPEN = '[data-testid="link-open"]'
+
+/** The line of the address and its domain, which a press on Open needs whole in view. */
+const LINK_HOST = '[data-testid="link-host"]'
+
 /** The answers of the block that commits: every control that sends something. */
-export const ANSWER = '[data-option], [data-testid="question-send"]'
+export const ANSWER = `[data-option], [data-testid="question-send"], ${LINK_OPEN}`
 
 /** The line that a refused press leaves in the block, and whether the way to the terminal stands beside it. */
 export interface RefusedLine {
@@ -37,10 +58,18 @@ export interface RefusedLine {
  * every width and every text size, and a line that comes or goes moves no answer. A sheet with no way to
  * the terminal draws none, and reserves no room for one.
  */
-export function refusalsOf(asksApproval: boolean, canOpenTerminal: boolean): readonly RefusedLine[] {
+export function refusalsOf(kind: RequestKind, canOpenTerminal: boolean): readonly RefusedLine[] {
+  if (kind === 'link') {
+    return [
+      { words: MOVED_LINK_LINE, terminal: false },
+      { words: SHOWN_LINK_LINE, terminal: false },
+      { words: TURN_UPRIGHT_LINK_LINE, terminal: false },
+      { words: NO_ROOM_LINK_LINE, terminal: false }
+    ]
+  }
   return [
     { words: MOVED_LINE, terminal: false },
-    { words: asksApproval ? SHOWN_LINE : SHOWN_QUESTION_LINE, terminal: false },
+    { words: kind === 'approval' ? SHOWN_LINE : SHOWN_QUESTION_LINE, terminal: false },
     { words: CLOSE_KEYBOARD_LINE, terminal: false },
     { words: TURN_UPRIGHT_LINE, terminal: canOpenTerminal },
     { words: NO_ROOM_LINE, terminal: canOpenTerminal }
@@ -50,12 +79,23 @@ export function refusalsOf(asksApproval: boolean, canOpenTerminal: boolean): rea
 /**
  * What a press says where no scroll can make what the answer needs whole: the keyboard's sentence where a
  * keyboard takes the room; else the turn, where the screen is wider than it is high; else that there is no
- * room, with the way to the terminal beside the last two where the sheet has it.
+ * room, with the way to the terminal beside the last two where the sheet has it. A link's sheet has no
+ * field, so no keyboard is named for it.
  */
-function whyNoRoom(canOpenTerminal: boolean): RefusedLine {
+function whyNoRoom(kind: RequestKind, canOpenTerminal: boolean): RefusedLine {
+  const turned = window.innerWidth > window.innerHeight
+  if (kind === 'link') {
+    return { words: turned ? TURN_UPRIGHT_LINK_LINE : NO_ROOM_LINK_LINE, terminal: false }
+  }
   if (keyboardTakesRoom()) return { words: CLOSE_KEYBOARD_LINE, terminal: false }
-  if (window.innerWidth > window.innerHeight) return { words: TURN_UPRIGHT_LINE, terminal: canOpenTerminal }
+  if (turned) return { words: TURN_UPRIGHT_LINE, terminal: canOpenTerminal }
   return { words: NO_ROOM_LINE, terminal: canOpenTerminal }
+}
+
+/** What a request says once a scroll has brought what its answer needs whole into view. */
+function shownLine(kind: RequestKind): string {
+  if (kind === 'link') return SHOWN_LINK_LINE
+  return kind === 'approval' ? SHOWN_LINE : SHOWN_QUESTION_LINE
 }
 
 /** What is kept for one press from its start to its release. */
@@ -97,13 +137,17 @@ function clearOfTheSentence(room: Frame, sentence: HTMLElement | null): Frame {
 
 /**
  * What a press on `control` needs, whole: the answer; for an approval the safety sentence; and for an
- * answer of the strong pair, both answers of the pair. It asks for nothing more (not the request, not
- * the head).
+ * answer of the strong pair, both answers of the pair; for Open on a link, the line of the host with
+ * its domain marked. It asks for nothing more (not the request, not the head).
  */
 export function neededBy(control: HTMLElement): HTMLElement[] {
   const needs = [control]
   const sentence = sentenceOf(control)
   if (sentence !== null) needs.push(sentence)
+  if (control.matches(LINK_OPEN)) {
+    const host = control.closest('.sheet')?.querySelector<HTMLElement>(LINK_HOST) ?? null
+    if (host !== null) needs.push(host)
+  }
   const pair = control.closest('.approval-pair')
   if (pair !== null) {
     for (const other of Array.from(pair.querySelectorAll<HTMLElement>(ANSWER))) {
@@ -180,14 +224,15 @@ function bringIntoView(control: HTMLElement): void {
  */
 export function usePressGuard({
   request,
-  asksApproval,
+  kind,
   takes,
   onRefused,
   canOpenTerminal
 }: {
   /** The request that the sheet holds. */
   readonly request: string | null
-  readonly asksApproval: boolean
+  /** What the request is, which sets the words of a refused press. */
+  readonly kind: RequestKind
   /** Whether a press that began at this time and answered this answer follows the last movement by the settle time. */
   readonly takes: (began: number, answer: string) => boolean
   /** Starts the clocks again. */
@@ -205,17 +250,17 @@ export function usePressGuard({
 
   const refuse = useCallback(
     (control: HTMLElement, moved: boolean) => {
-      let said: RefusedLine = { words: MOVED_LINE, terminal: false }
+      let said: RefusedLine = { words: kind === 'link' ? MOVED_LINK_LINE : MOVED_LINE, terminal: false }
       if (!moved && hasLayout()) {
         bringIntoView(control)
         said = shownWhole(control)
-          ? { words: asksApproval ? SHOWN_LINE : SHOWN_QUESTION_LINE, terminal: false }
-          : whyNoRoom(canOpenTerminal)
+          ? { words: shownLine(kind), terminal: false }
+          : whyNoRoom(kind, canOpenTerminal)
       }
       setLine(said)
       onRefused()
     },
-    [asksApproval, canOpenTerminal, onRefused]
+    [kind, canOpenTerminal, onRefused]
   )
 
   const guard = useMemo<PressGuard>(
