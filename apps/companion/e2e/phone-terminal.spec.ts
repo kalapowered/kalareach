@@ -325,6 +325,32 @@ test.describe('what reaches the program', () => {
   })
 })
 
+test.describe('a finger’s tap on the program’s screen, with control', () => {
+  test.use({ hasTouch: true })
+
+  // A touch's tap sends its `mousedown` after the `pointerup`: where that press is left alone the focus goes to
+  // the pane and the keyboard goes down again, so the tap that raised it would lower it.
+  test('raises the program’s keyboard and a second tap lowers it, sending nothing', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    await field.evaluate((node) => {
+      ;(node as HTMLElement).blur()
+    })
+    const box = await page.getByTestId('mobile-terminal').boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + 60
+    await page.touchscreen.tap(x, y)
+    await afterTasks(page)
+    await expect(field, 'the field after one tap').toBeFocused()
+    await page.touchscreen.tap(x, y)
+    await afterTasks(page)
+    await expect(field, 'the field after a second tap').not.toBeFocused()
+    expect(await programInputs(page), 'what the program was sent by two taps').toEqual([])
+  })
+})
+
 test.describe("the composer's short form in the terminal view", () => {
   test('stands above the keys with the draft of the conversation, and opens into its whole form', async ({ page }) => {
     await openTerminal(page, 390, 844)

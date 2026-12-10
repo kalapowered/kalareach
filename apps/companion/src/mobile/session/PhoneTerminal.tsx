@@ -381,6 +381,12 @@ export function PhoneTerminal({
         drawDrag(step.offset)
         sendDragged(step.send)
       }}
+      onMouseDown={(event) => {
+        // A touch's tap sends its `mousedown` after the `pointerup` that toggled the program's keyboard: left
+        // alone, it moves the focus to the pane and lowers the keyboard again. The tap is the view's, as
+        // the press on 'More keys and options' is.
+        if (mode === 'control' && controlling) event.preventDefault()
+      }}
       onPointerUp={(event) => {
         if (!pointers.current.has(event.pointerId)) return
         const pinch = pinching.current
