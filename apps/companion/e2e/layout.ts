@@ -353,6 +353,8 @@ export function roomSums(page: Page): Promise<RoomSums> {
  * to reach it, so that a case that goes on reads the keyboard's edge anew.
  */
 export async function expectGivingWay(page: Page, sums: RoomSums, what: string): Promise<{ readonly keyboardClosed: boolean }> {
+  const sized = page.viewportSize()
+  console.log(`ROOM-SUMS ${String(sized?.width)}x${String(sized?.height)}, ${what}: ${sums.said}`)
   const placed = await page.evaluate(() => {
     const px = (value: string): number => Number.parseFloat(value) || 0
     const shell = document.querySelector<HTMLElement>('.m-shell')
