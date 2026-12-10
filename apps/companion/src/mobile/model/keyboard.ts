@@ -25,6 +25,11 @@ export interface Position {
  * Scrolls `area` until `field`'s bottom edge is at `visibleBottom`, as far as it scrolls either
  * way, and says how far the field still is from there: above zero while it lies under the keyboard,
  * below zero while there is a gap between it and the keyboard that no scrolling closes.
+ *
+ * The field's place depends on the fractions of every height above it, and an engine that keeps a
+ * scroll position in whole pixels drops the fraction of the step it is given, so the field may be
+ * left up to a pixel from the edge. Where more than the tolerance is left, one whole pixel the
+ * nearer way puts the field within half a pixel of the edge, whatever stands above it.
  */
 export function restOn(field: HTMLElement, visibleBottom: number, area: HTMLElement, moved: Position): number {
   let off = field.getBoundingClientRect().bottom - visibleBottom
@@ -35,6 +40,10 @@ export function restOn(field: HTMLElement, visibleBottom: number, area: HTMLElem
   }
   area.scrollTop += off
   off = field.getBoundingClientRect().bottom - visibleBottom
+  if (Math.abs(off) > TOLERANCE && Math.abs(off) < 1) {
+    area.scrollTop += Math.sign(off)
+    off = field.getBoundingClientRect().bottom - visibleBottom
+  }
   return off
 }
 
