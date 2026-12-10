@@ -427,6 +427,9 @@ export function NewSessionSheet({
       }
     }
 
+    // Whether no request left and the connection is no longer the one the sheet was opened under.
+    const changedBeforeSending = (): boolean => !sent && !sameConnection(under, now.current)
+
     // What the outcome does. Where the person is still here the sheet and the screen answer it; where
     // they have left, nothing on the screen moves, and one passing message says what happened.
     const apply = (outcome: Outcome, present: boolean): void => {
@@ -434,7 +437,7 @@ export function NewSessionSheet({
         case 'left':
           // The sheet closed under a change of the connection before anything was sent: that is said
           // once. A person who left the sheet themselves has nothing to be told.
-          if (!sent && !sameConnection(under, now.current)) say(NOT_STARTED_CHANGED, 'danger')
+          if (changedBeforeSending()) say(NOT_STARTED_CHANGED, 'danger')
           return
         case 'started':
           if (present) {
@@ -449,6 +452,10 @@ export function NewSessionSheet({
           return
         case 'failed':
           if (present) setFailure({ detail: outcome.words })
+          // Nothing left, and the computer in use is not the one the sheet was opened for: whatever
+          // failed (the first read, or the wait for it) was about the one it was opened for, so one
+          // message says the connection changed.
+          else if (changedBeforeSending()) say(NOT_STARTED_CHANGED, 'danger')
           else say(outcome.words, 'danger')
           return
         case 'unknown':

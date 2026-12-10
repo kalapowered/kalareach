@@ -19,10 +19,11 @@ import { Sheet } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import { NewSessionSheet } from '../../src/mobile/places/new-session'
+import { ANSWER_BOUND_MS, NewSessionSheet } from '../../src/mobile/places/new-session'
 import type { Connection } from '../../src/mobile/places/reach'
 
 afterEach(async () => {
+  vi.useRealTimers()
   cleanup()
   localStorage.clear()
   // A sheet that was open as the case ended takes its entry away by a pop that arrives a moment
@@ -413,6 +414,56 @@ describe('the sheet that starts a session, where the connection changes under it
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
     })
+    expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('says the same once where the first read failed after the connection changed, and not the failure’s words', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const wait = gate()
+    const failing: HostPort = {
+      ...port,
+      hostInfo: () => wait.promise.then(() => Promise.reject(new Error('the link broke')))
+    }
+    const onClose = vi.fn()
+    const { rerender } = render(sheetOver(failing, HERE, onClose))
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    rerender(sheetOver(failing, ELSEWHERE, onClose))
+    await act(async () => {
+      wait.open()
+      await wait.promise
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
+    })
+    expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('says the same once where the first read ran into its time limit after the connection changed, and not that the computer did not answer', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const wait = gate()
+    const slow: HostPort = { ...port, hostInfo: () => wait.promise.then(() => port.hostInfo()) }
+    const onClose = vi.fn()
+    const { rerender } = render(sheetOver(slow, HERE, onClose))
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    // The case's clock takes the wait for an answer; the page's other timers stay as they are.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    act(() => {
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    rerender(sheetOver(slow, ELSEWHERE, onClose))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ANSWER_BOUND_MS)
+    })
+    expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
