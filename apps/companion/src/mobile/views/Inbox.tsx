@@ -266,7 +266,7 @@ export function Inbox({
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
   // What waits for the person comes first in both views, in the order the inbox keeps: the
   // decisions, the agents that wait, and then the turns that agents finished, each with the way to
-  // its terminal, and the links that a computer asks this phone to open. Every other kind is in
+  // its terminal, and the links that a program in a session asks this phone to open. Every other kind is in
   // "All", each in its own words.
   const waiting = hosted.filter(
     (each) =>

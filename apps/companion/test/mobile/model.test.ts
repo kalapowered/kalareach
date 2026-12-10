@@ -374,7 +374,7 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
     const [row] = order(raised, NOW)
     expect(row?.title, 'the title says what is waiting and names no program').toBe('A link is waiting')
     expect(row?.detail, 'the phone draws the item from its own facts').toBe(
-      'The computer asks to open a link on this phone.'
+      'A program in this session asks to open a link on this phone.'
     )
     expect(row?.detail).not.toContain('did not share')
     expect(row?.actionable, 'nothing is answered from the list').toBe(false)

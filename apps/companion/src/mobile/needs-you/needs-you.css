@@ -733,8 +733,11 @@ li:has(> .nu-line) {
   overflow-wrap: anywhere;
 }
 
+/* The host grows with the text up to one and a half times the base size and holds there, as the sheet's
+   header does, so that at the largest text it and Open can stand whole in the room together. It wraps
+   anywhere and is never cut. */
 .nu-link-host {
-  font-size: 1.25rem;
+  font-size: min(1.25rem, calc(var(--chrome-unit) * 1.25));
   line-height: 1.3;
 }
 
@@ -749,6 +752,14 @@ li:has(> .nu-line) {
 
 .nu-link-path {
   color: var(--muted);
+}
+
+/* The foot's two answers, one under the other: Open, then Dismiss. */
+.nu-link-foot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  min-inline-size: 0;
 }
 
 /* Dismiss is a quiet answer at the foot's full width, a full target. */

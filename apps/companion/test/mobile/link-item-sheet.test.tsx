@@ -143,8 +143,12 @@ describe('the card and the sheet of a link item', () => {
     expect(screen.getByTestId('link-domain').textContent, 'the facts’ span is marked').toBe('example.com')
     expect(screen.getByTestId('link-path').textContent).toBe('/inbox')
     expect(screen.getByTestId('link-item')).toHaveTextContent(
-      'The computer asks to open this address on this phone.'
+      'A program in this session asks to open this address on this phone.'
     )
+    expect(
+      screen.getByTestId('link-item').textContent,
+      'the line never says that the computer asks, nor what Open does on this platform'
+    ).not.toMatch(/computer|browser|Safari/i)
     expect(
       screen.getByTestId('link-item').querySelector('a, input, textarea'),
       'the address is plain text, never a link'
