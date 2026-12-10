@@ -1639,6 +1639,8 @@ mod tests {
                 && refused.contains("Operation not permitted"),
             "the budget reports the flush of the directory it ends in: {refused}"
         );
+        // The one line that shows the case ran in full and did not stand down.
+        println!("{CASE}: completed in full");
     }
 
     /// Holds a directory open through a handle that shares no writing with any other.
