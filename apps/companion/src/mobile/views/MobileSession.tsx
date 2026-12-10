@@ -139,7 +139,7 @@ import { TerminalTray } from '../session/TerminalTray'
 import { keepEnd } from '../session/keep-end'
 import { useTellTerminalGrid, useTerminalGrid } from '../session/useTerminalGrid'
 import { useServed } from '../session/use-served'
-import { useSessionView } from '../session/view'
+import { useSessionView, type View } from '../session/view'
 import { ViewSwitch } from '../session/ViewSwitch'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
@@ -292,7 +292,14 @@ export function MobileSession({
   )
   const settled =
     over || (served.settled && (served.served === 'served' || agentRead || served.waited))
-  const { view, showsSwitch, output, change, openOutput, closeOutput } = useSessionView(
+  const {
+    view,
+    showsSwitch,
+    output,
+    change: changeView,
+    openOutput: openOutputView,
+    closeOutput: closeOutputView
+  } = useSessionView(
     initialPane,
     served.served,
     settled,
@@ -779,7 +786,9 @@ export function MobileSession({
     return { control: holds(now, 'ctrl'), alt: holds(now, 'alt') }
   }, [takeLatch])
   // A composition is sent only where it ends in the field that still has the focus under the control it
-  // began with; any way out of the screen, and the tray opening or closing, drops what is open.
+  // began with; each way out that the screen makes (a view or the output shown, the way back, the keyboard
+  // lowered) drops what is open, in its own handler. The tray takes no focus and is no way out: a word
+  // composed while it opens or closes is sent when it ends.
   const { attach, composing, toggle, drop } = useProgramKeyboard({
     controlTake,
     toProgram,
@@ -788,9 +797,29 @@ export function MobileSession({
     latched,
     dropLeftComposition: true
   })
+  // A pane that changes by anything other than those handlers (the host's answer settling the view) is a way out too.
   useEffect(() => {
     drop()
-  }, [pane, trayOpen, drop])
+  }, [pane, drop])
+  const change = useCallback(
+    (next: View) => {
+      drop()
+      changeView(next)
+    },
+    [drop, changeView]
+  )
+  const openOutput = useCallback(() => {
+    drop()
+    openOutputView()
+  }, [drop, openOutputView])
+  const closeOutput = useCallback(() => {
+    drop()
+    closeOutputView()
+  }, [drop, closeOutputView])
+  const goBack = useCallback(() => {
+    drop()
+    onBack()
+  }, [drop, onBack])
   const terminalAttachmentSummary =
     terminal !== null && terminal.state !== 'ended' ? terminal.attachment : null
   const presented =
@@ -827,6 +856,8 @@ export function MobileSession({
     const root = document.documentElement
     // The keyboard's height the composer's extra lift was worked out for.
     let liftedFor = 0
+    // Whether the last measure found a keyboard over the session.
+    let wasUp = false
     let settleTimer = 0
     const moved: Position = { area: null, top: 0 }
     // Where an area is to be put back once the session has its whole layout again.
@@ -843,7 +874,12 @@ export function MobileSession({
       const scrolled = element.closest<HTMLElement>('.m-main')?.scrollTop ?? 0
       const under = Math.max(0, edge - (element.getBoundingClientRect().bottom + scrolled))
       element.style.setProperty('--under-session', `${under}px`)
-      setKeyboardUp(covered > under)
+      const up = covered > under
+      // A keyboard lowered with its field still holding the focus (Android's Back) ends the input method's
+      // composition, and the field would send it: the word is dropped, as it is where the focus leaves.
+      if (wasUp && !up && document.activeElement?.hasAttribute('data-program-keyboard') === true) drop()
+      wasUp = up
+      setKeyboardUp(up)
       // The window is low when the session holds fewer lines of the field's text than the style file's
       // room says: the composer then has its short form, as it has while a keyboard is up.
       const room = parseFloat(getComputedStyle(element).getPropertyValue('--composer-low-room'))
@@ -947,7 +983,7 @@ export function MobileSession({
     // worked out for its field (the extra lift, and the scroll that put the field on the keyboard's edge) must not
     // stand there when the keyboard's height is the same across the change: the cleanup puts the scroll back and
     // the run takes the extra lift off, in the same commit, before the view is drawn.
-  }, [pane])
+  }, [pane, drop])
 
   // Restoring the position happens after the view has drawn, which is the only moment the element
   // is tall enough to be scrolled to where it was. The conversation holds its own place (the end, or a row
@@ -1765,7 +1801,7 @@ export function MobileSession({
           screen={sessionRef}
           target={target}
           settled={`${terminal?.state ?? ''}|${control?.state ?? ''}|${String(canControl)}`}
-          onBack={onBack}
+          onBack={goBack}
           onRetry={() => {
             // The banner goes with the retry, and the focus that was on it goes to the pane: a keyboard
             // is not left on a button that is no longer there.

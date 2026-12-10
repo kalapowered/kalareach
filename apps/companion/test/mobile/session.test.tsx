@@ -1303,6 +1303,25 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
   /** The program's keyboard, or null while the field is the draft's. */
   const programKeyboard = () => screen.queryByLabelText<HTMLTextAreaElement>('Type to the program')
 
+  /** Lets the page run the task that follows an event: a composition's text is decided one task after its end. */
+  const afterTask = () =>
+    act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0)
+      })
+    })
+
+  /** One event of an input method's composition, in the program's field. */
+  function compose(field: HTMLTextAreaElement, type: 'compositionstart' | 'compositionend', data: string): void {
+    act(() => {
+      field.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }))
+    })
+  }
+
+  /** The text inputs the first view took for the program. */
+  const textInputs = (controls: ReturnType<typeof fakeHost>['controls']) =>
+    programInputs(controls).filter((input) => input.kind === 'text')
+
   /** One finger's `type` at `x`, `y`, or a mouse's when told. */
   function fingerEvent(type: string, pointerId: number, x: number, y: number, pointerType = 'touch'): PointerEvent {
     return new PointerEvent(type, { bubbles: true, cancelable: true, pointerId, pointerType, clientX: x, clientY: y })
@@ -2416,6 +2435,103 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       else Object.defineProperty(window, 'innerHeight', window800)
     }
   })
+
+  it('sends a word composed while the tray opens and closes, once, where it ends in the field', async () => {
+    const { port, controls } = fakeHost()
+    const person = await onTerminal(port)
+    await takeControl(person, controls)
+    const field = programKeyboard()
+    if (field === null) throw new Error('no program keyboard')
+    act(() => {
+      field.focus()
+    })
+    compose(field, 'compositionstart', '')
+    // The tray takes no focus: the field and the input method keep the composition through both.
+    const opener = screen.getByRole('button', { name: 'More keys and options' })
+    await person.click(opener)
+    await person.click(opener)
+    expect(field).toHaveFocus()
+    compose(field, 'compositionend', 'word')
+    await afterTask()
+    expect(textInputs(controls)).toEqual([{ kind: 'text', take: 1, text: 'word' }])
+  })
+
+  it('sends nothing for a composition that ends after the keyboard was lowered with the focus kept', async () => {
+    const { port, controls } = fakeHost()
+    // jsdom lays nothing out: a window 800 pixels high and a session that ends 90 pixels above its bottom
+    // stand for the screen, and a cover of 300 pixels for the keyboard.
+    const window800 = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+    const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element
+    ) {
+      if (this.classList.contains('m-shell')) return DOMRect.fromRect({ x: 0, y: 0, width: 390, height: 800 })
+      return this.classList.contains('m-session')
+        ? DOMRect.fromRect({ x: 0, y: 100, width: 390, height: 610 })
+        : new DOMRect()
+    })
+    const root = document.documentElement
+    try {
+      const person = await onTerminal(port)
+      await takeControl(person, controls)
+      const field = programKeyboard()
+      if (field === null) throw new Error('no program keyboard')
+      act(() => {
+        root.style.setProperty('--keyboard', '300px')
+      })
+      await waitFor(() => {
+        expect(document.querySelector('.m-session')).toHaveAttribute('data-keyboard')
+      })
+      act(() => {
+        field.focus()
+      })
+      compose(field, 'compositionstart', '')
+      // Android's Back lowers the keyboard, leaves the focus in the field and ends the composition.
+      act(() => {
+        root.style.removeProperty('--keyboard')
+      })
+      await waitFor(() => {
+        expect(document.querySelector('.m-session')).not.toHaveAttribute('data-keyboard')
+      })
+      expect(field).toHaveFocus()
+      compose(field, 'compositionend', 'lost')
+      await afterTask()
+      expect(textInputs(controls)).toEqual([])
+      // The next composition is its own: it ends in the field and is sent.
+      compose(field, 'compositionstart', '')
+      compose(field, 'compositionend', 'kept')
+      await afterTask()
+      expect(textInputs(controls)).toEqual([{ kind: 'text', take: 1, text: 'kept' }])
+    } finally {
+      rects.mockRestore()
+      root.style.removeProperty('--keyboard')
+      if (window800 === undefined) Reflect.deleteProperty(window, 'innerHeight')
+      else Object.defineProperty(window, 'innerHeight', window800)
+    }
+  })
+
+  // Each way out that the screen makes, pressed so that it takes no focus (a click event with no press before it):
+  // the composition open in the field is dropped, and the word that ends after it is not sent.
+  for (const exit of [
+    { name: 'the switch to the conversation', go: () => screen.getByRole('tab', { name: 'Chat' }) },
+    { name: 'the kept output', go: () => screen.getByTestId('tray-output') }
+  ]) {
+    it(`sends nothing for a composition that ends after ${exit.name}`, async () => {
+      const { port, controls } = fakeHost()
+      const person = await onTerminal(port)
+      await takeControl(person, controls)
+      const field = programKeyboard()
+      if (field === null) throw new Error('no program keyboard')
+      act(() => {
+        field.focus()
+      })
+      compose(field, 'compositionstart', '')
+      fireEvent.click(exit.go())
+      compose(field, 'compositionend', 'left')
+      await afterTask()
+      expect(textInputs(controls)).toEqual([])
+    })
+  }
 
   it('keeps its controls in keyboard order: the keys, the tray control, the switch and the program keyboard', async () => {
     const { port, controls } = fakeHost()
