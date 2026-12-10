@@ -2850,7 +2850,9 @@ pub(crate) fn open_host_path(
 /// Splits an absolute host path into the root it starts from and the names beneath it.
 ///
 /// A relative path, a `..` part and a NUL are refused; so is a part that is not text, which cannot
-/// happen for a path that arrived as text and is checked rather than assumed.
+/// happen for a path that arrived as text and is checked rather than assumed. On Windows only a
+/// path on a local drive is taken, and a name that holds a separator or a colon is refused: see
+/// [`one_name`] and [`local_drive`].
 fn split_host_path(path: &str) -> Result<(PathBuf, Vec<&str>), OpenRefusal> {
     if path.contains('\0') {
         return Err(OpenRefusal::NotFullPath);
@@ -2863,12 +2865,49 @@ fn split_host_path(path: &str) -> Result<(PathBuf, Vec<&str>), OpenRefusal> {
     let mut names = Vec::new();
     for component in path.components() {
         match component {
-            Component::Prefix(_) | Component::RootDir => root.push(component.as_os_str()),
-            Component::Normal(name) => names.push(name.to_str().ok_or(OpenRefusal::NotFullPath)?),
+            Component::Prefix(prefix) => {
+                local_drive(&prefix)?;
+                root.push(component.as_os_str());
+            }
+            Component::RootDir => root.push(component.as_os_str()),
+            Component::Normal(name) => names.push(one_name(name)?),
             Component::CurDir | Component::ParentDir => return Err(OpenRefusal::NotFullPath),
         }
     }
     Ok((root, names))
+}
+
+/// Takes a part of a path as the one name it must be.
+///
+/// A Windows path in its verbatim form (`\\?\C:\...`, which is what a real path comes back as) is
+/// split at a backslash alone, so a `/` stays inside a name. The open would read that name as a
+/// path of its own, drop a `..` in it and follow a link on the way. A colon in a Windows name
+/// opens a stream of a file, which has the identity of the file. Both are refused, so that every
+/// name this open takes is one name. On a Unix host a colon is an ordinary character and `/` never
+/// stands inside a name, so a real name with a colon or a backslash still opens there.
+fn one_name(name: &OsStr) -> Result<&str, OpenRefusal> {
+    let name = name.to_str().ok_or(OpenRefusal::NotFullPath)?;
+    let holds_more_than_a_name = name
+        .chars()
+        .any(|character| std::path::is_separator(character) || (cfg!(windows) && character == ':'));
+    if holds_more_than_a_name {
+        return Err(OpenRefusal::NotFullPath);
+    }
+    Ok(name)
+}
+
+/// Refuses a Windows path prefix that is not a local drive.
+///
+/// A share (`\\server\share`), a device (`\\.\pipe\...`) and the other verbatim forms reach places
+/// that the descent below does not examine, such as the end of a named pipe. A mapped drive letter
+/// is a drive and is taken. No prefix stands in a path on any other platform.
+fn local_drive(prefix: &std::path::PrefixComponent<'_>) -> Result<(), OpenRefusal> {
+    use std::path::Prefix;
+
+    match prefix.kind() {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => Ok(()),
+        _ => Err(OpenRefusal::NotFullPath),
+    }
 }
 
 /// Reads one failed step of a host path as a member of the closed list.
