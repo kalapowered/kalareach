@@ -405,9 +405,20 @@ test.describe('a finger’s tap on the program’s screen, with control', () => 
     expect(box).not.toBeNull()
     const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
     const y = (box?.y ?? 0) + 60
+    // What the page saw of the tap, in order, so that a field that is not focused is read against it.
+    await page.evaluate(() => {
+      const seen: string[] = []
+      ;(window as unknown as { tapEvents: string[] }).tapEvents = seen
+      const name = (node: EventTarget | null): string =>
+        node instanceof Element ? `${node.tagName.toLowerCase()}${node.className === '' ? '' : `.${String(node.className).split(' ')[0]}`}` : 'none'
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'focusin', 'focusout']) {
+        document.addEventListener(type, (event) => seen.push(`${type} ${name(event.target)}${event.defaultPrevented ? ' prevented' : ''}`))
+      }
+    })
     await page.touchscreen.tap(x, y)
     await afterTasks(page)
-    await expect(field, 'the field after one tap').toBeFocused()
+    const events = await page.evaluate(() => (window as unknown as { tapEvents: string[] }).tapEvents.join(', '))
+    await expect(field, `the field after one tap; the page saw: ${events}`).toBeFocused()
     await page.touchscreen.tap(x, y)
     await afterTasks(page)
     await expect(field, 'the field after a second tap').not.toBeFocused()
