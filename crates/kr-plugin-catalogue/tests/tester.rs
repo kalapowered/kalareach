@@ -309,6 +309,47 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
     );
 }
 
+/// A change of an installation's grant is refused, with the words of the index, where the index of
+/// an enrolment this build honours cannot be read. For an enrolment this build does not honour its
+/// release has the empty cap and the end whatever the index says, so no index is read for it and
+/// the change is not refused over one.
+#[tokio::test]
+async fn a_grant_change_of_an_enrolment_not_honoured_is_not_refused_over_its_index() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, generation, installation) = tester_store(home.path()).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    assert!(
+        spoil_the_index_of(&catalogue, &official, false) > 0,
+        "the store holds an index document"
+    );
+
+    catalogue.trust_as(tester_trust_of(&generation));
+    let refused = catalogue.set_grant(
+        environment(),
+        &plugin(),
+        kr_plugin_catalogue::InstallationGrant::none(),
+    );
+    let Err(CatalogueError::StorageUnavailable { detail }) = refused else {
+        panic!(
+            "the control: a build that honours the enrolment refuses over its index: {refused:?}"
+        );
+    };
+    assert!(
+        detail.contains("cannot be read now") && detail.contains("official"),
+        "the control: the words name the index and its catalogue: {detail}"
+    );
+
+    catalogue.trust_as(no_tester_set());
+    let changed = catalogue
+        .set_grant(
+            environment(),
+            &plugin(),
+            kr_plugin_catalogue::InstallationGrant::none(),
+        )
+        .expect("a build that does not honour the enrolment does not refuse over its index");
+    assert_eq!(changed.package_digest, installation.package_digest);
+}
+
 /// The key a release's state and its holding back go under.
 fn key_of_release(release: &LiveRelease) -> (PluginId, PayloadDigest, ReleaseOrigin) {
     (

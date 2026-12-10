@@ -5708,6 +5708,14 @@ mod native_bridges {
     /// environment is a build with no tester set.
     #[cfg(unix)]
     async fn tester_seeded(site: &Site, home: &Path) -> Host {
+        tester_seeded_signed_by(site, home).await.0
+    }
+
+    /// What [`tester_seeded`] makes, with the keys that signed the generation's root: a later root
+    /// that those keys signed over is the same lineage, which another repository may hold the
+    /// package's publisher under.
+    #[cfg(unix)]
+    async fn tester_seeded_signed_by(site: &Site, home: &Path) -> (Host, generations::KeySet) {
         let host = host(site);
         let generation = built_again(&host, home, None, 1, None).await;
         let trust = generations::tester_trust_pinning_the_published(&generation);
@@ -5733,7 +5741,7 @@ mod native_bridges {
             "{}",
             outcome.report()
         );
-        host
+        (host, generation.keys())
     }
 
     /// The doctor says, once, that a build does not trust the tester catalogue it reads: in the
@@ -6143,6 +6151,17 @@ mod native_bridges {
         kept
     }
 
+    /// Overwrites the documents that [`kept_indexes`] returned, as a store whose files were
+    /// damaged: the other repositories' documents are left as they are.
+    #[cfg(unix)]
+    fn spoil_documents(kept: &[(std::path::PathBuf, Vec<u8>)]) {
+        for (path, _) in kept {
+            // A document may be kept read-only: it is replaced, not written through.
+            std::fs::remove_file(path).expect("removable");
+            std::fs::write(path, b"not an index").expect("writable");
+        }
+    }
+
     /// Puts the documents back as a repair of the files does: no record changes.
     #[cfg(unix)]
     fn put_indexes_back(kept: &[(std::path::PathBuf, Vec<u8>)]) {
@@ -6166,19 +6185,20 @@ mod native_bridges {
         }
     }
 
-    /// A person's change of a grant that is made while the index of the installation's catalogue
-    /// cannot be read is refused, with words that name the cause and say that a disable works now,
-    /// and the installation's record does not change: a withdrawal would commit and reach no
-    /// binding, because no state is
-    /// sent for the release while its index cannot be read. A grant is refused the same way. A
-    /// disable in the same state commits (its end reaching a worker is the case before this one),
-    /// and once the index reads again and the package is enabled the withdrawal commits, a whole
-    /// frame carries it, and the worker's binding holds the narrower cap.
+    /// A person's withdrawal of a capability that is made while the index of the installation's
+    /// catalogue cannot be read is refused, with words that name the cause and say that a disable
+    /// works now, and the installation's record does not change: the withdrawal would commit and
+    /// reach no binding, because no state is sent for the release while its index cannot be read.
+    /// A disable in the same state commits (its end reaching a worker is the case before this
+    /// one), and once the index reads again and the package is enabled the withdrawal commits, a
+    /// whole frame carries it, and the worker's binding record no longer holds the grant. The
+    /// control: before the withdrawal the binding holds it. A widening is not tried here: a package
+    /// that asks for a native bridge gets none through `plugin.grant`, whatever the index says.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_grant_change_made_while_an_index_cannot_be_read_is_refused_and_a_disable_is_not() {
         use kr_protocol::admission::FrameId;
-        use kr_protocol::broker::IntegrationMode;
+        use kr_protocol::broker::{BrokerGrant, IntegrationMode};
         use kr_protocol::ids::{
             ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
         };
@@ -6267,7 +6287,6 @@ mod native_bridges {
             .filter(|name| **name != "upstream.action")
             .map(|name| (*name).to_owned())
             .collect();
-        let full: Vec<String> = GRANT.iter().map(|name| (*name).to_owned()).collect();
 
         let before = host
             .module
@@ -6299,52 +6318,44 @@ mod native_bridges {
                 kr_ipc::now_ms(),
             )
             .expect("the package binds");
-        let held_cap = |admissions: &Admissions| {
-            admissions
-                .releases()
-                .into_iter()
-                .find(|state| state.package_digest == package.package_digest)
-                .map(|state| state.grant_cap.len())
-        };
-        let wide = held_cap(&admissions).expect("the worker holds a state for the release");
-        assert!(wide > 0, "the control: the cap is not empty");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(
+            held.grants.holds(BrokerGrant::UpstreamAction),
+            "the control: the binding holds the grant that is withdrawn below: {held:?}"
+        );
 
-        // The index cannot be read: a withdrawal and a grant are each refused, and the
-        // installation's record does not change. The admission revision is not the measure: it
-        // rises after any change that names a package, whether or not it committed, so that the
-        // native bridges follow what the installation now wants.
+        // The index cannot be read: the withdrawal is refused, and the installation's record does
+        // not change. The admission revision is not the measure: it rises after any change that
+        // names a package, whether or not it committed, so that the native bridges follow what the
+        // installation now wants.
         let kept = kept_indexes(&host);
         assert!(spoil_every_index(&host) > 0, "the store holds an index");
         let installed_before = installation().await;
-        for (what, grant) in [("withdrawal", narrower.clone()), ("grant", full.clone())] {
-            let refused = refusal_if_any(grant_call(grant).await);
+        let refused = refusal_if_any(grant_call(narrower.clone()).await);
+        assert!(
+            refused.is_some(),
+            "the withdrawal was refused, and not answered"
+        );
+        let error = refused.expect("a refusal");
+        assert_eq!(error.code, ErrorCode::StorageUnavailable, "{error:?}");
+        for words in [
+            "was not changed",
+            "cannot be read now",
+            "disabling the package",
+        ] {
             assert!(
-                refused.is_some(),
-                "the {what} was refused, and not answered"
-            );
-            let error = refused.expect("a refusal");
-            assert_eq!(
-                error.code,
-                ErrorCode::StorageUnavailable,
-                "{what}: {error:?}"
-            );
-            for words in [
-                "was not changed",
-                "cannot be read now",
-                "disabling the package",
-            ] {
-                assert!(
-                    error.message.contains(words),
-                    "the {what}'s refusal says '{words}': {}",
-                    error.message
-                );
-            }
-            assert_eq!(
-                installation().await,
-                installed_before,
-                "the refused {what} changed no installation record"
+                error.message.contains(words),
+                "the refusal says '{words}': {}",
+                error.message
             );
         }
+        assert_eq!(
+            installation().await,
+            installed_before,
+            "the refused withdrawal changed no installation record"
+        );
 
         // A disable in the same state commits.
         let revision_before = revision().await;
@@ -6363,7 +6374,7 @@ mod native_bridges {
         );
 
         // The index reads again: the package is enabled, the withdrawal commits, a whole frame
-        // carries it, and the worker's binding holds the narrower cap.
+        // carries it, and the worker's binding record no longer holds the grant.
         put_indexes_back(&kept);
         tokio::time::timeout(
             std::time::Duration::from_secs(30),
@@ -6382,10 +6393,296 @@ mod native_bridges {
             .expect("computed");
         assert!(!after.is_partial(), "{after:?}");
         hand_over(&after, 2);
-        let narrow = held_cap(&admissions).expect("the worker holds a state for the release");
+        let narrowed = broker
+            .binding_record(binding)
+            .expect("the binding is still live");
         assert!(
-            narrow < wide,
-            "the withdrawal reached the worker: {narrow} capabilities held, {wide} before"
+            !narrowed.grants.holds(BrokerGrant::UpstreamAction),
+            "the withdrawal reached the worker's binding: {narrowed:?}"
+        );
+        assert!(
+            narrowed.grants.holds(BrokerGrant::ApprovalInterpreter),
+            "what was not withdrawn is kept: {narrowed:?}"
+        );
+    }
+
+    /// The Claude Code package of the generation, at another manifest digest: one label that its
+    /// manifest offers is worded otherwise, so that two catalogues can publish the same package
+    /// name and version as two different releases.
+    #[cfg(unix)]
+    fn another_release_of_the_package(directory: &Path) {
+        copy_tree(
+            &generation().join("targets/packages/kalareach/claude-code/0.3.0"),
+            directory,
+        );
+        let path = directory.join("plugin.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("a manifest"))
+                .expect("a readable manifest");
+        let answer = manifest["actions"]
+            .as_array_mut()
+            .expect("the package declares actions")
+            .iter_mut()
+            .find(|action| action["id"] == "approval.answer")
+            .expect("the package answers a tool approval");
+        answer["parameters"]["parameters"][0]["kind"]["choices"] = serde_json::json!([
+            {"id": "allow", "label": "Approve in the other release"},
+            {"id": "deny", "label": "Decline in the other release"}
+        ]);
+        let mut text = serde_json::to_string_pretty(&manifest).expect("serialisable");
+        text.push('\n');
+        std::fs::write(&path, text).expect("writable");
+    }
+
+    /// A package that moved from one catalogue to another while a worker still holds the first
+    /// catalogue's release: a withdrawal through the second catalogue narrows the cap that the
+    /// first catalogue's release keeps, and no state reaches that release while the first
+    /// catalogue's index cannot be read. The withdrawal is refused then, with words that name that
+    /// catalogue, and nothing changes. Once the index reads again the withdrawal commits, a whole
+    /// frame carries it, and the worker's binding record on the first catalogue's release no
+    /// longer holds the grant. The control: before the withdrawal the binding holds it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_withdrawal_waits_for_the_index_of_the_catalogue_a_package_moved_away_from() {
+        use kr_protocol::admission::{FrameId, LiveRelease};
+        use kr_protocol::broker::{BrokerGrant, IntegrationMode};
+        use kr_protocol::ids::{
+            ApplicationInstanceId, BrokerBindingId, ControllerGeneration, SessionId,
+        };
+        use kr_protocol::scalars::{U64, Uuid};
+        use kr_worker::broker::Broker;
+        use kr_worker::broker::binder::MatchedExecutable;
+        use kr_worker::broker::catalogue::Admissions;
+        use kr_worker::broker::connectors::ConnectorSources;
+
+        let site = Site::new();
+        let home = tempfile::tempdir().expect("a temporary directory");
+        let (host, official_keys) = tester_seeded_signed_by(&site, home.path()).await;
+        let official_digest = seeded_digest(&host).await;
+        let _: wire::PluginInstallResult =
+            ok(install_from(&host, "official", &official_digest, true).await);
+        let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let environment_id = host.environment_id;
+        // Only the first catalogue is enrolled so far: these are its documents.
+        let official_documents = kept_indexes(&host);
+        assert!(
+            !official_documents.is_empty(),
+            "the first catalogue's store holds an index"
+        );
+
+        let broker = Broker::open(
+            None,
+            SessionId::new(Uuid::from_bytes([1; 16])),
+            kr_worker::persistence::JournalHealth::shared(),
+        )
+        .expect("the worker's broker opens");
+        let admissions = Admissions::new();
+        let sources = ConnectorSources::new();
+        let hand_over = |snapshot: &kr_controller::catalogue::admissions::Snapshot, round: u64| {
+            let frame = FrameId {
+                generation: ControllerGeneration::new(1),
+                revision: U64::new(snapshot.revision),
+                round: U64::new(round),
+            };
+            let parts = snapshot.parts(environment_id, frame).expect("parts");
+            let prepared = admissions
+                .prepare(&parts)
+                .expect("a frame newer than the one held");
+            admissions.publish(prepared, &sources, &broker, kr_ipc::now_ms());
+            frame
+        };
+        let before = host
+            .module
+            .snapshot_within(&[], later())
+            .await
+            .expect("computed");
+        let frame = hand_over(&before, 1);
+        let package = before
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == claude_code())
+            .expect("the package is admitted")
+            .clone();
+        let instance = ApplicationInstanceId::new(Uuid::from_bytes([2; 16]));
+        let binding = BrokerBindingId::new(Uuid::from_bytes([102; 16]));
+        broker
+            .register_instance(instance, IntegrationMode::NativeBridge, None, None)
+            .expect("the instance is registered");
+        broker
+            .bind(
+                binding,
+                instance,
+                package.package_digest,
+                frame,
+                MatchedExecutable {
+                    path: "/usr/local/bin/claude".to_owned(),
+                    digest: Digest256::from_bytes([3; 32]),
+                },
+                kr_ipc::now_ms(),
+            )
+            .expect("the package binds");
+        let held = broker
+            .binding_record(binding)
+            .expect("the control: the binding is live");
+        assert!(
+            held.grants.holds(BrokerGrant::UpstreamAction),
+            "the control: the binding holds the grant that is withdrawn below: {held:?}"
+        );
+        // What the worker reports of that binding from now on.
+        let left_behind = LiveRelease {
+            plugin_id: package.plugin_id.clone(),
+            publisher_id: package.publisher_id.clone(),
+            version: package.version.clone(),
+            package_digest: package.package_digest,
+            origin: package.origin.clone(),
+        };
+
+        // The package moves to a second catalogue, which a later root of the first one's keys
+        // signs (one lineage), at another release of the same name and version.
+        let other_package = home.path().join("claude-code-0.3.0-other");
+        another_release_of_the_package(&other_package);
+        let other = generations::Generation::build(
+            &home.path().join("generation-other"),
+            generations::GenerationSpec {
+                generation: 1,
+                package: Some(other_package),
+                root_version: 2,
+                previous_keys: Some(official_keys),
+                ..generations::GenerationSpec::default()
+            },
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&host.working);
+        copy_tree(&other.directory(), &host.working);
+        enrolled_and_synchronised(&host).await;
+        let digest = other.manifest_digest().to_string();
+        assert_ne!(
+            digest, official_digest,
+            "the second catalogue's release is another one"
+        );
+        let _: wire::PluginInstallResult = ok(install_release(
+            &host,
+            "development",
+            &claude_code(),
+            &release_statement(),
+            &digest,
+            true,
+        )
+        .await);
+        let installation = || async {
+            host.module
+                .catalogue()
+                .lock()
+                .await
+                .installation(environment_id, &claude_code())
+                .expect("the installation's record reads")
+                .expect("the package is installed")
+        };
+        let installed_before = installation().await;
+        assert_eq!(
+            installed_before.repository.as_str(),
+            "development",
+            "the package moved"
+        );
+        assert!(
+            installed_before.enabled,
+            "the move kept the package enabled: {installed_before:?}"
+        );
+
+        // The first catalogue's index cannot be read. The release the worker holds is held back,
+        // and the withdrawal through the second catalogue is refused for it.
+        spoil_documents(&official_documents);
+        let held_back = host
+            .module
+            .snapshot_within(std::slice::from_ref(&left_behind), later())
+            .await
+            .expect("computed");
+        assert!(held_back.is_partial(), "{held_back:?}");
+        let narrower: Vec<String> = GRANT
+            .iter()
+            .filter(|name| **name != "upstream.action")
+            .map(|name| (*name).to_owned())
+            .collect();
+        let grant_call = || {
+            let plan = PluginGrantPlan {
+                environment_id,
+                plugin_id: claude_code(),
+                version: "0.3.0".to_owned(),
+                package_digest: digest.clone(),
+                grant: narrower.iter().cloned().collect(),
+            };
+            let params = wire::PluginGrantParams {
+                environment_id,
+                plugin_id: claude_code(),
+                package_digest: digest.clone(),
+                grant: narrower.clone(),
+                owner_confirmation: host.ceremony.approve(
+                    SensitiveAction::GrantExecutableCapability,
+                    plan.action_digest().expect("a digest"),
+                ),
+            };
+            let host = &host;
+            async move {
+                host.module
+                    .write_frame_admitted(
+                        &mutation(Method::PluginGrant, environment_id, &params),
+                        Method::PluginGrant,
+                        Some(host.confirmations()),
+                    )
+                    .await
+            }
+        };
+        let refused = refusal_if_any(grant_call().await);
+        assert!(
+            refused.is_some(),
+            "the withdrawal was refused, and not answered"
+        );
+        let error = refused.expect("a refusal");
+        assert_eq!(error.code, ErrorCode::StorageUnavailable, "{error:?}");
+        for words in [
+            "was not changed",
+            "the catalogue official",
+            "an earlier release",
+            "cannot be read now",
+            "disabling the package",
+        ] {
+            assert!(
+                error.message.contains(words),
+                "the refusal says '{words}': {}",
+                error.message
+            );
+        }
+        assert_eq!(
+            installation().await,
+            installed_before,
+            "the refused withdrawal changed no installation record"
+        );
+
+        // The index reads again: the withdrawal commits, a whole frame carries it, and the
+        // binding on the first catalogue's release holds the narrower grant.
+        put_indexes_back(&official_documents);
+        let _: wire::PluginGrantResult = ok(grant_call().await);
+        let after = host
+            .module
+            .snapshot_within(std::slice::from_ref(&left_behind), later())
+            .await
+            .expect("computed");
+        assert!(!after.is_partial(), "{after:?}");
+        hand_over(&after, 2);
+        let narrowed = broker
+            .binding_record(binding)
+            .expect("the binding is still live");
+        assert_eq!(
+            narrowed.package_digest, package.package_digest,
+            "the binding is the one on the first catalogue's release"
+        );
+        assert!(
+            !narrowed.grants.holds(BrokerGrant::UpstreamAction),
+            "the withdrawal reached the binding on the release the package left: {narrowed:?}"
+        );
+        assert!(
+            narrowed.grants.holds(BrokerGrant::ApprovalInterpreter),
+            "what was not withdrawn is kept: {narrowed:?}"
         );
     }
 
