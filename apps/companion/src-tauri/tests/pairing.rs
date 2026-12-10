@@ -4320,7 +4320,13 @@ async fn w4_a_host_that_published_nothing_is_asked_no_oftener_than_empty_every()
         "a gap is shorter than {:?}: {spaced:?}",
         WATCH_RATES.empty_every
     );
-    let longest = WATCH_RATES.empty_every + WATCH_RATES.visit_every + SLACK;
+    // A gap is `empty_every`, then up to one cycle (`visit_every` and a visit) until a visit finds
+    // the host due, then the next ask's fresh dial, which on a loaded runner in a debug build takes
+    // longer than `SLACK` (see `DIAL_SLACK`). Three asks in three seconds hold while the gaps
+    // average 1.5 s, so no bound under that tells a slow runner from a slow product. This one,
+    // 600 + 50 + 1000 = 1650 ms, fails what the count lets through: a stall inside the window
+    // (asks at 0, 0.6 and 2.9 s).
+    let longest = WATCH_RATES.empty_every + WATCH_RATES.visit_every + DIAL_SLACK;
     assert!(
         spaced.iter().all(|gap| *gap <= longest),
         "a gap is longer than {longest:?}: {spaced:?}"
