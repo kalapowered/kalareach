@@ -630,30 +630,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_path_that_ends_in_a_separator_is_refused_as_a_folder_before_any_open() {
+    async fn a_path_that_ends_in_a_separator_is_refused_as_not_a_full_path_before_any_open() {
         let (_held, base) = folder();
         std::fs::write(base.join("file.txt"), b"x").expect("a file");
+        std::fs::create_dir(base.join("folder")).expect("a folder");
         let separator = std::path::MAIN_SEPARATOR_STR;
         let file = format!("{}{separator}file.txt", base.display());
+        let folder_path = format!("{}{separator}folder", base.display());
         let gate = Gate::default();
-        // The file is there, and the text names it as a folder: none of these opens it.
+        // The file is there and the text ends as a folder's path does: none of these opens it, and
+        // none says what the entry is, because nothing looked at it. The same goes for a folder
+        // that is there and for a name that is not.
         for path in [
             format!("{file}{separator}"),
             format!("{file}{separator}{separator}"),
             format!("{file}{separator}.{separator}"),
+            format!("{folder_path}{separator}"),
+            format!("{}{separator}absent{separator}", base.display()),
         ] {
             assert_eq!(
                 refused_text(&gate, &path).await,
-                Some(OpenRefusal::Directory),
-                "{path:?} should be refused as a folder"
+                Some(OpenRefusal::NotFullPath),
+                "{path:?} should be refused as not a full path"
             );
         }
-        // Named without the ending, the same file opens.
+        // Named without the ending, the file opens and the folder is found to be a folder.
         assert_eq!(refused_text(&gate, &file).await, None);
+        assert_eq!(
+            refused_text(&gate, &folder_path).await,
+            Some(OpenRefusal::Directory)
+        );
     }
 
     #[tokio::test]
-    async fn a_path_that_ends_in_a_dot_name_is_refused_as_a_folder_before_any_open() {
+    async fn a_path_that_ends_in_a_dot_name_is_refused_as_not_a_full_path_before_any_open() {
         let (_held, base) = folder();
         std::fs::write(base.join("file.txt"), b"x").expect("a file");
         let separator = std::path::MAIN_SEPARATOR_STR;
@@ -665,8 +675,8 @@ mod tests {
         ] {
             assert_eq!(
                 refused_text(&gate, &path).await,
-                Some(OpenRefusal::Directory),
-                "{path:?} should be refused as a folder"
+                Some(OpenRefusal::NotFullPath),
+                "{path:?} should be refused as not a full path"
             );
         }
         // A name that only starts with a dot is a name, and opens.
