@@ -105,8 +105,13 @@ export function BackStackProvider({
  * Stands in the stack for as long as `active` is true. `back` is what a Back that reaches this item
  * does: it closes the surface, and it does not refuse. It is read when the Back comes, so it needs no
  * stable identity.
+ *
+ * A surface that stays open while its own screen changes (the shell moving from the account page to
+ * the session it was opened over, a page that walks through steps) names the screen it shows. A new
+ * name is a new screen: the item stands again, and a Back that came before the change is spent. A
+ * surface that closes with its Back needs no name, since its item leaves the stack with it.
  */
-export function useBackItem(layer: number, active: boolean, back: () => void): void {
+export function useBackItem(layer: number, active: boolean, back: () => void, screen?: string): void {
   const registry = useContext(Stack)
   const latest = useRef(back)
   useLayoutEffect(() => {
@@ -117,5 +122,5 @@ export function useBackItem(layer: number, active: boolean, back: () => void): v
     return registry.register(layer, () => {
       latest.current()
     })
-  }, [registry, layer, active])
+  }, [registry, layer, active, screen])
 }

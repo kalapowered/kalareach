@@ -40,10 +40,27 @@ function backs() {
   return { source, leaves, press, listening: () => listeners.size }
 }
 
-function Item({ layer, name, calls, active = true }: { layer: number; name: string; calls: string[]; active?: boolean }): ReactNode {
-  useBackItem(layer, active, () => {
-    calls.push(name)
-  })
+function Item({
+  layer,
+  name,
+  calls,
+  active = true,
+  screen
+}: {
+  layer: number
+  name: string
+  calls: string[]
+  active?: boolean
+  screen?: string
+}): ReactNode {
+  useBackItem(
+    layer,
+    active,
+    () => {
+      calls.push(name)
+    },
+    screen
+  )
   return null
 }
 
@@ -88,6 +105,27 @@ describe('the stack of open surfaces', () => {
     press(2)
     expect(calls).toEqual(['sheet', 'place'])
     expect(leaves.count).toBe(0)
+  })
+
+  it('asks a surface again once it shows another screen, and passes it while its screen is the same', () => {
+    const { source, leaves, press } = backs()
+    const calls: string[] = []
+    const tree = (screen: string): ReactNode => (
+      <BackStackProvider source={source}>
+        <Item layer={BACK_LAYER.place} name="place" calls={calls} screen={screen} />
+      </BackStackProvider>
+    )
+    // The Back moves the surface to another screen, and it stays in the stack: the next Back is for it.
+    const { rerender } = render(tree('account'))
+    press()
+    rerender(tree('session'))
+    press()
+    expect(calls).toEqual(['place', 'place'])
+    expect(leaves.count).toBe(0)
+    // A Back that changed nothing is spent: the next one goes past the surface, and here leaves.
+    press()
+    expect(calls).toEqual(['place', 'place'])
+    expect(leaves.count).toBe(1)
   })
 
   it('leaves once, after the surfaces are gone, and not while one is open', () => {

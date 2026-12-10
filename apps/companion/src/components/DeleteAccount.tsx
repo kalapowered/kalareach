@@ -574,13 +574,19 @@ export function DeleteAccount({
   // The phone's Back does what the step's own control does: the organisations to acknowledge go back
   // to the code, every other step that can be left is cancelled, an unsettled deletion is closed
   // (once no look at it is out) and a shown result is done with. A confirmation that is out has no
-  // control, so a Back changes nothing there.
-  useBackItem(BACK_LAYER.page, true, () => {
-    if (step.name === 'acknowledge') flow.back()
-    else if (LEAVABLE.includes(step.name)) flow.cancel()
-    else if (step.name === 'unsettled' && !checking) flow.giveUp()
-    else if (step.name === 'result') flow.finish()
-  })
+  // control, so a Back changes nothing there. Each step is a screen of its own: after the organisations
+  // go back to the code, the next Back is for the code.
+  useBackItem(
+    BACK_LAYER.page,
+    true,
+    () => {
+      if (step.name === 'acknowledge') flow.back()
+      else if (LEAVABLE.includes(step.name)) flow.cancel()
+      else if (step.name === 'unsettled' && !checking) flow.giveUp()
+      else if (step.name === 'result') flow.finish()
+    },
+    step.name
+  )
 
   const busy = step.name === 'reading' || step.name === 'sending' || step.name === 'confirming'
   const line =
