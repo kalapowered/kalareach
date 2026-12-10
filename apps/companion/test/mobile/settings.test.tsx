@@ -11,12 +11,20 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { BackStackProvider } from '../../src/components/back-stack'
+import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import type { MobilePlatform } from '../../src/mobile/platform'
 import { openRow } from './open-row'
 
 const SURFACES: readonly MobilePlatform[] = ['ios', 'android']
+
+/** Presses the platform's Back, as the host delivers it to the page on Android. */
+function pressBack(controls: FakeHostControls): void {
+  act(() => {
+    controls.pressBack()
+  })
+}
 
 /** A pointer event at a height, with the time it happened, so a gesture means the same on every machine. */
 function gesture(type: string, clientY: number, timeStamp: number): PointerEvent {
@@ -31,7 +39,9 @@ function start(surface: MobilePlatform) {
   const person = userEvent.setup()
   render(
     <AppProvider port={port}>
-      <MobileApp surface={surface} storage={null} />
+      <BackStackProvider source={port}>
+        <MobileApp surface={surface} storage={null} />
+      </BackStackProvider>
     </AppProvider>
   )
   return { person, controls }
@@ -96,7 +106,7 @@ describe('settings without leaving a live session', () => {
 
   it('closes with its own button, Escape or the scrim, each back in the same session', async () => {
     for (const route of ['button', 'escape', 'scrim'] as const) {
-      const { person } = start('ios')
+      const { person, controls } = start('android')
       await inSession(person)
       await person.click(screen.getByRole('button', { name: 'Settings' }))
       const sheet = await screen.findByRole('dialog', { name: 'Settings' })
@@ -112,35 +122,82 @@ describe('settings without leaving a live session', () => {
       expect(screen.getByLabelText('Message this session'), route).toBeInTheDocument()
       expect(screen.getByRole('heading', { level: 1 }), route).toHaveTextContent('Session')
       // The next press of the system's back leaves the session, as it always did.
-      act(() => {
-        window.history.back()
-      })
+      pressBack(controls)
       await waitFor(() => {
         expect(screen.queryByLabelText('Message this session'), route).toBeNull()
       })
+      expect(controls.appLeft.count, route).toBe(0)
       cleanup()
     }
   })
 
   it('takes the system back to close the settings first, and leaves the session only on the next', async () => {
-    const { person } = start('android')
+    const { person, controls } = start('android')
     await inSession(person)
     await person.click(screen.getByRole('button', { name: 'Settings' }))
     await screen.findByRole('dialog', { name: 'Settings' })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(controls)
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
     })
     expect(screen.getByLabelText('Message this session')).toBeInTheDocument()
-    act(() => {
-      window.history.back()
-    })
+    expect(controls.appLeft.count).toBe(0)
+    pressBack(controls)
     await waitFor(() => {
       expect(screen.queryByLabelText('Message this session')).toBeNull()
     })
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    // From the list no surface is left: the next Back leaves the application, once.
+    expect(controls.appLeft.count).toBe(0)
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
+  })
+
+  it('returns from a page inside the settings to the settings first, and closes the sheet on the next', async () => {
+    const { person, controls } = start('android')
+    await inSession(person)
+    await person.click(screen.getByRole('button', { name: 'Settings' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+    await person.click(within(sheet).getByRole('button', { name: 'Advanced' }))
+    await person.click(await within(sheet).findByRole('button', { name: 'Sync service' }))
+    await within(sheet).findByTestId('settings-back')
+
+    pressBack(controls)
+    await waitFor(() => {
+      expect(within(sheet).queryByTestId('settings-back')).toBeNull()
+    })
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument()
+    expect(controls.appLeft.count).toBe(0)
+
+    pressBack(controls)
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+    })
+    expect(screen.getByLabelText('Message this session')).toBeInTheDocument()
+  })
+
+  it('goes from the account over a session to the session, then the list, then leaves', async () => {
+    const { person, controls } = start('android')
+    await inSession(person)
+    await person.click(screen.getByRole('button', { name: 'Settings' }))
+    const sheet = await screen.findByRole('dialog', { name: 'Settings' })
+    // The settings close and the account page opens in one change: one Back is left for each place.
+    await person.click(within(sheet).getByTestId('settings-account'))
+    await screen.findByTestId('mobile-account')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+    })
+
+    pressBack(controls)
+    await screen.findByLabelText('Message this session')
+    pressBack(controls)
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Message this session')).toBeNull()
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(controls.appLeft.count).toBe(0)
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
   })
 
   it('keeps Tab inside the sheet whichever appearance is chosen', async () => {
@@ -169,7 +226,7 @@ describe('settings without leaving a live session', () => {
 
   it('carries a sheet that closes under a held grip the rest of the way out, however the hold ends', async () => {
     for (const end of ['pointerup', 'pointercancel'] as const) {
-      const { person } = start('android')
+      const { person, controls } = start('android')
       await inSession(person)
       await person.click(screen.getByRole('button', { name: 'Settings' }))
       const sheet = await screen.findByRole('dialog', { name: 'Settings' })
@@ -181,9 +238,7 @@ describe('settings without leaving a live session', () => {
         grip.dispatchEvent(gesture('pointerdown', 200, 1_000))
       })
       // The system's back closes the sheet while a finger holds it.
-      act(() => {
-        window.history.back()
-      })
+      pressBack(controls)
       await waitFor(() => {
         expect(sheet).toHaveAttribute('data-open', 'false')
       })
@@ -222,17 +277,16 @@ describe('settings without leaving a live session', () => {
   })
 
   it('closes on the system back from a place that holds no session, and stays on that place', async () => {
-    const { person } = start('android')
+    const { person, controls } = start('android')
     await person.click(await screen.findByRole('button', { name: /^Computers/ }))
     await person.click(screen.getByRole('button', { name: 'Settings' }))
     await screen.findByRole('dialog', { name: 'Settings' })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(controls)
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
     })
     // The place's own pairing entry has a heading of its own, so the bar's is found by its name.
     expect(screen.getByRole('heading', { level: 1, name: 'Computers' })).toBeInTheDocument()
+    expect(controls.appLeft.count).toBe(0)
   })
 })

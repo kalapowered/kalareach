@@ -2,9 +2,9 @@
  * The phone's sheets when they may not be dismissed, and when the platform's Back is pressed.
  *
  * The shared sheet stays whole while its close is refused, with no drag that moves it and a cross that
- * is disabled. A sheet that asks for it holds one history entry while it is open, so that the
- * platform's Back closes that sheet and nothing else, and a sheet that its own controls close takes
- * the entry away. The sheet that starts a session holds while the host is being asked.
+ * is disabled. Each open sheet stands in the phone's stack of open surfaces, so that the platform's
+ * Back closes the sheet on top and nothing else, and a sheet that its own controls close leaves the
+ * stack. The sheet that starts a session holds while the host is being asked.
  *
  * The scripted host stands in for native code and answers what the page asks of it.
  */
