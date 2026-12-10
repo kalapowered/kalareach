@@ -753,12 +753,14 @@ test('keeps the control of an image in a link apart from the link, in the row an
   await row.getByRole('button', { name: target }).click()
   await expect.poll(() => openedLinks(page), 'the link opened by its own press').toEqual([target])
 
-  // In the sheet.
-  await say(page, [['message', longMessage(tail)]])
+  // In the sheet. The press above loaded the image at its address, and the sheet draws a loaded image as the picture: the
+  // sheet's message holds an image of another address, which has not been loaded.
+  const sheetImage = 'https://a.test/second-chart.png'
+  await say(page, [['message', longMessage(`[![the second chart](${sheetImage})](${target})`)]])
   await expect(page.getByText('Paragraph 70 of the message.')).toHaveCount(1, { timeout: READ })
   await openSheet(page)
   const sheet = page.getByTestId('stream-sheet')
-  await expect(sheet.getByText(`Image not loaded: ${image}`)).toBeVisible()
+  await expect(sheet.getByText(`Image not loaded: ${sheetImage}`)).toBeVisible()
   await expect(page.locator('button button')).toHaveCount(0)
   await sheet.getByRole('button', { name: 'Load this image' }).click()
   expect(await openedLinks(page), 'links opened by a press on the control of an image in the sheet').toEqual([target])
