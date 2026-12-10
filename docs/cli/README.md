@@ -2015,9 +2015,12 @@ host began to perform, and a host that answers neither leaves the outcome unknow
 ### A host's first owner
 
 A host starts with no owner, and its first owner is paired at the terminal of the person who owns
-it: `kr pair invite --owner` asks them to type `pair` to issue the invitation, and `kr pair
-confirm` asks them to type the verification value the new device shows. Both are read from the
-controlling terminal itself, not from standard input. `kr` then confirms on the host's
+it: `kr pair invite --owner` issues the invitation at once, with no word to type, because they
+typed the command at that terminal just now. It prints `This computer has no owner yet. The device
+that you approve becomes its owner, with full control until you revoke it.` as the last line
+before the invitation's code. `kr pair confirm` asks them to type the verification value the new
+device shows, and that value is read from the controlling terminal itself, not from standard
+input. `kr` then confirms on the host's
 `local_bootstrap_terminal` channel with a key it makes for that one confirmation. The host accepts
 that channel only while it has no owner, and only for this pairing and for establishing its clock
 (`kr host clock --establish`). The pairing that commits closes it for good, and a host with no owner

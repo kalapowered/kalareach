@@ -17,10 +17,13 @@ the same checks, and stay as they are.
 3. It names the device that answered, and takes the answers that `kr pair confirm` takes, then
    approves the device.
 
-On a host with no owner yet, the two answers are typed at the terminal itself: `pair` before the
-invitation is issued, and the verification value before the device is approved. The run does not
-show the verification value: the person types the value that the new device shows, so a value
-cannot be copied from the terminal. A value stays good for two minutes. A value that does not
+On a host with no owner yet, the run issues the invitation at once: it asks for no word, because
+the person typed the command at this terminal just now. As the last line before the code it says
+`This computer has no owner yet. The device that you approve becomes its owner, with full control
+until you revoke it.` The one answer typed at the terminal itself is the verification value, before
+the device is approved. The run does not show the verification value: the person types the value
+that the new device shows, so a value cannot be copied from the terminal. A value stays good for
+two minutes. A value that does not
 match, or that the host does not take while the device still waits (for example because its two
 minutes ended while it was typed), is asked for again, three more times; after the fourth the run
 ends the invitation, denies the device and says so. Both answers are read from the controlling

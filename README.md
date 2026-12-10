@@ -28,7 +28,7 @@ curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --max-redirs 1 --max-t
 
 On unsupported systems, the script will print an explanation and will not download anything. It will check the downloaded archive against two different digests and then install KalaReach for the current user. If it detects a running terminal, it will run `kr setup`. Otherwise, it tells you to run `kr setup` in a terminal.
 
-`kr setup` will guide you through the initial setup process. It will tell you in a single line what it’s about to do and will not do anything unless you say yes. It will not run as root. It will ask you if you want to do the following things in the listed order:
+`kr setup` is an almost unattended run. It will not run as root. It prints the list of what it will do on this computer and asks once: press Enter to go on, or Ctrl-C to stop. Keys that you typed while the installer ran do not count; only an empty line goes on. After that it asks nothing, and each step that changes something says so in one short line. It does the following things in the listed order:
 
 1. The system check: it reads the system, the program store and whether Git is installed. On a Mac
    without Git it names `xcode-select --install`.
@@ -38,22 +38,22 @@ On unsupported systems, the script will print an explanation and will not downlo
 5. The network: it joins the KalaReach service, which gives your computer its relay and discovery
    settings.
 6. The start of the daemon, with no session.
-7. Start at login, on macOS and on a Linux desktop. The default is yes.
-8. On Linux, start at boot. The default is yes.
-9. On Linux, the lingering setting that boot needs. The default is yes.
+7. Start at login, on macOS and on a Linux desktop.
+8. On Linux, start at boot.
+9. On Linux, the lingering setting that boot needs.
 10. On a computer with a battery, keeping the computer awake while an agent works, on mains power
-    only. The default is yes.
-11. Claude Code and Codex, when it finds them on the search path: it connects each one. The default
-    is yes.
-12. Do you want to sign this computer in to a KalaReach account? To use the relay server, you must
-    sign in. To sign in, your computer will either open your web browser or print a web address for
-    you to open. Then you'll type in your email address on the website, and then the code you
-    receive in an email. You can choose not to sign in, but then your phone will only be able to
-    connect to your computer when they're both on the same network. The default is yes.
-13. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
-    `kr pair`.
+    only. A power value that you set yourself stays.
+11. Claude Code and Codex, when it finds them on the search path: it connects each one. The list
+    says that this adds KalaReach's hooks to their settings.
+12. Signing this computer in to a KalaReach account. To use the relay server, you must sign in. Your
+    computer will either open your web browser or print a web address for you to open. On that page
+    you type your email address, and then the code you receive in an email. Setup waits until you
+    are signed in, for up to ten minutes. You can skip it, but then your phone will only be able to
+    connect to your computer when they're both on the same network.
+13. Pairing your phone, only where no device is paired yet: it tells you how to get the
+    application, then runs `kr pair` at once.
 
-In all questions, pressing enter will accept the default answer. Pass `--yes` to `kr setup` to accept all default answers without asking. It will not ask any questions. It exits before signing in and pairing, since those steps require user interaction. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. You can run it again at any time and it will indicate which steps have already been done. For each step it was not able to complete, it will give you the command to run to do that step yourself. [Setup](docs/host/setup.md) describes each step.
+Pass `--yes` to `kr setup` to run without the opening and without any question. It keeps the answer no for the four steps that start by themselves or change power (start at login, start at boot, lingering and the awake choice), and it exits before signing in and pairing, since those steps require you at the keyboard. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. A step that an earlier run did and that you turned off since is not done again. You can run it again at any time and it will indicate which steps have already been done. For each step it was not able to complete, it will give you the command to run to do that step yourself. [Setup](docs/host/setup.md) describes each step.
 
 ### Install from a release archive
 
@@ -90,10 +90,11 @@ Install the KalaReach application for iOS or Android on your phone. The tester p
 `https://reach.kala.to/tester`. Setup prints the same address for this step.
 
 Run `kr pair` in a terminal, outside every KalaReach session. Setup runs it for you as its last
-step. One run does the whole pairing:
+step, where no device is paired yet, once you are signed in. One run does the whole pairing:
 
 1. It issues an invitation for an owner device and shows a code and a QR code. An invitation lasts
-   five minutes. On a computer with no owner yet, it first asks you to type `pair`.
+   five minutes. On a computer with no owner yet, the line above the code says that the device you
+   approve becomes its owner, with full control until you revoke it.
 2. It waits for your phone. The first launch of the application is pairing: enter the code or read
    the QR code.
 3. It will indicate the name of the device that responded. On a computer with no owner yet, it will ask you for the verification value. Type the value that your phone shows, at the terminal. The value will expire after two minutes. If you make a mistake, it will ask again. If you get it wrong too many times, it will end the invitation and deny the device.
