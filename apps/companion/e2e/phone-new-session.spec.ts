@@ -1,0 +1,202 @@
+/**
+ * Starting a session from the phone: the control at the end of the sessions place is reached and has
+ * the size of a finger, the sheet it opens holds its choices and `Start` whole in the screen or
+ * within the sheet's own scroll with no line past the right edge, a start opens the new session's
+ * screen, and a refusal keeps the sheet and says the host's reason.
+ *
+ * It runs on both profiles of the phone, at 390 by 844 with the default text and at 320 by 568 with
+ * the largest text. The scripted host stands in for native code.
+ */
+
+import type { Locator } from '@playwright/test'
+
+import { expect, test, type Page } from './page-errors'
+
+import { screenshotPath } from './evidence'
+import { overrunning } from './layout'
+
+const LARGEST = 53 / 17
+const TARGETS = { ios: 44, android: 48 } as const
+
+const SIZES = [
+  { name: 'the default text at 390 by 844', width: 390, height: 844, scale: null },
+  { name: 'the largest text at 320 by 568', width: 320, height: 568, scale: LARGEST }
+] as const
+
+type Size = (typeof SIZES)[number]
+type Surface = keyof typeof TARGETS
+
+/** Opens the sessions place of the phone at `size`, with the text scaled where the size says so. */
+async function openPlace(page: Page, surface: Surface, size: Size): Promise<void> {
+  if (size.scale !== null) {
+    await page.addInitScript((value) => {
+      const apply = (): boolean => {
+        const root = document.documentElement as HTMLElement | null
+        if (root === null) return false
+        root.style.setProperty('--text-scale', String(value))
+        return true
+      }
+      if (!apply()) {
+        new MutationObserver((_, observer) => {
+          if (apply()) observer.disconnect()
+        }).observe(document, { childList: true })
+      }
+    }, size.scale)
+  }
+  await page.setViewportSize({ width: size.width, height: size.height })
+  await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
+  await page.waitForSelector('.m-shell')
+}
+
+/** Waits until the sheet has stopped moving: its top has not changed for five frames. */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let last = Number.NaN
+        let still = 0
+        const look = (): void => {
+          const top = document.querySelector('[data-testid="sheet"]')?.getBoundingClientRect().top ?? Number.NaN
+          still = top === last ? still + 1 : 0
+          last = top
+          if (still >= 5) resolve()
+          else requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      })
+  )
+}
+
+/** Whether a touch at the centre of `locator` reaches it or something inside it. */
+function reached(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+    return hit !== null && element.contains(hit)
+  })
+}
+
+/** Whether the whole of `locator` lies inside the screen. */
+function whole(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect()
+    return box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight
+  })
+}
+
+/** Opens the sheet from the control and waits until it is at rest. */
+async function openSheet(page: Page): Promise<void> {
+  await page.getByTestId('new-session-control').click()
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+  await settled(page)
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const size of SIZES) {
+    test(`reaches the control and the sheet's choices and Start, ${size.name}, ${surface}`, async ({ page }) => {
+      const target = TARGETS[surface]
+      await openPlace(page, surface, size)
+
+      const control = page.getByTestId('new-session-control')
+      await expect(control).toBeVisible()
+      await expect(control).toHaveAttribute('aria-label', 'New session')
+      const box = await control.boundingBox()
+      expect(box?.width ?? 0, 'the control is a finger wide').toBeGreaterThanOrEqual(target)
+      expect(box?.height ?? 0, 'the control is a finger tall').toBeGreaterThanOrEqual(target)
+      // On the trailing side of the place: its centre is in the right half of the screen.
+      expect((box?.x ?? 0) + (box?.width ?? 0) / 2, 'the control is at the end of the place').toBeGreaterThan(
+        size.width / 2
+      )
+      expect(await reached(control), 'a touch at its centre reaches it').toBe(true)
+      expect(await overrunning(page, '.pl-place'), 'no line of the place passes the right edge').toEqual([])
+
+      await openSheet(page)
+      const sheet = page.getByTestId('new-session-sheet')
+      await expect(sheet).toBeVisible()
+      await expect(page.getByRole('radiogroup', { name: 'Start in' })).toBeVisible()
+      await expect(page.getByRole('radio', { name: 'Home folder' })).toBeChecked()
+
+      // Every choice, the switch and Start are whole in the screen, or the sheet's own scroll brings
+      // them in, and a touch at the centre of each reaches it.
+      const choices = sheet.locator('.ns-choice')
+      expect(await choices.count()).toBeGreaterThan(0)
+      const stops: { name: string; locator: Locator }[] = []
+      for (let index = 0; index < (await choices.count()); index += 1) {
+        stops.push({ name: `choice ${String(index + 1)}`, locator: choices.nth(index) })
+      }
+      stops.push({ name: 'the switch row', locator: page.getByTestId('new-session-window') })
+      stops.push({ name: 'Start', locator: page.getByRole('button', { name: 'Start' }) })
+      for (const stop of stops) {
+        await stop.locator.scrollIntoViewIfNeeded()
+        expect(await whole(stop.locator), `${stop.name} is whole in the screen`).toBe(true)
+        expect(await reached(stop.locator), `a touch at the centre of ${stop.name} reaches it`).toBe(true)
+        const reach = await stop.locator.boundingBox()
+        expect(reach?.height ?? 0, `${stop.name} is a finger tall`).toBeGreaterThanOrEqual(target)
+      }
+
+      expect(await overrunning(page, '[data-testid="new-session-sheet"]'), 'no line of the sheet passes the right edge').toEqual([])
+      expect(await overrunning(page, '[data-testid="sheet"]')).toEqual([])
+      await page.screenshot({ path: screenshotPath(`kr-phone-new-session-${surface}-${String(size.width)}-${test.info().project.name}`) })
+    })
+  }
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  test(`opens the new session's screen after a start, ${surface}`, async ({ page }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.withDefaultShell('managed', 'default')
+    })
+    await openSheet(page)
+    await page.getByRole('button', { name: 'Start' }).click()
+
+    await expect(page.locator('.m-session')).toBeVisible()
+    await expect(page.getByTestId('sheet')).toHaveCount(0)
+    const sent = await page.evaluate(() =>
+      (window.krTestHost?.sessionCreates ?? []).map((each) => ({ cwd: each.cwd, presentation: each.presentation }))
+    )
+    // The first choice is the home folder, which sends no folder, and the switch is off at first.
+    expect(sent).toEqual([{ cwd: null, presentation: 'invisible' }])
+  })
+
+  test(`asks for a window when the switch is on, and keeps the switch for the next start, ${surface}`, async ({
+    page
+  }) => {
+    await openPlace(page, surface, SIZES[0])
+    await openSheet(page)
+    const toggle = page.getByRole('switch', { name: 'Open a terminal window on the computer' })
+    await expect(toggle).toHaveAttribute('aria-checked', 'false')
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-checked', 'true')
+    await page.getByRole('button', { name: 'Start' }).click()
+    await expect(page.locator('.m-session')).toBeVisible()
+    const presentation = await page.evaluate(() => window.krTestHost?.sessionCreates.at(-1)?.presentation)
+    expect(presentation).toBe('terminal')
+
+    // The choice is this phone's: the application read again finds the switch where it was left.
+    await openPlace(page, surface, SIZES[0])
+    await openSheet(page)
+    await expect(page.getByRole('switch', { name: 'Open a terminal window on the computer' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    )
+  })
+
+  test(`keeps the sheet and says the host's reason after a refusal, ${surface}`, async ({ page }) => {
+    await openPlace(page, surface, SIZES[0])
+    await page.evaluate(() => {
+      window.krTestHost?.withDefaultShell('managed', 'default')
+      window.krTestHost?.withoutQualifiedShell()
+    })
+    await openSheet(page)
+    await page.getByRole('button', { name: 'Start' }).click()
+
+    const sheet = page.getByTestId('new-session-sheet')
+    await expect(sheet.getByText('The session was not started')).toBeVisible()
+    await expect(sheet).toContainText(/qualified shell/)
+    await expect(page.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+    await expect(page.getByRole('button', { name: 'Start' })).toBeEnabled()
+    expect(await overrunning(page, '[data-testid="new-session-sheet"]')).toEqual([])
+    await expect(page.locator('.m-session')).toHaveCount(0)
+  })
+}

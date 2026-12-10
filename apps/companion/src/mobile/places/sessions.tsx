@@ -24,7 +24,7 @@ import { keptEntry } from '../../model/draft-book'
 import { failureMessage, type HostContact, type HostRow } from '../../host/port'
 import { ShownTitle } from '../../components/ShownTitle'
 import { TechnicalWord } from '../../components/TechnicalWord'
-import { Banner } from '../../components/ui'
+import { Banner, Button } from '../../components/ui'
 import {
   activityLine,
   applicationName,
@@ -51,6 +51,7 @@ import {
   viewsAttached,
   type Status
 } from './model'
+import { NewSessionControl, NewSessionSheet, startFolders } from './new-session'
 import { SessionGlyph, StatusPill } from './parts'
 import { FRESH_FOR_MS, connectionKey, useFresh, useRead } from './reach'
 
@@ -67,6 +68,8 @@ interface Row {
   /** The directory's own name, which a row says until the host has described its session. */
   readonly directory: string | null
   readonly cwd: string
+  /** When the host made the session, which says which folder was started in last. */
+  readonly createdAtMs: number
   readonly status: Status
   /** The application, the views attached and the stock shell label, as far as each is known. */
   readonly meta: string
@@ -88,6 +91,7 @@ function rowOf(session: SessionListResult['sessions'][number]): Row {
     number: session.display_number,
     directory: directoryName(session.cwd),
     cwd: session.cwd,
+    createdAtMs: Number(session.created_at_ms),
     status: sessionStatus(session),
     // The application in the foreground comes first, as it does in the desktop's list. A stock
     // shell is labelled wherever the session is listed.
@@ -101,13 +105,37 @@ function rowOf(session: SessionListResult['sessions'][number]): Row {
   }
 }
 
-/** What an empty list says: that there are none, and how to start one. */
-function NoSessions(): ReactNode {
+/**
+ * What an empty list says: that there are none, and how to start one. Where this phone may start a
+ * session (`onStart`) the way is its own button, and the terminal is the quiet second way.
+ */
+function NoSessions({
+  surface,
+  onStart
+}: {
+  readonly surface: Surface
+  readonly onStart: (() => void) | null
+}): ReactNode {
+  if (onStart === null) {
+    return (
+      <div className="m-empty">
+        <p>No sessions yet.</p>
+        <p>
+          Type <code>kr</code> in a terminal on your computer.
+        </p>
+      </div>
+    )
+  }
   return (
     <div className="m-empty">
       <p>No sessions yet.</p>
+      <div className="pl-empty-start">
+        <Button tone="primary" size="large" style={{ minBlockSize: minimumTarget(surface) }} onClick={onStart}>
+          New session
+        </Button>
+      </div>
       <p>
-        Type <code>kr</code> in a terminal on your computer.
+        Or type <code>kr</code> in a terminal on your computer.
       </p>
     </div>
   )
@@ -177,6 +205,17 @@ export function MobileSessions({
   const noneOfItsOwn = failure?.refused === true && lacksView && shared.status !== 'unsupported'
   const error = noneOfItsOwn ? null : (failure?.message ?? null)
   const target = minimumTarget(surface)
+  // A session is started only on a computer that is reached, and only by a device that holds the
+  // right to create one: the host checks the right again when the request arrives.
+  const mayStart = connected === true && rights !== null && rights.includes('session.create')
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const openStart = useCallback(() => {
+    setSheetOpen(true)
+  }, [])
+  const closeStart = useCallback(() => {
+    setSheetOpen(false)
+  }, [])
+  const folders = useMemo(() => startFolders(rows ?? []), [rows])
   // The host is asked about the rows a person can see, and the few either side of them.
   const { onScreen, track } = useOnScreen()
   const descriptions = useDescriptions(
@@ -290,6 +329,7 @@ export function MobileSessions({
 
   return (
     <div ref={content} className="pl-place">
+      {mayStart ? <NewSessionControl surface={surface} onPress={openStart} /> : null}
       {PHONE_SHOWS.voice && onOpenVoice !== undefined ? (
         <button
           type="button"
@@ -311,7 +351,7 @@ export function MobileSessions({
       <SharedWithYou view={shared} surface={surface} onOpen={onOpen} />
       {noneOfItsOwn && !sharedHere ? (
         shared.status === 'ready' ? (
-          <NoSessions />
+          <NoSessions surface={surface} onStart={mayStart ? openStart : null} />
         ) : (
           <p className="m-empty">
             {shared.stale
@@ -344,7 +384,7 @@ export function MobileSessions({
         </h2>
       ) : null}
       {several ? inUseLines : null}
-      {rows && rows.length === 0 ? <NoSessions /> : null}
+      {rows && rows.length === 0 ? <NoSessions surface={surface} onStart={mayStart ? openStart : null} /> : null}
       {hasRows && !fresh && readAt !== null ? (
         <p className="pl-read-note" data-testid="list-read-at">
           {listReadWords(Math.max(now - readAt, FRESH_FOR_MS))}
@@ -496,6 +536,18 @@ export function MobileSessions({
           {keptEntryLine.title}
         </button>
       )}
+
+      <NewSessionSheet
+        open={sheetOpen}
+        surface={surface}
+        computer={inUseName}
+        several={several}
+        folders={folders}
+        onClose={closeStart}
+        onOpenComputers={onOpenComputers}
+        onOpen={onOpen}
+        onUnknown={listed.reload}
+      />
     </div>
   )
 }

@@ -1,0 +1,433 @@
+/**
+ * The sheet that starts a session from the phone: the computer it starts on, the folders it offers
+ * and the one chosen first, the switch for a terminal window that the phone keeps, the exact request
+ * that `Start` makes, one request for two quick presses, and what each of the three answers does.
+ *
+ * The scripted host stands in for native code and answers what the page asks of it.
+ */
+
+import type { SessionCreateParams } from '@kalareach/protocol'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { HostPort, HostRow } from '../../src/host/port'
+import { MOST_FOLDERS, NOT_KNOWN, NOT_STARTED, WINDOW_KEY, startFolders } from '../../src/mobile/places/new-session'
+import { MobileSessions } from './with-reader'
+
+afterEach(() => {
+  cleanup()
+  localStorage.clear()
+})
+
+const STUDIO: HostRow = {
+  reference: 'studio-reference',
+  in_use: true,
+  name: 'studio',
+  mark: '3fa9-1c07-b2e4-77ab',
+  owner: true,
+  authority: 'view sessions',
+  grant_expires_at_ms: null,
+  in_contact: true
+}
+
+const LAPTOP: HostRow = {
+  ...STUDIO,
+  reference: 'laptop-reference',
+  in_use: false,
+  name: 'laptop',
+  mark: '41b2-9c0d-77e1-02aa',
+  in_contact: null
+}
+
+type Listed = Awaited<ReturnType<HostPort['sessionList']>>['sessions'][number]
+type Answer = Awaited<ReturnType<HostPort['sessionCreate']>>
+
+/** The scripted host's first session, which the cases change to what they need. */
+async function firstSession(port: HostPort): Promise<Listed> {
+  const [first] = (await port.sessionList({ environment_id: null, include_closed: false })).sessions
+  if (first === undefined) throw new Error('the scripted host lists sessions')
+  return first
+}
+
+/** A live session that started in `folder` at the time `createdAtMs`. */
+function startedIn(first: Listed, number: number, folder: string, createdAtMs: number): Listed {
+  return {
+    ...first,
+    display_number: String(number),
+    session_id: `8a7b6c50-22bb-4c3d-8e4f-0000000009${String(number).padStart(2, '0')}`,
+    state: 'live',
+    cwd: `/Users/rs/work/${folder}`,
+    created_at_ms: String(createdAtMs)
+  }
+}
+
+/** The same host, listing exactly these sessions. */
+function listing(port: HostPort, sessions: readonly Listed[]): HostPort {
+  return { ...port, sessionList: () => Promise.resolve({ sessions: [...sessions] }) }
+}
+
+/** A promise that the case settles when it chooses. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined
+  const promise = new Promise<void>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function place(
+  port: HostPort,
+  on: { onOpen?: (sessionId: string) => void; onOpenComputers?: () => void } = {}
+): void {
+  render(
+    <AppProvider port={port}>
+      <MobileSessions
+        surface="ios"
+        onOpen={on.onOpen ?? (() => undefined)}
+        onOpenComputers={on.onOpenComputers ?? (() => undefined)}
+        connected
+      />
+    </AppProvider>
+  )
+}
+
+/** Opens the sheet from the control at the end of the place. */
+async function openSheet(): Promise<HTMLElement> {
+  await userEvent.click(await screen.findByTestId('new-session-control'))
+  return await screen.findByRole('dialog', { name: 'New session' })
+}
+
+const START = { name: 'Start' } as const
+const WINDOW = { name: 'Open a terminal window on the computer' } as const
+
+/** The names of the choices under `Start in`, in order. */
+function choiceNames(dialog: HTMLElement): (string | null)[] {
+  const group = within(dialog).getByRole('radiogroup', { name: 'Start in' })
+  return within(group)
+    .getAllByRole('radio')
+    .map((radio) => radio.getAttribute('aria-label'))
+}
+
+/** What `Start` sends for a host that creates managed sessions, with `over` changed. */
+async function sentParams(port: HostPort, over: Partial<SessionCreateParams>): Promise<SessionCreateParams> {
+  const info = await port.hostInfo()
+  return {
+    environment_id: info.environment_id,
+    cwd: null,
+    presentation: 'invisible',
+    shell: null,
+    shell_mode: 'managed',
+    dimensions: null,
+    worker_profile: info.default_worker_profile,
+    environment_snapshot: [],
+    palette: null,
+    launch_profile: { startup: 'host_default', fenced_launch: true, command_integrations: [] },
+    terminal: null,
+    ...over
+  }
+}
+
+describe('the folders the sheet offers', () => {
+  const at = (cwd: string, createdAtMs: number, number: string) => ({ cwd, createdAtMs, number })
+
+  it('lists each start folder once, the newest session first', () => {
+    expect(
+      startFolders([at('/a', 100, '1'), at('/b', 300, '2'), at('/a', 200, '3'), at('/c', 200, '4')])
+    ).toEqual(['/b', '/c', '/a'])
+  })
+
+  it('offers at most five, and none that is empty', () => {
+    const sessions = ['/1', '/2', '/3', '/4', '/5', '/6', '/7'].map((cwd, index) => at(cwd, index, String(index)))
+    const offered = startFolders([at('', 99, '99'), ...sessions])
+    expect(MOST_FOLDERS).toBe(5)
+    expect(offered).toEqual(['/7', '/6', '/5', '/4', '/3'])
+  })
+
+  it('tells sessions of one moment apart by their number, the higher first', () => {
+    expect(startFolders([at('/old', 5, '2'), at('/new', 5, '9')])).toEqual(['/new', '/old'])
+  })
+})
+
+describe('the sheet that starts a session from the phone', () => {
+  it('names the computer in use, and says "your computer" where none is named yet', async () => {
+    const { port } = fakeHost()
+    place(port)
+    const dialog = await openSheet()
+    expect(within(dialog).getByTestId('new-session-computer')).toHaveTextContent('On your computer')
+    expect(within(dialog).queryByRole('button', { name: 'Change' })).toBeNull()
+  })
+
+  it('names the computer, and Change closes the sheet and opens the computers place', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    const went: string[] = []
+    place(port, {
+      onOpenComputers: () => {
+        went.push('computers')
+      }
+    })
+    const dialog = await openSheet()
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('new-session-computer')).toHaveTextContent('On studio')
+    })
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Change' }))
+    expect(went).toEqual(['computers'])
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+  })
+
+  it('offers the home folder, chosen first, then the distinct folders of the listed sessions', async () => {
+    const { port } = fakeHost()
+    const first = await firstSession(port)
+    place(
+      listing(port, [
+        startedIn(first, 1, 'kalareach', 100),
+        startedIn(first, 2, 'docs', 200),
+        startedIn(first, 3, 'kalareach', 300),
+        startedIn(first, 4, 'site', 400),
+        startedIn(first, 5, 'tools', 500),
+        startedIn(first, 6, 'notes', 600),
+        startedIn(first, 7, 'extras', 700),
+        startedIn(first, 8, 'old', 50)
+      ])
+    )
+    const dialog = await openSheet()
+    expect(choiceNames(dialog)).toEqual(['Home folder', 'extras', 'notes', 'tools', 'site', 'kalareach'])
+    const radios = within(dialog).getAllByRole('radio')
+    expect(radios.map((radio) => (radio as HTMLInputElement).checked)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+      false
+    ])
+    // The home folder's path is the host's own, and the sheet does not know it: its row is its name.
+    expect(radios[0]?.closest('label')?.textContent).toBe('Home folder')
+    // A folder says its last name, and under it the whole path.
+    expect(within(dialog).getByText('/Users/rs/work/extras')).toBeInTheDocument()
+    expect(radios[1]).toHaveAccessibleDescription('/Users/rs/work/extras')
+    // Nobody types a path.
+    expect(within(dialog).queryByRole('textbox')).toBeNull()
+  })
+
+  it('cuts a long path in the middle and keeps the whole of it on the row', async () => {
+    const { port } = fakeHost()
+    const first = await firstSession(port)
+    const long = '/Users/rs/work/clients/acme/very-long-project-name/packages/web/application'
+    place(listing(port, [{ ...startedIn(first, 1, 'x', 100), cwd: long }]))
+    const dialog = await openSheet()
+    const radio = within(dialog).getByRole('radio', { name: 'application' })
+    const line = radio.closest('label')?.querySelector('.ms-row-detail')?.textContent ?? ''
+    expect(line).toContain('…')
+    expect(line.startsWith(long.slice(0, 20))).toBe(true)
+    expect(line.endsWith(long.slice(-27))).toBe(true)
+    expect(line.length).toBeLessThan(long.length)
+    expect(radio.closest('label')).toHaveAttribute('title', long)
+  })
+
+  it('chooses one folder at a time, and a new opening starts on the home folder again', async () => {
+    const { port } = fakeHost()
+    const first = await firstSession(port)
+    place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]))
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'docs' }))
+    expect(within(dialog).getByRole('radio', { name: 'docs' })).toBeChecked()
+    expect(within(dialog).getByRole('radio', { name: 'Home folder' })).not.toBeChecked()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close new session' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }, { timeout: 3000 })
+    const again = await openSheet()
+    expect(within(again).getByRole('radio', { name: 'Home folder' })).toBeChecked()
+    expect(within(again).getByRole('radio', { name: 'docs' })).not.toBeChecked()
+  })
+
+  it('has the switch for a terminal window off at first, keeps it, and reads it again at the next start', async () => {
+    const { port } = fakeHost()
+    place(port)
+    const dialog = await openSheet()
+    const toggle = within(dialog).getByRole('switch', WINDOW)
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(JSON.parse(localStorage.getItem(WINDOW_KEY) ?? 'null')).toEqual({ version: 1, value: true })
+
+    // The next start of the phone's application finds the choice where it was kept.
+    cleanup()
+    place(port)
+    const next = await openSheet()
+    expect(within(next).getByRole('switch', WINDOW)).toHaveAttribute('aria-checked', 'true')
+
+    // A sheet that opens again reads it again: what is kept now is what shows.
+    await userEvent.click(within(next).getByRole('button', { name: 'Close new session' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    }, { timeout: 3000 })
+    localStorage.setItem(WINDOW_KEY, JSON.stringify({ version: 1, value: false }))
+    const last = await openSheet()
+    expect(within(last).getByRole('switch', WINDOW)).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('asks the host for a session in the home folder, with no window, and opens the new session', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const opened: string[] = []
+    place(port, {
+      onOpen: (sessionId) => {
+        opened.push(sessionId)
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await waitFor(() => {
+      expect(opened).toEqual(['8a7b6c50-22bb-4c3d-8e4f-000000000204'])
+    })
+    expect(controls.sessionCreates).toEqual([await sentParams(port, {})])
+    await waitFor(() => {
+      expect(dialog).toHaveAttribute('data-open', 'false')
+    })
+  })
+
+  it('asks for another folder with a window, in the stock shell the host chose', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('native_compat', 'host_configuration')
+    const first = await firstSession(port)
+    place(listing(port, [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]))
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'docs' }))
+    await userEvent.click(within(dialog).getByRole('switch', WINDOW))
+    await userEvent.click(within(dialog).getByRole('button', START))
+    await waitFor(() => {
+      expect(controls.sessionCreates).toHaveLength(1)
+    })
+    expect(controls.sessionCreates[0]).toEqual(
+      await sentParams(port, {
+        cwd: '/Users/rs/work/docs',
+        presentation: 'terminal',
+        shell_mode: 'native_compat',
+        launch_profile: { startup: 'host_default', fenced_launch: false, command_integrations: [] }
+      })
+    )
+  })
+
+  it('reads Starting… and makes one request for two quick presses, and the backdrop does not close it', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const gate = deferred()
+    const calls: SessionCreateParams[] = []
+    const held: HostPort = {
+      ...port,
+      sessionCreate: (...args: Parameters<HostPort['sessionCreate']>) => {
+        calls.push(args[0])
+        return gate.promise.then(() => port.sessionCreate(...args))
+      }
+    }
+    const opened: string[] = []
+    place(held, {
+      onOpen: (sessionId) => {
+        opened.push(sessionId)
+      }
+    })
+    const dialog = await openSheet()
+    const start = within(dialog).getByRole('button', START)
+    await userEvent.click(start)
+    expect(await within(dialog).findByRole('button', { name: 'Starting…' })).toBeDisabled()
+    await waitFor(() => {
+      expect(calls).toHaveLength(1)
+    })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Starting…' }))
+    await userEvent.click(screen.getByTestId('sheet-scrim'))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(calls).toHaveLength(1)
+    expect(dialog).toHaveAttribute('data-open', 'true')
+
+    await act(async () => {
+      gate.resolve()
+      await gate.promise
+    })
+    await waitFor(() => {
+      expect(opened).toHaveLength(1)
+    })
+    expect(controls.sessionCreates).toHaveLength(1)
+  })
+
+  it('keeps the sheet and says the host’s reason where the host refuses, and Start is ready again', async () => {
+    const { port } = fakeHost()
+    const refused: Answer = {
+      receipt: { state: 'refused' },
+      action_id: null,
+      value: null
+    } as unknown as Answer
+    const opened: string[] = []
+    place(
+      { ...port, sessionCreate: () => Promise.resolve(refused) },
+      {
+        onOpen: (sessionId) => {
+          opened.push(sessionId)
+        }
+      }
+    )
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    expect(banner.parentElement).toHaveTextContent('The host refused that.')
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(opened).toEqual([])
+  })
+
+  it('says the host’s own words where the request is refused outright', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    controls.withoutQualifiedShell()
+    place(port)
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    expect(banner.parentElement?.textContent).toMatch(/qualified shell/)
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+  })
+
+  it('says it is not known whether a session started, and reads the list again', async () => {
+    const { port } = fakeHost()
+    let reads = 0
+    const unknown: Answer = { receipt: null, action_id: 'action-9', value: null }
+    const opened: string[] = []
+    place(
+      {
+        ...port,
+        sessionList: (...args: Parameters<HostPort['sessionList']>) => {
+          reads += 1
+          return port.sessionList(...args)
+        },
+        sessionCreate: () => Promise.resolve(unknown)
+      },
+      {
+        onOpen: (sessionId) => {
+          opened.push(sessionId)
+        }
+      }
+    )
+    const dialog = await openSheet()
+    const before = reads
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    expect(banner.parentElement).toHaveTextContent(NOT_KNOWN)
+    expect(NOT_KNOWN).toBe('It is not known whether it started. The list shows it if it did.')
+    await waitFor(() => {
+      expect(reads).toBeGreaterThan(before)
+    })
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(opened).toEqual([])
+  })
+})

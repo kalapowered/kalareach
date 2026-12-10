@@ -9,7 +9,7 @@
  * as its request: an answer describes the host as it was when it was asked, however long it took.
  */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { readOnCadence } from '../../app/cadence'
 import { failureCode, failureMessage } from '../../host/port'
@@ -40,6 +40,8 @@ export interface Read<T> {
   readonly readAt: number | null
   /** Why the newest read failed, where it did. */
   readonly failure: { readonly message: string; readonly refused: boolean } | null
+  /** Reads the list now, as the cadence would next, and goes on reading from here. */
+  readonly reload: () => void
 }
 
 interface Held<T> {
@@ -62,6 +64,11 @@ interface Problem {
 export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>): Read<T> {
   const [held, setHeld] = useState<Held<T> | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
+  // Each press of `reload` starts the cadence over, which reads at once; what is held stays shown.
+  const [turn, setTurn] = useState(0)
+  const reload = useCallback(() => {
+    setTurn((count) => count + 1)
+  }, [])
 
   useEffect(() => {
     if (!enabled) return undefined
@@ -89,14 +96,15 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
       live = false
       cadence.stop()
     }
-  }, [key, enabled, read])
+  }, [key, enabled, read, turn])
 
   const current = held !== null && held.at === key ? held : null
   const failure = problem !== null && problem.at === key ? problem : null
   return {
     value: current?.value ?? null,
     readAt: current?.readAt ?? null,
-    failure: failure === null ? null : { message: failure.message, refused: failure.refused }
+    failure: failure === null ? null : { message: failure.message, refused: failure.refused },
+    reload
   }
 }
 
