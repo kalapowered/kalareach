@@ -553,8 +553,8 @@ impl PairedHosts {
     /// How the waiting attempt that is kept stands toward the attempt `key`: the one test that the
     /// attempt's own task makes before it updates the attempt, writes the first record of its
     /// pairing or clears the attempt. It compares the host as well as the invitation, so an attempt
-    /// with another host is another attempt. The creation of an attempt, the stop owner's clear and
-    /// the forget of a host do not use it.
+    /// with another host is another attempt. The creation of an attempt and the forget of a host do
+    /// not use it.
     ///
     /// # Errors
     ///
@@ -663,18 +663,37 @@ impl PairedHosts {
     /// proof that the file is the caller's own. Every clear that names an attempt does this, the
     /// final clear and the clears after a removed pairing and a repeated pairing among them.
     ///
+    /// A file that the person's stop marked is left as it is, whatever attempt asks: only the owner
+    /// of the stop clears it, through [`Self::clear_stopped_attempt_of`], once what the stop has
+    /// to record is durable.
+    ///
     /// # Errors
     ///
     /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
     pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
+        self.clear_of(key, false)
+    }
+
+    /// Removes the stored attempt of `key` as [`Self::clear_attempt_of`] does, and a file that the
+    /// person's stop marked as well. It is the stop owner's clear, and only that.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
+    pub fn clear_stopped_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
+        self.clear_of(key, true)
+    }
+
+    /// The clear of the attempt `key`: another attempt's file stays, and a marked file of `key`
+    /// stays unless `owner_of_the_stop` clears it.
+    fn clear_of(&self, key: &AttemptKey, owner_of_the_stop: bool) -> Result<(), PairingFailure> {
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.before_attempt_write);
         let _writing = self.lock();
-        if matches!(
-            self.attempt_standing(key),
-            Ok(AttemptStanding::NamesAnother)
-        ) {
-            return Ok(());
+        match self.attempt_standing(key) {
+            Ok(AttemptStanding::NamesAnother) => return Ok(()),
+            Ok(AttemptStanding::Stopped) if !owner_of_the_stop => return Ok(()),
+            _ => {}
         }
         self.remove_attempt_file()
     }

@@ -207,25 +207,37 @@ fn kr_req_13_12_the_update_of_a_stopped_attempt_refuses_and_leaves_the_file() {
     assert_eq!(bytes(&records), before);
 }
 
-/// KR-REQ-13.12: the attempt's own clear removes a marked file of its key, a removal that is lost
-/// brings the file back marked, and another attempt's marked file stays.
+/// KR-REQ-13.12: the attempt's own clear leaves a marked file, the stop owner's clear removes a
+/// marked file of its key, a removal that is lost brings the file back marked, and another
+/// attempt's marked file stays.
 #[test]
-fn kr_req_13_12_a_clear_removes_a_marked_file_of_its_key_and_leaves_another_attempts() {
+fn kr_req_13_12_only_the_stop_owner_clears_a_marked_file_of_its_key() {
     let (_directory, records) = store();
     let attempt = waiting(&host(1), 1, AttemptMode::Code);
     marked(&records, &attempt);
     let marked_bytes = bytes(&records);
 
+    let other = waiting(&host(1), 2, AttemptMode::Code).key();
     records
-        .clear_attempt_of(&waiting(&host(1), 2, AttemptMode::Code).key())
+        .clear_attempt_of(&other)
         .expect("a clear of another key does nothing");
+    records
+        .clear_stopped_attempt_of(&other)
+        .expect("a stop owner's clear of another key does nothing");
     assert_eq!(
         bytes(&records),
         marked_bytes,
         "another attempt's file stays"
     );
 
-    records.clear_attempt_of(&attempt.key()).expect("cleared");
+    records
+        .clear_attempt_of(&attempt.key())
+        .expect("an ordinary clear leaves a marked file");
+    assert_eq!(bytes(&records), marked_bytes, "the mark stands");
+
+    records
+        .clear_stopped_attempt_of(&attempt.key())
+        .expect("cleared");
     assert!(!attempt_file(&records).exists(), "the file and its mark go");
 
     // A removal that was lost: the file is back, and it is still the stopped attempt's.
@@ -249,7 +261,9 @@ fn kr_req_13_12_a_second_instance_on_the_folder_obeys_the_mark_and_clears_it() {
     advanced.value_confirmed = true;
     let update = answered(second.update_attempt(&advanced));
     assert!(is_stopped_refusal(&update), "{update}");
-    second.clear_attempt_of(&attempt.key()).expect("cleared");
+    second
+        .clear_stopped_attempt_of(&attempt.key())
+        .expect("cleared");
     assert_eq!(
         standing(&first),
         "nothing",

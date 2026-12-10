@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use companion_platform::scan::Sources;
@@ -34,7 +34,9 @@ use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
-use kr_client::pairing::paired::{ForgetOutcome, PairedHost, PairedHosts, Records, Resumable};
+use kr_client::pairing::paired::{
+    AttemptKey, ForgetOutcome, PairedHost, PairedHosts, Records, Resumable,
+};
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::matrix::Pins;
 use kr_client::services::matrix::reader::{MatrixReader, PERIOD, RealPace, Seen, Wall};
@@ -258,13 +260,17 @@ impl Ending {
         // task made after the mark, or a newer attempt that another instance stored after it. It is
         // inline, as the records' other writes are: the hold on starts stands until this has
         // returned or unwound, so no clear can be queued behind a hold that was released.
-        let cleared = match marked {
-            Ok(Some(key)) => self.device.pairing.hosts.clear_attempt_of(&key),
-            Ok(None) | Err(_) => self.device.pairing.hosts.clear_attempt(),
-        };
-        self.outcome = Some(match cleared {
-            Ok(()) => Ended::Cleared,
-            Err(failure) => Ended::Refused(failed(&failure)),
+        //
+        // Before the clear, under the choice gate, the pairing that the stopped attempt made is
+        // seen, so no pass takes a pairing that the person stopped. A write that fails ends the
+        // step: the stopped file stands, which says the pairing is not owed, and the next launch
+        // does the same two steps.
+        self.outcome = Some(match marked {
+            Ok(Some(key)) => match self.device.see_stopped(&key) {
+                Ok(()) => cleared(self.device.pairing.hosts.clear_stopped_attempt_of(&key)),
+                Err(refusal) => Ended::Refused(refusal),
+            },
+            Ok(None) | Err(_) => cleared(self.device.pairing.hosts.clear_attempt()),
         });
         self.device.progress.send_replace(AttemptState::Idle);
         let device = Arc::clone(&self.device);
@@ -319,6 +325,9 @@ pub struct Device {
     /// while it could not. An attempt is refused until it is on disk: a pairing that an attempt
     /// recorded before then would be read as old data at the next start.
     unmigrated: Mutex<Option<String>>,
+    /// Runs work under the application's choice gate, the one lock against another writer of the
+    /// file that keeps the host in use. The application gives it once the device is stored.
+    gate: OnceLock<Gate>,
     /// What gives a host this computer's membership lease, when it has any to give.
     leases: Option<LeaseDesk>,
     /// The reader of the signed release matrix the managed service publishes, when this computer
@@ -409,6 +418,17 @@ fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<Option<Pairin
     };
     usefile::write(file, &state).map_err(|error| error.to_string())?;
     Ok(in_use)
+}
+
+/// Runs the work it is given once, under a lock that the application holds.
+type Gate = Box<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
+
+/// What an attempt's clear came to, as a stop tells it.
+fn cleared(result: std::result::Result<(), PairingFailure>) -> Ended {
+    match result {
+        Ok(()) => Ended::Cleared,
+        Err(failure) => Ended::Refused(failed(&failure)),
+    }
 }
 
 /// What an attempt is refused with while the file that keeps the host in use is not on disk.
@@ -687,6 +707,7 @@ impl Device {
             in_use: Mutex::new(in_use),
             use_file,
             unmigrated: Mutex::new(unmigrated),
+            gate: OnceLock::new(),
             leases: parts.leases,
             matrix,
             changed: Box::new(changed),
@@ -913,6 +934,94 @@ impl Device {
                 Ok(true)
             }
         }
+    }
+
+    /// Gives the device the lock that orders every write of the file that keeps the host in use:
+    /// `gate` runs the work it is given under that lock. A device that is given none runs the work
+    /// at once, as one does that no other writer shares a file with.
+    pub fn set_gate(&self, gate: impl Fn(&mut dyn FnMut()) + Send + Sync + 'static) {
+        let _ = self.gate.set(Box::new(gate));
+    }
+
+    /// Runs `work` under the lock that orders the writes of the file that keeps the host in use.
+    fn under_gate<T>(&self, work: impl FnOnce() -> T) -> T {
+        let mut work = Some(work);
+        let mut result = None;
+        let mut run = || {
+            if let Some(work) = work.take() {
+                result = Some(work());
+            }
+        };
+        match self.gate.get() {
+            Some(gate) => gate(&mut run),
+            None => run(),
+        }
+        result.expect("the gate ran the work")
+    }
+
+    /// Writes the pairing that the attempt the person stopped made into the pairings seen, under the
+    /// choice gate, so a decision that reads the records never takes a pairing that was stopped.
+    /// The attempt is the one named by `key`, and its pairing is found by its host and endpoint: a
+    /// listed pairing with both. Nothing is written when no attempt of that key stands or no listed
+    /// pairing names it, or when it is seen already.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when the attempt, the list or the file could not be read or the file
+    /// could not be written, and then the stopped file must stand: a stop that ends so does not
+    /// clear it, and the next launch does these steps again.
+    fn see_stopped(&self, key: &AttemptKey) -> Result<()> {
+        self.under_gate(|| {
+            let attempt = match self.pairing.hosts.waiting_attempt() {
+                Ok(Some(attempt)) if attempt.key() == *key => attempt,
+                Ok(_) => return Ok(()),
+                Err(failure) => return Err(failed(&failure)),
+            };
+            let listed = self
+                .pairing
+                .hosts
+                .list()
+                .map_err(|failure| failed(&failure))?;
+            let named = marks_of(
+                &listed
+                    .iter()
+                    .filter(|each| {
+                        each.host_device_id == attempt.host_device_id
+                            && each.host_endpoint_id == attempt.host_endpoint_id
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            if named.is_empty() {
+                return Ok(());
+            }
+            let mut state = match usefile::read(&self.use_file) {
+                UseRead::State(state) => state,
+                UseRead::Absent => usefile::UseState {
+                    in_use: None,
+                    seen: marks_of(&listed),
+                },
+                UseRead::Invalid(_) | UseRead::Old(_) => usefile::UseState::default(),
+                UseRead::Unreadable(words) => {
+                    return Err(CommandError::local_failure(format!(
+                        "this device could not read its saved choice of computer: {words}"
+                    )));
+                }
+            };
+            let before = state.seen.len();
+            state.seen.extend(named);
+            if state.seen.len() == before {
+                return Ok(());
+            }
+            let cached = *lock(&self.in_use);
+            if self.write_use_if(&listed, &state, cached)? {
+                Ok(())
+            } else {
+                Err(CommandError::refused(
+                    "the list of computers changed while the attempt was stopped: stop it again",
+                ))
+            }
+        })
     }
 
     /// Tries again to bring the file that keeps the host in use to the shape this build reads, when

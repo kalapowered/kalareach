@@ -1218,6 +1218,12 @@ pub fn start_pairing<R: tauri::Runtime>(
     let reading = Arc::clone(&intake);
     app.state::<AppState>()
         .opened(Arc::clone(&device), Arc::clone(&owner), intake, revocations);
+    // A stop writes the file that keeps the choice of computer under the choice gate, as every
+    // other writer does; this is given before the device can end an attempt that a stop marked.
+    let gated = app.clone();
+    device.set_gate(move |work| {
+        gated.state::<AppState>().under_the_choice_gate(work);
+    });
     takeup::start(app);
     device.start();
     owner.start();
