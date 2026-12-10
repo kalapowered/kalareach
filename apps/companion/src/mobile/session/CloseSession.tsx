@@ -74,7 +74,8 @@ interface CloseSessionProps {
 }
 
 /**
- * The control for a session's actions, and the sheet it opens; nothing where closing is not held.
+ * The control for a session's actions, and the sheet it opens; nothing where closing is not held, or
+ * where the opening is a share's.
  *
  * What the sheet holds, a question asked or a close on its way, belongs to one opening of one
  * session: it starts afresh with another.
@@ -114,9 +115,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   const size = Math.max(LEAST_TARGET, target)
 
   useEffect(() => {
-    // A pairing's own opening runs on the computer in use. An opening under a share is on the
-    // computer that shared it, which the page holds no name for: it is called "the computer".
-    if (!open || grantId !== null) return
+    // The opening is a pairing's own, which runs on the computer in use.
+    if (!open) return
     let current = true
     port.pairingView().then(
       (view) => {
@@ -128,7 +128,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     return () => {
       current = false
     }
-  }, [port, open, grantId])
+  }, [port, open])
 
   useEffect(() => {
     if (!open) return
@@ -151,7 +151,10 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     controls.current?.querySelector<HTMLElement>('[data-close-cancel]')?.focus()
   }, [open, asking])
 
-  if (!holdsClose) return null
+  // The control is drawn over a pairing's own opening only. The reads that a close makes go over the
+  // main connection, which a share's host can refuse: a close under a share waits for a read of the
+  // session that goes on the opening, and is not offered until then.
+  if (!holdsClose || grantId !== null) return null
 
   // The sheet is dismissed by its own controls, by a drag and by the escape key. It holds while a
   // close is on its way: the person has not dismissed what is being asked of the host.
@@ -302,7 +305,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         {asking ? (
           <div className="close-session-body" aria-busy={closing}>
             <p data-testid="close-session-words">
-              {`Its terminal on ${grantId === null ? (computer ?? 'the computer') : 'the computer'} ends. ${
+              {`Its terminal on ${computer ?? 'the computer'} ends. ${
                 agent === null ? 'A program that runs in it stops.' : `${agent} stops, and its work ends.`
               }`}
             </p>
