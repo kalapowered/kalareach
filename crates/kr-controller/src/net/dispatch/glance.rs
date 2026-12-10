@@ -29,8 +29,11 @@ use crate::service::ForwardedCall;
 
 /// How long a glance waits, in all and for each worker.
 ///
-/// Neither bound covers what comes before the batch, which is the decision of the call and the
-/// test of each session against the grant's selectors, nor the write of the answer to the device.
+/// The bounds cover the batch alone: the directory's lookup, the check that the worker's level
+/// carries the read, the wait for the worker's link, its opening and the exchange. Outside both
+/// stand the shape of the request, the decision of the call, the test of each session against the
+/// grant's selectors, the decision after the batch, the check made when the answer is made, and
+/// the write of the answer to the device.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct GlanceBounds {
     /// How long one worker is given, from the wait for its link's slot to the end of its answer.
@@ -203,8 +206,12 @@ impl RemoteConnection {
             .collect();
         let reached = together_within(bounds.batch, reads).await;
 
-        // The grant's standing as it is now, where the batch ended: a lapsed lease, a withdrawn
-        // registration or the feed's refusal refuses the call, whatever the workers said.
+        // Decided again now the batch has ended, whatever the workers said. A pairing grant is read
+        // from the device's record as this connection holds it, and is held to the clocks, the
+        // policy's leases and the rights ceiling as they stand now; a share is read again from the
+        // grant store, so a share that was revoked or has run out refuses the call. A withdrawn
+        // registration is found when the answer is made, and the authority feed's refusal at the
+        // write of the answer, not here.
         let over = match self.scope() {
             Scope::Session { session_id, .. } => Some(session_id),
             Scope::Open | Scope::Host => None,
@@ -315,6 +322,10 @@ mod tests {
     /// The bound a case injects where it waits for the bound to end the batch.
     const SHORT_BOUND: Duration = Duration::from_millis(100);
 
+    /// How long a batch may take in a case that holds it to its bound: a batch that takes longer
+    /// has no bound that works, and the case says so by an assertion of its own.
+    const TEN_SECONDS: Duration = Duration::from_secs(10);
+
     /// Counts how many of its kind were dropped.
     struct Dropped(Arc<AtomicUsize>);
 
@@ -363,7 +374,10 @@ mod tests {
                     std::future::pending::<u8>().await
                 }),
             ];
-            let answers = together_within(SHORT_BOUND, reads).await;
+            let ended =
+                tokio::time::timeout(TEN_SECONDS, together_within(SHORT_BOUND, reads)).await;
+            assert!(ended.is_ok(), "the batch ended at its bound");
+            let answers = ended.unwrap_or_default();
             assert_eq!(answers, vec![Some(7), None]);
             assert_eq!(dropped.load(Ordering::SeqCst), 1, "the read was dropped");
         })
@@ -376,8 +390,11 @@ mod tests {
     async fn a_batch_with_no_reads_ends_at_once() {
         tokio::time::timeout(CASE_DEADLINE, async {
             let none: Vec<std::future::Ready<u8>> = Vec::new();
-            let answers = together_within(Duration::from_secs(600), none).await;
-            assert!(answers.is_empty());
+            let ended =
+                tokio::time::timeout(TEN_SECONDS, together_within(Duration::from_secs(600), none))
+                    .await;
+            assert!(ended.is_ok(), "an empty batch ended at once");
+            assert!(ended.unwrap_or_default().is_empty());
         })
         .await
         .expect("the case ends in time");
