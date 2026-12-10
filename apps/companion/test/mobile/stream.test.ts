@@ -56,10 +56,11 @@ function log(count: number): ConversationItem[] {
 function send(
   localId: string,
   state: InputState,
-  options: { text?: string; after?: string | null; files?: boolean; queued?: boolean; shown?: false } = {}
+  options: { text?: string; after?: string | null; files?: boolean; queued?: boolean; shown?: false; restored?: boolean } = {}
 ): OwnSend {
   const text = options.text ?? `text of ${localId}`
-  const base: OwnSend = { localId, text, state, error: null }
+  // A send that an earlier run left has the time 0, the mark of the restore; every other send has a time.
+  const base: OwnSend = { localId, text, state, error: null, createdAtMs: options.restored === true ? 0 : 1 }
   if (options.shown === false) return base
   return { ...base, shown: { after: options.after ?? null, files: options.files === true, queued: options.queued === true } }
 }
@@ -213,8 +214,21 @@ describe('where a send stands among the host’s rows', () => {
     expect(idsOf(done)).not.toContain('old')
   })
 
+  it('draws a send that an earlier run left only while it is not settled, and every other send as before', () => {
+    const after = items[1]?.id ?? null
+    const drawn = (own: OwnSend) => idsOf(buildStream(items, [own], FIRST_VIEW, null).rows).includes(own.localId)
+    for (const state of ['queued', 'sent', 'unknown', 'refused'] as const) {
+      expect(drawn(send('kept', state, { after, restored: true })), `a kept send in the state ${state} is drawn`).toBe(true)
+    }
+    expect(drawn(send('kept', 'applied', { after, restored: true })), 'a kept send that was applied is not drawn').toBe(false)
+    expect(drawn(send('kept', 'applied', { after, restored: true, queued: true })), 'nor one that the host queued').toBe(false)
+    expect(drawn(send('kept', 'applied', { after: null, restored: true })), 'nor one that stood at the start').toBe(false)
+    expect(drawn(send('fresh', 'applied', { after })), 'a send made in this run stays drawn once applied').toBe(true)
+    expect(drawn(send('fresh', 'applied', { after, queued: true })), 'and so does one that the host queued').toBe(true)
+  })
+
   it('draws no row for an interrupt, and one for a send with files and no words', () => {
-    const interrupt: OwnSend = { localId: 'stop', text: '', state: 'applied', error: null }
+    const interrupt: OwnSend = { localId: 'stop', text: '', state: 'applied', error: null, createdAtMs: 1 }
     const files = send('files', 'sent', { text: '', files: true })
     const rows = buildStream(items, [interrupt, files], FIRST_VIEW, null).rows
     expect(idsOf(rows)).toContain('files')

@@ -364,11 +364,27 @@ test('says that nobody knows whether a send happened, and never that it was sent
 test('says after a restart what is true of the sends that were made before it, and nothing at a first run', async ({ page }) => {
   await open(page)
   await expect(page.getByTestId('restart-line')).toHaveCount(0)
+  // A send that the host holds without answering: the page keeps it, and the app is closed before the host says anything.
+  const held = await page.evaluate(() => {
+    const host = window.krTestHost
+    if (host === undefined) return false
+    Object.assign(window, { heldSends: host.holdMutation() })
+    return true
+  })
+  expect(held).toBe(true)
+  await sendWords(page, 'Please run the tests.')
+  await expect(page.locator('.m-own', { hasText: 'Please run the tests.' })).toHaveAttribute('data-phase', 'pending')
   await page.reload()
   await expect(page.getByTestId('mobile-conversation')).toBeVisible()
   await expect(page.getByTestId('restart-line')).toHaveText(
     'Messages that you sent before the app was closed are shown only while they are not yet settled.'
   )
+  // The kept send is drawn while nobody knows what became of it, and the page makes no second send call for it.
+  const kept = page.locator('.m-own', { hasText: 'Please run the tests.' })
+  await expect(kept).toHaveAttribute('data-phase', 'unknown')
+  await expect(kept.getByText('Not sure it was sent.')).toBeVisible()
+  await expect(page.locator('.m-own')).toHaveCount(1)
+  expect((await asked(page))?.submissions, 'the host was asked to send nothing after the restart').toBe(0)
 })
 
 test('stands a send after the row it followed, and what the agent says next after the send', async ({ page }) => {

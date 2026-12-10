@@ -142,7 +142,7 @@ export type Phase =
 export type Shown = NonNullable<Submission['shown']>
 
 /** What a send's record gives the stream. */
-export type OwnSend = Pick<Submission, 'localId' | 'text' | 'state' | 'error' | 'sentTo' | 'shown'>
+export type OwnSend = Pick<Submission, 'localId' | 'text' | 'state' | 'error' | 'sentTo' | 'shown' | 'createdAtMs'>
 
 /** The phase a send's state is in. */
 export function phaseOf(send: Pick<OwnSend, 'state' | 'shown'>): Phase {
@@ -303,7 +303,8 @@ export interface Stream {
  * one that is not settled (pending, held, refused, unknown) is drawn at the end, so that what the
  * person must still know about is never hidden. A record with no display data (one an earlier
  * version wrote) has no row to follow: at the end while it is not settled, not drawn when it is.
- * An interrupt is no row. Nothing is matched by text.
+ * An interrupt is no row. A send that an earlier run left (its time is 0, the restore's mark) is drawn only while it is
+ * not settled, as the line above the stream says. Nothing is matched by text.
  */
 export function buildStream(
   items: readonly ConversationItem[],
@@ -327,6 +328,7 @@ export function buildStream(
     const row = ownRowOf(send, now)
     if (row === null) continue
     const settled = isSettled(row.phase)
+    if (settled && send.createdAtMs === 0) continue
     const anchor = send.shown?.after
     if (send.shown !== undefined && anchor === null) {
       // Sent before the log held a row: at the start of the whole log, which is the start of what is drawn only
