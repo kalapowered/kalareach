@@ -32656,18 +32656,22 @@ export interface ShellLaunchSurfaceResult {
    */
   offers: LaunchOffer[]
   /**
-   * Whether the session's shell bridge asks the shell's own tables before it installs a launch of
-   * the word `command`, and refuses the launch where a function, an alias, an abbreviation, a
-   * disabled or replaced `command` builtin or (in Zsh) a hash entry made by hand would change
-   * what runs. The tables are read once, at the empty primary prompt, before the line is
+   * Whether the session's shell bridge asks the shell's own tables before it installs a launch
+   * given as `arguments` whose first element is exactly `command`, and refuses it where a
+   * function, an alias, an abbreviation, a disabled or replaced `command` builtin or (in Zsh) a
+   * hash entry made by hand would change what runs. Only that launch is checked: a launch given
+   * as `quoted_command`, or as `arguments` that start with any other element, is installed
+   * without the check. The tables are read once, at the empty primary prompt, before the line is
    * installed. A launch can still meet code of the person's own shell that runs after that read
    * and before the program (a Zsh `zle-line-finish`, `zshaddhistory` or `preexec` function, a
-   * Bash DEBUG trap, a Fish `fish_preexec` handler), a Bash hash entry made by hand, and a
-   * program that is not found (the shell's not-found handler); none of these is checked. A
-   * reader that states no check still receives a `command` launch (PowerShell writes the
-   * application's own path instead). False where the bridge does not state the check, and where
-   * the session has no managed bridge. It is absent from the wire when false, so an answer reads
-   * as one of a worker that has no such member.
+   * Bash DEBUG trap, a Fish `fish_preexec` handler), a Bash hash entry made by hand, a builtin
+   * loaded under the program's name (Bash `enable -f`), and a program that is not found (the
+   * shell's not-found handler); none of these is checked. A reader that states no check still
+   * receives a `command` launch. PowerShell reads the first element as an application: it needs
+   * the program itself there, writes that application's own path where another kind of command
+   * shadows it, and refuses `command` where no application has that name. False where the
+   * bridge does not state the check, and where the session has no managed bridge. It is absent
+   * from the wire when false, so an answer reads as one of a worker that has no such member.
    */
   refuses_shadowed_command?: boolean
   /**
