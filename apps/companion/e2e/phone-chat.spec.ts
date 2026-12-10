@@ -698,6 +698,53 @@ test('draws the control for new messages whole at 320 points and the largest tex
   expect(drawn.inside, 'and the control lies inside the pane').toBe(true)
 })
 
+/** The links that the stand-in host has been asked to open, in order. */
+function openedLinks(page: Page): Promise<string[]> {
+  return page.evaluate(() => window.krTestHost?.openedLinks.slice() ?? [])
+}
+
+/** A message of seventy paragraphs, so that its row is cut and a sheet holds all of it, with `tail` as its last paragraph. */
+function longMessage(tail: string): string {
+  return [...Array.from({ length: 70 }, (_, index) => `Paragraph ${String(index + 1)} of the message.`), tail].join('\n\n')
+}
+
+/** Opens the sheet of the last message row, once the row is cut: the row is opened in place first, as a person does. */
+async function openSheet(page: Page): Promise<void> {
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await row.getByRole('button', { name: 'Show more' }).click()
+  await row.getByRole('button', { name: 'Show all' }).click()
+  await expect(page.getByTestId('stream-sheet')).toBeVisible()
+}
+
+test('keeps the control of an image in a link apart from the link, in the row and in the sheet', async ({ page }) => {
+  await open(page)
+  const image = 'https://a.test/chart.png'
+  const target = 'https://b.test/'
+  const tail = `[![the chart](${image})](${target})`
+
+  // In the row: the image's control and the link are two buttons, and neither stands inside the other.
+  await say(page, [['message', tail]])
+  await expect(page.getByText(`Image not loaded: ${image}`)).toHaveCount(1, { timeout: READ })
+  const row = page.locator('.m-node[data-row="message"]').last()
+  await expect(page.locator('button button')).toHaveCount(0)
+  await row.getByRole('button', { name: 'Load this image' }).click()
+  expect(await openedLinks(page), 'links opened by a press on the control of an image').toEqual([])
+  await row.getByRole('button', { name: target }).click()
+  await expect.poll(() => openedLinks(page), 'the link opened by its own press').toEqual([target])
+
+  // In the sheet.
+  await say(page, [['message', longMessage(tail)]])
+  await expect(page.getByText('Paragraph 70 of the message.')).toHaveCount(1, { timeout: READ })
+  await openSheet(page)
+  const sheet = page.getByTestId('stream-sheet')
+  await expect(sheet.getByText(`Image not loaded: ${image}`)).toBeVisible()
+  await expect(page.locator('button button')).toHaveCount(0)
+  await sheet.getByRole('button', { name: 'Load this image' }).click()
+  expect(await openedLinks(page), 'links opened by a press on the control of an image in the sheet').toEqual([target])
+  await sheet.getByRole('button', { name: target }).click()
+  await expect.poll(() => openedLinks(page), 'the link of the sheet opened by its own press').toEqual([target, target])
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {

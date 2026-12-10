@@ -99,6 +99,46 @@ describe('the Markdown renderer', () => {
     expect(image).toHaveAttribute('src', 'blob:imported')
   })
 
+  // A press on an image's control must never reach a link's handler: no control stands inside another.
+  it('draws the control of an image in a link beside the link, so pressing it never opens the link', async () => {
+    const { context } = show('[![x](https://a.test/x.png)](https://b.test/)')
+    const out = screen.getByTestId('out')
+    expect(out.querySelectorAll('button button')).toHaveLength(0)
+    expect(out.querySelectorAll('button.md-link .md-image-placeholder')).toHaveLength(0)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load this image' }))
+    expect(context.importImage).toHaveBeenCalledWith('https://a.test/x.png')
+    expect(context.openLink).toHaveBeenCalledTimes(0)
+
+    // With no words left, the link shows its target.
+    await userEvent.click(screen.getByRole('button', { name: 'https://b.test/' }))
+    expect(context.openLink).toHaveBeenCalledTimes(1)
+    expect(context.openLink).toHaveBeenCalledWith('https://b.test/')
+  })
+
+  it('draws the image first and keeps the words that remain in the link', async () => {
+    const { context } = show('[**![x](https://a.test/x.png)** the chart](https://b.test/)')
+    const out = screen.getByTestId('out')
+    const placeholder = out.querySelector('.md-image-placeholder')
+    const link = screen.getByRole('button', { name: 'the chart' })
+    expect(out.querySelectorAll('button button')).toHaveLength(0)
+    expect(link.querySelector('strong')).toBeNull()
+    expect(placeholder?.compareDocumentPosition(link)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    await userEvent.click(link)
+    expect(context.openLink).toHaveBeenCalledTimes(1)
+    expect(context.importImage).toHaveBeenCalledTimes(0)
+  })
+
+  it('draws an imported image in a link outside the link as well', async () => {
+    const { context } = show('[![x](https://a.test/x.png)](https://b.test/)', {
+      importedImages: new Map([['https://a.test/x.png', 'blob:imported']])
+    })
+    const out = screen.getByTestId('out')
+    expect(out.querySelectorAll('button img')).toHaveLength(0)
+    await userEvent.click(screen.getByRole('img', { name: 'x' }))
+    expect(context.openLink).toHaveBeenCalledTimes(0)
+  })
+
   it('shows an image that is not loaded by a shortened address and keeps the full target as its title', () => {
     const target = `https://example.org/${'a'.repeat(100)}.png`
     show(`![a screenshot](${target})`)
