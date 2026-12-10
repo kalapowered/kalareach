@@ -1,6 +1,7 @@
 /**
- * Whether the row of agent starts gives way to the terminal's room, and that its answer does not turn
- * with its own coming and going.
+ * Whether the row of agent starts gives way to the terminal's room: always while a keyboard stands,
+ * and with none only where the terminal's room is short, and that its answer does not turn with its
+ * own coming and going.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -17,15 +18,37 @@ describe('whether the row of agent starts gives way to the terminal', () => {
   /** The rows the terminal shows when the room beside everything else is `room` rows, with the row or without it. */
   const shown = (room: number, standing: boolean): number => Math.max(FLOOR, standing ? room - TAKEN : room)
 
-  /** Ten drawings in a row: each weighs the room the last one left, then draws as the answer says. */
+  /** Ten drawings in a row with no keyboard up: each weighs the room the last one left, then draws as the answer says. */
   const answers = (room: number): boolean[] => {
     let standing = true
     return Array.from({ length: DRAWINGS }, () => {
-      const gives = rowGivesWay({ rows: shown(room, standing), standing, taken: TAKEN })
+      const gives = rowGivesWay({
+        keyboardUp: false,
+        standing,
+        room: { rows: shown(room, standing), taken: TAKEN }
+      })
       standing = !gives
       return gives
     })
   }
+
+  it('is absent while a keyboard stands, standing or gone, at any room, even one that fits the terminal with the row', () => {
+    for (const rows of [FLOOR, LEAST_ROWS, LEAST_ROWS + 3, 30]) {
+      for (const standing of [true, false]) {
+        expect(rowGivesWay({ keyboardUp: true, standing, room: { rows, taken: TAKEN } }), `${String(rows)} rows`).toBe(true)
+      }
+    }
+  })
+
+  it('is absent while a keyboard stands where the room is not measured', () => {
+    expect(rowGivesWay({ keyboardUp: true, standing: true, room: null })).toBe(true)
+    expect(rowGivesWay({ keyboardUp: true, standing: false, room: null })).toBe(true)
+  })
+
+  it('stays with no keyboard where the room is not measured', () => {
+    expect(rowGivesWay({ keyboardUp: false, standing: true, room: null })).toBe(false)
+    expect(rowGivesWay({ keyboardUp: false, standing: false, room: null })).toBe(false)
+  })
 
   it('is absent on ten drawings in a row where the room fits the terminal alone but not the terminal with the row', () => {
     expect(answers(LEAST_ROWS + 1)).toEqual(Array.from({ length: DRAWINGS }, () => true))
@@ -41,9 +64,11 @@ describe('whether the row of agent starts gives way to the terminal', () => {
 
   it('gives the same answer for a standing row and a gone one at the room where the terminal keeps its least rows', () => {
     const room = LEAST_ROWS + TAKEN
-    expect(rowGivesWay({ rows: room - TAKEN, standing: true, taken: TAKEN })).toBe(false)
-    expect(rowGivesWay({ rows: room, standing: false, taken: TAKEN })).toBe(false)
-    expect(rowGivesWay({ rows: room - 0.1 - TAKEN, standing: true, taken: TAKEN })).toBe(true)
-    expect(rowGivesWay({ rows: room - 0.1, standing: false, taken: TAKEN })).toBe(true)
+    const weigh = (rows: number, standing: boolean): boolean =>
+      rowGivesWay({ keyboardUp: false, standing, room: { rows, taken: TAKEN } })
+    expect(weigh(room - TAKEN, true)).toBe(false)
+    expect(weigh(room, false)).toBe(false)
+    expect(weigh(room - 0.1 - TAKEN, true)).toBe(true)
+    expect(weigh(room - 0.1, false)).toBe(true)
   })
 })

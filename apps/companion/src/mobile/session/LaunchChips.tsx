@@ -6,9 +6,10 @@
  * sideways where its controls are wider than the screen. A launch the host refuses is explained in a
  * message in passing, which does not depend on the row being there: a launch takes the row away.
  *
- * The terminal's room comes first. The row is an offer, and where a keyboard stands over the page or
- * the window is a phone's made short by one, it is not drawn when the terminal with it would keep
- * fewer rows than it must. It is not in the tree while it gives way, and it is back when the room is.
+ * The terminal's room comes first. The row is an offer: while a software keyboard stands over the page
+ * it is not drawn, on every phone, and where the window is a phone's made short it is not drawn when
+ * the terminal with it would keep fewer rows than it must. It is not in the tree while it gives way,
+ * and it is back when the keyboard goes or the room is.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -31,9 +32,9 @@ export interface TerminalRoom {
   readonly rowHeight: number
 }
 
-/** Whether a keyboard stands over the page or the window is short: where the terminal's room is weighed. */
-function weighing(keyboardUp: boolean): boolean {
-  return keyboardUp || (typeof window.matchMedia === 'function' && window.matchMedia(SHORT_WINDOW).matches)
+/** Whether the window is a phone's made short: with no keyboard up, where the terminal's room is weighed. */
+function shortWindow(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia(SHORT_WINDOW).matches
 }
 
 /** What the row takes of the room under it, in pixels: its own height and the gap that follows it. */
@@ -99,27 +100,27 @@ export function LaunchChips({
   const took = useRef(0)
   const screen = useRef<HTMLElement | null>(null)
   const wanted = drawing.kind === 'row'
-  // The room is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
-  // The answer comes from the room the terminal has without the row and from the row's own height.
+  // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
+  // While a keyboard stands it gives way. With none, only a short window weighs the room: the answer
+  // comes from the room the terminal has without the row and from the row's own height.
   useLayoutEffect(() => {
     if (!wanted) return undefined
     const weigh = (): void => {
       const element = row.current
       screen.current = element?.closest<HTMLElement>('.m-session') ?? screen.current
-      if (!weighing(keyboardUp)) {
+      if (!keyboardUp && !shortWindow()) {
         setGives(false)
         return
       }
       if (element !== null) took.current = pixelsTaken(element)
-      const room = terminalRoom()
-      if (room === null || room.rowHeight <= 0 || took.current <= 0) {
-        setGives(false)
-        return
-      }
+      const terminal = terminalRoom()
       const answer = rowGivesWay({
-        rows: room.rows,
+        keyboardUp,
         standing: element !== null,
-        taken: took.current / room.rowHeight
+        room:
+          terminal === null || terminal.rowHeight <= 0 || took.current <= 0
+            ? null
+            : { rows: terminal.rows, taken: took.current / terminal.rowHeight }
       })
       // A control of the row that has the focus as the row goes passes it to the terminal's own field.
       if (answer && element?.contains(document.activeElement) === true) {
