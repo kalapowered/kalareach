@@ -667,19 +667,7 @@ impl AuthorisedDirectory {
     /// Returns [`Escape::Unopenable`] when the directory cannot be opened, or [`Escape::Link`]
     /// when the path names a link.
     pub fn open_root(environment_id: EnvironmentId, path: &Path) -> Result<Self, Escape> {
-        let ambient = cap_std::ambient_authority();
-        let directory = Dir::open_ambient_dir(path, ambient).map_err(|error| {
-            if is_link_errno(&error) {
-                Escape::Link {
-                    component: path.display().to_string(),
-                }
-            } else {
-                Escape::Unopenable {
-                    component: path.display().to_string(),
-                    detail: error.to_string(),
-                }
-            }
-        })?;
+        let directory = open_ambient_root(path).map_err(|(escape, _)| escape)?;
         Self::from_handle(environment_id, directory, path.to_path_buf())
     }
 
@@ -2750,6 +2738,31 @@ fn open_step_noting(parent: &Dir, component: &str, walked: &str) -> Result<Dir, 
     Ok(opened)
 }
 
+/// Opens the directory a descent starts from, resolving its path with the process's ambient
+/// authority, and says which kind of failure the platform reported where the refusal came from the
+/// open itself, as [`open_step_noting`] does for a step.
+fn open_ambient_root(path: &Path) -> Result<Dir, Noted> {
+    Dir::open_ambient_dir(path, cap_std::ambient_authority()).map_err(|error| {
+        let component = path.display().to_string();
+        let escape = if is_link_errno(&error) {
+            Escape::Link { component }
+        } else {
+            Escape::Unopenable {
+                component,
+                detail: error.to_string(),
+            }
+        };
+        (escape, Some(error.kind()))
+    })
+}
+
+/// Opens the root a host path starts from and keeps the platform's kind of failure, so that a root
+/// the system will not let this process search to is refused for permission as every later step
+/// is.
+pub(crate) fn open_host_root(root: &Path) -> Result<Dir, OpenRefusal> {
+    open_ambient_root(root).map_err(|(escape, kind)| refusal_of(&escape, kind, false))
+}
+
 /// Opens one object in the directory a descent reached, reported by the name the caller gave.
 fn open_object_as(
     parent: &Dir,
@@ -2802,9 +2815,7 @@ pub(crate) fn open_host_path(
     let Some((leaf, above)) = names.split_last() else {
         return Err(OpenRefusal::Directory);
     };
-    let root = AuthorisedDirectory::open_root(environment_id, &root)
-        .map_err(|escape| refusal_of(&escape, None, false))?;
-    let mut here = root.directory;
+    let mut here = open_host_root(&root)?;
     for component in above {
         here = open_step_noting(&here, component, "")
             .map_err(|(escape, kind)| refusal_of(&escape, kind, false))?;
