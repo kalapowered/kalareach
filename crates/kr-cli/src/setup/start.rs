@@ -11,7 +11,7 @@ use kr_client::shown::Shown;
 
 use super::course::Go;
 use super::plan::Outcome;
-use super::steps::{Call, Environment, Host, Surface, not_in_the_course};
+use super::steps::{Call, Environment, Host, Surface, not_in_the_course, run_action};
 
 /// What setup reads of the machine and the way the person is connected to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +139,7 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Option<Go>) -
     if daemon_answers(host, surface) {
         return Outcome::AlreadyDone;
     }
-    let Some(_go) = go else {
+    let Some(go) = go else {
         return not_in_the_course();
     };
     if host.macos && host.machine.remote {
@@ -149,7 +149,8 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Option<Go>) -
              it does, run `kr setup` again in Terminal on the Mac itself.",
         ));
     }
-    if surface.invoke(&Call::Restart).ok {
+    // A restart that fails shows what it printed, on both streams, before the step's own words.
+    if run_action(surface, &Call::Restart, go).ok {
         Outcome::Done
     } else {
         Outcome::Failed(Shown::said(

@@ -470,8 +470,9 @@ impl Surface for Console {
 
     fn act(&self, call: &Call) -> Ran {
         // At a terminal what the command prints is held back, and setup's own short line says what
-        // was done; `--yes` and `--json` keep what the command writes.
-        let streams = if self.yes {
+        // was done; `--yes` and `--json` keep what the command writes. A command that prints a
+        // document is held in every run: its step reads it.
+        let streams = if self.yes && !call.prints_a_document() {
             Streams::Summary
         } else {
             Streams::Held
@@ -546,7 +547,7 @@ enum Streams {
     /// Input closed, output and errors on the terminal, where the person reads the command's own
     /// summary lines (and nowhere, for a script that reads a document).
     Summary,
-    /// Input closed, output and errors piped together, kept up to a bound and given back: nothing
+    /// Input closed, output and errors piped apart, each kept up to a bound and given back: nothing
     /// is shown unless the caller shows it.
     Held,
     /// Input, output and errors are the terminal's own.
@@ -572,8 +573,6 @@ fn run_own_program(
     };
     let mut command = std::process::Command::new(program);
     command.args(call.arguments());
-    // The one pipe of a held command: its output and its errors, in the order they were written.
-    let mut held = None;
     match streams {
         Streams::Captured => {
             command
@@ -587,15 +586,12 @@ fn run_own_program(
                 .stdout(on_terminal())
                 .stderr(on_terminal());
         }
+        // A held command's output and errors are two pipes: the output alone is its document.
         Streams::Held => {
-            let Ok((pipe, writer)) = std::io::pipe() else {
-                return (Ran::default(), None);
-            };
-            let Ok(errors) = writer.try_clone() else {
-                return (Ran::default(), None);
-            };
-            command.stdin(Stdio::null()).stdout(writer).stderr(errors);
-            held = Some(pipe);
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
         }
         Streams::Attached => {
             command
@@ -613,34 +609,46 @@ fn run_own_program(
     let collected = |pipe: Box<dyn std::io::Read + Send>| {
         crate::child_output::collect(pipe, OUTPUT_LIMIT, "setup answer").ok()
     };
-    let reader = match held {
-        Some(pipe) => collected(Box::new(pipe)),
-        None => child
-            .stdout
-            .take()
-            .and_then(|pipe| collected(Box::new(pipe))),
-    };
+    // A stream that was not piped has no reader: a held command's errors are the one that is piped
+    // beside the output.
+    let reader = child
+        .stdout
+        .take()
+        .and_then(|pipe| collected(Box::new(pipe)));
+    let error_reader = child
+        .stderr
+        .take()
+        .and_then(|pipe| collected(Box::new(pipe)));
     let status = wait_within(&mut child, bound, POLITE_WAIT, quiet, call);
-    // A program that the child started can hold its pipe open: the reader is not waited for after
-    // the child was ended at its limit, and only for a short time after it ended on its own. An
-    // answer whose pipe did not end in that time may be the front of the answer only, and that is
-    // a failure, never a done.
+    // A program that the child started can hold its pipe open: the readers are not waited for after
+    // the child was ended at its limit, and only for a short time, both together, after it ended on
+    // its own. An answer whose pipe did not end in that time may be the front of the answer only,
+    // and that is a failure, never a done.
     let wait = if status.is_some() {
         crate::child_output::GRACE
     } else {
         Duration::ZERO
     };
+    let until = Instant::now() + wait;
     let (output, complete) = match reader {
         None => (Vec::new(), true),
         Some(reader) => {
-            let answer = reader.finish(wait);
+            let answer = reader.finish(until.saturating_duration_since(Instant::now()));
             (answer.bytes, answer.complete)
         }
     };
+    // What a command wrote on its errors says why it failed; it is shown, never read as an answer,
+    // so a pipe that did not end only leaves the front of it.
+    let errors = error_reader.map_or_else(Vec::new, |reader| {
+        reader
+            .finish(until.saturating_duration_since(Instant::now()))
+            .bytes
+    });
     let code = status.and_then(|status| status.code());
     let ran = Ran {
         ok: status.is_some_and(|status| status.success()) && complete,
         output,
+        errors,
     };
     (ran, code)
 }
@@ -952,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_command_gives_back_its_output_and_its_errors_and_shows_none_of_them() {
+    fn a_held_command_gives_back_its_output_and_its_errors_apart_and_shows_none_of_them() {
         let directory = tempfile::tempdir().expect("a folder");
         for code in [0, 3] {
             let program = printing_program(directory.path(), code);
@@ -963,14 +971,29 @@ mod tests {
                 false,
                 Duration::from_secs(20),
             );
-            let printed = String::from_utf8_lossy(&ran.output).into_owned();
-            assert_eq!(ran.ok, code == 0, "{printed}");
+            let output = String::from_utf8_lossy(&ran.output).into_owned();
+            let errors = String::from_utf8_lossy(&ran.errors).into_owned();
+            assert_eq!(ran.ok, code == 0, "{output} {errors}");
             assert_eq!(exit, Some(code));
-            assert!(
-                printed.contains("on the output") && printed.contains("on the errors"),
-                "both of its streams are given back: {printed:?}"
-            );
+            assert_eq!(output, "on the output\n", "the output stands alone");
+            assert_eq!(errors, "on the errors\n", "the errors stand alone");
         }
+    }
+
+    #[test]
+    fn a_read_gives_back_its_output_alone() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let program = printing_program(directory.path(), 0);
+        let (ran, _) = run_own_program(
+            &program,
+            &Call::PowerShow,
+            Streams::Captured,
+            false,
+            Duration::from_secs(20),
+        );
+        assert!(ran.ok, "{:?}", ran.output);
+        assert_eq!(ran.output, b"on the output\n");
+        assert!(ran.errors.is_empty(), "{:?}", ran.errors);
     }
 
     #[test]
