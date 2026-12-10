@@ -16,6 +16,7 @@ use kr_shell_integration::host::startup::HomeLayout;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use super::course::{Course, Devices, Go};
 use super::plan::{Outcome, Plan, Record, Step};
 use super::start::Machine;
 use super::{login, path, start};
@@ -479,9 +480,10 @@ fn say_the_end_of(
     }
 }
 
-/// Runs one command that changes something. What it printed is shown only where it did not end with
-/// success, so that the person sees why; where it did, setup's own short line says what was done.
-pub(super) fn run_action(surface: &dyn Surface, call: &Call) -> Ran {
+/// Runs one command that changes something, with the right that the run's course gave the step.
+/// What it printed is shown only where it did not end with success, so that the person sees why;
+/// where it did, setup's own short line says what was done.
+pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
     let ran = surface.act(call);
     if !ran.ok {
         surface.show(&ran.output);
@@ -489,9 +491,17 @@ pub(super) fn run_action(surface: &dyn Surface, call: &Call) -> Ran {
     ran
 }
 
+/// What a step ends as where its own read finds work that the run's course did not take: it changes
+/// nothing, and says that the opening did not name it.
+pub(super) fn not_in_the_course() -> Outcome {
+    Outcome::Pending(Shown::said(
+        "this run did not list it, so nothing was changed; run `kr setup` again to do it",
+    ))
+}
+
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
-pub(super) fn act(surface: &dyn Surface, call: &Call) -> Outcome {
-    if run_action(surface, call).ok {
+pub(super) fn act(surface: &dyn Surface, call: &Call, go: Go) -> Outcome {
+    if run_action(surface, call, go).ok {
         Outcome::Done
     } else {
         Outcome::Failed(shown!(
@@ -511,15 +521,17 @@ pub(super) fn tell_of_the_daily_read(host: &Host, surface: &dyn Surface) -> bool
         .is_some_and(|words| surface.told(words))
 }
 
-/// Runs every step the person did not skip, in order, and says each one before it acts. Setup
-/// refuses to start, and changes nothing, as root and on a system that has no host. `told` is
-/// whether the person was shown the notice of the daily read already, above the opening's prompt:
-/// where it is not, it is said before the first step. `keep` is called with the record so far, and
-/// whether a step has changed something, before the sign-in: a stop in the wait for the browser or at
-/// the pairing's code then leaves the record of every step before it.
+/// Runs every step of the `course`, in order. A step changes something only where the course took
+/// it: the steps that the opening named are the steps that change anything. Setup refuses to start,
+/// and changes nothing, as root and on a system that has no host. `told` is whether the person was
+/// shown the notice of the daily read already, above the opening's prompt: where it is not, it is
+/// said before the first step. `keep` is called with the record so far, and whether a step has
+/// changed something, before the sign-in: a stop in the wait for the browser or at the pairing's
+/// code then leaves the record of every step before it.
 pub fn execute(
     host: &Host,
     plan: &Plan,
+    course: &Course,
     surface: &dyn Surface,
     record: &mut Record,
     told: bool,
@@ -543,10 +555,10 @@ pub fn execute(
             Outcome::Skipped
         } else if !plan.takes(step) {
             Outcome::Declined
-        } else if turned_off(host, record, step, surface) {
+        } else if course.left_off(step) {
             Outcome::Skipped
         } else {
-            run_step(step, host, plan, surface, record, &results)
+            run_step(step, host, plan, course, surface, record, &results)
         };
         say_the_end_of(surface, step, &outcome, &results);
         record.note(step, &outcome);
@@ -563,42 +575,29 @@ pub fn execute(
     results
 }
 
-/// Whether an earlier run of setup did this step's work and the work is absent now: the person
-/// turned it off, and a later run does not do it again. The agents are left out, because the record
-/// names the step and not the agent, so an agent that was installed since is still connected. The
-/// start, the sign-in and the pairing are left out too: each run is meant to bring them about.
-pub(super) fn turned_off(host: &Host, record: &Record, step: Step, surface: &dyn Surface) -> bool {
-    record.holds(step)
-        && match step {
-            Step::Path => path_has_work(host),
-            Step::Shell => shell_has_work(surface),
-            Step::Login => login::login_item_has_work(host, surface),
-            Step::Boot | Step::Linger => login::boot_has_work(host, surface),
-            Step::Power => login::keep_awake_has_work(host, surface),
-            _ => false,
-        }
-}
-
-/// Runs one step. `results` are what the steps before it came to in this run.
+/// Runs one step. `results` are what the steps before it came to in this run. The step gets the
+/// right to change something only where the `course` took it.
 fn run_step(
     step: Step,
     host: &Host,
     plan: &Plan,
+    course: &Course,
     surface: &dyn Surface,
     record: &mut Record,
     results: &[(Step, Outcome)],
 ) -> Outcome {
+    let go = course.go(step);
     match step {
         Step::Check => check(host, surface),
-        Step::Path => put_on_path(host, surface, record),
-        Step::Shell => shell_entry(surface),
-        Step::Startup => choose_start(host, surface),
-        Step::Network => join_network(surface, record),
-        Step::Agents => connect_agents(host, surface),
-        Step::Account => account(host, plan, surface, results),
-        Step::Pair => pair(host, plan, surface),
-        Step::Start => start::start_daemon(host, surface),
-        Step::Login => login::login_item(host, surface),
+        Step::Path => put_on_path(host, surface, record, go),
+        Step::Shell => shell_entry(surface, go),
+        Step::Startup => choose_start(host, surface, go),
+        Step::Network => join_network(surface, record, go),
+        Step::Agents => connect_agents(host, surface, go),
+        Step::Account => account(host, plan, surface, results, go),
+        Step::Pair => pair(host, plan, course, surface, go),
+        Step::Start => start::start_daemon(host, surface, go),
+        Step::Login => login::login_item(host, surface, go),
         // The boot start is read from the host's start, which makes the host's identity where none
         // is recorded: that read is not made before a yes, and nothing has started yet.
         Step::Boot if nothing_started(host, results) => {
@@ -608,9 +607,9 @@ fn run_step(
             Outcome::NotNeeded
         }
         Step::Linger if nothing_started(host, results) => Outcome::NotNeeded,
-        Step::Boot => login::boot_start(host, surface),
-        Step::Linger => login::lingering(host, surface),
-        Step::Power => login::keep_awake(host, surface),
+        Step::Boot => login::boot_start(host, surface, go),
+        Step::Linger => login::lingering(host, surface, go),
+        Step::Power => login::keep_awake(host, surface, go),
     }
 }
 
@@ -691,7 +690,7 @@ pub(super) fn path_has_work(host: &Host) -> bool {
     })
 }
 
-fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record) -> Outcome {
+fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record, go: Option<Go>) -> Outcome {
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
         return Outcome::Pending(by_hand(&host.kr_directory, host.shell.as_deref()));
@@ -712,6 +711,9 @@ fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record) -> Outco
         record.path_files = here;
         return Outcome::AlreadyDone;
     }
+    let Some(_go) = go else {
+        return not_in_the_course();
+    };
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory) {
             Ok(path::Added::Written | path::Added::Already) => {}
@@ -743,58 +745,80 @@ pub(super) fn shell_has_work(surface: &dyn Surface) -> bool {
         .is_some_and(|document| !entries_in_place(&document))
 }
 
-fn shell_entry(surface: &dyn Surface) -> Outcome {
+fn shell_entry(surface: &dyn Surface, go: Option<Go>) -> Outcome {
     let Some(document) = read::<ShellDocument>(&surface.invoke(&Call::ShellStatus)) else {
         return unread(&Call::ShellStatus);
     };
     if entries_in_place(&document) {
         return Outcome::AlreadyDone;
     }
-    act(surface, &Call::ShellInstall)
+    let Some(go) = go else {
+        return not_in_the_course();
+    };
+    act(surface, &Call::ShellInstall, go)
 }
 
-fn choose_start(host: &Host, surface: &dyn Surface) -> Outcome {
+/// Whether a start is chosen: nothing chosen is work (`Ok(true)`), a start that stands is none
+/// (`Ok(false)`), and where the answer cannot be used the outcome says what to run.
+fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, Outcome> {
     // The command that shows the start finds this installation's environment, and makes it where
     // it is not there: it is not run only to read, and where no identity is recorded there is
     // nothing chosen to read.
     let chosen = match &host.environment {
         Environment::Absent => None,
         Environment::Unreadable(reason) => {
-            return Outcome::Pending(shown!(
+            return Err(Outcome::Pending(shown!(
                 "could not tell whether a start is chosen ({}); nothing was changed. Run `{}` when you can",
                 reason.clone(),
                 Call::StartupStandalone.retry()
-            ));
+            )));
         }
         Environment::Recorded => {
             let Some(document) = read::<StartupDocument>(&surface.invoke(&Call::StartupShow))
             else {
-                return unread(&Call::StartupShow);
+                return Err(unread(&Call::StartupShow));
             };
             // A document that the host cannot use chooses nothing, and says why: that is no
             // "nothing chosen".
             if !document.startup.usable() {
-                return unread(&Call::StartupShow);
+                return Err(unread(&Call::StartupShow));
             }
             document.startup.controller
         }
     };
-    match chosen.as_deref().and_then(ControllerStartup::from_wire) {
-        // A start that is chosen already stands: a service start is the person's own, and setup
-        // leaves it.
-        Some(ControllerStartup::Standalone | ControllerStartup::Service) => {
-            return Outcome::AlreadyDone;
-        }
-        None => {}
-    }
-    act(surface, &Call::StartupStandalone)
+    // A start that is chosen already stands: a service start is the person's own, and setup leaves
+    // it.
+    Ok(chosen
+        .as_deref()
+        .and_then(ControllerStartup::from_wire)
+        .is_none())
 }
 
-fn join_network(surface: &dyn Surface, record: &Record) -> Outcome {
+/// Whether the step that chooses how the host starts has work: no start is chosen yet.
+pub(super) fn startup_has_work(host: &Host, surface: &dyn Surface) -> bool {
+    matches!(start_is_to_choose(host, surface), Ok(true))
+}
+
+fn choose_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
+    match start_is_to_choose(host, surface) {
+        Err(outcome) => return outcome,
+        Ok(false) => return Outcome::AlreadyDone,
+        Ok(true) => {}
+    }
+    let Some(go) = go else {
+        return not_in_the_course();
+    };
+    act(surface, &Call::StartupStandalone, go)
+}
+
+fn join_network(surface: &dyn Surface, record: &Record, go: Option<Go>) -> Outcome {
     if record.holds(Step::Network) {
         return Outcome::AlreadyDone;
     }
-    if run_action(surface, &Call::NetworkJoin).ok {
+    let Some(go) = go else {
+        return not_in_the_course();
+    };
+    if run_action(surface, &Call::NetworkJoin, go).ok {
         Outcome::Done
     } else {
         Outcome::Pending(shown!(
@@ -840,7 +864,7 @@ pub(super) fn agents_to_connect(host: &Host, surface: &dyn Surface) -> Vec<Agent
         .collect()
 }
 
-fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
+fn connect_agents(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
     let (mut found, mut connected, mut already) = (0_u32, 0_u32, 0_u32);
     let mut failed = None;
     let mut unread_call = None;
@@ -860,7 +884,10 @@ fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
             }
             Connected::No => {}
         }
-        match act(surface, &Call::SkillInstall(agent)) {
+        let Some(go) = go else {
+            return not_in_the_course();
+        };
+        match act(surface, &Call::SkillInstall(agent), go) {
             Outcome::Failed(reason) => failed = Some(reason),
             _ => {
                 // Codex runs the hooks only after the person has opened it once and trusted them.
@@ -917,7 +944,13 @@ pub(super) fn devices_paired(surface: &dyn Surface) -> Option<bool> {
         .then(|| document.devices.iter().any(|device| !device.revoked))
 }
 
-fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
+fn pair(
+    host: &Host,
+    plan: &Plan,
+    course: &Course,
+    surface: &dyn Surface,
+    go: Option<Go>,
+) -> Outcome {
     let later = || {
         Outcome::Pending(shown!(
             "run `{}` when you are ready to pair your phone",
@@ -936,8 +969,15 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
         ));
         return later();
     }
-    // A second run does not ask for a new owner: more devices are paired by `kr pair`.
-    match devices_paired(surface) {
+    // A second run does not ask for a new owner: more devices are paired by `kr pair`. The list
+    // that the run's course read decides; it is read here only where no daemon answered when the
+    // course was made and this run has started it.
+    let paired = match course.devices() {
+        Devices::Read(paired) => paired,
+        Devices::AfterStart => devices_paired(surface),
+        Devices::NotRead => None,
+    };
+    match paired {
         Some(true) => return Outcome::AlreadyDone,
         Some(false) => {}
         None => {
@@ -949,6 +989,9 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
             ));
         }
     }
+    let Some(_go) = go else {
+        return later();
+    };
     surface.say(&shown!(
         "Get the app on your phone: {}",
         PHONE_PAGE.strip_prefix("https://").unwrap_or(PHONE_PAGE)
@@ -1279,6 +1322,7 @@ fn account(
     plan: &Plan,
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
+    go: Option<Go>,
 ) -> Outcome {
     let later = || {
         Outcome::Pending(shown!(
@@ -1320,6 +1364,10 @@ fn account(
         ));
         return later();
     }
+    // A sign-in that the run's course did not take is not started.
+    let Some(go) = go else {
+        return later();
+    };
     // A Mac reached over a remote shell has a desktop, and the browser would open on its own
     // screen: the person's terminal is what counts.
     if !host.machine.desktop || host.machine.remote {
@@ -1331,7 +1379,7 @@ fn account(
     // bound of a command. Setup says the one line that the person needs. The daemon holds the
     // sign-in open: where the command did not finish, a sign-in may be open anyway, so the state is
     // read either way.
-    let ran = run_action(surface, &Call::AccountSignIn);
+    let ran = run_action(surface, &Call::AccountSignIn, go);
     wait_for_the_sign_in(surface, results, ran.ok.then(|| page_of(&ran)))
 }
 
@@ -1398,25 +1446,6 @@ pub(super) fn sign_in_has_work(
         standing(&surface.invoke(&Call::AccountShow)),
         Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended
     )
-}
-
-/// Whether the pairing step starts a pairing in this run, by the conditions that [`pair`] checks: none
-/// inside a session, none where a device is paired or the list could not be read, and, where the
-/// host's daemon does not answer, one only if this run starts the daemon. The arguments are those of
-/// [`sign_in_has_work`].
-pub(super) fn pairing_has_work(
-    host: &Host,
-    surface: &dyn Surface,
-    daemon: bool,
-    starting: bool,
-) -> bool {
-    if host.in_session {
-        return false;
-    }
-    if !daemon {
-        return starting;
-    }
-    devices_paired(surface) == Some(false)
 }
 
 /// Whether a sign-in is open: it waits for the browser, or the browser's answer is being used.

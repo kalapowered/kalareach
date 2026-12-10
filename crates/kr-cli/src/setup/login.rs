@@ -10,8 +10,9 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::Deserialize;
 
+use super::course::Go;
 use super::plan::Outcome;
-use super::steps::{Call, Environment, Host, Ran, Surface, act, unread};
+use super::steps::{Call, Environment, Host, Ran, Surface, act, not_in_the_course, unread};
 use crate::linger::End;
 
 /// The `login-item status` answer.
@@ -113,14 +114,17 @@ pub(super) fn login_item_has_work(host: &Host, surface: &dyn Surface) -> bool {
 }
 
 /// Installs the login item, on macOS and on a Linux desktop.
-pub(super) fn login_item(host: &Host, surface: &dyn Surface) -> Outcome {
+pub(super) fn login_item(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
     if !(host.macos || host.machine.desktop) {
         return Outcome::NotNeeded;
     }
     if login_item_installed(surface) {
         return Outcome::AlreadyDone;
     }
-    act(surface, &Call::LoginItemInstall)
+    let Some(go) = go else {
+        return not_in_the_course();
+    };
+    act(surface, &Call::LoginItemInstall, go)
 }
 
 /// Whether lingering is on, as `host linger` says.
@@ -155,7 +159,7 @@ pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface) -> bool {
 }
 
 /// Starts the host at boot on Linux, where the first start recorded the owner-only directory.
-pub(super) fn boot_start(host: &Host, surface: &dyn Surface) -> Outcome {
+pub(super) fn boot_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
     if host.macos {
         return Outcome::NotNeeded;
     }
@@ -191,11 +195,14 @@ pub(super) fn boot_start(host: &Host, surface: &dyn Surface) -> Outcome {
             ));
         }
     }
-    act(surface, &Call::StartupBoot)
+    let Some(go) = go else {
+        return not_in_the_course();
+    };
+    act(surface, &Call::StartupBoot, go)
 }
 
 /// Turns lingering on after a boot start, where it is off.
-pub(super) fn lingering(host: &Host, surface: &dyn Surface) -> Outcome {
+pub(super) fn lingering(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
     // Lingering matters only with the boot start, which has to be chosen and enabled.
     if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled) {
         return Outcome::NotNeeded;
@@ -203,6 +210,9 @@ pub(super) fn lingering(host: &Host, surface: &dyn Surface) -> Outcome {
     if linger_on(surface) {
         return Outcome::AlreadyDone;
     }
+    let Some(_go) = go else {
+        return not_in_the_course();
+    };
     let uid = host.machine.uid;
     // The command names the end that it reached, and setup says one sentence for each. A document
     // that cannot be read is an end of its own: it is never taken for success, and never for the
@@ -271,7 +281,7 @@ pub(super) fn keep_awake_has_work(host: &Host, surface: &dyn Surface) -> bool {
 }
 
 /// Keeps a computer with a battery awake on mains power, after the daemon runs.
-pub(super) fn keep_awake(host: &Host, surface: &dyn Surface) -> Outcome {
+pub(super) fn keep_awake(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
     if !host.machine.battery {
         return Outcome::NotNeeded;
     }
@@ -286,7 +296,10 @@ pub(super) fn keep_awake(host: &Host, surface: &dyn Surface) -> Outcome {
         Some(true) => Outcome::AlreadyDone,
         // Setup keeps the computer awake on mains power only; the battery choice is the person's
         // own.
-        Some(false) => act(surface, &Call::PowerMains),
+        Some(false) => match go {
+            Some(go) => act(surface, &Call::PowerMains, go),
+            None => not_in_the_course(),
+        },
         None => unread(&Call::PowerShow),
     }
 }
