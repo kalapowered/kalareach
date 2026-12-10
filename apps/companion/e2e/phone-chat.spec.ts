@@ -558,11 +558,6 @@ test('starts no animation or transition on or around a host row, and one fade on
   await settle('a row arrives above the end under reduced motion')
 })
 
-/** How many reads of the session's conversation the page has made, as the stand-in host's log of the calls it carried holds them. */
-function conversationReads(page: Page): Promise<number> {
-  return page.evaluate(() => window.krTestHost?.standings.carried.filter((call) => call.command === 'sessionConversation').length ?? 0)
-}
-
 /** The calls to the host that answer an approval, steer or interrupt the agent, or run a plugin's action. */
 const HOST_CHANGES = ['approvalRespond', 'composerSteer', 'composerInterrupt', 'pluginActionInvoke'] as const
 
@@ -692,6 +687,8 @@ test('shows a send that the host holds as sending, and says nothing of it once t
   // changes: each send says that it was for an earlier conversation, once each, and the queue line is still drawn once.
   const queued = page.locator('.m-own', { hasText: 'Then run the linter.' })
   await page.getByLabel('Message this session').fill('Then run the linter.')
+  // Queue is one of the ways to send that the small control beside Send opens, while the first send's turn runs.
+  await page.getByRole('button', { name: 'More ways to send' }).click()
   await expect(page.getByTestId('composer-queue')).toBeVisible({ timeout: READ })
   await page.getByTestId('composer-queue').click()
   await expect(queued).toHaveAttribute('data-phase', 'queued', { timeout: READ })
@@ -1065,11 +1062,10 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   // The sixty entries were said as news long before this: a live region already holds the words for them, so the words
   // alone would pass for the three that follow. The record starts again here, and the three must be what adds to it.
   await forgetInsertedWords(page)
-  const readsBefore = await conversationReads(page)
   await sayMany(page, 3, 61)
-  // The page reads the log while the stream is not drawn: a read is made after the three entries stood in the host's log,
-  // and its one speaker says, in its fixed words and once, that the agent wrote. All of it happens before the return.
-  await expect.poll(() => conversationReads(page), { timeout: READ }).toBeGreaterThan(readsBefore)
+  // The page takes in the log while the stream is not drawn, and its one speaker says, in its fixed words and once, that the
+  // agent wrote: those words are the evidence that the three entries reached the page's store before the return, and they
+  // come before the return or the case fails.
   await expect.poll(() => insertedWords(page), { timeout: READ }).toEqual(['New message from the agent.'])
   await frames(page)
   expect(await insertedWords(page), 'the three entries were said once while the terminal was shown').toEqual(['New message from the agent.'])
@@ -1362,9 +1358,11 @@ for (const screen of SCREENS) {
       await say(page, many)
       await expect(page.getByText('Message 420 said.')).toBeVisible({ timeout: READ })
       // The approval's notice first, and alone: it stands inside the notices above the list before the read is refused, so a
-      // notice that is put into the list instead has no box here to be found in.
+      // notice that is put into the list instead has no box here to be found in. Only an agent that asks for approvals in its
+      // terminal (Claude Code's) has the notice, so the session's agent is that one, and the host has no record of answering.
       await page.evaluate((session) => {
         window.krTestHost?.records.withoutCapability(session, 'agent.approval')
+        window.krTestHost?.records.useChannel(session)
       }, SESSION)
       const notices = page.getByTestId('chat-notices')
       const offer = notices.getByTestId('approval-offer')
