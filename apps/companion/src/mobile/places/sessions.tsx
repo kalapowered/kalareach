@@ -546,6 +546,9 @@ export function MobileSessions({
         computer={inUseName}
         several={several}
         folders={folders}
+        scope={key}
+        environmentId={environmentId ?? null}
+        mayStart={mayStart}
         onClose={closeStart}
         onOpenComputers={onOpenComputers}
         onStarted={onOpenStarted}

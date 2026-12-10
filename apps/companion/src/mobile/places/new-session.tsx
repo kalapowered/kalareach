@@ -222,6 +222,12 @@ type Outcome =
   /** The person had left before anything was sent. */
   | { readonly kind: 'left' }
 
+/** What the sheet was opened under: the connection it names a computer of, and that connection's environment. */
+interface OpenedUnder {
+  readonly scope: string
+  readonly environmentId: string | null
+}
+
 /** The sheet that starts a session on the computer in use. */
 export function NewSessionSheet({
   open,
@@ -229,6 +235,9 @@ export function NewSessionSheet({
   computer,
   several,
   folders,
+  scope,
+  environmentId,
+  mayStart,
   onClose,
   onOpenComputers,
   onStarted,
@@ -242,6 +251,12 @@ export function NewSessionSheet({
   readonly several: boolean
   /** The start folders of the listed sessions, newest first. */
   readonly folders: readonly string[]
+  /** The connection the computer in use is reached under (`connectionKey`): a change of it closes the sheet. */
+  readonly scope: string
+  /** The environment of that connection, which the request names; null where none is known. */
+  readonly environmentId: string | null
+  /** Whether this phone may start a session on that computer now: where it may not, the sheet closes. */
+  readonly mayStart: boolean
   readonly onClose: () => void
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
@@ -276,22 +291,43 @@ export function NewSessionSheet({
   }, [open])
 
   const [wasOpen, setWasOpen] = useState(open)
+  const [opened, setOpened] = useState<OpenedUnder | null>(() => (open ? { scope, environmentId } : null))
   if (open !== wasOpen) {
-    // Each opening starts on the home folder, with the window as this phone last kept it, and with
-    // nothing said about an earlier start.
+    // Each opening starts on the home folder, with the window as this phone last kept it, with
+    // nothing said about an earlier start, and bound to the connection it was opened under.
     setWasOpen(open)
     if (open) {
       setChosen(null)
       setWindowOpen(readWindow(store))
       setFailure(null)
+      setOpened({ scope, environmentId })
     }
   }
+
+  // What the connection is now, for an answer that comes after the sheet was rendered.
+  const now = useRef({ scope, mayStart })
+  useLayoutEffect(() => {
+    now.current = { scope, mayStart }
+  })
+  // A sheet whose connection has changed, or whose right to start has gone, names a computer that is
+  // not the one in use: it closes, and sends nothing.
+  useLayoutEffect(() => {
+    if (open && opened !== null && (opened.scope !== scope || !mayStart)) onClose()
+  }, [open, opened, scope, mayStart, onClose])
 
   // A folder that has left the list since it was chosen is no longer offered, and is not started in.
   const selected = chosen !== null && folders.includes(chosen) ? chosen : null
 
   const start = (): void => {
     if (pressed.current) return
+    // Compared once more at the press: a request goes only to the computer the sheet was opened for.
+    const under = opened
+    const stands = (): boolean =>
+      under !== null && now.current.mayStart && now.current.scope === under.scope
+    if (under === null || !stands()) {
+      onClose()
+      return
+    }
     pressed.current = true
     setStarting(true)
     setFailure(null)
@@ -300,7 +336,7 @@ export function NewSessionSheet({
     // Whether the request has left, and whether the sheet has stopped waiting for its answer.
     let sent = false
     let givenUp = false
-    const here = (): boolean => !givenUp && sitting.current === mine
+    const here = (): boolean => !givenUp && sitting.current === mine && stands()
 
     const settle = async (): Promise<Outcome> => {
       try {
@@ -308,7 +344,8 @@ export function NewSessionSheet({
         if (!here()) return { kind: 'left' }
         const mode = info.default_shell_mode?.mode ?? DEFAULT_SHELL_MODE
         const params: SessionCreateParams = {
-          environment_id: info.environment_id,
+          // The environment that was read when the sheet opened: the host refuses a request for another.
+          environment_id: under.environmentId ?? info.environment_id,
           // The home folder is the host's own start: the host is told no folder.
           cwd: selected,
           presentation: windowOpen ? 'terminal' : 'invisible',
