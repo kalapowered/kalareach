@@ -923,7 +923,7 @@
           "kind": "sqlite_table",
           "table": "schema_version"
         },
-        "version": 7,
+        "version": 8,
         "migrates_from": 1
       },
       "digest": "302e56752598f3f58ab34d27e3c23d552a7061bc26e05aa8e2feb30c5c62d0fc",
