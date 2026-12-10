@@ -81,6 +81,7 @@ import {
   viewMoveArguments,
   viewSizeArguments
 } from './port'
+import { startBackEvent, subscribeBack } from './back-event'
 import { createConnectionFeed } from './connection-feed'
 
 /** The event the backend publishes each host notification on. */
@@ -261,6 +262,7 @@ interface PublishedEvent {
 
 /** Builds the desktop port. */
 export function tauriPort(): HostPort {
+  startBackEvent()
   // The environment of the host the connection last said it was to: undefined before it has said
   // anything, null while there is no host, as when one is being chosen. An event that names another
   // host, or one that comes while there is none, was on its way when the host changed, and is not the
@@ -650,6 +652,8 @@ export function tauriPort(): HostPort {
     pairingKeepAwake: (on) => call<undefined>('pairing_keep_awake', { on }),
     cameraAccess: () => call<CameraAccess>('camera_access', {}),
     openAppSettings: () => call<undefined>('app_open_settings', {}),
+    onBack: subscribeBack,
+    leaveApp: () => call<undefined>('app_leave', {}),
     pairingStartRead: () => call<undefined>('pairing_start_read', {}),
     pairingStop: () => call<undefined>('pairing_stop', {}),
     onPairing: (listener) => listening<PairingView | PairingUnavailable>(PAIRING_EVENT, listener),

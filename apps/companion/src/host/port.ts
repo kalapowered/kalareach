@@ -2973,6 +2973,17 @@ export interface HostPort {
   cameraAccess(): Promise<CameraAccess>
   /** Opens this application's page in the system's settings, where the camera is allowed. */
   openAppSettings(): Promise<void>
+  /**
+   * Tells `listener` each time the platform's Back reaches the page: each press of the Back key and
+   * each Back gesture of a phone that has them. Returns the function that stops it. A device with no
+   * Back never calls it.
+   */
+  onBack(listener: () => void): () => void
+  /**
+   * Moves the application to the background and leaves it running, as the platform's Back does at the
+   * first screen. A computer has no such move and does nothing.
+   */
+  leaveApp(): Promise<void>
   /** Starts pairing with the invitation read from the pasteboard. */
   pairingStartRead(): Promise<void>
   /** Ends the attempt on this computer, or drops a pasted invitation. */
