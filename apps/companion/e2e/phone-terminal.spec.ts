@@ -375,8 +375,11 @@ test.describe('what reaches the program', () => {
     page
   }) => {
     await openTerminal(page, 320, 568)
+    // The stand-in host's main screen has 8 rows: the window of the size told holds the lesser of the two, and the frame
+    // the host returns for it has that many lines, so a page that draws fewer has dropped some of what it was sent.
+    const screenRows = 8
     const read = () =>
-      page.evaluate(() => {
+      page.evaluate((rowsOfScreen) => {
         const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
         const grid = document.querySelector<HTMLElement>('.m-terminal-grid')
         const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
@@ -389,12 +392,20 @@ test.describe('what reaches the program', () => {
         return {
           fits: takes(told.rows) <= room + 1 && takes(told.rows + 1) > room,
           told: told.rows,
+          expected: Math.min(told.rows, rowsOfScreen),
           drawn: document.querySelectorAll('[data-testid="mobile-terminal-line"]').length
         }
-      })
+      }, screenRows)
     await expect.poll(() => read().then((seen) => seen?.fits)).toBe(true)
+    // The frame for the size told is the one that is drawn, whole: not fewer lines than it holds, and not more than the size told.
+    await expect
+      .poll(() => read().then((seen) => (seen === null ? null : seen.drawn - seen.expected)), {
+        message: 'the lines drawn, less the lines the frame for the size told holds'
+      })
+      .toBe(0)
     const seen = await read()
-    expect(seen?.drawn ?? 1000, 'the lines drawn against the rows told').toBeLessThanOrEqual(seen?.told ?? 0)
+    expect(seen?.told ?? 0, 'the rows told').toBeGreaterThan(0)
+    expect(seen?.drawn ?? -1, 'the lines drawn against the rows told and the screen').toBe(seen?.expected ?? -2)
   })
 })
 
