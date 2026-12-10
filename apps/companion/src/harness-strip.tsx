@@ -173,34 +173,54 @@ export function HarnessStrip({
  * top of the page, moves out of reach until the keyboard is away. The product's own pages offer no
  * way to put it away short of scrolling, so the harness gives its tests one: a tap on text or on
  * empty space, as the system's own applications have. A drag, and anything while text is selected,
- * is left alone.
+ * is left alone. A tap that the page claims, by leaving its `mousedown` with no default, moves no focus
+ * in a browser, and moves none here: a touch sends that `mousedown` after the `pointerup`, so the
+ * keyboard goes at the tap's `click`, where it is known whether the page claimed the tap.
  */
 export function TapAwayPutsTheKeyboardAway(): ReactNode {
   useEffect(() => {
     let down: { x: number; y: number } | null = null
+    // A tap that ended on text or on empty space, and whether the page claimed the press (a mouse sends its
+    // `mousedown` before the `pointerup`, a touch after it).
+    let away = false
+    let claimed = false
     const remember = (event: Event) => {
       const at = event as PointerEvent
       down = { x: at.clientX, y: at.clientY }
+      away = false
+      claimed = false
     }
-    const away = (event: Event) => {
+    const lifted = (event: Event) => {
       const at = event as PointerEvent
       const started = down
       down = null
+      away = false
       // A drag is a selection or a scroll, not a tap, and a selection that is there is the person's.
       if (started !== null && Math.hypot(at.clientX - started.x, at.clientY - started.y) > 6) return
       if ((window.getSelection()?.toString() ?? '') !== '') return
       const target = event.target
       const control = target instanceof Element && target.closest('textarea, input, select, button, a, [contenteditable]')
-      if (control === null || control === false) {
-        const active = document.activeElement
-        if (active instanceof HTMLElement && active !== document.body) active.blur()
-      }
+      away = control === null || control === false
+    }
+    const pressed = (event: Event) => {
+      claimed = event.defaultPrevented
+    }
+    const clicked = () => {
+      const goes = away && !claimed
+      away = false
+      if (!goes) return
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active !== document.body) active.blur()
     }
     document.addEventListener('pointerdown', remember)
-    document.addEventListener('pointerup', away)
+    document.addEventListener('pointerup', lifted)
+    document.addEventListener('mousedown', pressed)
+    document.addEventListener('click', clicked)
     return () => {
       document.removeEventListener('pointerdown', remember)
-      document.removeEventListener('pointerup', away)
+      document.removeEventListener('pointerup', lifted)
+      document.removeEventListener('mousedown', pressed)
+      document.removeEventListener('click', clicked)
     }
   }, [])
   return null
