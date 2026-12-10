@@ -21,30 +21,26 @@ const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 const OPENING = 'opening-one'
 const UNANSWERED_MS = 20_000
 
+/** The entry the history stands on before any sheet pushes one. */
+const HISTORY_AT_REST: unknown = window.history.state
+
 /**
- * Lets the pop that a sheet asks for as it leaves arrive, before the next case begins. The history
+ * Lets every pop that a sheet asks for as it leaves arrive, before the next case begins. The history
  * drops a pop that is still on its way when an entry is pushed, and the sheets count the pops they
  * asked for: a case that opened a sheet straight after the one before it left one pop counted that
- * never arrived, and a later Back that the person makes was then taken for it and closed nothing.
+ * never arrived, and a later Back that the person makes was then taken for it and closed nothing. A
+ * case can leave more than one pop on its way (a sheet that left in the case, and the one that the
+ * unmount takes away), so the wait is for the history to stand on its entry again, and not for the
+ * first `popstate`. A pop that never comes fails the case that lost it, at its own end.
  */
 async function historySettled(): Promise<void> {
   await act(async () => {
-    await new Promise<void>((resolve) => {
-      const listening = new AbortController()
-      // A case that left no sheet standing has no pop on its way: the wait ends by itself.
-      const timer = setTimeout(() => {
-        listening.abort()
-        resolve()
-      }, 50)
-      window.addEventListener(
-        'popstate',
-        () => {
-          clearTimeout(timer)
-          resolve()
-        },
-        { once: true, signal: listening.signal }
-      )
-    })
+    await vi.waitFor(
+      () => {
+        expect(window.history.state, 'a pop that a sheet asked for did not arrive').toBe(HISTORY_AT_REST)
+      },
+      { timeout: 1000, interval: 5 }
+    )
   })
 }
 
