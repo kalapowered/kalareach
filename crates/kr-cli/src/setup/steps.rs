@@ -1314,6 +1314,48 @@ fn account(
     wait_for_the_sign_in(surface, results, started)
 }
 
+/// Whether the sign-in step starts a sign-in in this run, by the conditions that [`account`] checks
+/// in the same order: none inside a session, none where this computer is signed in or cannot sign
+/// in, and, where the host's daemon does not answer, one only if this run starts the daemon. The
+/// opening's list and the step both go by it. `daemon` says whether the daemon answers now, and
+/// `starting` whether this run starts it.
+pub(super) fn sign_in_has_work(
+    host: &Host,
+    surface: &dyn Surface,
+    daemon: bool,
+    starting: bool,
+) -> bool {
+    if host.in_session {
+        return false;
+    }
+    if !daemon {
+        return starting;
+    }
+    matches!(
+        standing(&surface.invoke(&Call::AccountShow)),
+        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended
+    )
+}
+
+/// Whether the pairing step starts a pairing in this run, by the conditions that [`pair`] checks: none
+/// inside a session, none where a device is paired or the list could not be read, and, where the
+/// host's daemon does not answer, one only if this run starts the daemon. The arguments are those of
+/// [`sign_in_has_work`].
+pub(super) fn pairing_has_work(
+    host: &Host,
+    surface: &dyn Surface,
+    daemon: bool,
+    starting: bool,
+) -> bool {
+    if host.in_session {
+        return false;
+    }
+    if !daemon {
+        return starting;
+    }
+    devices_paired(surface) == Some(false)
+}
+
 /// Whether a sign-in is open: it waits for the browser, or the browser's answer is being used.
 const fn is_open(reading: Standing) -> bool {
     matches!(reading, Standing::Waiting | Standing::Finishing)
