@@ -1862,6 +1862,8 @@ static const char *const kr_table_reasons[] = {
     "abbreviation_shadows_launch_word",
     /* KR_WORD_BUILTIN_CHANGED */
     "command_builtin_changed",
+    /* KR_WORD_HASHED */
+    "hashed_program_shadows_launch_word",
 };
 
 /*

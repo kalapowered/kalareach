@@ -4589,6 +4589,7 @@ fn driven_here(kind: ShellKind, reason: LaunchRejectionReason) -> bool {
             | LaunchRejectionReason::GlobalAliasShadowsLaunchWord
             | LaunchRejectionReason::AbbreviationShadowsLaunchWord
             | LaunchRejectionReason::CommandBuiltinChanged
+            | LaunchRejectionReason::HashedProgramShadowsLaunchWord
     )
 }
 
@@ -4630,6 +4631,11 @@ fn not_reachable_here(kind: ShellKind, reason: LaunchRejectionReason) -> Option<
             if !matches!(kind, ShellKind::Bash | ShellKind::Zsh) =>
         {
             Some("this shell cannot lose its `command` builtin")
+        }
+        // Only Zsh marks a hash entry that the person made by hand, so only its reader tells it
+        // from the shell's own.
+        LaunchRejectionReason::HashedProgramShadowsLaunchWord if kind != ShellKind::Zsh => {
+            Some("this shell's reader asks no hash table")
         }
         _ => None,
     }

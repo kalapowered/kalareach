@@ -421,6 +421,13 @@ fn a_launch_of_command_is_refused_where_the_builtin_is_off() {
 /// KR-REQ-23.54
 #[test]
 #[ignore = "drives this tree's built Zsh package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
+fn a_launch_of_command_is_refused_where_a_program_is_hashed_by_hand() {
+    shellpkg::a_launch_of_command_is_refused_where_a_program_is_hashed_by_hand(ZSH);
+}
+
+/// KR-REQ-23.54
+#[test]
+#[ignore = "drives this tree's built Zsh package; it runs with --include-ignored where the packages are built, as continuous integration's shell-packages job does"]
 fn a_launch_of_command_is_refused_where_a_function_has_its_name() {
     shellpkg::a_launch_of_command_is_refused_where_a_function_has_its_name(ZSH);
 }

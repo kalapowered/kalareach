@@ -851,3 +851,74 @@ pub fn a_launch_of_command_is_refused_where_the_builtin_is_off(kind: ShellKind) 
         },
     );
 }
+
+/// KR-REQ-23.54: in Zsh a launch of `command` is refused where the person has hashed the program's
+/// name to a file by hand, and installs nothing. The entry the shell makes for itself when it finds
+/// a program on the search path is no reason to refuse.
+///
+/// `command` starts the file that a hash entry names, whichever file that is, so a name that the
+/// person has pointed somewhere else would start that file. The shell's own entry names the file
+/// its search finds anyway, and only the entry made by hand carries the mark that tells them apart.
+pub fn a_launch_of_command_is_refused_where_a_program_is_hashed_by_hand(kind: ShellKind) {
+    in_each_locale(
+        kind,
+        "a_launch_of_command_is_refused_where_a_program_is_hashed_by_hand",
+        || {
+            let package = Package::built(kind);
+            // Running `uname` makes the shell hash it on its own.
+            let mut session = a_session_holding(kind, &package, "uname > /dev/null");
+            let system = std::process::Command::new("uname")
+                .arg("-s")
+                .output()
+                .expect("the system's uname");
+            let system = String::from_utf8_lossy(&system.stdout).trim().to_owned();
+            assert!(!system.is_empty(), "the system's uname printed nothing");
+
+            let before = session.written();
+            let decision = launch_vector(
+                &mut session,
+                ["command", "uname", "-s"].map(str::to_owned).to_vec(),
+                82,
+                0xc3,
+            );
+            assert!(
+                matches!(decision, LaunchDecision::Accepted(_)),
+                "the shell's own hash entry for uname refused a launch: {decision:?}"
+            );
+            session.nudge();
+            session.expect_event("command_accepted", |event| {
+                matches!(event, BridgeEvent::CommandAccepted(_))
+            });
+            assert!(
+                session.drew_after(before, &system, REPLY).was_drawn(),
+                "the launch of a hashed uname did not run it:\n{}",
+                session.terminal_output()
+            );
+
+            let line = format!(
+                "hash kr-hashed=/usr/bin/true && {}",
+                print_assembled(kind, "kr-hashed")
+            );
+            assert!(
+                session.run(&line, "kr-hashed"),
+                "the shell did not take the hash entry:\n{}",
+                session.terminal_output()
+            );
+            let (enter, fence) = session.fenced_prompt(83);
+            let decision = launch_vector_at(
+                &mut session,
+                &enter,
+                &fence,
+                ["command", "kr-hashed"].map(str::to_owned).to_vec(),
+                0xc5,
+            );
+            assert_eq!(
+                decision.rejection(),
+                Some(LaunchRejectionReason::HashedProgramShadowsLaunchWord),
+                "a hash entry made by hand names the program, so nothing should have been \
+                 installed: {decision:?}"
+            );
+            the_refusal_left_the_reader_as_it_was(&mut session, &enter, &fence, &decision, 0xc6);
+        },
+    );
+}

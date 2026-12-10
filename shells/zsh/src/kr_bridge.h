@@ -140,6 +140,9 @@ typedef enum {
     /* The builtin of the word's name is disabled or replaced, so the shell would look for a
      * program of that name instead. */
     KR_WORD_BUILTIN_CHANGED,
+    /* A hash entry that the person made by hand names the program of the word, so the shell
+     * would start that file. */
+    KR_WORD_HASHED,
     /* The shell could not be asked, so nothing is known about the word. */
     KR_WORD_UNASKED
 } kr_word_table;

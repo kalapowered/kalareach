@@ -414,6 +414,23 @@ kr_shell_word_table(const char *word, int first)
         }
         free(key);
     }
+
+    /*
+     * A later word is the program's name when it follows `command`, and `command` starts the file
+     * that a hash entry names. The shell makes an entry of its own for each program it finds on the
+     * search path, and that one is the file the search finds anyway; only an entry that `hash
+     * name=file` made carries the HASHED mark, and it can name any file.
+     */
+    if (!first && table == KR_WORD_FREE) {
+        HashNode hashed;
+
+        key = kr_table_key(word);
+        hashed = cmdnamtab->getnode(cmdnamtab, key);
+        if (hashed != NULL && (hashed->flags & HASHED)) {
+            table = KR_WORD_HASHED;
+        }
+        free(key);
+    }
     return table;
 }
 

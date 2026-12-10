@@ -7145,8 +7145,8 @@ async fn a_launch_carries_the_recorded_directory_and_a_refusal_for_it_or_an_edit
 }
 
 /// KR-REQ-23.38: a reader that refuses a launch because a table of its own shell would change the
-/// line (a function, an alias, a global alias, an abbreviation or a changed builtin) installs
-/// nothing, and the caller is told
+/// line (a function, an alias, a global alias, an abbreviation, a changed builtin or a hash entry)
+/// installs nothing, and the caller is told
 /// SHELL_INTEGRATION_UNSUPPORTED, not a conflict of its draft: the shell's own state refuses, and
 /// the same launch is refused again until that state changes. The message names the table's
 /// reason, and nothing of the launch is in the terminal.
@@ -7158,6 +7158,7 @@ async fn a_launch_a_table_of_the_shell_would_change_is_refused_as_unsupported_wi
         LaunchRejectionReason::GlobalAliasShadowsLaunchWord,
         LaunchRejectionReason::AbbreviationShadowsLaunchWord,
         LaunchRejectionReason::CommandBuiltinChanged,
+        LaunchRejectionReason::HashedProgramShadowsLaunchWord,
     ] {
         let refused = a_launch_the_reader_refuses(reason).await;
         assert_eq!(
