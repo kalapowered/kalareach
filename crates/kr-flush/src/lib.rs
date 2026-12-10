@@ -120,11 +120,11 @@ pub fn flush_directory(directory: &Path, kind: NameKind) -> std::io::Result<()> 
 ///
 /// Off a device there is no second ground. No shipped build off an iOS device runs in a sandbox
 /// that refuses with EPERM: macOS and Linux ship with none, and Android's policy answers EACCES,
-/// which ground 1 decides. Only a test of this crate does: its sandbox case runs a Mac test build
-/// under such a sandbox. The refusal of a directory by a sandbox does not show that this process
-/// cannot add a name to it (measured below), so a process that made its own home in a refused
-/// directory would lose the flush of a name it made. A refusal by a sandbox is reported there,
-/// unless ground 1 applies, as it was before this part.
+/// which ground 1 decides. Only the sandbox cases of the tests do, this crate's and the pairing
+/// crate's: each runs a Mac test build under such a sandbox. The refusal of a directory by a
+/// sandbox does not show that this process cannot add a name to it (measured below), so a process
+/// that made its own home in a refused directory would lose the flush of a name it made. A
+/// refusal by a sandbox is reported there, unless ground 1 applies, as it was before this part.
 ///
 /// The two grounds as a table:
 ///
@@ -904,13 +904,11 @@ mod tests {
 
     use super::*;
 
-    /// A child process that starts holds a copy of every open descriptor of this test program from
-    /// its creation until its `exec`, which closes them because the standard library opens files
-    /// close-on-exec, and a lock belongs to the open file description, so a drop frees it only
-    /// when the last copy has gone. Every start of a child takes the write side over `spawn`
-    /// alone, which returns once the `exec` has happened or has failed, and a case that asserts
-    /// that a drop frees a lock takes the read side for its whole body, so that no child holds a
-    /// copy of that case's descriptors while it asserts.
+    /// A lock belongs to the open file description, so a drop frees it only when the last copy of
+    /// the descriptor has gone, and a child that is being started holds a copy of every descriptor
+    /// that is open in this test program. Every start of a child takes the write side, and a case
+    /// that asserts that a drop frees a lock takes the read side for its whole body and opens its
+    /// files after it has taken it, so no child is being started while that case holds a file.
     pub(crate) static CHILD_STARTS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
     /// Starts the child that `command` describes, with the write side of [`CHILD_STARTS`] held
