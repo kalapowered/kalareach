@@ -225,6 +225,8 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     // page where the person allows it.
     ("camera_access", None),
     ("app_open_settings", None),
+    // Leaving the application to the background, where a Back finds nothing open to close.
+    ("app_leave", None),
     // The owner's confirmations of this computer's hosts.
     ("owner_confirmations", None),
     ("owner_confirmation_review", None),
@@ -789,6 +791,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         pairing_stop,
         camera_access,
         app_open_settings,
+        app_leave,
         owner_confirmations,
         owner_confirmation_review,
         revocation_view,
@@ -3755,6 +3758,15 @@ pub async fn app_open_settings<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> R
         .map_err(|error| CommandError::local_failure(error.to_string()))
 }
 
+/// Moves the application to the background and leaves it running, where a Back finds no open surface
+/// to close. It ends nothing.
+#[tauri::command]
+pub async fn app_leave<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<()> {
+    companion_platform::scan::leave(&app)
+        .await
+        .map_err(|error| CommandError::local_failure(error.to_string()))
+}
+
 /// Keeps a phone's screen on while the value to compare with the host's shows, and lets it sleep
 /// again when the value goes. It changes nothing else.
 #[tauri::command]
@@ -5016,6 +5028,7 @@ mod tests {
         "pairing_stop",
         "camera_access",
         "app_open_settings",
+        "app_leave",
         "owner_confirmations",
         "owner_confirmation_review",
         "revocation_view",
@@ -5182,6 +5195,7 @@ mod tests {
                 "pairing_stop",
                 "camera_access",
                 "app_open_settings",
+                "app_leave",
                 "owner_confirmations",
                 "owner_confirmation_review",
                 // The devices of the hosts this computer owns, and revoking one of them: native
