@@ -1109,6 +1109,11 @@ async fn a_call_the_decision_refuses_after_the_batch_is_refused_whole_and_the_wo
     .expect("the case ends in time");
 }
 
+/// The moment [`a_share_of`] records its share as redeemed. The grant store reads a share that has
+/// no history cursor as reaching from this moment, so the scope the host holds for it is the one it
+/// was issued with and this moment as its lower bound.
+const SHARE_ACTIVATED_AT_MS: u64 = 2;
+
 /// A share of `session_id` issued to `device` for viewing, active, ending at `expiry`, with a
 /// history scope that the pairing grant's is not, so that a read that carries the one can be told
 /// from a read that carries the other.
@@ -1137,7 +1142,7 @@ fn a_share_of(
                 grant: grant.clone(),
                 session_id: Some(session_id),
                 issued_at_ms: 1,
-                activated_at_ms: Some(2),
+                activated_at_ms: Some(SHARE_ACTIVATED_AT_MS),
                 revoked_at_ms: None,
                 revoked_by_parent: None,
             },
@@ -1237,14 +1242,19 @@ async fn a_guest_on_its_shares_connection_is_told_of_the_shared_session_alone_an
             sent[0].actor.device_id,
             Nullable::some(guest.device.device_id)
         );
+        let share_as_held = guest
+            .share
+            .history
+            .clone()
+            .from_start(SHARE_ACTIVATED_AT_MS);
         assert_ne!(
-            guest.share.history, guest.device.grant.history,
+            share_as_held, guest.device.grant.history,
             "the two histories differ, so that the next assertion tells them apart"
         );
         assert_eq!(
             sent[0].history.as_ref(),
-            Some(&guest.share.history),
-            "under the share's history scope"
+            Some(&share_as_held),
+            "under the share's history scope, as the host holds it for a redeemed share"
         );
         assert_eq!(
             reads(&guest.other_seen).len(),
