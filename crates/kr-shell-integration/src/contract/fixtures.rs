@@ -981,8 +981,16 @@ fn shell(kind: ShellKind, abi: &str, version: &str) -> ShellIdentity {
 }
 
 fn hello(kind: ShellKind, abi: &str, version: &str) -> BridgeHello {
+    use crate::contract::transport::{BRIDGE_PROTOCOL, BRIDGE_PROTOCOL_FIRST};
+
+    // The PowerShell reader has no refusal for a table of its shell, so it still offers the first.
+    let protocol = if kind == ShellKind::PowerShell {
+        BRIDGE_PROTOCOL_FIRST
+    } else {
+        BRIDGE_PROTOCOL
+    };
     BridgeHello {
-        protocol: crate::contract::transport::BRIDGE_PROTOCOL.to_owned(),
+        protocol: protocol.to_owned(),
         session_id: session(),
         shell_process: root_process(),
         shell: shell(kind, abi, version),

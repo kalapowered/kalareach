@@ -509,6 +509,60 @@ mod tests {
         }
     }
 
+    /// The refusal reasons of the release before the table checks, read as that release's own
+    /// reader reads them: a closed list, which fails on a name it does not hold.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum ReasonOfTheReleaseBefore {
+        EditorLeft,
+        QueuedPriorInput,
+        LeaseChanged,
+        FenceInvalid,
+        NotPrimaryReader,
+        Timeout,
+        BufferNotEmpty,
+        BufferRevisionMismatch,
+        PromptGenerationMismatch,
+        CwdRevisionMismatch,
+        Revoked,
+        ConfirmationLost,
+        SessionClosing,
+    }
+
+    #[test]
+    fn a_worker_of_the_first_protocol_cannot_read_a_table_reason_and_is_not_offered_one() {
+        use crate::contract::transport::{BRIDGE_PROTOCOL, BRIDGE_PROTOCOL_FIRST};
+
+        // The release before took a hello that offered exactly this protocol and no other.
+        const PROTOCOL_OF_THE_RELEASE_BEFORE: &str = "kr-shell-bridge/1";
+
+        let mut unreadable = Vec::new();
+        for reason in LaunchRejectionReason::ALL {
+            let read = serde_json::from_value::<ReasonOfTheReleaseBefore>(
+                serde_json::Value::String(reason.as_str().to_owned()),
+            );
+            if read.is_err() {
+                unreadable.push(*reason);
+            }
+        }
+        assert_eq!(
+            unreadable,
+            vec![
+                LaunchRejectionReason::FunctionShadowsLaunchWord,
+                LaunchRejectionReason::AliasShadowsLaunchWord,
+                LaunchRejectionReason::GlobalAliasShadowsLaunchWord,
+                LaunchRejectionReason::AbbreviationShadowsLaunchWord,
+                LaunchRejectionReason::CommandBuiltinChanged,
+                LaunchRejectionReason::HashedProgramShadowsLaunchWord,
+            ],
+            "the reasons the release before cannot read are the table reasons and no other"
+        );
+        // A reader that can send them offers a protocol that release does not speak, so it
+        // refuses that reader's hello at the start instead of closing the link on a reason.
+        assert_ne!(BRIDGE_PROTOCOL, PROTOCOL_OF_THE_RELEASE_BEFORE);
+        assert_eq!(BRIDGE_PROTOCOL_FIRST, PROTOCOL_OF_THE_RELEASE_BEFORE);
+    }
+
     #[test]
     fn every_rejection_reason_has_a_distinct_wire_string() {
         let mut names: Vec<&str> = LaunchRejectionReason::ALL

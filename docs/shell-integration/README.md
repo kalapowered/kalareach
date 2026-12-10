@@ -112,19 +112,24 @@ this contract wrong cannot be trusted with the fence.
 
 ## The handshake
 
-The bridge opens with `kr-shell-bridge/1` and says what it is:
+The bridge opens with `kr-shell-bridge/2`, or `kr-shell-bridge/1` where it cannot refuse a launch for a
+table of its shell, and says what it is:
 
 | Field | What it carries |
 | --- | --- |
-| `protocol` | `kr-shell-bridge/1` |
+| `protocol` | `kr-shell-bridge/2` for the Bash, Zsh and Fish bridges, which send the refusal reasons of the check below; `kr-shell-bridge/1` for the PowerShell bridge, which sends none of them |
 | `session_id` | The session the shell believes it belongs to. A claim the worker checks against the endpoint, so a stale inherited environment is refused rather than registered against the wrong session |
 | `shell_process` | This process's identifier and the kernel's record of when it started |
 | `shell` | The executable, the upstream version, the editor ABI, the integration version, every published patch and the module tree with each module's ABI |
 | `abi` | The five mechanisms the bridge implements (see "What qualifies a bridge") |
 | `proof` | HMAC-SHA-256 over the bootstrap transcript, keyed by the bootstrap secret |
 
+The worker speaks both protocols and answers a hello in the one it offered. A worker built before the
+second protocol speaks only the first and refuses a second-protocol hello at the start, with the reason
+it already gives for a bridge of another protocol, so it never reads a reason it does not know.
+
 The transcript is `CBOR(["kr-shell-bridge/1", session_id, endpoint, shell_process,
-integration_version])`. Binding the endpoint and the shell's own process identity is what stops a
+integration_version])`, whichever protocol the hello offers. Binding the endpoint and the shell's own process identity is what stops a
 proof taken in one session being replayed in another, or by another process of the same user.
 
 The worker checks identity before capability, so a process that is not this session's root shell is
@@ -564,9 +569,9 @@ command the caller quoted itself.
 A package states that its reader has this check by declaring integration version 2 or later in its
 handshake, and the worker's `shell.launch.surface` answer carries that as one fact,
 `refuses_shadowed_command`, which is absent from the answer when false. A package of an earlier
-version installs a launch as it always did and states nothing. A worker built before the fact still
-accepts a package that declares version 2, because the handshake expects the version the package's
-own record names, and it states nothing of the check.
+version installs a launch as it always did and states nothing. A worker built before the fact speaks only
+the first protocol, so it refuses a package that declares version 2 at the start, as the handshake above
+says, and never reads a refusal reason of the check.
 
 The PowerShell reader also gives `buffer_not_empty` for an argument vector whose first word names no
 application, or that names a batch program and would not reach it as named, because it has no line

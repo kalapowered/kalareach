@@ -47,8 +47,20 @@ use crate::contract::requests::{
     BridgeAnswer, LaunchRejectionReason, LaunchTransactionId, WorkerRequest,
 };
 
-/// The bridge protocol both sides name in the handshake.
-pub const BRIDGE_PROTOCOL: &str = "kr-shell-bridge/1";
+/// The first bridge protocol.
+///
+/// A bridge that speaks it sends only the refusal reasons that the list held when the protocol
+/// began. The proof over the bootstrap secret is taken over a transcript that names this protocol
+/// in every version of the protocol, so a proof does not change with the version a hello offers.
+pub const BRIDGE_PROTOCOL_FIRST: &str = "kr-shell-bridge/1";
+
+/// The bridge protocol of a reader that can refuse a launch for a table of its own shell.
+///
+/// Such a bridge sends refusal reasons that a worker of the first protocol cannot read, and that
+/// worker closes the link when one arrives. Offering a protocol that worker does not speak makes
+/// it refuse the bridge at the start, in the way it already refuses a bridge of another protocol,
+/// so that a package of this protocol and a worker of the first protocol never run side by side.
+pub const BRIDGE_PROTOCOL: &str = "kr-shell-bridge/2";
 
 /// The reserved variable that names the bridge endpoint.
 ///
@@ -638,11 +650,12 @@ pub fn decide_handshake(
 ) -> HandshakeOutcome {
     use QualificationReason as Reason;
 
-    if hello.protocol != BRIDGE_PROTOCOL {
+    if hello.protocol != BRIDGE_PROTOCOL && hello.protocol != BRIDGE_PROTOCOL_FIRST {
         return refuse(
             Reason::ProtocolMismatch,
             format!(
-                "the bridge offered {} and this worker speaks {BRIDGE_PROTOCOL}",
+                "the bridge offered {} and this worker speaks {BRIDGE_PROTOCOL_FIRST} and \
+                 {BRIDGE_PROTOCOL}",
                 hello.protocol
             ),
         );
@@ -732,7 +745,7 @@ pub fn decide_handshake(
         );
     }
     HandshakeOutcome::Accepted(BridgeAccepted {
-        protocol: BRIDGE_PROTOCOL.to_owned(),
+        protocol: hello.protocol.clone(),
         session_id: expectation.session_id,
         editor_abi: hello.shell.editor_abi.clone(),
         hold_ms: FENCE_EXCHANGE_TIMEOUT,
@@ -866,7 +879,7 @@ pub fn bootstrap_transcript(
     integration_version: &str,
 ) -> Result<Vec<u8>, CborError> {
     kr_cbor::to_canonical_vec(&(
-        BRIDGE_PROTOCOL,
+        BRIDGE_PROTOCOL_FIRST,
         session_id,
         &endpoint.path,
         shell_process,
@@ -1029,6 +1042,19 @@ mod tests {
             uid: 501,
             process: Some(root()),
         }
+    }
+
+    #[test]
+    fn a_bridge_of_the_first_protocol_is_accepted_and_answered_in_it() {
+        let first = BridgeHello {
+            protocol: BRIDGE_PROTOCOL_FIRST.to_owned(),
+            ..hello()
+        };
+        let outcome = decide_handshake(&expectation(), &peer(), &first, ProofVerdict::Verified);
+        let HandshakeOutcome::Accepted(accepted) = outcome else {
+            panic!("a bridge of the first protocol registers");
+        };
+        assert_eq!(accepted.protocol, BRIDGE_PROTOCOL_FIRST);
     }
 
     #[test]

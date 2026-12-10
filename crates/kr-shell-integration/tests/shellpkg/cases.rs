@@ -325,7 +325,15 @@ pub fn the_handshake_declares_the_packaged_reader(kind: ShellKind) {
     let mut session = Session::start(&package);
     let hello = session.hello.clone();
 
-    assert_eq!(hello.protocol, BRIDGE_PROTOCOL);
+    // The readers that can refuse a launch for a table of their shell offer the protocol that a
+    // worker of the first protocol does not speak, so that worker refuses them at the start. The
+    // PowerShell reader has no such refusal and still offers the first.
+    let protocol = if kind == ShellKind::PowerShell {
+        BRIDGE_PROTOCOL_FIRST
+    } else {
+        BRIDGE_PROTOCOL
+    };
+    assert_eq!(hello.protocol, protocol);
     assert_eq!(hello.session_id, session.session_id);
     assert_eq!(hello.shell.kind, kind);
     // The declaration is exactly this shell's own reader, which is what `qualify` admits.

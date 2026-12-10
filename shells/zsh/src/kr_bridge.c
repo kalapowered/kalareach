@@ -961,7 +961,7 @@ kr_write_transcript(kr_cbor_writer *writer)
 {
     kr_cbor_writer_init(writer);
     kr_cbor_array(writer, 5);
-    kr_cbor_tstr(writer, KR_BRIDGE_PROTOCOL);
+    kr_cbor_tstr(writer, KR_BRIDGE_TRANSCRIPT);
     kr_cbor_bstr(writer, kr.session, KR_UUID_LEN);
     kr_cbor_tstr(writer, kr.endpoint);
     kr_write_process(writer, kr.self_pid, kr.self_start);

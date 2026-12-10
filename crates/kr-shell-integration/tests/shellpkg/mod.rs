@@ -41,8 +41,9 @@ use kr_shell_integration::contract::requests::{
     WorkerRequest,
 };
 use kr_shell_integration::contract::transport::{
-    BOOTSTRAP_SECRET_LEN, BRIDGE_PROTOCOL, BridgeAccepted, BridgeEndpoint, BridgeFrame,
-    BridgeHello, EventOutcome, HandshakeOutcome, ObservedPeer, WorkerExpectation, frame_codec,
+    BOOTSTRAP_SECRET_LEN, BRIDGE_PROTOCOL, BRIDGE_PROTOCOL_FIRST, BridgeAccepted, BridgeEndpoint,
+    BridgeFrame, BridgeHello, EventOutcome, HandshakeOutcome, ObservedPeer, WorkerExpectation,
+    frame_codec,
 };
 use kr_shell_integration::host::{handshake, startup};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};

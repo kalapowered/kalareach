@@ -17,8 +17,12 @@
 
 #include <stddef.h>
 
-/* The protocol this bridge speaks, and the version of the integration itself. */
-#define KR_BRIDGE_PROTOCOL "kr-shell-bridge/1"
+/* The protocol this bridge offers in its hello. It is the second, because this bridge can refuse a
+ * launch for a table of its shell and so send reasons that a worker of the first protocol cannot
+ * read: that worker refuses the hello at the start. The proof's transcript names the first protocol
+ * in every version. */
+#define KR_BRIDGE_PROTOCOL "kr-shell-bridge/2"
+#define KR_BRIDGE_TRANSCRIPT "kr-shell-bridge/1"
 
 /* Which reader is running. */
 #define KR_CONTEXT_PRIMARY 0
