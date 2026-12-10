@@ -5862,11 +5862,12 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       await takeControl(page)
       const field = page.locator(PROGRAM_FIELD)
       await field.focus()
-      // A tall keyboard scrolls the session to its field. Then only a suggestion bar is left, which
+      // A tall keyboard leaves the field whole on its edge: the terminal view lays its foot on the keyboard
+      // itself and the shell's scrolling area is not turned. Then only a suggestion bar is left, which
       // is shorter than the tab bar under the session: the field is then above the keyboard where it
-      // lies, and is not scrolled back to a place below the room the session has.
+      // lies, and is not moved to a place below the room the session has.
       await move(399, 297)
-      await expect.poll(() => page.evaluate(() => document.querySelector('.m-main')?.scrollTop ?? 0)).toBeGreaterThan(0)
+      await settledField(page, true, 'a keyboard of 399px, panned 297px', PROGRAM_FIELD)
       await move(48, 0)
       await settledField(page, false, 'a keyboard of 48px', PROGRAM_FIELD)
     })
@@ -5885,8 +5886,8 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // is measured from there.
       const before = await settledScroll(page)
       await move(399, 297)
-      await expect.poll(scrolled, { message: 'the session scrolled to its field' }).toBeGreaterThan(before)
-      // Let the session settle on its field, so what is put back is the whole of what it did.
+      // Let the session settle on its field, so what is put back is the whole of what it did. The terminal view
+      // lays its foot on the keyboard itself: the shell's scrolling area is not turned for the field.
       await settledField(page, true, 'a keyboard of 399px, panned 297px', PROGRAM_FIELD)
       // Away from the session while the keyboard is still up: what the destination opens on is not
       // scrolled by what the session did. A session has no tab bar: its own bar's way back is the way
