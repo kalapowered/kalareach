@@ -137,11 +137,17 @@ mod tests {
 
     /// A lock on a file excludes a second handle on the same file, in this process as in another;
     /// one that waits is let in when the first lets go and not before; readers do not exclude each
-    /// other; and dropping the holder frees the lock.
+    /// other; and dropping the holder frees the lock. It holds the read side of the guard of child
+    /// starts for its whole body: a child that starts holds a copy of the descriptors, and with
+    /// them the lock, until its `exec`.
     #[test]
     fn a_lock_excludes_another_handle_on_the_same_file() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, mpsc};
+
+        let _no_child_starts = crate::tests::CHILD_STARTS
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let directory = std::env::temp_dir().join(format!("kr-flush-lock-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a directory");

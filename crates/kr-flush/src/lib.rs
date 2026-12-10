@@ -904,6 +904,25 @@ mod tests {
 
     use super::*;
 
+    /// A child process that starts holds a copy of every open descriptor of this test program from
+    /// its creation until its `exec`, which closes them because the standard library opens files
+    /// close-on-exec, and a lock belongs to the open file description, so a drop frees it only
+    /// when the last copy has gone. Every start of a child takes the write side over `spawn`
+    /// alone, which returns once the `exec` has happened or has failed, and a case that asserts
+    /// that a drop frees a lock takes the read side for its whole body, so that no child holds a
+    /// copy of that case's descriptors while it asserts.
+    pub(crate) static CHILD_STARTS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    /// Starts the child that `command` describes, with the write side of [`CHILD_STARTS`] held
+    /// over `spawn` alone.
+    #[cfg(unix)]
+    fn started(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+        let _starting = CHILD_STARTS
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        command.spawn()
+    }
+
     /// A directory of this test's own under the system's temporary directory, removed when the
     /// test ends however it ends.
     struct Scratch(PathBuf);
@@ -1467,23 +1486,24 @@ mod tests {
             }
             None => std::process::Command::new(&program),
         };
-        let mut child = command
-            .args([
-                "tests::home_child",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("HOME", home)
-            .env(CHILD_MODE, mode)
-            .env(
-                CHILD_DIRECTORIES,
-                std::env::join_paths(directories).expect("directories without a colon"),
-            )
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("the child started");
+        let mut child = started(
+            command
+                .args([
+                    "tests::home_child",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("HOME", home)
+                .env(CHILD_MODE, mode)
+                .env(
+                    CHILD_DIRECTORIES,
+                    std::env::join_paths(directories).expect("directories without a colon"),
+                )
+                .stdout(std::process::Stdio::piped()),
+        )
+        .expect("the child started");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let status = loop {
             if let Some(status) = child.try_wait().expect("the child's state") {
@@ -1670,10 +1690,13 @@ mod tests {
     #[test]
     fn a_sandbox_refusal_above_the_home_is_passed_over_only_by_a_device_build() {
         const CASE: &str = "a_sandbox_refusal_above_the_home_is_passed_over_only_by_a_device_build";
-        if !std::process::Command::new("/usr/bin/sandbox-exec")
-            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
-            .status()
-            .is_ok_and(|status| status.success())
+        if !started(std::process::Command::new("/usr/bin/sandbox-exec").args([
+            "-p",
+            "(version 1)(allow default)",
+            "/usr/bin/true",
+        ]))
+        .and_then(|mut probe| probe.wait())
+        .is_ok_and(|status| status.success())
         {
             println!("{CASE}: skipped, because sandbox-exec cannot apply a profile here");
             return;
