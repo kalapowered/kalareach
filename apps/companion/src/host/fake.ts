@@ -656,6 +656,8 @@ export interface FakeHostControls {
    * (`OUTCOME_UNKNOWN`); null has it take them again.
    */
   refuseLaunches(code: string | null, message: string): void
+  /** Offers the first `count` of the agents the host has a package for; null offers all of them. */
+  offerAgents(count: number | null): void
   /** The launches the host installed, oldest first. */
   readonly launches: readonly InstalledLaunch[]
   /**
@@ -4236,6 +4238,9 @@ export function fakeHost(
     },
     refuseLaunches(code, message) {
       launching.refusal = code === null ? null : { code, message }
+    },
+    offerAgents(count) {
+      launching.offered = count
     },
     get launches() {
       return launching.installed
