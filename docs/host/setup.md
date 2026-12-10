@@ -85,17 +85,17 @@ the value.
 
 | Step | Name for `--skip` | What it does | At a terminal | `--yes` and `--json` |
 | --- | --- | --- | --- | --- |
-| 1 | `check` | Reads the system, the program store and whether Git is installed. On a Mac without Git it names `xcode-select --install`. It never blocks. It runs before the opening and changes nothing. | runs | runs |
+| 1 | `check` | Reads the system, the program store and whether Git is installed. On a Mac without Git it names `xcode-select --install`. It never blocks. It is the first step and changes nothing. | runs | runs |
 | 2 | `path` | Appends one marked block to the startup files of the shell in `$SHELL` so that a new terminal finds `kr`. Already done only when the chosen startup files hold exactly this installation's block: this terminal's search path is no evidence for a new terminal. | runs | runs |
 | 3 | `shell` | Runs `kr shell install`. Skipped when `kr shell status` shows every entry in place. | runs | runs |
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. | runs | runs |
 | 5 | `network` | Runs `kr host network --join`. When the command does not finish, it prints the command to run later and goes on. | runs | runs |
-| 6 | `start` | Runs `kr host restart`, which starts the host's daemon with no session. No session is stopped: the workers keep running, the new daemon finds them again, and a phone's connection closes until it is up. A daemon that already answers is left as it is, and setup says so. Over SSH on a Mac it first says that the Keychain fails from a remote shell. | runs | runs |
+| 6 | `start` | Runs `kr host restart`, which starts the host's daemon with no session. No session is stopped: the workers keep running, the new daemon finds them again, and a phone's connection closes until it is up. A daemon that already answers is left as it is, and the step says nothing. Over SSH on a Mac it first says that the Keychain fails from a remote shell. | runs | runs |
 | 7 | `login` | On macOS and on a Linux desktop, runs `kr host login-item install`: the host starts when you sign in. | runs | **no** |
 | 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring does not get it. | runs | **no** |
 | 9 | `linger` | After a boot start, reads the lingering setting and, where it is off, runs `kr host linger --enable`: the daemon then starts at boot, not at your next login. It never uses `sudo`; where the system refuses it prints the administrator's command. | runs | **no** |
 | 10 | `power` | On a computer with a battery, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. Setup never sets `battery_too`; `kr host power` does that. A value that you set yourself stays. | runs | **no** |
-| 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install runs again. For Codex the run says `Codex is connected. Open Codex once and trust its hooks.`; `kr skill install` says the rest, once, under "One step is yours:". A run of setup with `--json` reports no next step of the installer; `kr skill install --json` does. | runs | runs |
+| 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install runs again. For Codex the run says `Codex is connected. Open Codex once and trust its hooks.`; The installer's own lines show only where it fails; under `--yes` they show as it runs. A run of setup with `--json` reports no next step of the installer; `kr skill install --json` does. | runs | runs |
 | 12 | `account` | Reads `kr account show --json`, but only after the host has started. A computer that is signed in and holds the relay's right is "already done"; so is one whose host uses another service as its relay, which needs no account. An account that the configuration withholds is never "already done". Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Otherwise it starts `kr account sign-in` with no question and waits until you are signed in, up to ten minutes. See below. | runs, waits | stops |
 | 13 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. See below. | runs | stops |
 
@@ -186,9 +186,10 @@ only what the last read found:
 - An account that the configuration withholds, and a host that signs in nowhere: the words of the
   first read. "Not done yet".
 
-None of these sentences promises that the page in the browser still works. A sign-in that is still
-open when setup ends stays open until the host ends it. Ctrl-C while setup waits ends setup and
-`kr account sign-in` with it.
+None of these sentences promises that the page in the browser still works. The sign-in is the
+host's: `kr account sign-in` has ended by the time setup waits, and setup only reads where the
+sign-in stands. A sign-in that is still open when setup ends, at the end of the ten minutes or by
+Ctrl-C, stays open until the host ends it.
 
 With `--yes` or `--json`, and inside a KalaReach session, setup stops before the sign-in and starts
 nothing: it never opens a browser for nobody. A skipped or "not done yet" step adds one line to
@@ -206,7 +207,9 @@ never started on a guess.
 
 Where no device is paired the step prints one line, `Get the app on your phone:
 reach.kala.to/tester`, and runs `kr pair` at once. It waits for no Enter, and it comes after the
-sign-in's wait, so the code is not shown while the sign-in is open. `kr pair` runs as one child
+sign-in's wait. The wait ends when you are signed in, when the sign-in has ended without you, or
+after ten minutes, and the pairing follows each of them: after ten minutes the sign-in may still be
+open. `kr pair` runs as one child
 that holds this terminal's own input, output and errors, and setup reads only the code it exited
 with: 0 is done; 10 (you cancelled) and 11 (the invitation ended and you asked for no new one) mean
 nothing is paired and the step is not done yet, with `kr pair` as the command to run later; 1 means
@@ -214,10 +217,10 @@ the outcome is not known, so the phone may be paired, and the words say to run `
 look; every other code is a failure. Nothing is piped, no pseudo-terminal stands between, and no
 output is captured.
 
-`kr pair` asks for no word. On a host with no owner yet it issues the invitation at once and prints,
-as the last line before the code, `This computer has no owner yet. The device that you approve
-becomes its owner, with full control until you revoke it.` The one value that you type is the
-verification value that the phone shows, typed in `kr pair`, never in setup; a wrong value is
+`kr pair` asks for no word. On a host with no owner yet it issues the invitation at once, draws the
+QR picture first and prints, directly above the code line, `This computer has no owner yet. The
+device that you approve becomes its owner, with full control until you revoke it.` The one value
+that you type is the verification value that the phone shows, typed in `kr pair`, never in setup; a wrong value is
 refused, and four wrong values deny the device.
 
 With `--yes` or `--json`, and inside a KalaReach session (`KR_SESSION` or `KR_ATTACHMENT` is set),
@@ -379,7 +382,7 @@ owner only, and setup says so. A record of a newer format, and a record larger t
 format cannot be read, are never rewritten: setup says so and keeps them as they are. A record that
 cannot be used otherwise (damaged, a link) is said with its path and treated as absent. Only a
 success word of a step counts as done. A record that could not be written is said, with its path
-and the cause, in the closing words, and the closing line "Setup is done." is held back. Each step
+and the cause, in the closing words, and the line "KalaReach is ready." is held back. Each step
 has already said its own outcome by then, "done" included. Under `--json` the same failure is in
 `record.failure`, and `ok` is false.
 
