@@ -22,7 +22,13 @@ import {
   type TerminalScreen,
   type Watch
 } from '../host/port'
-import { answeredState, outcomeMessage, outcomeTone } from '../model/receipts'
+import {
+  answeredState,
+  outcomeMessage,
+  outcomeOf,
+  outcomeTone,
+  UNKNOWN_OUTCOME_WORDS
+} from '../model/receipts'
 import { readSemanticArchive } from '../model/exports'
 import { recorded, recordingExport } from '../model/recording'
 import { Conversation } from './Conversation'
@@ -290,7 +296,9 @@ export function Session({
             })
             .catch((error: unknown) => {
               setClosing(false)
-              say(failureMessage(error), 'danger')
+              // The request left with the call above: a failure of which nothing is known is said
+              // in the page's own words, which offer nothing again.
+              say(outcomeOf(error, true) === 'unknown' ? UNKNOWN_OUTCOME_WORDS : failureMessage(error), 'danger')
             })
         }}
       />

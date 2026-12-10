@@ -149,6 +149,7 @@ import { codeComplete } from '../pairing/words'
 import { openedMode } from '../theme-init'
 import { scriptedHostDrafts, type BindParams, type FakeHostDrafts } from './fake-host-drafts'
 import { fakeRetryOf } from './fake-retry'
+import type { Known } from '../model/receipts'
 import { receivedFailure } from './tauri'
 import { AGENT_DRAFT_ADD_ATTACHMENT_PARAMS, DRAFT_CREATE_PARAMS, decodeParams } from './fake-decode'
 import { FakeChannelMessageStore } from './fake-channel-messages'
@@ -184,9 +185,15 @@ const UNREACHABLE = 'this host cannot be contacted right now'
  * handed through the conversion the real commands go through.
  */
 export class FakeHostError extends Error {
+  /**
+   * `outcome` is what the failure models of the request (`Known`), and has no default: the computer's
+   * refusal, a failure of the phone's own before anything left, and a failure after which nothing
+   * is known are three different things, and no code says which.
+   */
   constructor(
     readonly code: string,
     message: string,
+    readonly outcome: Known,
     readonly user_action = 'nothing',
     readonly startAgainFor?: string
   ) {
@@ -201,6 +208,7 @@ export class FakeHostError extends Error {
       message: this.message,
       user_action: this.user_action,
       retry: fakeRetryOf(this.code),
+      outcome: this.outcome,
       ...(this.startAgainFor === undefined ? {} : { start_again_for: this.startAgainFor })
     })
   }
@@ -234,12 +242,22 @@ function requireWholeSubject(subject: { readonly sessionId?: string; readonly se
   }
 }
 
+/**
+ * The computer's own refusal: it answered, and refused (`outcome` is `refused`). A failure of the
+ * phone's own is not this, and says what it is with `refuseUnsent` or `refuseUnknown`.
+ */
 function refuse(code: string, message: string): never {
   // A command's failure arrives as data rather than as an Error, because that is what crosses the
   // boundary from the native backend. A test that saw an Error here would be testing a shape the
   // application never receives.
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- see above
-  throw new FakeHostError(code, message).toPayload()
+  throw new FakeHostError(code, message, 'refused').toPayload()
+}
+
+/** A failure of the phone's own before the request left: nothing was sent (`not_sent`). */
+function refuseUnsent(code: string, message: string): never {
+  // eslint-disable-next-line @typescript-eslint/only-throw-error -- as `refuse`
+  throw new FakeHostError(code, message, 'not_sent').toPayload()
 }
 
 /**
@@ -1824,7 +1842,7 @@ export function fakeHost(
 
   const requireConnection = () => {
     if (!connected) {
-      refuse('RESOURCE_UNAVAILABLE', 'This host cannot be contacted right now.')
+      refuseUnsent('RESOURCE_UNAVAILABLE', 'This host cannot be contacted right now.')
     }
   }
 
@@ -3395,7 +3413,7 @@ export function fakeHost(
             : each
         )
       }
-      if (revocationReplyLost !== null) return refused('OUTCOME_UNKNOWN', revocationReplyLost)
+      if (revocationReplyLost !== null) return refusedUnknown('OUTCOME_UNKNOWN', revocationReplyLost)
       return Promise.resolve(revocation)
     },
     ownerConfirmations: () => Promise.resolve(owner),
@@ -3579,7 +3597,7 @@ export function fakeHost(
         voice.ending = false
         if (!givenUp) return answerStart(request)
         voice.ended = endedBy('requested', 'You ended the call.', { kind: 'not_needed' })
-        return refused('RESOURCE_UNAVAILABLE', 'The call was given up before it began.')
+        return refusedUnsent('RESOURCE_UNAVAILABLE', 'The call was given up before it began.')
       })
     },
 
@@ -3598,7 +3616,8 @@ export function fakeHost(
             message:
               'RESOURCE_UNAVAILABLE: The host has not said whether it made the call. This device is still asking it, and ends the call if it did.',
             user_action: 'wait',
-            retry: 'transient'
+            retry: 'transient',
+            outcome: 'unknown'
           }),
           not_held: false
         })
@@ -3623,7 +3642,8 @@ export function fakeHost(
             // Native code sends a host's refusal as its code, a colon and the host's words.
             message: 'RESOURCE_UNAVAILABLE: This host cannot be contacted right now.',
             user_action: 'wait',
-            retry: 'transient'
+            retry: 'transient',
+            outcome: 'not_sent'
           }),
           not_held: false
         })
@@ -3957,7 +3977,7 @@ export function fakeHost(
         const message = lostTurnOn
         lostTurnOn = null
         recovery = { ...recovery, state: 'unsettled', kept_at: syncService.host }
-        return refused('OUTCOME_UNKNOWN', message)
+        return refusedUnknown('OUTCOME_UNKNOWN', message)
       }
       if (heldTurnOn !== null) {
         const waiting = heldTurnOn
@@ -4792,7 +4812,9 @@ export function fakeHost(
         },
         refuse(words) {
           heldStops = null
-          for (const stop of held) stop.reject(new FakeHostError('RESOURCE_UNAVAILABLE', words).toPayload())
+          for (const stop of held) {
+            stop.reject(new FakeHostError('RESOURCE_UNAVAILABLE', words, 'refused').toPayload())
+          }
         }
       }
     },
@@ -5650,7 +5672,7 @@ function fakeTerminalView(
         if (typeof input === 'string') {
           return refused('INVALID_ARGUMENT', `those are not this operation's parameters: ${input}`)
         }
-        if (closed || ended) return refused('LEASE_LOST', 'This view has ended, and took nothing.')
+        if (closed || ended) return refusedUnsent('LEASE_LOST', 'This view has ended, and took nothing.')
         switch (input.kind) {
           case 'take':
           case 'release': {
@@ -5695,16 +5717,16 @@ function fakeTerminalView(
         launchReads += 1
         if (last === null) launchReadsWhileOpening += 1
         return closed || ended
-          ? refused('TERMINAL_UNAVAILABLE', 'This view has ended.')
+          ? refusedUnsent('TERMINAL_UNAVAILABLE', 'This view has ended.')
           : last === null
-            ? refused('TERMINAL_UNAVAILABLE', 'This view is still opening.')
+            ? refusedUnsent('TERMINAL_UNAVAILABLE', 'This view is still opening.')
             : launch.read(wanted && leased)
       },
       launch: (press) =>
         closed || ended
-          ? refused('LEASE_LOST', 'This view has ended, and took nothing.')
+          ? refusedUnsent('LEASE_LOST', 'This view has ended, and took nothing.')
           : last === null
-            ? refused('TERMINAL_UNAVAILABLE', 'This view is still opening.')
+            ? refusedUnsent('TERMINAL_UNAVAILABLE', 'This view is still opening.')
             : launch.press(wanted && leased, press),
       close: () => {
         closed = true
@@ -5744,12 +5766,27 @@ function controlCharacter(point: number): boolean {
   return point <= 0x1f || (point >= 0x7f && point <= 0x9f)
 }
 
-/** A refusal of a view's handle, as native code rejects with it. */
-function refused(code: string, message: string, startAgainFor?: string): Promise<never> {
+/** A failure as native code rejects with it, with what it models of the request (`outcome`, no default). */
+function rejection(code: string, message: string, outcome: Known, startAgainFor?: string): Promise<never> {
   return new Promise((_, reject) => {
     // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- a refusal is the data native code rejects with, never an Error
-    reject(new FakeHostError(code, message, 'nothing', startAgainFor).toPayload())
+    reject(new FakeHostError(code, message, outcome, 'nothing', startAgainFor).toPayload())
   })
+}
+
+/** The computer's own refusal, as native code rejects with it: it answered, and refused. */
+function refused(code: string, message: string, startAgainFor?: string): Promise<never> {
+  return rejection(code, message, 'refused', startAgainFor)
+}
+
+/** A failure of the phone's own before the request left, as native code rejects with it. */
+function refusedUnsent(code: string, message: string): Promise<never> {
+  return rejection(code, message, 'not_sent')
+}
+
+/** A failure after which nothing is known of the request, as native code rejects with it. */
+function refusedUnknown(code: string, message: string): Promise<never> {
+  return rejection(code, message, 'unknown')
 }
 
 /** The most columns, rows and cells a terminal may have, all three at once (section 8). */

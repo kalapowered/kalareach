@@ -33,7 +33,7 @@ import type {
 
 function refuse(code: string, message: string): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a command's failure crosses as data
-  throw new FakeHostError(code, message).toPayload()
+  throw new FakeHostError(code, message, 'refused').toPayload()
 }
 
 /** The most bytes of text one answer carries. */

@@ -19,8 +19,8 @@ import {
 
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
-import { cameThroughBoundary, failureMessage, failureWords } from '../../host/port'
-import { answeredState, leavesOutcomeUnknown, outcomeMessage, type Answer } from '../../model/receipts'
+import { failureMessage, failureWords } from '../../host/port'
+import { answeredState, outcomeMessage, outcomeOf, type Answer } from '../../model/receipts'
 import './close-session.css'
 
 /** The room a control has, in points, at the least. */
@@ -214,8 +214,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     }
     // One way for a close that left and of which nobody knows what became: the sheet goes, one message
     // says so, and nothing is sent again without the person. The time limit, an answer that is not yet
-    // an outcome or settles nothing, and a failure after the request left that is not proven to be the
-    // host's own refusal all end here.
+    // an outcome or settles nothing, and a failure after the request left that the phone cannot say
+    // was refused or never sent all end here.
     const leftUnknown = (): void => {
       if (stillHere()) setOpen(false)
       say(UNKNOWN_WORDS, 'neutral')
@@ -274,17 +274,10 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         },
         (failure: unknown) => {
           if (!end()) return
-          // A request that left and failed in a way that is not proven to be the host's own refusal may
-          // have been taken, so it is no more known than one that got no answer. A failure that came
-          // through the boundary is a refusal, unless its own word is that the outcome is unknown; one
-          // that did not (a thrown or page-made error) is of unknown outcome.
-          // Known limit: the boundary's mark proves only that this phone's native side answered. A failure
-          // of that side itself after the request left the phone reads as a refusal here, and the close is
-          // offered again though the computer may have closed the session; a second close then finds the
-          // session gone, and nothing is harmed. The cure is on the native side: its error has to say
-          // whether it is the computer's own answer and whether the request had left the phone.
-          const hostsWord = cameThroughBoundary(failure) && !leavesOutcomeUnknown(failure)
-          if (attempt.sent && !hostsWord) leftUnknown()
+          // Before the request left, nothing is taken whatever failed (the read of the session included).
+          // After it, the failure's own word of what is known of the request decides: only a refusal by
+          // the computer or proof that nothing was sent offers the close again.
+          if (outcomeOf(failure, attempt.sent) === 'unknown') leftUnknown()
           else notClosed(failureMessage(failure), failureWords(failure))
         }
       )

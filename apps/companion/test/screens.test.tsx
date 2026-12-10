@@ -441,7 +441,8 @@ describe('the semantic view', () => {
           code: 'STORAGE_UNAVAILABLE',
           message: 'STORAGE_UNAVAILABLE: the staging area is full',
           user_action: 'wait',
-          retry: 'transient'
+          retry: 'transient',
+          outcome: 'refused'
         })
       )
       await Promise.resolve()
@@ -1414,7 +1415,8 @@ describe('one session at a time', () => {
             code: 'UPSTREAM_UNAVAILABLE',
             message: 'the agent is not reachable',
             user_action: 'wait',
-            retry: 'transient'
+            retry: 'transient',
+            outcome: 'refused'
           })
         )
     }

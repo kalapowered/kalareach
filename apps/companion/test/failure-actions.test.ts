@@ -70,7 +70,8 @@ const native = (code: string, message: string, user_action: string) => ({
   code,
   message,
   user_action,
-  retry: 'transient' as const
+  retry: 'transient' as const,
+  outcome: 'refused' as const
 })
 
 /** The library's own sentence for each action key, read from its source. */
@@ -197,7 +198,7 @@ describe('the words for a failure, through the boundary', () => {
   })
 
   it('give the page a failure with no member for the action, by its type and by its keys', () => {
-    const held: HostError = { code: 'X', message: 'm', retry: 'transient' }
+    const held: HostError = { code: 'X', message: 'm', retry: 'transient', outcome: 'refused' }
     // @ts-expect-error the page's failure has no member for the action: this fails to compile if it gains one
     void held.user_action
     expect('user_action' in receivedFailure(native('X', 'm', 'wait'))).toBe(false)

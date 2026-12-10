@@ -188,7 +188,7 @@ describe('what the person sent', () => {
   })
 
   it('leaves an unconfirmed outcome unknown rather than calling it a failure', () => {
-    const submission = failed(queued('s1', 'hello', 0), {
+    const submission = failed(queued('s1', 'hello', 0), 'unknown', {
       code: 'OUTCOME_UNKNOWN',
       message: 'the connection ended after the request was sent',
       retry: 'outcome_unknown'
@@ -201,7 +201,7 @@ describe('what the person sent', () => {
   // establish, and only the first is called a refusal.
   it('calls a refusal for now not taken, and only a definite word refused', () => {
     const base = queued('s1', 'hello', 0)
-    const forNow = failed(base, {
+    const forNow = failed(base, 'refused', {
       code: 'RESOURCE_UNAVAILABLE',
       message: 'the authority this request was decided under changed; ask again',
       retry: 'transient'
@@ -213,18 +213,31 @@ describe('what the person sent', () => {
     // It is not waiting for a receipt, so the reconnect banner does not count it.
     expect(unresolved([forNow])).toHaveLength(0)
 
-    const definite = failed(base, {
+    const definite = failed(base, 'refused', {
       code: 'PERMISSION_DENIED',
       message: 'this device may not',
       retry: 'configuration_change'
     })
     expect(definite.state).toBe('refused')
     // A failure that is not a host's names no category, and is read as a definite word.
-    expect(failed(base, { code: 'REQUEST_FAILED', message: 'no', retry: null }).state).toBe(
+    expect(failed(base, 'refused', { code: 'REQUEST_FAILED', message: 'no', retry: null }).state).toBe(
       'refused'
     )
+    // A request that never left is not taken, whatever the code says, and may be sent again.
+    const unsent = failed(base, 'not_sent', {
+      code: 'PERMISSION_DENIED',
+      message: 'this phone cannot reach the host',
+      retry: 'configuration_change'
+    })
+    expect(unsent.state).toBe('not_taken')
+    expect(unresolved([unsent])).toHaveLength(0)
+    // What is known decides, not the code or its category: a transient word of an unknown request
+    // stays unknown.
+    expect(
+      failed(base, 'unknown', { code: 'RESOURCE_UNAVAILABLE', message: 'lost', retry: 'transient' }).state
+    ).toBe('unknown')
 
-    const unknown = failed(base, {
+    const unknown = failed(base, 'unknown', {
       code: 'OUTCOME_UNKNOWN',
       message: 'the connection ended after the request was sent',
       retry: 'outcome_unknown'

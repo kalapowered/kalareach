@@ -22,9 +22,9 @@ import type { SessionCreateParams } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
 import { Banner, Button, Sheet, Switch } from '../../components/ui'
-import { cameThroughBoundary, failureMessage } from '../../host/port'
+import { failureMessage } from '../../host/port'
 import { directoryName } from '../../model/describe'
-import { answeredState, leavesOutcomeUnknown, outcomeMessage } from '../../model/receipts'
+import { answeredState, outcomeMessage, outcomeOf } from '../../model/receipts'
 import { ask } from '../model/call'
 import { deviceStore, readRecord, writeRecord, type DurableStore } from '../model/store'
 import { minimumTarget, type Surface } from '../platform'
@@ -413,16 +413,10 @@ export function NewSessionSheet({
         }
         return { kind: 'unknown' }
       } catch (error: unknown) {
-        // A request that left and failed in a way that is not proven to be the host's own refusal may
-        // have been taken, so it is no more known than one that got no answer. A failure that came
-        // through the boundary is a refusal, unless its own word is that the outcome is unknown; one
-        // that did not (a thrown or page-made error) is of unknown outcome.
-        // Known limit: the boundary's mark proves only that this phone's native side answered. A failure
-        // of that side itself after the request left the phone reads as a refusal here, and the person may
-        // start again though the computer may have started the session. The cure is on the native side:
-        // its error has to say whether it is the computer's own answer and whether the request had left
-        // the phone.
-        if (sent && !(cameThroughBoundary(error) && !leavesOutcomeUnknown(error))) return { kind: 'unknown' }
+        // Before the request left, nothing is taken whatever failed. After it, the failure's own word of
+        // what is known of the request decides: only a refusal by the computer or proof that nothing
+        // was sent lets the person start again; anything else may have started the session.
+        if (outcomeOf(error, sent) === 'unknown') return { kind: 'unknown' }
         return { kind: 'failed', words: failureMessage(error) }
       }
     }

@@ -250,7 +250,8 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
             code: 'DRAFT_CONFLICT',
             message: 'The conversation moved on.',
             user_action: 'none',
-            retry: 'no_retry'
+            retry: 'no_retry',
+            outcome: 'refused'
           })
         )
     }))

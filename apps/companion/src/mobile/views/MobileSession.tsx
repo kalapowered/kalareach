@@ -101,7 +101,8 @@ import {
   unresolved,
   wasRefused,
   failed,
-  leavesOutcomeUnknown,
+  outcomeOf,
+  UNKNOWN_OUTCOME_WORDS,
   type Submission
 } from '../../model/receipts'
 import type { Supersession } from '../../model/receipt-reads'
@@ -1126,6 +1127,9 @@ export function MobileSession({
       // The account the person pressed Send under: both commands of the submission carry its mark,
       // whatever the account is by the time each is made.
       const marked = portUnderMark(port, account.current)
+      // Whether the request has left: it does with the composer's own call below, and not before
+      // (the claim, the binding and the draft's text come first, and a failure of those left nothing).
+      let sent = false
       ask(async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
@@ -1141,13 +1145,20 @@ export function MobileSession({
           throw { code: 'UNSUPPORTED_CAPABILITY', message: NO_BINDING_REASON }
         }
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
-        if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
-        if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
+        if (action === 'interrupt') {
+          sent = true
+          return await marked.composerInterrupt({ target, turn_id: turn }, opening)
+        }
+        if (action === 'steer') {
+          sent = true
+          return await marked.composerSteer({ target, turn_id: turn, text }, opening)
+        }
         // Files bound to the draft the device keeps on a paired host are sent with the prompt that
         // names the draft, which carries no text of its own: the text is set on the draft first.
         const body = pairedDraft
           ? { draft_id: (await marked.draftSetText(await nameSession(), sessionId, text)).draftId, text: null }
           : { draft_id: null, text }
+        sent = true
         if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
         return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
       })
@@ -1217,20 +1228,19 @@ export function MobileSession({
           // once, so the person sees what it says now and the next quote is that action's.
           if (failureCode(failure) === 'DRAFT_CONFLICT') receiptReads.noteRefusal(failureWords(failure))
           if (anyway && failureCode(failure) === 'DRAFT_CONFLICT') receiptReads.askAgain(sessionId)
-          // The host's own code, kept: an outcome the host could not establish is the one state
-          // that must never be rounded up to a refusal, and rewriting the code would round it up.
+          // What is known of the request decides, and the code is kept as it came: a request of which
+          // nothing is known is the one state that must never be rounded up to a refusal.
+          const known = outcomeOf(failure, sent)
           const reason = {
             code: failureCode(failure) ?? 'REQUEST_FAILED',
             message: failureMessage(failure),
             retry: failureRetry(failure)
           }
           lifecycle.setSubmissions((current) =>
-            current.map((each) => (each.localId === submission.localId ? failed(each, reason) : each))
+            current.map((each) => (each.localId === submission.localId ? failed(each, known, reason) : each))
           )
-          if (stillHere()) say(failureMessage(failure), 'danger')
-          // An outcome the host could not establish is never given back as a refusal, whether the
-          // host says it by the code or by the category.
-          end(leavesOutcomeUnknown(reason) ? 'unknown' : 'refused')
+          if (stillHere()) say(known === 'unknown' ? UNKNOWN_OUTCOME_WORDS : failureMessage(failure), 'danger')
+          end(known === 'unknown' ? 'unknown' : 'refused')
         })
         .finally(() => {
           if (action === 'interrupt') interrupting.current = false

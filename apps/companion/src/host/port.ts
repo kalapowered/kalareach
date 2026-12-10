@@ -124,6 +124,7 @@ import type {
   DeletionViewAnswer
 } from '../model/deletion'
 import type { Supersession } from '../model/receipt-reads'
+import type { Known } from '../model/receipts'
 
 /**
  * What the owner says an answer is valid under: the host in use when the read began (null when none
@@ -149,12 +150,13 @@ export interface Keyed<T> {
  */
 export const READ_SUPERSEDED = 'READ_SUPERSEDED'
 
-/** The failure of a read that was superseded. */
+/** The failure of a read that was superseded: a read sends no act, so nothing of one was sent. */
 export function supersededRead(): HostError {
   return {
     code: READ_SUPERSEDED,
     message: 'The host changed while it was asked, so this answer is not used.',
-    retry: 'transient'
+    retry: 'transient',
+    outcome: 'not_sent'
   }
 }
 
@@ -206,6 +208,13 @@ export interface HostError {
    * and any other category is its definite word.
    */
   readonly retry: ProtocolError['retry']
+  /**
+   * What is known of the request this failure ends: that the computer refused it, that nothing of it
+   * left this device, or neither (`Known`). Native code says it from the stage and the evidence of
+   * the operation; the code and its retry category do not decide it, and a reader never reads it
+   * except through `outcomeOf`.
+   */
+  readonly outcome: Known
   /**
    * The earlier voice start that a refusal of `voice.start` names, which this device keeps, so
    * that a start can name it. Set only for that refusal, and only when the device keeps the start.

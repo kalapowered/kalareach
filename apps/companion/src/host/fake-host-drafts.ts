@@ -74,13 +74,15 @@ export interface ScriptedHostDrafts {
 const ENVIRONMENT = '3f1a2c40-11aa-4b2c-9d3e-000000000001'
 const FIRST_MS = 1_763_000_000_000
 
+/** The computer's refusal of a draft's file: it answered, and refused (`refused`). */
 function refused(refusal: FakeRefusal): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a refusal is data, as native code's is
   throw receivedFailure({
     code: refusal.code,
     message: refusal.message,
     user_action: 'nothing',
-    retry: fakeRetryOf(refusal.code)
+    retry: fakeRetryOf(refusal.code),
+    outcome: 'refused'
   })
 }
 

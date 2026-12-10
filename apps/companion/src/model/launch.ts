@@ -14,6 +14,7 @@
 import type { LaunchShell, ShellLaunchSurfaceResult } from '@kalareach/protocol'
 
 import type { LaunchSurfaceReading } from '../host/port'
+import type { Known } from './receipts'
 
 /** The commands the host offers to start. */
 export type LaunchOffers = ShellLaunchSurfaceResult['offers']
@@ -110,19 +111,20 @@ export const UNVERIFIED_WORDS: Readonly<Record<LaunchUnverifiedReason, string>> 
  * What the page says of a launch the session refused or could not confirm.
  *
  * A prompt that moved, and an editor that could not hold the launch, installed nothing. An editor
- * that could not say is not "nothing was typed": the command may be on the prompt. `unknown` is
- * whether the failure left the outcome unknown, which the host says by the category of its code as
- * well as by the code (`leavesOutcomeUnknown`).
+ * that could not say is not "nothing was typed": the command may be on the prompt. `known` is what
+ * is known of the request (`outcomeOf`): the computer's own refusal is told by its code, and a
+ * request that never left says its own words.
  */
 export function pressRefusal(
   code: string | null,
   words: string,
-  unknown: boolean,
+  known: Known,
   shell: LaunchShell | null = null
 ): string {
-  if (unknown) {
-    return 'The terminal could not confirm whether the launch was installed. Look at the prompt before trying again.'
+  if (known === 'unknown') {
+    return 'The terminal could not confirm whether the launch was installed. Look at the prompt.'
   }
+  if (known === 'not_sent') return words
   switch (code) {
     case 'DRAFT_CONFLICT':
       // PowerShell types no line for a command it cannot run as it was saved, and refuses the same

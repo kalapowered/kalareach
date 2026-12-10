@@ -14,6 +14,7 @@ import { Channel, invoke, type InvokeArgs, type InvokeOptions } from '@tauri-app
 import { listen } from '@tauri-apps/api/event'
 
 import type { AccountView, ServiceLine, UsageView } from '../model/account'
+import { isKnown, type Known } from '../model/receipts'
 import type {
   DeletionConfirmAnswer,
   DeletionSendAnswer,
@@ -151,12 +152,17 @@ const ACTION_WORDS: Readonly<Record<string, string>> = {
  * for the person and the code is not, so the line leaves the code out. A failure that came with no
  * words of its own is still a failure, and says so in `failureWords`' own. The line ends the words
  * with a full stop where they do not end a sentence before it adds the action.
+ *
+ * `outcome` is what native code knows of the request the failure ends (`Known`): it is said by the
+ * stage and the evidence of the operation, never by the code, and every failure carries it. The line
+ * hands it over unchanged; the one reader of it is `outcomeOf` (`../model/receipts`).
  */
 export function receivedFailure(native: {
   readonly code: string
   readonly message: string
   readonly user_action: string
   readonly retry: HostError['retry']
+  readonly outcome: Known
   readonly start_again_for?: string
 }): HostError {
   const said = failureWords(native)
@@ -166,6 +172,7 @@ export function receivedFailure(native: {
     code: native.code,
     message: native.message,
     retry: native.retry,
+    outcome: native.outcome,
     ...(native.start_again_for === undefined ? {} : { startAgainFor: native.start_again_for }),
     line: action === undefined ? said : `${sentence}${/[.!?…]$/.test(sentence) ? '' : '.'} ${action}`
   }
@@ -213,10 +220,19 @@ function receivedPublication(native: NativeConnection): ConnectionState {
 /** The most host events a listener holds for a state it has not yet taken in. */
 const HELD_EVENTS_MAX = 256
 
-/** What a command rejected with: a failure in native code's shape is the page's failure from here. */
+/**
+ * What a command rejected with: a failure in native code's shape is the page's failure from here.
+ * Native code says what is known of the request in every failure, so a rejection that has code and
+ * words but no such word is not native code's (the platform's own, or a cut-off call) and stays
+ * the raw value, which a reader takes as unknown.
+ */
 function rejected(raw: unknown): unknown {
   const native = raw as Partial<NativeFailure> | null
-  return typeof native === 'object' && native !== null && typeof native.code === 'string' && typeof native.message === 'string'
+  return typeof native === 'object' &&
+    native !== null &&
+    typeof native.code === 'string' &&
+    typeof native.message === 'string' &&
+    isKnown(native.outcome)
     ? receivedFailure(raw as NativeFailure)
     : raw
 }

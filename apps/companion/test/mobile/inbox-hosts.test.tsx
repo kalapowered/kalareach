@@ -246,7 +246,8 @@ describe('the inbox of a phone paired with two hosts', () => {
           code: 'PERMISSION_DENIED',
           message: 'this device may not read this host',
           user_action: 'fix_configuration',
-          retry: 'configuration_change'
+          retry: 'configuration_change',
+          outcome: 'refused'
         })
       )
     ])
@@ -283,7 +284,8 @@ describe('the inbox of a phone paired with two hosts', () => {
       code: 'PERMISSION_DENIED',
       message: 'this host’s bounded offline-validity policy has lapsed',
       user_action: 'nothing',
-      retry: 'configuration_change'
+      retry: 'configuration_change',
+      outcome: 'refused'
     })
     const cases: readonly (readonly [RefusedRequest, string])[] = [
       ['connection', 'laptop did not take this device’s connection'],
@@ -324,7 +326,8 @@ describe('the inbox of a phone paired with two hosts', () => {
             code: sent.code,
             message: sent.message,
             user_action: sent.user_action,
-            retry: 'transient'
+            retry: 'transient',
+            outcome: 'refused'
           }),
           'connection'
         )
@@ -350,7 +353,8 @@ describe('the inbox of a phone paired with two hosts', () => {
           code: 'RESOURCE_UNAVAILABLE',
           message: 'the connection to this host ended before a lease was held',
           user_action: 'wait',
-          retry: 'transient'
+          retry: 'transient',
+          outcome: 'refused'
         }),
         'connection'
       )
@@ -376,7 +380,8 @@ describe('the inbox of a phone paired with two hosts', () => {
           code: 'PERMISSION_DENIED',
           message: 'not for this device',
           user_action: 'nothing',
-          retry: 'configuration_change'
+          retry: 'configuration_change',
+          outcome: 'refused'
         })
       )
     ])
@@ -477,7 +482,8 @@ describe('the inbox of a phone paired with two hosts', () => {
           code: 'PERMISSION_DENIED',
           message: 'this device may not read this host',
           user_action: 'fix_configuration',
-          retry: 'configuration_change'
+          retry: 'configuration_change',
+          outcome: 'refused'
         })
       ),
       laptopRead()

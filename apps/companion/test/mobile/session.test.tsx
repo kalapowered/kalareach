@@ -296,7 +296,8 @@ describe("the phone's session view keeps each read to its own session", () => {
                   code: sent.code,
                   message: sent.message,
                   user_action: sent.user_action,
-                  retry: 'transient'
+                  retry: 'transient',
+                  outcome: 'refused'
                 })
               )
           }}

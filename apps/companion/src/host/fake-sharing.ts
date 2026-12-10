@@ -56,7 +56,7 @@ import type {
 
 function refuse(code: string, message: string): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a command's failure crosses as data
-  throw new FakeHostError(code, message).toPayload()
+  throw new FakeHostError(code, message, 'refused').toPayload()
 }
 
 /** The identities and the clock the sharing is written against. */
@@ -324,7 +324,7 @@ export class ScriptedSharing implements FakeSharing {
         release()
       },
       refuse: (code, message) => {
-        fail(new FakeHostError(code, message).toPayload())
+        fail(new FakeHostError(code, message, 'refused').toPayload())
       }
     }
   }

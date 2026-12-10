@@ -248,7 +248,8 @@ describe('revoking a device', () => {
           code: sent.code,
           message: sent.message,
           user_action: sent.user_action,
-          retry: 'transient'
+          retry: 'transient',
+          outcome: 'refused'
         })
       )
       const row = await rowOf('the-phone')

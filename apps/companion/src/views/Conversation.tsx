@@ -112,8 +112,8 @@ import {
   applyReceipt,
   describeState,
   failed,
-  leavesOutcomeUnknown,
   outcomeMessage,
+  outcomeOf,
   outcomeTone,
   queued,
   reconnectBanner,
@@ -121,6 +121,7 @@ import {
   sendOutcomeOf,
   settled,
   unconfirmedReason,
+  UNKNOWN_OUTCOME_WORDS,
   wasRefused,
   type Submission
 } from '../model/receipts'
@@ -473,14 +474,19 @@ export function Conversation({
       // which is the one `sendAnyway` has just read. With nothing of that kind to name it names
       // nothing, and the host decides.
       const quote = anyway && action === 'submit' ? named : null
-      const dispatch = () =>
-        action === 'submit'
+      // Whether the request has left: it does with the composer's own call, and not before (the claim
+      // of the stored draft comes first, and a failure of that left nothing).
+      let sent = false
+      const dispatch = () => {
+        sent = true
+        return action === 'submit'
           ? port.composerSubmit({ target, draft_id: null, text: typed }, undefined, quote ?? undefined)
           : action === 'queue'
             ? port.composerQueue({ target, draft_id: null, text: typed })
             : action === 'steer'
               ? port.composerSteer({ target, turn_id: turn, text: typed })
               : port.composerInterrupt({ target: now, turn_id: turn })
+      }
       // A prompt is sent only once the stored draft is this window's to send: another window that
       // holds the same draft claims it first, and the other one sends nothing.
       const call = sending === null ? dispatch() : sending.claimed.then(dispatch)
@@ -525,19 +531,20 @@ export function Conversation({
           // once, so the person sees what it says now and the next quote is that action's.
           if (code === 'DRAFT_CONFLICT') receiptReads.noteRefusal(failureWords(error))
           if (anyway && code === 'DRAFT_CONFLICT') receiptReads.askAgain(sessionId)
+          const known = outcomeOf(error, sent)
           const failure = { code, message: failureMessage(error), retry: failureRetry(error) }
           update((current) => ({
             ...current,
             submissions: current.submissions.map((submission) =>
-              submission.localId === local.localId ? failed(submission, failure) : submission
+              submission.localId === local.localId ? failed(submission, known, failure) : submission
             )
           }))
-          // An outcome the host could not establish is never given back as a refusal: the prompt
-          // ends as unknown, as one answered with only its identity does, and its text stays held
-          // until the person has checked what became of it.
-          const unknown = leavesOutcomeUnknown(failure)
+          // A request of which nothing is known is never given back as a refusal: the prompt ends as
+          // unknown, as one answered with only its identity does, and its text stays held until the
+          // person has checked what became of it.
+          const unknown = known === 'unknown'
           if (!unknown) returnRefusedText(local.localId, sending)
-          say(failureMessage(error), 'danger')
+          say(unknown ? UNKNOWN_OUTCOME_WORDS : failureMessage(error), 'danger')
           end(unknown ? 'unknown' : 'refused')
         })
         .finally(refresh)
@@ -766,6 +773,9 @@ export function Conversation({
     [port, update, say]
   )
 
+  // The controls whose last press failed so that nothing is known of what it did. An action has no
+  // fence on the host, so such a control is not pressed again from this view: the host may have run it.
+  const unsureControls = useRef(new Set<string>())
   const invoke = useCallback(
     (control: Control, under: DrawnUnder | null, input: string | null) => {
       const call = invocationOf(control, sessionId, live, agent.binding, under, input)
@@ -773,12 +783,22 @@ export function Conversation({
         say(call.because, 'danger')
         return
       }
+      if (unsureControls.current.has(control.id)) {
+        say(UNKNOWN_OUTCOME_WORDS, 'danger')
+        return
+      }
+      // The request leaves with the call, and not before: a refusal to build it above left nothing.
       port
         .pluginActionInvoke(call.params)
         .then((result) => {
           say(outcomeMessage(control.label, result), outcomeTone(result))
         })
         .catch((error: unknown) => {
+          if (outcomeOf(error, true) === 'unknown') {
+            unsureControls.current.add(control.id)
+            say(UNKNOWN_OUTCOME_WORDS, 'danger')
+            return
+          }
           say(failureMessage(error), 'danger')
         })
     },

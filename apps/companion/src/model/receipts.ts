@@ -290,33 +290,60 @@ export function applyReceipt(submission: Submission, receipt: Receipt): Submissi
 }
 
 /**
- * Records a failure the request itself produced.
- *
- * `retry` is the retry category of the host's code, as native code hands it over, or null for a
- * failure that is not a host's. Only a definite word is a refusal. A submission whose outcome the
- * host could not confirm stays unknown: the interface asks what became of it rather than telling
- * the person it failed. One the host cannot take for now is not taken, and is not called refused:
- * it may be sent again.
+ * What is known of a request that failed, as native code says it (the `outcome` of its failure):
+ * `refused` is that the computer answered and refused it, `not_sent` is proof that nothing of it
+ * left this device, and `unknown` is everything else, a lost answer among it. Only the first two
+ * let the person ask again.
  */
-export function failed(
-  submission: Submission,
-  error: { code: string; message: string; retry: string | null }
-): Submission {
-  const state: InputState = leavesOutcomeUnknown(error)
-    ? 'unknown'
-    : error.retry === 'transient'
-      ? 'not_taken'
-      : 'refused'
-  return { ...submission, state, error: { code: error.code, message: error.message } }
+export type Known = 'refused' | 'not_sent' | 'unknown'
+
+/** Whether a value is one of the three words of `Known`. */
+export function isKnown(value: unknown): value is Known {
+  return value === 'refused' || value === 'not_sent' || value === 'unknown'
 }
 
 /**
- * Whether a failure the request itself produced says the host could not establish what became of
- * it. The prompt that failed so ends as unknown, not as refused: its text is not handed back for a
- * plain resend, which could make the work happen twice.
+ * What the page says of a request of which nothing is known. It offers nothing again: a retry
+ * sentence would, and so the words of a failure are not used for it.
  */
-export function leavesOutcomeUnknown(error: { code: string; retry: string | null }): boolean {
-  return error.code === 'OUTCOME_UNKNOWN' || error.retry === 'outcome_unknown'
+export const UNKNOWN_OUTCOME_WORDS = 'Not known what became of that.'
+
+/**
+ * What is known of a request whose call failed with `failure`: the ONE reader of it.
+ *
+ * `sent` is whether the request had left with the call: a caller sets it where the act's own call
+ * is made, and not for a read that comes before. Before then the act never ran, so nothing was
+ * sent whatever failed, and a failed read never holds the act. After it the failure's own word
+ * decides; a value that carries none (a throw of the platform or of the page, a call that was cut
+ * off) says nothing of what the computer did, so it is unknown.
+ */
+export function outcomeOf(failure: unknown, sent: boolean): Known {
+  if (!sent) return 'not_sent'
+  const word = typeof failure === 'object' && failure !== null ? (failure as { outcome?: unknown }).outcome : undefined
+  return isKnown(word) ? word : 'unknown'
+}
+
+/**
+ * Records a failure the request itself produced, with what is known of it (`outcomeOf`).
+ *
+ * `retry` is the retry category of the host's code, as native code hands it over. Only the
+ * computer's definite word is a refusal. A submission of which nothing is known stays unknown: the
+ * interface asks what became of it rather than telling the person it failed. One the computer
+ * cannot take for now, or that never left, is not taken, and is not called refused: it may be sent
+ * again.
+ */
+export function failed(
+  submission: Submission,
+  known: Known,
+  error: { code: string; message: string; retry: string | null }
+): Submission {
+  const state: InputState =
+    known === 'unknown'
+      ? 'unknown'
+      : known === 'not_sent' || error.retry === 'transient'
+        ? 'not_taken'
+        : 'refused'
+  return { ...submission, state, error: { code: error.code, message: error.message } }
 }
 
 /** A reason as the first word of a sentence. */

@@ -25,7 +25,11 @@ import { Banner, Button, Sheet } from '../components/ui'
 import { useApp } from '../app/state'
 import { failureMessage, watch } from '../host/port'
 import { ask } from '../mobile/model/call'
-import { answeredState, outcomeMessage } from '../model/receipts'
+import { answeredState, outcomeMessage, outcomeOf } from '../model/receipts'
+
+/** What the form says when nothing is known of whether the session started. */
+const UNKNOWN_TITLE = 'Not known whether the session was created'
+const UNKNOWN_DETAIL = 'The list of sessions shows it if it began.'
 
 /** The two shells a session can run. */
 export type ShellMode = SessionCreateParams['shell_mode']
@@ -102,6 +106,8 @@ export function NewSession({
   const [chosen, setChosen] = useState<ShellMode | null>(null)
   const [host, setHost] = useState<HostInfoResult | null>(null)
   const [unread, setUnread] = useState<string | null>(null)
+  // A request of which nothing is known was sent from this opening: it is not sent again from it.
+  const [unsure, setUnsure] = useState(false)
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
     // A sheet that opens again starts on this opening's own answer from the host: not on the last
@@ -112,6 +118,7 @@ export function NewSession({
       setChosen(null)
       setHost(null)
       setUnread(null)
+      setUnsure(false)
     }
   }
   const [creating, setCreating] = useState(false)
@@ -140,7 +147,7 @@ export function NewSession({
 
   const mode: ShellMode = chosen ?? host?.default_shell_mode?.mode ?? PRODUCT_DEFAULT
   const cwd = directory.trim()
-  const ready = host !== null && cwd.length > 0 && !creating
+  const ready = host !== null && cwd.length > 0 && !creating && !unsure
 
   const create = () => {
     if (host === null || cwd.length === 0) return
@@ -166,10 +173,20 @@ export function NewSession({
     }
     setCreating(true)
     setRefusal(null)
+    // A request of which nothing is known may have started the session: the form offers nothing
+    // again, and the list of sessions shows the session if it began.
+    const leftUnknown = (): void => {
+      setUnsure(true)
+      setRefusal({ title: UNKNOWN_TITLE, detail: UNKNOWN_DETAIL, unqualified: false })
+    }
     port
       .sessionCreate(params, {})
       .then((answer) => {
         const created = answer.value?.session ?? null
+        if (answeredState(answer) === 'unknown') {
+          leftUnknown()
+          return
+        }
         if (answeredState(answer) !== 'applied' || created === null) {
           setRefusal({
             title: 'The session was not created',
@@ -184,6 +201,11 @@ export function NewSession({
         go({ view: 'session', sessionId: created.session_id, pane: 'semantic' })
       })
       .catch((error: unknown) => {
+        // The request left with the call above, so what the failure says of it decides.
+        if (outcomeOf(error, true) === 'unknown') {
+          leftUnknown()
+          return
+        }
         const unqualified =
           mode === 'managed' &&
           typeof error === 'object' &&

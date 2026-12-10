@@ -592,7 +592,9 @@ describe('the sheet that starts a session from the phone', () => {
       ...port,
       sessionCreate: () => {
         creates += 1
-        return Promise.reject(new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.').toPayload())
+        return Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown').toPayload()
+        )
       }
     })
     const dialog = await openSheet()
@@ -612,7 +614,7 @@ describe('the sheet that starts a session from the phone', () => {
       ...port,
       sessionCreate: () => {
         creates += 1
-        return Promise.reject(new FakeHostError('SESSION_LIMIT', 'No room for another session.').toPayload())
+        return Promise.reject(new FakeHostError('SESSION_LIMIT', 'No room for another session.', 'refused').toPayload())
       }
     })
     const dialog = await openSheet()

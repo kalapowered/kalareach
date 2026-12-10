@@ -13,15 +13,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useApp } from '../../app/state'
 import { useLaunchSurface, type LaunchSurfaceOptions } from '../../app/launch-surface'
-import {
-  failureCode,
-  failureRetry,
-  failureWords,
-  type LaunchPress,
-  type LaunchSurfaceReading
-} from '../../host/port'
+import { failureCode, failureWords, type LaunchPress, type LaunchSurfaceReading } from '../../host/port'
 import { pressRefusal, type LaunchOffer } from '../../model/launch'
-import { leavesOutcomeUnknown } from '../../model/receipts'
+import { outcomeOf } from '../../model/receipts'
 import { chipsDrawing, type ChipsDrawing } from './launch-chips'
 
 /** The terminal view's own link: where the surface is read and a launch is pressed. */
@@ -118,14 +112,12 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
           expected_buffer_revision: drawn.bufferRevision
         })
         .then(finish, (failure: unknown) => {
-          // A launch the host could not confirm is never called refused, whether the host says so
-          // by the code or by the retry category of its code.
-          const code = failureCode(failure)
-          const unknown = leavesOutcomeUnknown({
-            code: code ?? 'REQUEST_FAILED',
-            retry: failureRetry(failure)
-          })
-          say(pressRefusal(code, failureWords(failure), unknown, drawn.shell), 'danger')
+          // The press is the launch's own call, so the request has left with it. A launch of which
+          // nothing is known is never called refused.
+          say(
+            pressRefusal(failureCode(failure), failureWords(failure), outcomeOf(failure, true), drawn.shell),
+            'danger'
+          )
           finish()
         })
       return true

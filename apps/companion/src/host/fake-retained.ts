@@ -61,7 +61,7 @@ interface Entry {
 
 function refuse(code: string, message: string): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a command's failure crosses as data
-  throw new FakeHostError(code, message).toPayload()
+  throw new FakeHostError(code, message, 'refused').toPayload()
 }
 
 /** A confirmation, as native code holds it between the person's yes and the deletion. */

@@ -28,14 +28,13 @@ import type { PinnedRequest } from './Approvals'
 import {
   failureCode,
   failureMessage,
-  failureRetry,
   watch,
   type KeptAnswer,
   type SettledAnswer,
   type Watch
 } from '../host/port'
 import { ask } from '../mobile/model/call'
-import { leavesOutcomeUnknown } from '../model/receipts'
+import { outcomeOf, UNKNOWN_OUTCOME_WORDS } from '../model/receipts'
 import {
   EMPTY_FORM,
   answerOf,
@@ -160,6 +159,10 @@ export function QuestionRequests({
   const setForms = questionForms.update
   const [refusals, setRefusals] = useState<Readonly<Record<string, string>>>({})
   const [answering, setAnswering] = useState<string | null>(null)
+  // The questions whose answer may have reached the host and that no read has dropped since (the
+  // phone's sheet keeps its own lock, `pin.locked`): their controls stay still, so that no second
+  // answer goes where the first may have been taken.
+  const [unsure, setUnsure] = useState<ReadonlySet<string>>(() => new Set())
   // The earlier send of an answer, by question, whose outcome the host could not establish and which
   // the person has been shown: the next press names it.
   const [shownSends, setShownSends] = useState<Readonly<Record<string, string>>>({})
@@ -215,12 +218,13 @@ export function QuestionRequests({
   const notAnsweredHere = (question: Question, mayHaveArrived = false, attempt?: number) => {
     // The host took no answer, so the question can be answered again. On the phone's sheet a failure
     // the host could not account for may have carried it: the question stays locked, and a read that
-    // finds it gone is not taken to be another's answer. The page of every question closes it as it
-    // always did.
+    // finds it gone is not taken to be another's answer. The page of every question keeps its own
+    // lock until a read no longer lists the question, and closes it as it always did.
     if (mayHaveArrived && pin !== undefined) {
       pin.settled(question.question_id, 'unsure', attempt)
       return
     }
+    if (mayHaveArrived) setUnsure((held) => new Set(held).add(question.question_id))
     pin?.unlock(question.question_id, attempt)
     answeredHere.current.delete(question.question_id)
     if (!listed.current.some((each) => each.question_id === question.question_id)) {
@@ -361,9 +365,12 @@ export function QuestionRequests({
         onAnswered?.()
       })
       .catch((error: unknown) => {
-        const words = refusalWords(error, failureMessage(error))
+        // The answer left with the call above. Only the computer's refusal is its word that the
+        // question is over; a failure of which nothing is known may have carried the answer.
+        const known = outcomeOf(error, true)
+        const words = known === 'unknown' ? UNKNOWN_OUTCOME_WORDS : refusalWords(error, failureMessage(error))
         const code = failureCode(error)
-        if (code === 'QUESTION_RESOLVED' || code === 'QUESTION_EXPIRED') {
+        if (known === 'refused' && (code === 'QUESTION_RESOLVED' || code === 'QUESTION_EXPIRED')) {
           pin?.unlock(question.question_id, attempt)
           answeredHere.current.delete(question.question_id)
           setClosed((current) => ({
@@ -377,11 +384,7 @@ export function QuestionRequests({
           return
         }
         setRefusals((current) => ({ ...current, [question.question_id]: words }))
-        notAnsweredHere(
-          question,
-          leavesOutcomeUnknown({ code: code ?? 'REQUEST_FAILED', retry: failureRetry(error) }),
-          attempt
-        )
+        notAnsweredHere(question, known === 'unknown', attempt)
         // A new answer replaces the one kept before it when it is recorded, and a refusal of it
         // removes the new one: the kept answers are read again to show what is left.
         keptChanged()
@@ -405,6 +408,17 @@ export function QuestionRequests({
   // The sheet is told which questions the last read listed, and draws only the one it chose.
   const onListed = pin?.onListed
   const reported = useRef<unknown>(null)
+  // A read that no longer lists a question is the evidence that frees it: it was taken, or ended.
+  const [readBefore, setReadBefore] = useState(shown)
+  if (shown !== readBefore) {
+    setReadBefore(shown)
+    if (shown !== null) {
+      const listed = shown.questions.map((each) => each.question_id)
+      if (![...unsure].every((id) => listed.includes(id))) {
+        setUnsure(new Set([...unsure].filter((id) => listed.includes(id))))
+      }
+    }
+  }
   useEffect(() => {
     if (onListed !== undefined && shown !== null) {
       // What the sheet learns of the locks comes from a read, once; a question that ended here since
@@ -452,7 +466,9 @@ export function QuestionRequests({
         const form = formOf(question)
         const made = answerOf(question, form)
         const busy =
-          answering === question.question_id || (pin?.locked.has(question.question_id) ?? false)
+          answering === question.question_id ||
+          unsure.has(question.question_id) ||
+          (pin?.locked.has(question.question_id) ?? false)
         const problem = 'problem' in made ? made.problem : null
         const note = refusals[question.question_id] ?? null
         const idBase = `question-${question.question_id}`
@@ -751,6 +767,8 @@ export function KeptAnswers({
   const [settled, setSettled] = useState<ReadonlyMap<string, SettledAnswer>>(new Map())
   const [named, setNamed] = useState<ReadonlyMap<string, ReactNode>>(new Map())
   const [busy, setBusy] = useState<string | null>(null)
+  // The kept answers whose send is of unknown outcome and that no read has dropped since.
+  const [unsure, setUnsure] = useState<ReadonlySet<string>>(() => new Set())
   const reads = useRef<Watch | null>(null)
   const again = useRef<() => void>(() => undefined)
 
@@ -768,6 +786,10 @@ export function KeptAnswers({
         setFailure(null)
         const here = new Set(all.map((each) => each.question_id))
         setSettled((held) => new Map([...held].filter(([id]) => here.has(id))))
+        // A send of unknown outcome is freed by a read that no longer lists the answer.
+        setUnsure((held) =>
+          [...held].every((id) => here.has(id)) ? held : new Set([...held].filter((id) => here.has(id)))
+        )
         const sessions = [...new Set(all.map((each) => each.session_id))]
         // Each session's answer is applied as it arrives, so one that does not answer holds nothing.
         await Promise.all(
@@ -876,10 +898,15 @@ export function KeptAnswers({
           kept={each}
           settled={settled.get(each.question_id) ?? null}
           where={named.get(each.session_id) ?? null}
-          busy={busy === each.question_id || (sends?.has(each.session_id, each.question_id) ?? false)}
+          busy={
+            busy === each.question_id ||
+            unsure.has(each.question_id) ||
+            (sends?.has(each.session_id, each.question_id) ?? false)
+          }
           onSend={() => {
             setBusy(each.question_id)
             sends?.lock(each.session_id, each.question_id)
+            let unclear = false
             // An uncertain earlier send the page has shown in the kept answer's standing is the one
             // this press names.
             const standing = settled.get(each.question_id)
@@ -912,11 +939,21 @@ export function KeptAnswers({
                 }
               })
               .catch((error: unknown) => {
+                // The send left with the call above. A failure of which nothing is known may have
+                // carried the answer: its row stays locked until a read no longer lists it.
+                if (outcomeOf(error, true) === 'unknown') {
+                  unclear = true
+                  setUnsure((held) => new Set(held).add(each.question_id))
+                  say(UNKNOWN_OUTCOME_WORDS, 'danger')
+                  return
+                }
                 say(keptRefusalWords(error, failureMessage(error)), 'danger')
               })
               .finally(() => {
                 setBusy(null)
-                sends?.unlock(each.session_id, each.question_id)
+                // The phone's sheet holds a send until a read drops it: the lock of a taken answer.
+                if (unclear) sends?.taken(each.session_id, each.question_id)
+                else sends?.unlock(each.session_id, each.question_id)
                 keptChanged()
               })
           }}

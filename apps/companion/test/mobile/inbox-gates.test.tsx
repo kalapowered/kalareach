@@ -58,7 +58,8 @@ const REFUSAL: HostError = receivedFailure({
   code: 'PERMISSION_DENIED',
   message: 'this device may not read this host',
   user_action: 'fix_configuration',
-  retry: 'configuration_change'
+  retry: 'configuration_change',
+  outcome: 'refused'
 })
 
 function item(key: string, summary: string): AttentionItem {

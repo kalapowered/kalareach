@@ -88,10 +88,13 @@ import { fakeRetryOf } from './fake-retry'
 import { receivedFailure } from './tauri'
 import type { GrantNotices, SessionAgents, Settled } from './port'
 
-/** A refusal in the form a command's refusal arrives: data rather than an Error. */
+/**
+ * The computer's refusal in the form a command's refusal arrives: data rather than an Error. It
+ * answered, and refused (`refused`).
+ */
 function refuse(code: string, message: string): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a command's failure crosses as data
-  throw receivedFailure({ code, message, user_action: 'nothing', retry: fakeRetryOf(code) })
+  throw receivedFailure({ code, message, user_action: 'nothing', retry: fakeRetryOf(code), outcome: 'refused' })
 }
 
 /** The identities and the clock the records are written against. */

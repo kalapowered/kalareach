@@ -51,7 +51,8 @@ function refusalThenRecovery(controls: FakeHostControls): void {
       code: 'PERMISSION_DENIED',
       message: 'The host would not take this device.',
       user_action: 'nothing',
-      retry: 'no_retry'
+      retry: 'no_retry',
+      outcome: 'refused'
     }),
     request: 'connection'
   })

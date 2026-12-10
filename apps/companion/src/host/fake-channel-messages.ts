@@ -34,9 +34,13 @@ export const FAKE_CHANNEL_LIMITS = { entries: 10_000, bytes: 64 * 1024 * 1024, h
 /** The key a store writes under when it is given a disk. */
 export const FAKE_CHANNEL_MESSAGES_KEY = 'kr.fake.channel-messages'
 
+/**
+ * A failure of this device's own store in the shape native code rejects with: no computer answered,
+ * and no request left the phone (`not_sent`).
+ */
 function refuse(code: string, message: string): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a refusal is data, as native code's is
-  throw receivedFailure({ code, message, user_action: 'nothing', retry: fakeRetryOf(code) })
+  throw receivedFailure({ code, message, user_action: 'nothing', retry: fakeRetryOf(code), outcome: 'not_sent' })
 }
 
 interface Entry extends StoredChannelMessage {

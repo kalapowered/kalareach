@@ -875,7 +875,8 @@ describe('what a build must not let happen twice (KR-ACC-012)', () => {
             code: 'OUTCOME_UNKNOWN',
             message: 'OUTCOME_UNKNOWN: the connection ended after the request was sent',
             user_action: 'check_the_outcome',
-            retry: 'outcome_unknown'
+            retry: 'outcome_unknown',
+            outcome: 'unknown'
           })
         )
     }

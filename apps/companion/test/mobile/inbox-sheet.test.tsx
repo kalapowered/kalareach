@@ -274,7 +274,8 @@ function scripted({
           code: 'OUTCOME_UNKNOWN',
           message: 'The host could not confirm what became of the answer',
           user_action: 'none',
-          retry: 'outcome_unknown'
+          retry: 'outcome_unknown',
+          outcome: 'unknown'
         })
       }
       if (state.holdsAnswer) {
@@ -298,7 +299,8 @@ function scripted({
           code: 'OUTCOME_UNKNOWN',
           message: 'The host could not confirm what became of the answer',
           user_action: 'none',
-          retry: 'outcome_unknown'
+          retry: 'outcome_unknown',
+          outcome: 'unknown'
         })
       }
       if (state.reviseOnSend) {

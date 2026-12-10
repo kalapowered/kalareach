@@ -373,7 +373,7 @@ describe('when the host does not apply the close', () => {
   it('says the host’s reason in the sheet, which stays, when the host refuses', async () => {
     const { closes, onClosed } = draw({
       close: () =>
-        Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.').toPayload())
+        Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', 'refused').toPayload())
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
@@ -387,7 +387,7 @@ describe('when the host does not apply the close', () => {
   /** The host's refusal as the boundary makes it, with a word of what the person can do about it. */
   const refusal = (): Promise<never> =>
     Promise.reject(
-      new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', 'pair_again').toPayload()
+      new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', 'refused', 'pair_again').toPayload()
     )
 
   it('says what the person can do after the host’s words, in the sheet', async () => {
@@ -835,7 +835,9 @@ describe('a close that left and of which nobody knows what became', () => {
   it('goes the same way where a failure that came through the boundary says the outcome is unknown', async () => {
     const { closes, onClosed } = draw({
       close: () =>
-        Promise.reject(new FakeHostError('OUTCOME_UNKNOWN', 'The host could not establish what became of it.').toPayload())
+        Promise.reject(
+          new FakeHostError('OUTCOME_UNKNOWN', 'The host could not establish what became of it.', 'unknown').toPayload()
+        )
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
@@ -868,7 +870,7 @@ describe('a close that left and of which nobody knows what became', () => {
   it('offers the close again after a refusal that came through the boundary, and that is a refusal, not an unknown outcome', async () => {
     const { closes } = draw({
       close: () =>
-        Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.').toPayload())
+        Promise.reject(new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', 'refused').toPayload())
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))

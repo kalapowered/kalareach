@@ -30,7 +30,7 @@ import { useApp } from '../app/state'
 import type { LaunchSurfaceReads } from '../app/launch-surface'
 import { TechnicalWord } from '../components/TechnicalWord'
 import { Button, CommitButton } from '../components/ui'
-import { failureCode, failureRetry, failureWords, type LaunchPress } from '../host/port'
+import { failureCode, failureWords, type LaunchPress } from '../host/port'
 import { commandLine } from '../model/command-line'
 import { holds, offersOf, WORDS, type SavedOffer } from '../model/launch-commands'
 import {
@@ -40,7 +40,7 @@ import {
   type LaunchOffer,
   type LaunchOffers
 } from '../model/launch'
-import { leavesOutcomeUnknown } from '../model/receipts'
+import { outcomeOf } from '../model/receipts'
 
 /** The words of a command as the person would type it, for the shell the session runs. */
 function typed(offer: LaunchOffer, shell: LaunchShell | null): string {
@@ -83,7 +83,7 @@ export function LaunchSurface({
   // is taken to say anything of, and how it ended.
   const [settled, setSettled] = useState<{
     readonly after: number
-    readonly ended: 'installed' | 'refused' | 'unconfirmed'
+    readonly ended: 'installed' | 'refused' | 'not_sent' | 'unconfirmed'
   } | null>(null)
   const [shown, setShown] = useState<string | null>(null)
 
@@ -226,9 +226,11 @@ export function LaunchSurface({
               ? 'The prompt changed since these were drawn. Nothing will be typed into it.'
               : settled?.ended === 'refused' && !readSince
                 ? 'The last launch was refused. Reading the prompt again.'
-                : settled?.ended === 'unconfirmed' && !readSince
-                  ? 'The terminal could not confirm the last launch. Reading the prompt again.'
-                  : null
+                : settled?.ended === 'not_sent' && !readSince
+                  ? 'The last launch did not leave this device. Reading the prompt again.'
+                  : settled?.ended === 'unconfirmed' && !readSince
+                    ? 'The terminal could not confirm the last launch. Reading the prompt again.'
+                    : null
       // Presses a command on the link the surface was read on, and tells how it ended.
       const start = (label: string, command: LaunchPress['command']): void => {
         if (!lit || press === null || drawn.kind !== 'live') return
@@ -246,15 +248,14 @@ export function LaunchSurface({
           },
           (failure: unknown) => {
             setPressing(false)
-            // A launch the host could not confirm is never called refused, whether the host says
-            // so by the code or by the retry category of its code.
-            const code = failureCode(failure)
-            const unknown = leavesOutcomeUnknown({
-              code: code ?? 'REQUEST_FAILED',
-              retry: failureRetry(failure)
+            // The press is the launch's own call, so the request has left with it. A launch of which
+            // nothing is known is never called refused.
+            const known = outcomeOf(failure, true)
+            setSettled({
+              after: newest(),
+              ended: known === 'unknown' ? 'unconfirmed' : known === 'not_sent' ? 'not_sent' : 'refused'
             })
-            setSettled({ after: newest(), ended: unknown ? 'unconfirmed' : 'refused' })
-            say(pressRefusal(code, failureWords(failure), unknown, drawn.shell), 'danger')
+            say(pressRefusal(failureCode(failure), failureWords(failure), known, drawn.shell), 'danger')
             again()
           }
         )

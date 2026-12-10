@@ -23,7 +23,8 @@ describe('the Sync panel when the sync service has no capacity', () => {
           code: sent.code,
           message: sent.message,
           user_action: sent.user_action,
-          retry: 'transient'
+          retry: 'transient',
+          outcome: 'refused'
         })
       )
       render(

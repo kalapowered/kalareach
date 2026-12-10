@@ -575,7 +575,8 @@ describe('what the screen says when it ends a call', () => {
           code: 'RESOURCE_UNAVAILABLE',
           message: 'RESOURCE_UNAVAILABLE: No answer.',
           user_action: 'wait',
-          retry: 'transient'
+          retry: 'transient',
+          outcome: 'refused'
         })
       })
     )

@@ -158,11 +158,13 @@ export function decodeParams<T>(params: unknown, shape: Shape): T {
   const problem = problemOf(params, shape, '')
   if (problem !== null) {
     // A command's failure arrives as data rather than as an Error, because that is what crosses
-    // the boundary from the native backend.
+    // the boundary from the native backend. Native code reads the parameters before it sends
+    // anything: nothing left the phone.
     // eslint-disable-next-line @typescript-eslint/only-throw-error -- see above
     throw new FakeHostError(
       'INVALID_ARGUMENT',
-      `those are not this operation's parameters: ${problem}`
+      `those are not this operation's parameters: ${problem}`,
+      'not_sent'
     ).toPayload()
   }
   return params as T

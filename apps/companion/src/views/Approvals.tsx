@@ -28,7 +28,7 @@ import { AGENT_READ_CADENCE_MS } from '../app/agent'
 import { readOnCadence } from '../app/cadence'
 import { useConnectionRights } from '../app/rights'
 import { useApp } from '../app/state'
-import { failureCode, failureMessage, failureRetry, watch, type Watch } from '../host/port'
+import { failureMessage, failureRetry, watch, type Watch } from '../host/port'
 import type { Choice, Emphasis } from '../mobile/approval-emphasis/choose'
 import { ask } from '../mobile/model/call'
 import {
@@ -49,9 +49,10 @@ import {
   CHANNEL_ANSWER_WORDS,
   channelAnswersRest,
   endsAsChannelEnd,
-  leavesOutcomeUnknown,
   outcomeMessage,
-  outcomeTone
+  outcomeOf,
+  outcomeTone,
+  UNKNOWN_OUTCOME_WORDS
 } from '../model/receipts'
 
 /** How much of a request's original bytes is shown before the rest is counted instead. */
@@ -336,6 +337,10 @@ export function ApprovalRequests({
   )
   // The request whose answer is on its way: its controls stand still until the host has answered.
   const [answering, setAnswering] = useState<string | null>(null)
+  // The requests whose answer may have reached the host and that no read has dropped since (the
+  // phone's sheet keeps its own lock, `pin.locked`): their controls stay still, so that no second
+  // answer goes where the first may have been taken.
+  const [unsure, setUnsure] = useState<ReadonlySet<string>>(() => new Set())
   // Every read, on opening, on the cadence, after an answer and on a retry, goes through one
   // cadence under one watch: one read at a time, only the newest read's answer shown.
   const reads = useRef<Watch | null>(null)
@@ -517,14 +522,16 @@ export function ApprovalRequests({
         say(outcomeMessage(`You chose “${decision.label}”`, settled), outcomeTone(settled))
       })
       .catch((error: unknown) => {
-        // A failure the host could not account for may have carried the answer: the lock stays.
-        const unknown = leavesOutcomeUnknown({
-          code: failureCode(error) ?? 'REQUEST_FAILED',
-          retry: failureRetry(error)
-        })
-        if (unknown) pin?.settled(request.resource.resource_id, 'unsure', attempt)
-        else pin?.unlock(request.resource.resource_id, attempt)
-        say(failureMessage(error), 'danger')
+        // The answer left with the call above. A failure of which nothing is known may have carried
+        // it: the lock stays, on the phone's sheet and on a list alike, until a read no longer lists
+        // the request. Only the computer's refusal, or proof that nothing was sent, frees it.
+        const id = request.resource.resource_id
+        const unknown = outcomeOf(error, true) === 'unknown'
+        if (unknown) {
+          pin?.settled(id, 'unsure', attempt)
+          if (pin === undefined) setUnsure((held) => new Set(held).add(id))
+        } else pin?.unlock(id, attempt)
+        say(unknown ? UNKNOWN_OUTCOME_WORDS : failureMessage(error), 'danger')
       })
       .finally(() => {
         setAnswering(null)
@@ -539,6 +546,17 @@ export function ApprovalRequests({
   // The sheet is told which requests the last read listed, and draws only the one it chose.
   const onListed = pin?.onListed
   const reported = useRef<unknown>(null)
+  // A read that no longer lists a request is the evidence that frees it: it was taken, or ended.
+  const [readBefore, setReadBefore] = useState(shown)
+  if (shown !== readBefore) {
+    setReadBefore(shown)
+    if (shown !== null) {
+      const listed = shown.requests.map((each) => each.resource.resource_id)
+      if (![...unsure].every((id) => listed.includes(id))) {
+        setUnsure(new Set([...unsure].filter((id) => listed.includes(id))))
+      }
+    }
+  }
   useEffect(() => {
     if (onListed !== undefined && shown !== null) {
       const fresh = reported.current !== shown
@@ -649,7 +667,9 @@ export function ApprovalRequests({
         const decoding = inspection.decoding
         const source = sourceText(decoding.source_bytes)
         const busy =
-          answering === resource.resource_id || (pin?.locked.has(resource.resource_id) ?? false)
+          answering === resource.resource_id ||
+          unsure.has(resource.resource_id) ||
+          (pin?.locked.has(resource.resource_id) ?? false)
         const readBy = (
           <>
             Read by <TechnicalWord text={decoding.plugin_id} /> from{' '}

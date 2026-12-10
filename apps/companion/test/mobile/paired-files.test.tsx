@@ -1058,7 +1058,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
   it('leaves the files bound to the draft and the text where it is when the host refuses it', async () => {
     const { controls, person, port } = await withFileAndText()
     vi.spyOn(port, 'composerQueue').mockRejectedValue(
-      receivedFailure({ code: 'DRAFT_CONFLICT', message: 'The conversation moved on.', user_action: 'none', retry: 'no_retry' })
+      receivedFailure({ code: 'DRAFT_CONFLICT', message: 'The conversation moved on.', user_action: 'none', retry: 'no_retry', outcome: 'refused' })
     )
 
     await person.click(await reach(person, 'Queue'))

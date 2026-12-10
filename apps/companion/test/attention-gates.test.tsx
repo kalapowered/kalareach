@@ -31,7 +31,8 @@ const REFUSAL: HostError = receivedFailure({
   code: 'PERMISSION_DENIED',
   message: 'this device may not read this host',
   user_action: 'fix_configuration',
-  retry: 'configuration_change'
+  retry: 'configuration_change',
+  outcome: 'refused'
 })
 
 const NOT_READ = 'This list could not be read'
