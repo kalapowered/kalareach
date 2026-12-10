@@ -795,13 +795,16 @@ async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_aske
     let phone = phone_on(data, &host);
     let companion = &phone.companion;
 
-    until_told(
+    let told = until_told(
         companion,
         "could not read which computer it uses",
         TAKEN_WITHIN,
     )
-    .await
-    .expect("a decision ran at the open and told that the file cannot be read");
+    .await;
+    assert!(
+        told.is_some(),
+        "a decision ran at the open and told that the file cannot be read"
+    );
     host.stop().await;
 }
 
