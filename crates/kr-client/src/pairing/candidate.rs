@@ -1585,7 +1585,9 @@ impl Pairing {
     /// The first write of a completion, which makes its pairing exist: the host is recorded only
     /// while the attempt file still is this attempt's own. An attempt that was ended in the
     /// meantime ends as removed, and one that a newer pairing replaced ends as overtaken; neither
-    /// writes anything.
+    /// writes anything. An attempt whose host the person forgot, where the forget could not end the
+    /// attempt, ends as removed too, and its file is cleared while it still is this attempt's own: a
+    /// clear that fails leaves the forget's mark, which keeps the computer out.
     fn first_write(
         &self,
         pending: &PendingAttempt,
@@ -1593,7 +1595,7 @@ impl Pairing {
     ) -> Result<(), PairingFailure> {
         match self.hosts.record_first(host.clone(), pending.key())? {
             FirstWrite::Recorded => Ok(()),
-            FirstWrite::AttemptGone => Err(self.removed(pending)),
+            FirstWrite::AttemptGone | FirstWrite::Forgotten => Err(self.removed(pending)),
             FirstWrite::NewerAttempt => Err(Self::newer_pairing_started()),
         }
     }
@@ -3243,6 +3245,9 @@ mod tests {
         Stuck,
         /// Another invitation's attempt for the same host is kept, as a newer one leaves it.
         Newer,
+        /// The attempt is kept and reads, and the host is forgotten and not listed: the forget found
+        /// the attempt file unreadable for a moment, so it wrote a mark and left the file.
+        Forgotten,
     }
 
     /// How a scripted run begins.
@@ -4131,6 +4136,24 @@ mod tests {
                 .hosts
                 .keep_attempt(&another_attempt(&pending))
                 .expect("the newer attempt is kept"),
+            Attempt::Forgotten => {
+                pairing
+                    .hosts
+                    .keep_attempt(&pending)
+                    .expect("the attempt is kept");
+                let file = watch.join("attempt.json");
+                let readable = std::fs::read(&file).expect("the attempt's file");
+                std::fs::write(&file, b"this is not an attempt")
+                    .expect("a file that cannot be read");
+                pairing
+                    .hosts
+                    .forget_if(
+                        pending.host_device_id,
+                        DeviceId::new(Uuid::from_bytes([7; 16])),
+                    )
+                    .expect("the forget answers");
+                std::fs::write(&file, readable).expect("the file reads again");
+            }
         }
         if let Some(before) = &script.file {
             let bytes = match before {
@@ -6250,6 +6273,37 @@ mod tests {
                         "{what}: the stored attempt is as it was"
                     );
                 }
+            }
+        }
+    }
+
+    /// KR-REQ-13.12: a run whose host was forgotten, where the forget could not read the attempt, is
+    /// refused at its first write in both modes: it ends as a removed pairing and records no host,
+    /// it clears its own attempt file, and the mark that guarded the file ends with it.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_whose_host_was_forgotten_unread_ends_as_removed_and_clears_its_file() {
+        for mode in [AttemptMode::Direct, AttemptMode::Code] {
+            for told in [true, false] {
+                let mut script = committing_script(told, true, published(7), None);
+                script.mode = mode;
+                script.attempt = Attempt::Forgotten;
+                let run = waited(script, Duration::from_secs(60)).await;
+                let left = left_by(&run);
+                let what = format!("{mode:?}, told {told}");
+                assert_eq!(
+                    left.kind,
+                    Some(FailureKind::PairingRemoved),
+                    "{what}: {}",
+                    left.said
+                );
+                assert_eq!(left.hosts, 0, "{what}: no host is recorded");
+                assert_eq!(left.attempt, None, "{what}: its own file is cleared");
+                let stored = std::fs::read_to_string(run.hosts.directory().join("hosts.json"))
+                    .expect("the records' file");
+                assert!(
+                    !stored.contains("forgotten"),
+                    "{what}: the clear of the file ends the mark: {stored}"
+                );
             }
         }
     }

@@ -718,6 +718,100 @@ fn a_forget_that_removes_an_attempt_durably_ends_the_marks_of_other_computers() 
     );
 }
 
+/// A store that holds the mark of `forgotten`, a record of `kept`, and the readable attempt `pending`
+/// of `forgotten`: the forget could not read the attempt file, which reads again now, as when a
+/// task was in a write of it while the forget came.
+fn marked_with_attempt(
+    forgotten: &PairedHost,
+    kept: &PairedHost,
+    pending: &PendingAttempt,
+) -> (tempfile::TempDir, PairedHosts) {
+    let (directory, records) = marked(forgotten, kept);
+    std::fs::write(attempt_file(&records), attempt_bytes(pending))
+        .expect("the attempt reads again");
+    (directory, records)
+}
+
+/// A task that writes the first record of its pairing after its computer was forgotten, where the
+/// forget could not end the attempt, is refused: nothing is recorded, and the clear of its own
+/// attempt removes the file and, with it, the mark that guarded it.
+#[test]
+fn a_running_attempt_of_a_forgotten_computer_is_refused_and_its_clear_ends_the_mark() {
+    let (forgotten, kept) = (host(1), host(5));
+    let pending = waiting(&forgotten, 1, AttemptMode::Direct);
+    let (_directory, records) = marked_with_attempt(&forgotten, &kept, &pending);
+
+    let first = first_answered(records.record_first(forgotten.clone(), pending.key()));
+    assert_eq!(first, "Forgotten", "the first write is refused");
+    assert_eq!(
+        listed(&records),
+        vec![kept.host_device_id],
+        "the computer is not recorded again"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the refusal itself ends nothing: the file still stands"
+    );
+
+    records
+        .clear_attempt_of(&pending.key())
+        .expect("the attempt's own clear");
+    assert!(!attempt_file(&records).exists(), "its own clear removes it");
+    assert!(
+        hosts_file(&records).get("forgotten").is_none(),
+        "the removal of the file ends the mark"
+    );
+}
+
+/// The clear that follows a refused first write is keyed: another attempt's file stays with the
+/// mark that guards it, and so does a stopped attempt's file, whose own refusal stands.
+#[test]
+fn the_clear_after_a_refused_first_write_leaves_another_attempt_and_a_stopped_one() {
+    let (forgotten, kept) = (host(1), host(5));
+    let older = waiting(&forgotten, 1, AttemptMode::Direct);
+    let newer = waiting(&forgotten, 2, AttemptMode::Direct);
+    let (_directory, records) = marked_with_attempt(&forgotten, &kept, &newer);
+
+    let first = first_answered(records.record_first(forgotten.clone(), older.key()));
+    assert_eq!(
+        first, "NewerAttempt",
+        "another attempt is not refused as forgotten"
+    );
+    records
+        .clear_attempt_of(&older.key())
+        .expect("a clear of another attempt does nothing");
+    assert_eq!(
+        std::fs::read(attempt_file(&records)).ok(),
+        Some(attempt_bytes(&newer)),
+        "the other attempt's file stands"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the mark stands with the file that it guards"
+    );
+
+    records.mark_stopped().expect("the attempt is stopped");
+    let stopped = first_answered(records.record_first(forgotten.clone(), newer.key()));
+    assert!(
+        stopped.starts_with(&format!("{:?}", FailureKind::DidNotFinish)),
+        "a stopped attempt keeps its own refusal: {stopped}"
+    );
+    records
+        .clear_attempt_of(&newer.key())
+        .expect("an attempt's own clear leaves the stop");
+    assert!(
+        attempt_file(&records).exists(),
+        "only the owner of the stop clears the stopped file"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the mark stands with the stopped file"
+    );
+}
+
 /// A file that holds a mark and another computer keeps the mark through every write of the records
 /// that is not the one that drops it: a revision raised, a name set and a record made.
 #[test]

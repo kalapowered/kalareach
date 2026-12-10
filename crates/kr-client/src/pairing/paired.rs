@@ -302,6 +302,10 @@ pub enum FirstWrite {
     /// The waiting attempt is another attempt, which a newer pairing started with another
     /// invitation or another host: that pairing's record and attempt file were left as they were.
     NewerAttempt,
+    /// The waiting attempt is the completion's own, and the host was forgotten while that attempt
+    /// could not be read or its removal was not proved: nothing was written, and the caller ends the
+    /// attempt as a removed pairing.
+    Forgotten,
 }
 
 /// What the name update of a completion found of its pairing.
@@ -519,7 +523,10 @@ impl PairedHosts {
     /// Returns [`FailureKind::StoreFailed`] when the kept attempt cannot be read and when the
     /// records cannot be read or written: nothing is recorded then. Returns
     /// [`FailureKind::DidNotFinish`] when the person stopped the attempt, as an update of it does:
-    /// nothing is recorded, and the file stays marked for the stop's own clear.
+    /// nothing is recorded, and the file stays marked for the stop's own clear. A host that the file
+    /// holds a mark for is not recorded either, and the answer is [`FirstWrite::Forgotten`]: the
+    /// person forgot the computer, and this attempt, which the forget could not end, must not bring
+    /// it back.
     pub fn record_first(
         &self,
         host: PairedHost,
@@ -529,6 +536,9 @@ impl PairedHosts {
         seams::pass(&self.seams.before_attempt_write);
         let _writing = self.lock();
         match self.attempt_standing(&key)? {
+            AttemptStanding::Names if self.marks()?.contains(&host.host_device_id) => {
+                Ok(FirstWrite::Forgotten)
+            }
             AttemptStanding::Names => {
                 self.record_locked(host)?;
                 Ok(FirstWrite::Recorded)
