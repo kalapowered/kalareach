@@ -5234,12 +5234,16 @@ fn a_run_in_which_no_step_ran_writes_no_record() {
         "daemon",
         "signed-in",
     ]);
-    let mut done = Record::default();
+    // A record of this format: one of any other version is not read as this run's own.
+    let mut done = Record {
+        version: Record::VERSION,
+        ..Record::default()
+    };
     done.steps.insert("network".to_owned(), "done".to_owned());
     done.write(&world.state()).expect("the record");
     let before = fs::read(world.state().join(Record::FILE)).expect("the record");
     let _completion = run_steps(&host, &skipping(&["pair"]), &stand, false);
-    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
+    assert!(stand.actions().is_empty(), "{:?}", typed(&stand.actions()));
     assert_eq!(
         fs::read(world.state().join(Record::FILE)).expect("the record"),
         before,
