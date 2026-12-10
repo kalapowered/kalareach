@@ -39,6 +39,7 @@ use tauri::{Manager as _, Runtime};
 pub mod backup;
 pub mod browser;
 pub mod call;
+pub mod link;
 pub mod notify;
 pub mod presence;
 pub mod protection;

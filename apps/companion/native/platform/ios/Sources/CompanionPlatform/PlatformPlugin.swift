@@ -2,6 +2,7 @@ import AVFoundation
 import AuthenticationServices
 import CompanionCallLink
 import CompanionSession
+import SafariServices
 import SwiftRs
 import Tauri
 import UIKit
@@ -35,6 +36,19 @@ struct AttemptArguments: Decodable {
 }
 
 /// Whether the screen is kept on.
+struct LinkArguments: Decodable {
+  let href: String
+}
+
+/// What showing a web address came to. The kinds are fixed: nothing here passes on an error's text
+/// or the address, because each of them names the host.
+enum LinkShown: String {
+  /// The system's Safari view was presented.
+  case taken
+  /// The address is not `https`, or there is no screen to present on.
+  case refused
+}
+
 struct KeepAwakeArguments: Decodable {
   let on: Bool
 }
@@ -326,6 +340,25 @@ class PlatformPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
     DispatchQueue.main.async {
       UIApplication.shared.isIdleTimerDisabled = arguments.on
       invoke.resolve(["done": true])
+    }
+  }
+
+  /// Shows a web address in the system's Safari view inside this application, from the address the
+  /// application retained and approved. An installed application that claims the address's domain
+  /// does not take it. The answer is one fixed kind of `LinkShown`; it holds no address and no error
+  /// text.
+  @objc public func openLink(_ invoke: Invoke) throws {
+    let arguments = try invoke.parseArgs(LinkArguments.self)
+    DispatchQueue.main.async {
+      guard let url = URL(string: arguments.href), url.scheme?.lowercased() == "https",
+        let presenter = self.topViewController()
+      else {
+        invoke.resolve(["result": LinkShown.refused.rawValue])
+        return
+      }
+      presenter.present(SFSafariViewController(url: url), animated: true) {
+        invoke.resolve(["result": LinkShown.taken.rawValue])
+      }
     }
   }
 

@@ -1951,14 +1951,15 @@ pub async fn link_item_view(
 /// Opens the address of one quiet item on this phone, once, for the line the page drew, and ends the
 /// item on the computer.
 #[tauri::command]
-pub async fn link_item_open(
+pub async fn link_item_open<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     links: State<'_, crate::agent::WorkerLinks>,
     state: State<'_, AppState>,
     params: Value,
     opening: Option<String>,
 ) -> Result<Value> {
     let typed: crate::link_item::LinkItemOpenParams = decode(params)?;
-    encode(&crate::link_item::open(&state, &links, opening.as_deref(), &typed).await)
+    encode(&crate::link_item::open(&app, &state, &links, opening.as_deref(), &typed).await)
 }
 
 /// Ends one quiet item on the computer. It refuses every question that is not an item.

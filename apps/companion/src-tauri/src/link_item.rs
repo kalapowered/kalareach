@@ -297,14 +297,21 @@ impl LinkDesk {
         *self.opener.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(opener));
     }
 
-    /// The one place an address leaves for the platform.
-    fn hand_off(&self, href: &str) -> bool {
+    /// The one place an address leaves for the platform: the phone's own browser, or the stand-in a
+    /// case set. True when the platform took the address.
+    async fn hand_off<R: tauri::Runtime>(&self, app: &tauri::AppHandle<R>, href: &str) -> bool {
         let opener = self
             .opener
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        opener.map_or_else(|| platform_opener(href), |opener| opener(href))
+        match opener {
+            Some(opener) => opener(href),
+            None => {
+                companion_platform::link::hand_off(app, href).await
+                    == companion_platform::link::HandOff::Taken
+            }
+        }
     }
 
     /// Keeps the parsed value of an item the person is shown, in place of an earlier one for the
@@ -399,11 +406,6 @@ impl Drop for Claim<'_> {
                 .move_taken(self.question_id, Taken::Running, Taken::Idle);
         }
     }
-}
-
-/// The platform's own opener. Until it is built it takes no address.
-const fn platform_opener(_href: &str) -> bool {
-    false
 }
 
 /// The time now, in milliseconds since the epoch.
@@ -518,7 +520,8 @@ pub async fn view(
 /// first: nothing opens unless it is still pending and gives the address that was kept, and what
 /// opens is the kept value, never a string the page sent. After a good hand-off the item is ended on
 /// the computer by a command of its own, and the answer says whether that end was confirmed.
-pub async fn open(
+pub async fn open<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     state: &AppState,
     links: &WorkerLinks,
     opening: Option<&str>,
@@ -546,7 +549,7 @@ pub async fn open(
     if question.revision != held.revision || !same_address || !same_computer {
         return refused(LinkRefusalKind::Changed);
     }
-    if !desk.hand_off(held.parsed.href()) {
+    if !desk.hand_off(app, held.parsed.href()).await {
         return refused(LinkRefusalKind::HandOffFailed);
     }
     claim.consume();
