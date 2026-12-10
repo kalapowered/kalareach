@@ -1,10 +1,11 @@
 //! The owner's side of pairing, as `kr pair` runs it.
 //!
 //! A host with no owner yet has its first owner confirmed at an interactive terminal outside every
-//! session: the person types `pair` to issue the invitation and, to approve the device that answers
-//! it, the verification value that device shows. So those two run on a terminal window of their
-//! own. On a host that has an owner, the same commands wait for an owner device to confirm and ask
-//! nothing of the terminal, so they run as plain commands while the device answers.
+//! session: the command issues the invitation at once, and to approve the device that answers it
+//! the person types the verification value that device shows. So those two run on a terminal
+//! window of their own. On a host that has an owner, the same commands wait for an owner device to
+//! confirm and ask nothing of the terminal, so they run as plain commands while the device
+//! answers.
 
 use std::process::Output;
 use std::thread::JoinHandle;
@@ -16,12 +17,6 @@ use crate::LIVENESS;
 use crate::host::Host;
 use crate::run::output_within;
 use crate::window::Window;
-
-/// What the person types to issue a host's first owner invitation.
-const ISSUE_WORD: &[u8] = b"pair";
-
-/// The prompt the issuing ceremony asks at.
-const ISSUE_PROMPT: &[u8] = b"Type pair to issue the invitation: ";
 
 /// The prompt the approving ceremony asks at.
 const APPROVE_PROMPT: &[u8] = b"Type the verification value the new device shows: ";
@@ -62,20 +57,21 @@ impl Answered {
     }
 }
 
-/// Issues an invitation at a terminal on a host with no owner, typing `pair` at the ceremony.
+/// Issues an invitation at a terminal on a host with no owner. The command asks nothing there: it
+/// issues the invitation at once and prints its document.
 ///
 /// `arguments` follow `kr pair invite`.
 ///
 /// # Panics
 ///
-/// Panics when the ceremony never asks, the command does not end within [`LIVENESS`], or it prints
-/// no document.
+/// Panics when the command does not end within [`LIVENESS`], or it prints no document.
 #[must_use]
 pub fn issue_first(host: &Host<'_>, arguments: &[&str]) -> Answered {
     let mut command = vec!["pair", "invite"];
     command.extend_from_slice(arguments);
     command.push("--json");
-    at_terminal(host, "kr pair invite", &command, ISSUE_PROMPT, ISSUE_WORD)
+    let mut window = open_at_terminal(host, "kr pair invite", &command);
+    ended(&mut window, 0, "kr pair invite")
 }
 
 /// Approves the device that answered `invitation_id` at a terminal on a host with no owner,
@@ -86,13 +82,21 @@ pub fn issue_first(host: &Host<'_>, arguments: &[&str]) -> Answered {
 /// As [`issue_first`].
 #[must_use]
 pub fn approve_first(host: &Host<'_>, invitation_id: &str, verification_value: &str) -> Answered {
-    at_terminal(
+    let mut window = open_at_terminal(
         host,
         "kr pair confirm",
         &["pair", "confirm", invitation_id, "--json"],
+    );
+    let _ = window.wait_for(
+        0,
         APPROVE_PROMPT,
-        verification_value.as_bytes(),
-    )
+        "the owner's ceremony asks at the terminal",
+    );
+    let mark = window.mark();
+    let mut line = verification_value.as_bytes().to_vec();
+    line.push(b'\r');
+    window.type_text(&line);
+    ended(&mut window, mark, "kr pair confirm")
 }
 
 /// Starts `kr pair invite` on a host that has an owner. It waits for an owner device to confirm;
@@ -143,15 +147,11 @@ pub fn finished(waiting: JoinHandle<Result<Output, String>>, what: &str) -> Answ
     }
 }
 
-fn at_terminal(
-    host: &Host<'_>,
-    what: &str,
-    arguments: &[&str],
-    prompt: &[u8],
-    typed: &[u8],
-) -> Answered {
+/// Starts `kr` with `arguments` at a terminal window of its own, with what it prints withheld from
+/// failure messages.
+fn open_at_terminal(host: &Host<'_>, what: &str, arguments: &[&str]) -> Window {
     let run = host.run();
-    let mut window = Window::open(
+    Window::open(
         run,
         what,
         &run.binary("kr"),
@@ -159,14 +159,13 @@ fn at_terminal(
         run.root(),
         &host.variables(),
     )
-    .withholding_output();
-    let _ = window.wait_for(0, prompt, "the owner's ceremony asks at the terminal");
-    let mark = window.mark();
-    let mut line = typed.to_vec();
-    line.push(b'\r');
-    window.type_text(&line);
+    .withholding_output()
+}
+
+/// How the command in `window` ended: its status and the first document it printed after `mark`.
+fn ended(window: &mut Window, mark: usize, what: &str) -> Answered {
     let exit = window.exit_code(LIVENESS);
-    let document = document_after(&window, mark, what, "after the ceremony");
+    let document = document_after(window, mark, what, "after the ceremony");
     Answered { exit, document }
 }
 
