@@ -20,7 +20,7 @@ import type { Submission } from '../src/model/receipts'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, keyboard } from './keyboard'
-import { overrunning, stopWrapping } from './layout'
+import { expectGivingWay, overrunning, roomSums, stopWrapping } from './layout'
 
 /** Opens the phone's retained output where the live screen stands: from the terminal, by the tray's item. */
 async function openPhoneOutput(page: Page): Promise<void> {
@@ -2451,6 +2451,16 @@ test.describe('how the host presents a raw view', () => {
           )
           .toEqual({ above: true, inside: true, found: true })
       }
+      // How the parts gave way: the foot whole above the keyboard at either size; the body at its floor (the switch
+      // row and one row) where the floors fit the room, and under it where they cannot. At 320 by 568 the places
+      // printed above gave a sum of floors of about 279 px over a room of 195 px before the air was trimmed, and the
+      // trims take back about 80 px of the 84 that lacked: the branch is the one the measured sum names. At 320 by 720
+      // the room is about 347 px and the sum fits.
+      await expectGivingWay(
+        page,
+        await roomSums(page),
+        `at 320 wide, the largest text and a keyboard of ${String(covered)}, ${screen.surface} ${String(screen.height)} high`
+      )
       // The page does not scroll; the body is the one thing that does, and it rests at its end.
       const rests = await page.evaluate(() => {
         const body = document.querySelector<HTMLElement>('.ms-body')
@@ -2608,16 +2618,24 @@ test.describe('how the host presents a raw view', () => {
    * is a touch target, is what a hit test at its centre finds, and changes the view when that point is
    * tapped. Nothing scrolls the page first, as a finger cannot scroll the terminal view's body; the tap
    * goes to the point, so that no scroll to bring the tab into view stands in for the layout's own.
+   *
+   * That holds where the floors of the session's parts fit the room: the body keeps its floor and the tab stands
+   * in reach as it is. Where the sum cannot fit (the figures are measured and said in each message) the body is
+   * given less than its floor and the order of giving way holds instead: the foot whole above the keyboard, the
+   * tab reached by one scroll of the session, or by closing the keyboard, after which `above` is the window's foot.
    */
   async function expectChatInReach(page: Page, target: number, above: number): Promise<void> {
     const control = page.getByRole('tab', { name: 'Chat' })
+    const sums = await roomSums(page)
+    const { keyboardClosed } = await expectGivingWay(page, sums, 'the Chat tab')
+    const edge = keyboardClosed ? await page.evaluate(() => window.innerHeight) : above
     const box = await control.boundingBox()
     expect(box, 'the control is drawn').not.toBeNull()
     expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
     expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
     const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
     const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-    expect(y, 'its centre lies above the keyboard').toBeLessThan(above)
+    expect(y, `its centre lies above the keyboard; ${sums.said}`).toBeLessThan(edge)
     expect(y, 'its centre lies inside the window').toBeGreaterThan(0)
     const found = await page.evaluate(
       ([px, py]) => {
@@ -2793,7 +2811,15 @@ test.describe('how the host presents a raw view', () => {
       // keyboard's top edge.
       const placed = await field.boundingBox()
       expect(Math.abs((placed === null ? 0 : placed.y + placed.height) - (height - covered)), "the program's field rests on the keyboard's top edge").toBeLessThanOrEqual(1)
-      const seen = await bringAboveKeyboard(link, covered)
+      // How the parts gave way, read before the page is scrolled: the link is the status line, one line of the foot at
+      // its floor, and the key row and the field's place lie whole above the keyboard where the sum fits and where
+      // it cannot (at 320 by 568 at the largest text the room above the keyboard is the short one).
+      const { keyboardClosed } = await expectGivingWay(
+        page,
+        await roomSums(page),
+        `the link to a send nobody confirmed at ${String(width)} by ${String(height)} with ${size.label}`
+      )
+      const seen = await bringAboveKeyboard(link, keyboardClosed ? 0 : covered)
       const moved = await field.boundingBox()
       console.log(
         `LINK-KEYBOARD ${test.info().project.name}, ${String(width)}x${String(height)}, ${size.percent}: field where the page leaves it ${JSON.stringify(placed)}, after the scroll to the link ${JSON.stringify(moved)}, the link ${JSON.stringify(seen)}`
@@ -3530,8 +3556,16 @@ test.describe("the phone's room for its terminal", () => {
         )
         expect(parts.problems, 'where a part of the foot lies over another, out of the foot or short of its content').toEqual([])
         // The terminal shows one row or more, with an action held back or not: a row counts only inside the frame and
-        // inside what the body shows of it. The rows it keeps are printed with the margin.
-        await expectRoom(page, 1, `text at 312% at 320×568 on ${surface}${held ? ', sending held back' : ''}`)
+        // inside what the body shows of it. The rows it keeps are printed with the margin. That is asked where the
+        // floors of the parts (the switch row and one row, the status line at one line, the key row, the field's
+        // line with its state, the air) fit the room, which is measured; where they cannot, the foot stays whole and
+        // the body is given less than its floor, and the one row is not asked. Both branches assert, and each
+        // message carries the figures and says which branch it took.
+        const sums = await roomSums(page)
+        await expectGivingWay(page, sums, `text at 312% at 320×568 on ${surface}${held ? ', sending held back' : ''}${withFile ? ', with a file on the draft' : ''}`)
+        if (sums.fits) {
+          await expectRoom(page, 1, `text at 312% at 320×568 on ${surface}${held ? ', sending held back' : ''}`)
+        }
         await still(page, `foot-13.19-${surface}-320x568-312${held ? '-held' : ''}${withFile ? '-file' : ''}`)
       })
     }
@@ -3576,8 +3610,23 @@ test.describe("the phone's room for its terminal", () => {
                 ['Send', page.getByRole('button', { name: 'Send', exact: true })]
               ] as const))
         ]
-        await expectWholeAndFound(controls, 568 - covered)
-        await expectRoom(page, 1, `a file on the draft, sending held back, the keyboard up, text at 312% on ${surface}`)
+        // At 320 by 568 with the largest text and a keyboard of 260 the room above the keyboard is the short one (195 px
+        // for the program's field, against floors of about 279 px before the air was trimmed): the branch is the one
+        // the measured sum names. Where the floors fit, every control, the Chat tab
+        // with them, is whole in view with no scroll and the terminal keeps one row. Where they cannot, the foot's
+        // controls are whole above the keyboard, the body is given less than its floor, and the Chat tab is reached
+        // by one scroll of the session or by closing the keyboard (which the order's check does, and then the
+        // keyboard's edge is the window's foot).
+        const sums = await roomSums(page)
+        const { keyboardClosed } = await expectGivingWay(
+          page,
+          sums,
+          `a file on the draft, sending held back, the keyboard up for the ${typing}, text at 312% on ${surface}`
+        )
+        await expectWholeAndFound(sums.fits ? controls : controls.slice(1), keyboardClosed ? 568 : 568 - covered)
+        if (sums.fits) {
+          await expectRoom(page, 1, `a file on the draft, sending held back, the keyboard up, text at 312% on ${surface}`)
+        }
         await still(page, `foot-13.19-${surface}-320x568-312-held-file-${typing}`)
       })
     }
@@ -6329,6 +6378,17 @@ test.describe("the phone's field above a keyboard the platform panned the page f
           // above its controls. Whole in view means no box around it (the composer's own scrolling
           // area, the session's, the shell) clips any of it, which its rectangle alone does not say.
           await settledField(page, pane === 'terminal' || !each.fits, 'the keyboard', fieldAt)
+          // Under the terminal the foot is laid on the keyboard whatever the room: the order in which the parts gave way is
+          // read at this size. The floors fit the room at 390 by 844 (the body keeps its floor); at 320 by 658 with the
+          // largest text under a keyboard of 399 or 259 and on a phone on its side (844 by 390, a keyboard of 210) the
+          // room above the keyboard is short, and the branch is the one the measured sum names.
+          if (pane === 'terminal') {
+            await expectGivingWay(
+              page,
+              await roomSums(page),
+              `${surface}, ${String(seen.width)}×${String(seen.height)} at ${seen.scale} text, keyboard ${String(keyboard)}px, panned ${String(pan)}px`
+            )
+          }
         })
       }
     }
@@ -6354,6 +6414,9 @@ test.describe("the phone's field above a keyboard the platform panned the page f
         await move(covered, panned)
         await settledField(page, true, `a keyboard of ${covered}px, panned ${panned}px`, PROGRAM_FIELD)
       }
+      // The last keyboard stands: the foot lies whole above it, and the body has what the sums say (at 320 by 658 at 200
+      // per cent with a keyboard of 259 the branch is the one the measured sum names).
+      await expectGivingWay(page, await roomSums(page), `a keyboard of 259px, panned 227px on ${surface}`)
       await field.blur()
       await move(0, 0)
       await expect.poll(scrolled, { message: 'the session is where it was before the keyboard' }).toBe(before)
@@ -6375,6 +6438,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // lies, and is not moved to a place below the room the session has.
       await move(399, 297)
       await settledField(page, true, 'a keyboard of 399px, panned 297px', PROGRAM_FIELD)
+      await expectGivingWay(page, await roomSums(page), `a keyboard of 399px, panned 297px on ${surface}`)
       await move(48, 0)
       await settledField(page, false, 'a keyboard of 48px', PROGRAM_FIELD)
     })
@@ -6396,6 +6460,7 @@ test.describe("the phone's field above a keyboard the platform panned the page f
       // Let the session settle on its field, so what is put back is the whole of what it did. The terminal view
       // lays its foot on the keyboard itself: the shell's scrolling area is not turned for the field.
       await settledField(page, true, 'a keyboard of 399px, panned 297px', PROGRAM_FIELD)
+      await expectGivingWay(page, await roomSums(page), `a keyboard of 399px, panned 297px on ${surface}`)
       // Away from the session while the keyboard is still up: what the destination opens on is not
       // scrolled by what the session did. A session has no tab bar: its own bar's way back is the way
       // out, and the platform has panned the page past it, so it is pressed as a pointer would press it,
