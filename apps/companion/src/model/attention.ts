@@ -115,6 +115,7 @@ export function kindOf(item: AttentionItem): AttentionKind {
     case 'attention.automation_notice':
       return 'automation_notice'
     case 'attention.application_notice':
+    case 'attention.quiet_item':
       return 'notice'
   }
 }
@@ -130,6 +131,7 @@ const RULE_WORDS: Readonly<Record<AttentionItem['rule'], string>> = {
   'attention.review_ready': 'Finished work is ready to review',
   'attention.host_contact_lost': 'This host is out of contact',
   'attention.application_notice': 'An application asked for your attention',
+  'attention.quiet_item': 'An item is waiting for you',
   'attention.automation_paused': 'An automation was paused',
   'attention.authority_feed_removed': 'This host no longer learns revocations from its feed',
   'attention.receipt_uncertain': 'An action’s result is unknown',
