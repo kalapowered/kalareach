@@ -557,41 +557,66 @@ fn a_cancel_during_the_copy_leaves_the_payload_and_the_charge_to_the_task_until_
     );
 }
 
-/// An end at each later point of the staging stops the task there, and the task cleans up.
+/// An end at each later point of the staging stops the task there, and the task cleans up. The end
+/// comes once as the mark of the row (an end from outside) and once as the flag its caller supplied
+/// and nothing else, and no block and no later stage of the staging follows it: the last point the
+/// task reached is the one the end came at, so a later test cannot hide an end that was ignored.
 #[test]
 fn a_cancel_after_the_copy_in_each_digest_pass_and_in_the_chunk_digests_stops_the_task() {
-    for stop_at in [
-        OfferPoint::Reserved,
-        OfferPoint::AfterTheCopy,
-        OfferPoint::Digest,
-        OfferPoint::SourceDigest,
-        OfferPoint::ChunkDigests,
-    ] {
-        let harness = Arc::new(harness_with_a_small_cap());
-        harness.service.copy_snapshots(true);
-        let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
-        let done = Arc::new(AtomicBool::new(false));
-        let hook_harness = Arc::clone(&harness);
-        let seen = Arc::clone(&done);
-        harness.service.set_offer_hold(move |point| {
-            if point == stop_at && !seen.swap(true, Ordering::SeqCst) {
-                hook_harness
-                    .service
-                    .cancel_offer(offer_id())
-                    .expect("ends the offer");
-            }
-        });
-        let cancel = AtomicBool::new(false);
-        let outcome = stage(&harness, &mut offer, &cancel).expect("stops without an error");
-        harness.service.clear_offer_hold();
-        assert!(matches!(outcome, Staged::Cancelled), "{stop_at:?}");
-        assert!(done.load(Ordering::SeqCst), "{stop_at:?} was reached");
-        assert_eq!(
-            harness.service.staged_byte_len().expect("sums"),
-            0,
-            "{stop_at:?}"
-        );
-        assert_eq!(payloads_on_disk(&harness), 0, "{stop_at:?}");
+    for by_flag in [false, true] {
+        for stop_at in [
+            OfferPoint::Reserved,
+            OfferPoint::AfterTheCopy,
+            OfferPoint::Digest,
+            OfferPoint::SourceDigest,
+            OfferPoint::ChunkDigests,
+        ] {
+            let harness = Arc::new(harness_with_a_small_cap());
+            harness.service.copy_snapshots(true);
+            let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
+            let done = Arc::new(AtomicBool::new(false));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let reached = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let hook_harness = Arc::clone(&harness);
+            let hook_cancel = Arc::clone(&cancel);
+            let seen = Arc::clone(&done);
+            let hook_reached = Arc::clone(&reached);
+            harness.service.set_offer_hold(move |point| {
+                hook_reached.lock().expect("not poisoned").push(point);
+                if point == stop_at && !seen.swap(true, Ordering::SeqCst) {
+                    if by_flag {
+                        hook_cancel.store(true, Ordering::SeqCst);
+                    } else {
+                        hook_harness
+                            .service
+                            .cancel_offer(offer_id())
+                            .expect("ends the offer");
+                    }
+                }
+            });
+            let outcome = stage(&harness, &mut offer, &cancel).expect("stops without an error");
+            harness.service.clear_offer_hold();
+            let which = format!("{stop_at:?}, by the flag: {by_flag}");
+            assert!(matches!(outcome, Staged::Cancelled), "{which}");
+            assert!(done.load(Ordering::SeqCst), "{which} was reached");
+            let reached = reached.lock().expect("not poisoned").clone();
+            assert_eq!(
+                reached.last().copied(),
+                Some(stop_at),
+                "nothing follows the end: {which}; the task reached {reached:?}"
+            );
+            assert_eq!(
+                reached.iter().filter(|point| **point == stop_at).count(),
+                1,
+                "no second block or stage of the same pass: {which}"
+            );
+            assert_eq!(
+                harness.service.staged_byte_len().expect("sums"),
+                0,
+                "{which}"
+            );
+            assert_eq!(payloads_on_disk(&harness), 0, "{which}");
+        }
     }
 }
 
