@@ -799,4 +799,118 @@ test.describe('the foot under a thumb', () => {
     await expect(session, 'the row that the focus asked for, after the release').toHaveAttribute('data-typing', 'program')
     await expect(page.getByRole('group', { name: 'Terminal keys' })).toBeVisible()
   })
+
+  /**
+   * Starts the page's watch of the foot's top edge and of whether the point `px`, `py` is over the control that
+   * opens the composer's whole form, on every frame (at most 600 are kept).
+   */
+  function watchFoot(page: Page, point: { px: number; py: number }): Promise<void> {
+    return page.evaluate(({ px, py }) => {
+      const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+      watch.frames = []
+      watch.watching = true
+      const read = () => {
+        const foot = document.querySelector('.m-session > .m-composer')
+        const under = document.elementFromPoint(px, py)
+        if (foot !== null) {
+          watch.frames.push({
+            top: Math.round(foot.getBoundingClientRect().top * 10) / 10,
+            held: under?.closest('[data-testid="composer-form"]') != null
+          })
+        }
+        if (watch.watching && watch.frames.length < 600) requestAnimationFrame(read)
+      }
+      requestAnimationFrame(read)
+    }, point)
+  }
+
+  /** Ends the watch that `watchFoot` began and returns what it read on each frame. */
+  function readFoot(page: Page): Promise<{ top: number; held: boolean }[]> {
+    return page.evaluate(() => {
+      const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+      watch.watching = false
+      return watch.frames
+    })
+  }
+
+  /**
+   * Puts a pointer down on the control that opens the composer's whole form, with the composer's keyboard up and
+   * control taken, and gives the focus to the program's field while the pointer is down, which asks for the other
+   * row. The control counts its own activations in `window.opened`.
+   */
+  async function pressOpener(page: Page) {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const composer = page.getByLabel('Message this session')
+    await composer.focus()
+    await expect(composer).toBeFocused()
+    await keyboard(page, 336)
+    const session = page.locator('.m-session')
+    await expect(session).toHaveAttribute('data-typing', 'composer')
+    const opener = page.getByTestId('composer-form')
+    await expect(opener).toBeVisible()
+    const box = await opener.boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+    await opener.evaluate((element) => {
+      const seen = window as unknown as { opened: number }
+      seen.opened = 0
+      element.addEventListener('click', () => {
+        seen.opened += 1
+      })
+    })
+    await watchFoot(page, { px: x, py: y })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await expect(program).toBeFocused()
+    await nextFrames(page, 3)
+    await expect(session, 'which row stands while the pointer is down').toHaveAttribute('data-typing', 'composer')
+    return { session, opener }
+  }
+
+  /** The foot's top edge and the control under the pointer were the same on every frame that `watchFoot` read. */
+  async function expectHeld(page: Page): Promise<void> {
+    const frames = await readFoot(page)
+    expect(frames.length, 'frames read').toBeGreaterThan(3)
+    expect(Array.from(new Set(frames.map((frame) => frame.top))), 'the foot’s top edge on each frame').toHaveLength(1)
+    expect(
+      frames.every((frame) => frame.held),
+      'the control stands under the pointer on each frame'
+    ).toBe(true)
+  }
+
+  /** The control was activated once by the release on it, and stays as that one activation left it. */
+  async function expectOpenedOnce(page: Page, opener: ReturnType<Page['getByTestId']>): Promise<void> {
+    await expect(opener, 'the action of the control').toHaveAttribute('aria-expanded', 'true')
+    await nextFrames(page, 10)
+    await expect(opener, 'one activation, not two').toHaveAttribute('aria-expanded', 'true')
+    expect(await page.evaluate(() => (window as unknown as { opened: number }).opened), 'activations').toBe(1)
+  }
+
+  test('keeps the control under a pointer that is released on it, and its action happens once', async ({ page }) => {
+    const { opener } = await pressOpener(page)
+    await expectHeld(page)
+    await page.mouse.up()
+    await expectOpenedOnce(page, opener)
+  })
+
+  test('keeps the control under a pointer while another finger is released, and its action happens once at its own release', async ({
+    page
+  }) => {
+    const { session, opener } = await pressOpener(page)
+    // A second finger comes down and lifts somewhere else while the first stays down.
+    await page.evaluate(() => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        document.body.dispatchEvent(new PointerEvent(type, { pointerId: 2, pointerType: 'touch', isPrimary: false, bubbles: true }))
+      }
+    })
+    await nextFrames(page, 3)
+    await expect(session, 'the other finger frees no row').toHaveAttribute('data-typing', 'composer')
+    await expectHeld(page)
+    await page.mouse.up()
+    await expectOpenedOnce(page, opener)
+  })
 })
