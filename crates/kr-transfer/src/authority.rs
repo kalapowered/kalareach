@@ -590,9 +590,17 @@ fn climbing(
 /// cannot be read), or the climb makes [`MAX_CLIMB`] parents and does not reach the top.
 #[cfg(unix)]
 pub fn identity_chain_from(start: Dir) -> Result<Vec<ObjectIdentity>, ChainStop> {
+    let root = root_identity().map_err(|_| ChainStop::ClimbStopped)?;
+    identity_chain_to(start, root)
+}
+
+/// The climb of [`identity_chain_from`] to a root whose identity the caller has read. Its one
+/// caller reads the root of this process; a case gives it another, to see the climb stop at a
+/// directory that is not the one it was told to end at.
+#[cfg(unix)]
+fn identity_chain_to(start: Dir, root: ObjectIdentity) -> Result<Vec<ObjectIdentity>, ChainStop> {
     let first = directory_identity(&start, Path::new("the start directory"))
         .map_err(|_| ChainStop::NothingOpens)?;
-    let root = root_identity().map_err(|_| ChainStop::ClimbStopped)?;
     let mut identities = vec![first];
     let mut here = start;
     let mut here_identity = first;
@@ -4164,6 +4172,32 @@ mod tests {
                 ChainStop::ClimbStopped
             );
         }
+    }
+
+    /// A climb that stands at a directory with the identity of the end it was told of, and finds
+    /// above it a directory of another identity, makes no chain: that directory is a second view of
+    /// the end, not its top. Here the end it is told of is `one`, the parent of the start, so the
+    /// climb stands at `one` and finds its parent above it.
+    #[cfg(unix)]
+    #[test]
+    fn a_climb_that_meets_a_second_view_of_the_root_makes_no_chain() {
+        let root = kr_ipc::testing::PrivateTempDir::create();
+        let told_end = std::fs::canonicalize(root.path())
+            .expect("the root's own name")
+            .join("one");
+        let start = told_end.join("two");
+        std::fs::create_dir_all(&start).expect("the directories");
+        let held = open_start_directory(&start).expect("the directory opens");
+
+        let climbed = identity_chain_to(
+            dir_from_descriptor(&held).expect("a copy of the handle"),
+            identity_by_name(&told_end),
+        );
+        assert_eq!(
+            climbed,
+            Err(ChainStop::ClimbStopped),
+            "a chain was made from a directory that is not the top"
+        );
     }
 
     /// Identities that stand in for directories, so that the decision of a climb is read without a
