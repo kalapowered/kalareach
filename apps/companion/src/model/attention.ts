@@ -131,7 +131,7 @@ const RULE_WORDS: Readonly<Record<AttentionItem['rule'], string>> = {
   'attention.review_ready': 'Finished work is ready to review',
   'attention.host_contact_lost': 'This host is out of contact',
   'attention.application_notice': 'An application asked for your attention',
-  'attention.quiet_item': 'An item is waiting for you',
+  'attention.quiet_item': 'A link is waiting',
   'attention.automation_paused': 'An automation was paused',
   'attention.authority_feed_removed': 'This host no longer learns revocations from its feed',
   'attention.receipt_uncertain': 'An action’s result is unknown',
@@ -232,6 +232,9 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
   } else if (hostLine(item) !== null) {
     // The item's own line is the title; this says which rule raised it.
     sentences.push(`${RULE_WORDS[item.rule]}.`)
+  } else if (item.rule === 'attention.quiet_item') {
+    // A phone that is shown the item draws it from its own facts, so the host's text is not missing.
+    sentences.push('The computer asks to open a link on this phone.')
   } else {
     sentences.push('The host did not share this item’s text with this device.')
   }
@@ -257,6 +260,15 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
  */
 export function isFinishedTurn(item: AttentionItem): boolean {
   return item.rule === 'attention.review_ready' && item.session_id !== null
+}
+
+/**
+ * Whether an item is a quiet one that asks this phone to open a link, with a session to ask in. The
+ * phone lists it with what waits and draws it from its own facts; it needs no answer, so the tab's
+ * count never holds it.
+ */
+export function isQuietItem(item: AttentionItem): boolean {
+  return item.rule === 'attention.quiet_item' && item.session_id !== null
 }
 
 /** The rules whose items are decided on the screen that lists them. */

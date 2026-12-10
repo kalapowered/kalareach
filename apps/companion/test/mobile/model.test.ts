@@ -22,6 +22,7 @@ import {
   emptyMessage,
   filter,
   inboxNotes,
+  isQuietItem,
   MAX_INBOX_PAGES,
   order,
   readWholeInbox
@@ -365,6 +366,23 @@ describe('the attention inbox (KR-REQ-13.01, 13.02)', () => {
     const [withheld] = order(inbox([item({ rule: 'attention.pending_input', summary: null })]), NOW)
     expect(withheld?.title).toBe('A question is waiting for an answer')
     expect(withheld?.detail).toContain('did not share this item’s text')
+  })
+
+  it('lists a quiet link item as waiting, in the words of what it is, and never counts it as a decision', () => {
+    const quiet = item({ rule: 'attention.quiet_item', summary: null, session_id: 'session-1' })
+    const raised = inbox([quiet])
+    const [row] = order(raised, NOW)
+    expect(row?.title, 'the title says what is waiting and names no program').toBe('A link is waiting')
+    expect(row?.detail, 'the phone draws the item from its own facts').toBe(
+      'The computer asks to open a link on this phone.'
+    )
+    expect(row?.detail).not.toContain('did not share')
+    expect(row?.actionable, 'nothing is answered from the list').toBe(false)
+    expect(isQuietItem(quiet), 'it is a quiet item with a session').toBe(true)
+    expect(count(raised).actionable, 'the tab’s count holds decisions and agents, not a link').toBe(0)
+    const sessionless = item({ rule: 'attention.quiet_item', summary: null, session_id: null })
+    expect(isQuietItem(sessionless), 'with no session there is nowhere to ask').toBe(false)
+    expect(isQuietItem(item({ rule: 'attention.application_notice' })), 'a notice is not an item').toBe(false)
   })
 
   it('shows an item whose upstream result is unknown as a result nobody knows, and never as a failure', () => {

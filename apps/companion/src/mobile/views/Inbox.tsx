@@ -35,6 +35,7 @@ import {
   emptyMessage,
   inboxNotes,
   isFinishedTurn,
+  isQuietItem,
   KIND_LABEL,
   order,
   orderAcrossHosts,
@@ -265,12 +266,14 @@ export function Inbox({
   const notes = useMemo(() => (here ? inboxNotes(here.result) : []), [here])
   // What waits for the person comes first in both views, in the order the inbox keeps: the
   // decisions, the agents that wait, and then the turns that agents finished, each with the way to
-  // its terminal. Every other kind is in "All", each in its own words.
+  // its terminal, and the links that a computer asks this phone to open. Every other kind is in
+  // "All", each in its own words.
   const waiting = hosted.filter(
     (each) =>
       each.row.kind === 'pending_decision' ||
       each.row.kind === 'agent_waiting' ||
-      isFinishedTurn(each.row.item)
+      isFinishedTurn(each.row.item) ||
+      isQuietItem(each.row.item)
   )
   // A failed action needs the person too, so the chip 'Needs you' lists it, in the card that 'All'
   // draws for it.
@@ -500,7 +503,7 @@ export function Inbox({
             }
             return (
               <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
-                {decisions >= COMPACT_FROM && !first ? (
+                {decisions >= COMPACT_FROM && !first && !isQuietItem(entry.row.item) ? (
                   <NeedsYouLine facts={facts} minTarget={target} onReview={review} />
                 ) : (
                   <NeedsYouCard facts={facts} minTarget={target} primary={first} onReview={review} />
