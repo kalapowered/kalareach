@@ -632,11 +632,25 @@ async function raiseOnSession(page: Page): Promise<Locator> {
 
 /** What the foot holds, printed beside the checks: the class of each part of its body and the part's height. */
 async function printFootParts(page: Page, moment: string): Promise<void> {
-  const parts = await page.evaluate(() =>
-    Array.from(document.querySelectorAll('.m-session > .m-composer .m-composer-body > *'))
-      .map((part) => `${String(part.className).split(' ')[0] || part.tagName}:${String(Math.round(part.getBoundingClientRect().height * 10) / 10)}`)
+  const parts = await page.evaluate(() => {
+    const named = (part: Element): string =>
+      `${String(part.className).split(' ').slice(0, 2).join('.') || part.tagName}:${String(Math.round(part.getBoundingClientRect().height * 10) / 10)}`
+    const session = document.querySelector('.m-session')
+    const attributes = ['data-pane', 'data-composer', 'data-typing', 'data-keyboard']
+      .map((name) => `${name}=${session?.getAttribute(name) ?? '-'}`)
       .join(' ')
-  )
+    const body = Array.from(document.querySelectorAll('.m-session > .m-composer .m-composer-body > *')).map(named).join(' ')
+    const inside = Array.from(document.querySelectorAll('.m-session > .m-composer .ms-compose > *')).map(named).join(' ')
+    const attachments = Array.from(document.querySelectorAll('.m-session > .m-composer .m-attachments > *')).map(named).join(' ')
+    const footElement = document.querySelector<HTMLElement>('.m-session > .m-composer')
+    const foot = footElement?.getBoundingClientRect()
+    const round = (value: number | undefined): string => String(Math.round((value ?? 0) * 10) / 10)
+    const toast = document.querySelector('.m-shell > .toast')?.getBoundingClientRect()
+    const dock = document.querySelector('.m-session > .m-composer .ms-dock')?.getBoundingClientRect()
+    const scrolls = `foot scroll ${round(footElement?.scrollTop)} of ${round(footElement?.scrollHeight)} in ${round(footElement?.clientHeight)}`
+    const room = getComputedStyle(document.documentElement).getPropertyValue('--toast-composer-room')
+    return `${body} | in ms-compose: ${inside} | in m-attachments: ${attachments} | foot top ${round(foot?.top)} height ${round(foot?.height)} | dock top ${round(dock?.top)} | toast bottom ${round(toast?.bottom)} | room ${room} | ${scrolls} | ${attributes}`
+  })
   console.log(`FOOT-PARTS ${test.info().project.name} ${moment}: ${parts}`)
 }
 
