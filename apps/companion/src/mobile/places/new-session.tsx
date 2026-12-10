@@ -46,6 +46,15 @@ export const NOT_STARTED = 'The session was not started'
 /** What is said when the host did not say whether the session was started. */
 export const NOT_KNOWN = 'Not known whether the session started. The list shows it if it did.'
 
+/**
+ * What is said of the same, where the connection is no longer the one the sheet was opened under: the
+ * list that is read now is another computer's, and shows nothing of it.
+ */
+export const NOT_KNOWN_ELSEWHERE = 'Not known whether the session started.'
+
+/** What is said where the connection changed before the request left, so that nothing was sent. */
+export const NOT_STARTED_CHANGED = 'Not started. The connection changed.'
+
 /** What is said of a session that was made while the terminal window on the computer did not open. */
 export const NO_WINDOW = 'The terminal window did not open on the computer.'
 
@@ -413,6 +422,9 @@ export function NewSessionSheet({
     const apply = (outcome: Outcome, present: boolean): void => {
       switch (outcome.kind) {
         case 'left':
+          // The sheet closed under a change of the connection before anything was sent: that is said
+          // once. A person who left the sheet themselves has nothing to be told.
+          if (!sent && !sameConnection(under, now.current)) say(NOT_STARTED_CHANGED, 'danger')
           return
         case 'started':
           if (present) {
@@ -432,7 +444,9 @@ export function NewSessionSheet({
         case 'unknown':
           if (present) onClose()
           onUnknown()
-          say(NOT_KNOWN, 'neutral')
+          // The list that is read again is the one of the connection now: where that is another
+          // computer's, it shows nothing of this request.
+          say(sameConnection(under, now.current) ? NOT_KNOWN : NOT_KNOWN_ELSEWHERE, 'neutral')
           return
       }
     }
