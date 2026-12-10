@@ -2860,7 +2860,22 @@ test.describe("the phone's room for its terminal", () => {
       const columns = Math.floor(
         (surface.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / cell
       )
-      return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [] }
+      const heightOf = (selector: string): number =>
+        Math.round((document.querySelector(selector)?.getBoundingClientRect().height ?? -1) * 10) / 10
+      // What each slot of the session takes, so a short room can be read as a sum.
+      const slots = {
+        bar: heightOf('.m-sessionbar'),
+        switchRow: heightOf('.ms-switch'),
+        notices: heightOf('.ms-notices'),
+        view: heightOf('.ms-view'),
+        foot: heightOf('.m-composer'),
+        surface: surface.clientHeight,
+        scrollArea: main.clientHeight,
+        scrollHeight: main.scrollHeight,
+        window: window.innerHeight,
+        covered
+      }
+      return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [], slots }
     })
   }
 
@@ -2878,7 +2893,7 @@ test.describe("the phone's room for its terminal", () => {
     const seen = await shownAndTold(page)
     const sized = page.viewportSize()
     console.log(
-      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}`
+      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}, slots ${JSON.stringify(seen?.slots)}`
     )
     // With a keyboard up the host's statement keeps its one line, and the terminal gives that line up:
     // one row fewer where the statement stands.
