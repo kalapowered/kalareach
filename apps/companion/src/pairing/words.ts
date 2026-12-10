@@ -451,8 +451,10 @@ export const STOP_LATE_WORDS =
 
 /**
  * Where a person finds the setup guide that puts KalaReach on a computer, as they type it and without
- * the scheme. This is the setup guide of the test builds: the public release changes this one
- * constant, and the pairing screens that name the guide read it from here.
+ * the scheme. This is the setup guide of the test builds, and the pairing screens that name the guide
+ * read it from here. The public release changes this constant and the host's own: setup prints the
+ * address of the same page at its phone step (the constant `PHONE_PAGE` in
+ * `crates/kr-cli/src/setup/steps.rs`). The two are separate constants, and each is changed by hand.
  */
 export const SETUP_GUIDE_ADDRESS = 'reach.kala.to/tester'
 

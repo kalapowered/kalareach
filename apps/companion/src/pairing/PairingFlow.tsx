@@ -688,10 +688,10 @@ export function PairingFlow({
             Pair another computer
           </h1>
           <p className="muted">
-            On that computer, run <code>kr pair</code> in a terminal.
+            On that computer, run <code>kr pair</code> in a new terminal window, outside any KalaReach session.
           </p>
           <p className="small muted">
-            KalaReach is not on it yet? Its setup guide is at <SetupGuideAddress />.
+            Not installed there yet? Its setup guide is at <SetupGuideAddress />.
           </p>
           {view.sources.camera ? (
             <div className="pairing-scan" aria-busy={taking}>

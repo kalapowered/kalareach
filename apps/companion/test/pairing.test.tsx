@@ -450,7 +450,7 @@ describe('pairing with a host', () => {
       controls.setPairing({ sources: { camera: true, photo: true } })
     })
     expect(await screen.findByTestId('scan-code')).toHaveTextContent('Scan code')
-    expect(screen.getByText(/On your computer, run/)).toBeInTheDocument()
+    expect(screen.getByText(/On that computer, run/)).toBeInTheDocument()
   })
 
   it('takes an invitation in from the camera and from a picture, and names none of what it holds', async () => {
