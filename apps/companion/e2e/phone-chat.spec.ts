@@ -841,6 +841,76 @@ for (const surface of ['ios', 'android'] as const) {
   }
 }
 
+// The controls that take themselves away: where the focus goes when 'New messages' and the last 'Show earlier' are pressed by a key.
+
+test('leaves the focus on the pane when New messages is pressed by a key and takes itself away', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 200)
+  await expect(page.getByText('Entry 200 said.')).toBeVisible({ timeout: READ })
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await sayMany(page, 1, 201)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toBeVisible({ timeout: READ })
+  await control.focus()
+  await expect(control).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(control).toHaveCount(0)
+  await expect(page.locator('.m-pane'), 'the pane holds the focus').toBeFocused()
+  expect((await reading(page)).fromEnd, 'the focus did not move the reader from the end').toBeLessThanOrEqual(8)
+})
+
+test('leaves the focus where it was when New messages is pressed without the focus', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 200)
+  await expect(page.getByText('Entry 200 said.')).toBeVisible({ timeout: READ })
+  await page.locator('.m-pane').evaluate((pane) => {
+    pane.scrollTop = pane.scrollHeight / 2
+  })
+  await sayMany(page, 1, 201)
+  const control = page.getByRole('button', { name: 'New messages' })
+  await expect(control).toBeVisible({ timeout: READ })
+  const composer = page.getByLabel('Message this session')
+  await composer.focus()
+  await expect(composer).toBeFocused()
+  // A touch that does not move the focus to the button, as the engines that take none on a press do.
+  await control.dispatchEvent('click')
+  await expect(control).toHaveCount(0)
+  await expect(composer, 'the composer keeps the focus, and the keyboard with it').toBeFocused()
+})
+
+test('puts the focus on the line that ends the earlier rows when the last Show earlier is pressed by a key', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 450)
+  await expect(page.getByText('Entry 450 said.')).toBeVisible({ timeout: READ })
+  const earlier = page.getByRole('button', { name: 'Show earlier' })
+  for (const shown of [160, 240, 320, 400]) {
+    await earlier.focus()
+    await expect(earlier).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.m-stream .m-node')).toHaveCount(shown)
+  }
+  await expect(earlier).toHaveCount(0)
+  await expect(page.getByTestId('earlier-limit'), 'the line that says why there are no more holds the focus').toBeFocused()
+})
+
+test('puts the focus on the first row when the last Show earlier is pressed by a key and no limit is reached', async ({ page }) => {
+  await open(page)
+  await sayMany(page, 100)
+  await expect(page.getByText('Entry 100 said.')).toBeVisible({ timeout: READ })
+  const earlier = page.getByRole('button', { name: 'Show earlier' })
+  await earlier.focus()
+  await expect(earlier).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.m-stream .m-node')).toHaveCount(100)
+  await expect(earlier).toHaveCount(0)
+  await expect(page.getByTestId('earlier-limit')).toHaveCount(0)
+  const first = page.locator('.m-stream [data-row]').first()
+  await expect(first, 'the first row holds the focus').toBeFocused()
+  await expect(first).toContainText('Entry 1 said.')
+})
+
 for (const screen of SCREENS) {
   for (const text of TEXTS) {
     test(`keeps the approval's notice and the refusal of the read above the list at ${screen.name}, ${text.name}`, async ({ page }) => {

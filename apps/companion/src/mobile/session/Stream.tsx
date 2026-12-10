@@ -26,6 +26,7 @@ import type { ConversationItem } from '../../model/conversation'
 import { renderMarkdown, type MarkdownContext } from '../../markdown/render'
 import {
   buildStream,
+  earlierOf,
   phaseWords,
   showEarlier,
   type Aim,
@@ -195,6 +196,18 @@ export function Stream({
     const added = own.filter((id) => !known.has(id))
     if (added.length > 0 && !typed.current) setFading((current) => new Set([...current, ...added]))
   }, [stream.rows])
+  // The last press of 'Show earlier' takes the control away. The focus it had goes to what the press brought in: the line
+  // that says why there are no more, or else the first row, which takes the focus by script and no key reaches.
+  const limitLine = useRef<HTMLParagraphElement | null>(null)
+  const focusAfterLast = useRef(false)
+  useLayoutEffect(() => {
+    if (!focusAfterLast.current || stream.earlier === 'more') return
+    focusAfterLast.current = false
+    const mark = limitLine.current ?? root.current?.querySelector<HTMLElement>('[data-row]') ?? null
+    if (mark === null) return
+    if (!mark.hasAttribute('tabindex')) mark.setAttribute('tabindex', '-1')
+    mark.focus({ preventScroll: true })
+  }, [stream.earlier])
   const control = useRef<HTMLButtonElement | null>(null)
   const showsNew = fresh > 0
   useLayoutEffect(() => {
@@ -253,7 +266,9 @@ export function Stream({
           <button
             type="button"
             className="m-earlier-button"
-            onClick={() => {
+            onClick={(event) => {
+              focusAfterLast.current =
+                document.activeElement === event.currentTarget && earlierOf(stream.ids, showEarlier(stream.ids, view)) !== 'more'
               hold()
               setView((current) => showEarlier(stream.ids, current))
             }}
@@ -262,7 +277,7 @@ export function Stream({
           </button>
         ) : null}
         {stream.earlier === 'limit' ? (
-          <p className="m-caption" data-testid="earlier-limit">
+          <p className="m-caption" data-testid="earlier-limit" tabIndex={-1} ref={limitLine}>
             Earlier messages stay on the computer.
           </p>
         ) : null}
@@ -285,7 +300,18 @@ export function Stream({
       </div>
       {fresh > 0 ? (
         <div className="m-new-wrap">
-          <button type="button" className="m-new" ref={control} onClick={toEnd}>
+          <button
+            type="button"
+            className="m-new"
+            ref={control}
+            onClick={(event) => {
+              const held = document.activeElement === event.currentTarget
+              toEnd()
+              // The control goes with the press. The focus it had goes to the pane that holds the conversation, which it
+              // does not scroll.
+              if (held) scroller.current?.focus({ preventScroll: true })
+            }}
+          >
             New messages
           </button>
         </div>
