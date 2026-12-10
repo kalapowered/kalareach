@@ -534,8 +534,9 @@ pub(crate) fn left_out_by_standing(
 
 /// The one state a release gets while the index that would decide it cannot be read: the empty cap
 /// and the end at the next boundary, with no revocation. It is made only where the host's own
-/// records end the release (a disable, a removal, the allowlist), and a worker applies it as it
-/// applies any end: nothing is lifted and nothing is granted.
+/// records and the build's pin end the release (a disable, a removal, the allowlist, an identity
+/// the pin refuses), and a worker applies it as it applies any end: nothing is lifted and nothing
+/// is granted.
 fn ended_state(key: &ReleaseKey) -> ReleaseState {
     ReleaseState {
         plugin_id: key.0.clone(),
@@ -619,21 +620,35 @@ pub(crate) fn plan(
             Lookup::Entry(entry) => entry.map(|entry| *entry),
             // The index of an enrolment this build honours cannot be read: what it would say of
             // this release is not known, so no package and no state are made from it. Only what
-            // the records alone decide still reaches a worker: the end of a release that is
-            // disabled or that the allowlist leaves out.
+            // the records and the build's pin alone decide still reaches a worker: the end of a
+            // release that is disabled, that the allowlist leaves out, or whose identity the
+            // pin refuses. A release that is the pinned one and whose build records cannot be
+            // shown is held back with its index.
             Lookup::Unreadable(error) => {
                 let key = (
                     installation.plugin_id.clone(),
                     installation.package_digest,
                     origin.clone(),
                 );
-                let ended = !installation.enabled || !permitted(&installation.plugin_id);
+                let unpinned = tester::unpinned_by_identity(
+                    trust,
+                    records,
+                    &installation.enrolment,
+                    &installation.plugin_id,
+                    &installation.version,
+                    installation.package_digest,
+                )?;
+                let ended = !installation.enabled
+                    || !permitted(&installation.plugin_id)
+                    || unpinned.is_some();
                 if ended {
                     states.insert(key.clone(), ended_state(&key));
                 }
                 withheld.insert(key);
                 let reason = if !installation.enabled {
                     NotAdmittedReason::Disabled
+                } else if let Some(refusal) = unpinned {
+                    NotAdmittedReason::TesterPackageNotPinned(refusal)
                 } else if !permitted(&installation.plugin_id) {
                     NotAdmittedReason::NotAllowed
                 } else {
@@ -741,11 +756,21 @@ pub(crate) fn plan(
         };
         let entry = match looked {
             Lookup::Entry(entry) => entry.map(|entry| *entry),
-            // As for an installation: held back, with the end that the records alone decide. No
-            // installation of the package, a disabled one or one the allowlist leaves out ends it.
+            // As for an installation: held back, with the end that the records and the pin alone
+            // decide. No installation of the package, a disabled one, one the allowlist leaves out,
+            // or an identity that the pin refuses ends it.
             Lookup::Unreadable(_) => {
+                let unpinned = tester::unpinned_by_identity(
+                    trust,
+                    records,
+                    &release.origin.enrolment_key,
+                    &release.plugin_id,
+                    &release.version,
+                    release.package_digest,
+                )?;
                 if installed.is_none_or(|installation| !installation.enabled)
                     || !permitted(&release.plugin_id)
+                    || unpinned.is_some()
                 {
                     states.insert(key.clone(), ended_state(&key));
                 }

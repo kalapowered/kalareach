@@ -227,10 +227,19 @@ async fn a_release_not_honoured_is_ended_whatever_state_its_index_is_in() {
             2,
             "the control: the installed release and the live one are held back"
         );
+        // The installed release is the one the pin holds: no state is made from an index that
+        // cannot be read. The earlier release is another identity than the pin's, and the pin
+        // alone ends it.
+        let [ended] = held_back.releases() else {
+            panic!(
+                "the control: a state for the earlier release alone: {:?}",
+                held_back.releases()
+            );
+        };
+        assert_eq!(ended.package_digest, live[0].package_digest);
         assert!(
-            held_back.releases().is_empty(),
-            "the control: no state is made from an index that cannot be read: {:?}",
-            held_back.releases()
+            ended.grant_cap.is_empty() && ended.ends_at_next_boundary && ended.revocation.is_none(),
+            "the control: the earlier release gets the empty cap and the end: {ended:?}"
         );
 
         catalogue.trust_as(no_tester_set());
@@ -927,6 +936,78 @@ async fn a_release_the_records_do_not_end_gets_no_state_while_its_index_is_unrea
         state_of(&held_back, &official_key).is_none(),
         "no state for an installed release that nothing ends: {held_back:?}"
     );
+}
+
+/// A release whose identity the build's pin refuses (another package, version or manifest digest)
+/// is ended while the index of its enrolment cannot be read, installed or held by a binding: the
+/// pin decides it from the identity alone, and in a tester build no command repairs that index.
+/// It is still held back. The control: a release that is the pinned one, where the pin also names a
+/// build record that only the index could show, is held back with its index and gets no state.
+#[tokio::test]
+async fn a_release_whose_identity_the_pin_refuses_is_ended_while_its_index_cannot_be_read() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let (mut catalogue, generation, installation) = tester_store(home.path()).await;
+    let official = RepositoryId::new("official").expect("an identifier");
+    let earlier = earlier_release(&installation);
+    let (installed_key, earlier_key) = (
+        key_of_release(&held_release(&installation)),
+        key_of_release(&earlier),
+    );
+    let live = [earlier];
+    assert!(
+        spoil_the_index_of(&catalogue, &official, false) > 0,
+        "the store holds an index document"
+    );
+
+    for (what, trust) in planted_pins(&generation) {
+        // Only the build record differs: the identity is the pinned one.
+        let pinned_identity = what == "a build record the entry lacks";
+        catalogue.trust_as(trust);
+        let plan = catalogue
+            .admission_plan(environment(), &live, &this_host())
+            .expect("an unreadable index stops no plan");
+        assert!(
+            plan.withheld().contains(&installed_key) && plan.withheld().contains(&earlier_key),
+            "{what}: both releases are held back: {:?}",
+            plan.withheld()
+        );
+        for (key, ended) in [(&installed_key, !pinned_identity), (&earlier_key, true)] {
+            let state = state_of(plan.releases(), key);
+            assert_eq!(
+                state.is_some(),
+                ended,
+                "{what}: a state exactly where the pin refuses the identity: {:?}",
+                plan.releases()
+            );
+            if let Some(state) = state {
+                assert!(
+                    state.grant_cap.is_empty()
+                        && state.ends_at_next_boundary
+                        && state.revocation.is_none(),
+                    "{what}: the empty cap and the end: {state:?}"
+                );
+            }
+        }
+        let admissions = catalogue
+            .admissions(environment(), &live, &this_host())
+            .expect("admissions");
+        assert!(admissions.packages.is_empty(), "{what}");
+        let [left] = admissions.not_admitted.as_slice() else {
+            panic!("{what}: {:?}", admissions.not_admitted);
+        };
+        assert_eq!(
+            matches!(left.reason, NotAdmittedReason::IndexUnreadable(_)),
+            pinned_identity,
+            "{what}: the reason says what holds the release: {:?}",
+            left.reason
+        );
+        assert_eq!(
+            matches!(left.reason, NotAdmittedReason::TesterPackageNotPinned(_)),
+            !pinned_identity,
+            "{what}: {:?}",
+            left.reason
+        );
+    }
 }
 
 /// A release that a binding still holds and no installation describes any more is held to the
