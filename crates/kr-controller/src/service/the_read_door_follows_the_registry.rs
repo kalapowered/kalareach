@@ -19,9 +19,10 @@ use super::stopped_on_the_local_socket::{Serving, serving};
 
 /// The reads whose registry row leaves out the local socket. The walk over the table finds every
 /// such method; naming these keeps the walk from passing over an empty set.
-const READS_NOT_ON_THE_LOCAL_SOCKET: [Method; 9] = [
+const READS_NOT_ON_THE_LOCAL_SOCKET: [Method; 10] = [
     Method::BackupCheckpoint,
     Method::GrantHeld,
+    Method::SessionGlance,
     Method::SessionOpen,
     Method::TransferStreams,
     Method::VoiceContext,
