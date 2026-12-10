@@ -105,7 +105,6 @@ import type { Supersession } from '../../model/receipt-reads'
 import { draftMark, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
 import { useLinkFit } from '../../markdown/link-fit'
 import { useLinkPress } from '../../markdown/link-press'
-import { renderMarkdown } from '../../markdown/render'
 import { portUnderMark } from '../../host/stamped'
 import { leftBlankOnPhone } from '../../terminal/cells'
 import {
@@ -2330,68 +2329,4 @@ const UPLOAD_WORDS: Readonly<Record<DraftAttachment['upload'], string>> = {
   uploading: 'uploading',
   uploaded: 'uploaded',
   failed: 'not uploaded'
-}
-
-/**
- * One document node, as the phone shows it.
- *
- * A phone shows less than a desktop window does, and what it shows is the node's own words rather
- * than a rendering of every kind it could be. Each kind names itself, so a node this build does
- * not draw fully is still a node the person can see is there.
- */
-function readNode(item: ConversationItem, index: number): ReadNode {
-  if (item.source === 'entry') {
-    const { entry } = item
-    return {
-      id: item.id,
-      role: entryLabel(entry.kind),
-      kind: entry.kind,
-      text: entry.text,
-      markdown: entry.kind === 'message'
-    }
-  }
-  const outer = item.node as { id?: string; body?: Record<string, unknown> }
-  const body = outer.body ?? {}
-  // Only a string is text. A field that is not one is a node shape this build does not draw, and
-  // showing "[object Object]" to a person would be worse than showing the kind alone.
-  const text = (name: string): string => (typeof body[name] === 'string' ? body[name] : '')
-  const kind = text('kind') || 'node'
-  const id = outer.id ?? String(index)
-  const read = (role: string, shown: string, markdown?: true): ReadNode => ({
-    id,
-    role,
-    kind,
-    text: shown,
-    markdown
-  })
-  switch (kind) {
-    case 'message':
-      return read(text('author') || nodeKindLabel(kind), text('text'))
-    case 'markdown':
-      return read(nodeKindLabel(kind), text('source'), true)
-    case 'tool': {
-      const summary = text('summary')
-      return read(
-        `${nodeKindLabel(kind)} · ${text('name')}`,
-        summary ? `${text('outcome')} · ${summary}` : text('outcome')
-      )
-    }
-    case 'diff': {
-      const files = (body['files'] as { path?: string; added?: number; removed?: number }[]) ?? []
-      return {
-        ...read(
-          nodeKindLabel(kind),
-          files.map((file) => `${file.path ?? ''} +${file.added ?? 0} −${file.removed ?? 0}`).join(', ')
-        ),
-        technical: true
-      }
-    }
-    case 'approval_ref':
-      return read(nodeKindLabel(kind), 'A decision is waiting in the inbox.')
-    case 'action_group':
-      return read(nodeKindLabel(kind), text('label'))
-    default:
-      // A kind this build does not draw fully is still named, in words: its identifier is data.
-      return read(nodeKindLabel(kind), '')
-  }
 }
