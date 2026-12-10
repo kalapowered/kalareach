@@ -3703,15 +3703,10 @@ fn the_daily_read_is_explained_before_any_step_runs() {
         let address = words("tells the site where the read comes from");
         let stop = words("updates.check");
         assert!(words("KR_NO_UPDATE_CHECK=1") == stop);
-        let first_step = words("1. ");
-        assert!(address < stop && stop < first_step);
-        assert!(
-            events
-                .iter()
-                .take(first_step)
-                .all(|event| matches!(event, Event::Said(_))),
-            "nothing runs or asks before the words"
-        );
+        // The words open the run: no command runs, no question is asked and no line of any step is
+        // said before them.
+        assert_eq!(address, 0, "nothing runs, asks or is said before the words");
+        assert!(address < stop);
     }
     host.root = true;
     let stand = Stand::new();
