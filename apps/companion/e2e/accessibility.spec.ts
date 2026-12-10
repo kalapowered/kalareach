@@ -3103,8 +3103,12 @@ async function wordsInBox(page: Page, href: string, outside: number): Promise<{ 
     const own = link.getBoundingClientRect()
     const view = pane.getBoundingClientRect()
     pane.scrollTop += (own.top + own.bottom) / 2 - (view.top + view.bottom) / 2
+    // Where the page itself scrolls (at a large text size the pane may lie partly or wholly out of the screen), the box is
+    // brought into the screen too, by the least scroll of every box above it: the box's own scroll is not touched.
+    link.closest('p')?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, href)
   const words = await wordsNow(page, href)
+  expect(words.y, `the words lie in the screen: the point to tap is on it (${JSON.stringify(words)})`).toBeGreaterThan(0)
   const gap = outside === 0 ? (words.left + words.right) / 2 - edge.left : edge.left - words.right
   expect(Math.abs(gap - outside), `where the scroll left the words of the link against the box’s left edge (${JSON.stringify({ edge, words })})`).toBeLessThan(1.5)
   return { edge: edge.left, words, scroll: edge.scrolled }
