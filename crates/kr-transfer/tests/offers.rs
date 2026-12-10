@@ -369,6 +369,42 @@ fn the_offers_cap_is_tested_before_the_reservation_and_the_copy() {
 }
 
 #[test]
+fn a_journal_held_before_its_migration_ends_takes_no_offer_and_leaves_no_payload() {
+    let harness = harness_with_a_small_cap();
+    let path = StagingArea::store_path(&harness.host.environment());
+    let set_version = |version: i64| {
+        rusqlite::Connection::open(&path)
+            .expect("opens the journal")
+            .execute("UPDATE schema_version SET version = ?1", [version])
+            .expect("sets the version");
+    };
+    let snapshots = || -> i64 {
+        journal(&harness)
+            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row.get(0))
+            .expect("counts the rows")
+    };
+    // The journal is held where an earlier build's sessions are still owed their settling.
+    set_version(2);
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let cancel = AtomicBool::new(false);
+    let refused = stage(&harness, &mut offer, &cancel).expect_err("the journal is held");
+    assert!(
+        matches!(refused, TransferError::StoreUnavailable { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(snapshots(), 0, "no row was made");
+    assert_eq!(payloads_on_disk(&harness), 0, "no copy was made");
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
+
+    // After the migration's end the same offer is taken.
+    set_version(kr_transfer::store::SCHEMA_VERSION);
+    let staged = stage(&harness, &mut offer, &cancel).expect("stages after the settling");
+    assert!(matches!(staged, Staged::Ready(_)));
+    assert_eq!(snapshots(), 1);
+    assert_eq!(payloads_on_disk(&harness), 1);
+}
+
+#[test]
 fn a_file_that_is_not_the_one_offered_makes_no_row_for_identity_size_or_time() {
     let harness = harness_with_a_small_cap();
     let held = Arc::new(AtomicUsize::new(0));

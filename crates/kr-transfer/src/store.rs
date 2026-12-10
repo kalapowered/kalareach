@@ -442,11 +442,16 @@ pub struct OfferWork {
 }
 
 impl Store {
-    /// Reserves a snapshot of an offered file in ONE transaction, in this order: the device's own
-    /// snapshots whose life has ended at `now` are closed and, through `remove`, their payloads
-    /// removed; the device's places and the environment's bytes are counted; the row is inserted
-    /// under the index that allows one live reservation or snapshot for one actor and one offer;
-    /// and its bytes are charged by the row itself. Returns how many ended snapshots it released.
+    /// Reserves a snapshot of an offered file in ONE transaction, in this order: the journal is
+    /// read to stand at [`SCHEMA_VERSION`]; the device's own snapshots whose life has ended at
+    /// `now` are closed and, through `remove`, their payloads removed; the device's places and the
+    /// environment's bytes are counted; the row is inserted under the index that allows one live
+    /// reservation or snapshot for one actor and one offer; and its bytes are charged by the row
+    /// itself. Returns how many ended snapshots it released.
+    ///
+    /// A journal that stands at an earlier version, because the settling of the sessions of earlier
+    /// builds is still owed, takes no row of an offer: a release before this one reads such a
+    /// version and does not know the guards of an offer's row.
     ///
     /// A refusal after the release commits the release: nothing was inserted, and a payload that
     /// is gone is not brought back by a rollback.
@@ -461,7 +466,8 @@ impl Store {
     /// Returns [`TransferError::QuotaExceeded`] when the file or the environment's staged bytes
     /// would pass their limits, [`TransferError::Concurrency`] when the device holds as many
     /// places as it may or this offer already has a live snapshot for it, and
-    /// [`TransferError::StoreUnavailable`] when the write fails.
+    /// [`TransferError::StoreUnavailable`] when the journal does not stand at [`SCHEMA_VERSION`]
+    /// yet or the write fails.
     pub fn reserve_offer_snapshot(
         &mut self,
         row: &SnapshotRow,
@@ -470,6 +476,20 @@ impl Store {
     ) -> Result<usize> {
         let environment_id = self.environment_id;
         let transaction = self.begin()?;
+        let recorded: i64 = transaction
+            .query_row("SELECT version FROM schema_version", [], |found| {
+                found.get(0)
+            })
+            .map_err(TransferError::store)?;
+        if recorded != SCHEMA_VERSION {
+            return Err(TransferError::StoreUnavailable {
+                detail: format!(
+                    "this transfer store is at schema version {recorded} until the sessions of \
+                     earlier builds are settled, and keeps no offered file before it is at \
+                     {SCHEMA_VERSION}"
+                ),
+            });
+        }
         let own = snapshots_where(
             &transaction,
             "actor_id = ?1 AND state = 'open'",
@@ -7535,6 +7555,49 @@ mod offer_rows {
             row.renewed_life(&reading(BEGUN_AT, HIGH_BOOT - 1, 500)),
             None
         );
+    }
+
+    #[test]
+    fn a_journal_held_before_its_migration_ends_takes_no_row_of_an_offer_until_it_is_settled() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("transfers.sqlite");
+        drop(Store::open(&path, environment()).expect("creates the journal"));
+        // The journal as an earlier build left it: its sessions are owed their settling, so a
+        // start brings its columns forward and keeps its version.
+        rusqlite::Connection::open(&path)
+            .expect("opens the journal")
+            .execute(
+                "UPDATE schema_version SET version = ?1",
+                [UNSETTLED_VERSION],
+            )
+            .expect("puts the version back");
+        let mut store = Store::open(&path, environment()).expect("opens the held journal");
+        let recorded: i64 = store
+            .connection
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .expect("reads the version");
+        assert_eq!(recorded, UNSETTLED_VERSION, "the open leaves it held");
+
+        let removed = std::cell::Cell::new(0_u32);
+        let refused =
+            store.reserve_offer_snapshot(&a_row(1, 1, 10, &begun()), &begun(), &mut |_| {
+                removed.set(removed.get() + 1);
+                true
+            });
+        assert!(
+            matches!(refused, Err(TransferError::StoreUnavailable { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(removed.get(), 0, "a refusal releases nothing");
+        assert!(store.snapshot(transfer(1)).expect("reads").is_none());
+        assert_eq!(staged_bytes_in(&store.connection).expect("sums"), 0);
+
+        store
+            .settle_unseen_prompt_sessions(TimestampMs::new(2000))
+            .expect("settles");
+        reserve(&mut store, &a_row(1, 1, 10, &begun()), &begun()).expect("takes it after");
+        assert!(store.snapshot(transfer(1)).expect("reads").is_some());
+        assert_eq!(staged_bytes_in(&store.connection).expect("sums"), 10);
     }
 
     #[test]
