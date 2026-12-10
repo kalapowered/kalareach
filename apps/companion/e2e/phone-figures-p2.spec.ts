@@ -2,13 +2,16 @@
  * The figures of the terminal view, read from the built page and printed as `figure:` lines: the
  * program's screen (its height, its share of the window, the cell and the size that the host was
  * told), the foot (the dock, the key row, the keys that stand whole in view, the control's switch)
- * and the bar, on both phone sizes at the default and the largest text. The case asserts only that
- * each figure could be read; the lines are what a person compares with the computed ones.
+ * and the bar, on both phone sizes at the default and the largest text. The case asserts each figure
+ * against its bound (the window is the size set; the screen holds one row of its cell or more; the
+ * size told fits the screen and the lines drawn are within it; the key row, the dock and the foot are
+ * 44 px high or more, and each key is 44 px by 44 px or more; the rest are present and above zero);
+ * the lines are what a person compares with the computed ones.
  */
 
 import { expect, test, type Page } from './page-errors'
 
-import { SCREENS, TEXTS, withSystemTextScale } from './phone-sizes'
+import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -24,7 +27,13 @@ interface Figures {
   readonly dock: Box | null
   readonly foot: Box | null
   readonly keyRow: Box | null
-  readonly keys: { readonly all: number; readonly whole: number; readonly width: number }
+  readonly keys: {
+    readonly all: number
+    readonly whole: number
+    readonly width: number
+    /** The least width and the least height of any key of the row. */
+    readonly least: Box
+  }
   readonly control: Box | null
   readonly bar: number | null
   readonly told: { readonly columns: number; readonly rows: number } | null
@@ -67,7 +76,12 @@ function read(page: Page): Promise<Figures> {
       keys: {
         all: keys.length,
         whole: whole.length,
-        width: Math.round((keys[0]?.getBoundingClientRect().width ?? 0) * 10) / 10
+        width: Math.round((keys[0]?.getBoundingClientRect().width ?? 0) * 10) / 10,
+        // No key is a least of zero, so a row with no keys fails every bound on a key.
+        least: {
+          width: keys.length === 0 ? 0 : Math.round(Math.min(...keys.map((key) => key.getBoundingClientRect().width)) * 10) / 10,
+          height: keys.length === 0 ? 0 : Math.round(Math.min(...keys.map((key) => key.getBoundingClientRect().height)) * 10) / 10
+        }
       },
       control: box(document.querySelector('.ms-take-switch')),
       bar: document.querySelector<HTMLElement>('.m-topbar')?.offsetHeight ?? null,
@@ -76,6 +90,53 @@ function read(page: Page): Promise<Figures> {
       window: { height: window.innerHeight, width: window.innerWidth }
     }
   })
+}
+
+/**
+ * The bounds of the figures that do not hold, each with what was read: none where every figure lies inside its
+ * bound. A half pixel is allowed where a bound is a size, for the box a layout rounds.
+ */
+function outOfBounds(figures: Figures, size: { readonly width: number; readonly height: number }): string[] {
+  const broken: string[] = []
+  const need = (holds: boolean, words: string): void => {
+    if (!holds) broken.push(words)
+  }
+  const { surface, cell, padding, told, keys } = figures
+  const least = TARGET.ios - 0.5
+  need(figures.window.width === size.width && figures.window.height === size.height, `window ${JSON.stringify(figures.window)} is not the size set`)
+  need(figures.bar !== null && figures.bar > 0, `bar ${String(figures.bar)} is not above zero`)
+  need(cell !== null && cell.width > 0 && cell.height > 0, `cell ${JSON.stringify(cell)} is not above zero`)
+  need(padding !== null && padding >= 0, `padding ${String(padding)} is below zero`)
+  need(
+    surface !== null && cell !== null && surface.height >= cell.height,
+    `screen ${JSON.stringify(surface)} holds less than one row of cell ${JSON.stringify(cell)}`
+  )
+  need(
+    surface !== null && surface.width > 0 && surface.width <= figures.window.width,
+    `screen ${JSON.stringify(surface)} is not inside the window's width`
+  )
+  need(told !== null && told.rows >= 1 && told.columns >= 1, `told ${JSON.stringify(told)} is not one row and one column or more`)
+  need(
+    told !== null && cell !== null && surface !== null && padding !== null && told.rows * cell.height + padding <= surface.height + 1,
+    `told ${JSON.stringify(told)} takes more than the screen ${JSON.stringify(surface)} has`
+  )
+  need(
+    told !== null && figures.drawn >= 1 && figures.drawn <= told.rows,
+    `lines drawn ${String(figures.drawn)} are not between one and the rows told ${JSON.stringify(told)}`
+  )
+  need(figures.foot !== null && figures.foot.height >= least, `foot ${JSON.stringify(figures.foot)} is under ${String(TARGET.ios)} px high`)
+  need(figures.dock !== null && figures.dock.height >= least, `dock ${JSON.stringify(figures.dock)} is under ${String(TARGET.ios)} px high`)
+  need(
+    figures.keyRow !== null && figures.keyRow.height >= least,
+    `key row ${JSON.stringify(figures.keyRow)} is under ${String(TARGET.ios)} px high`
+  )
+  need(keys.all > 0 && keys.whole > 0, `keys ${JSON.stringify(keys)}: none, or none that stands whole in view`)
+  need(
+    keys.least.width >= least && keys.least.height >= least,
+    `a key of ${JSON.stringify(keys.least)} is under ${String(TARGET.ios)} px by ${String(TARGET.ios)} px`
+  )
+  need(figures.control !== null && figures.control.width > 0 && figures.control.height > 0, `switch ${JSON.stringify(figures.control)} is not above zero`)
+  return broken
 }
 
 for (const screen of SCREENS) {
@@ -89,10 +150,20 @@ for (const screen of SCREENS) {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
-      const figures = await read(page)
-      expect(figures.surface).not.toBeNull()
-      expect(figures.told).not.toBeNull()
+      // The figures are read again until the layout and the frame that the host returned for the size told have settled.
+      let figures = await read(page)
+      await expect
+        .poll(
+          async () => {
+            figures = await read(page)
+            return outOfBounds(figures, screen)
+          },
+          { message: `figures outside their bounds at ${where}` }
+        )
+        .toEqual([])
       const share = Math.round(((figures.surface?.height ?? 0) / figures.window.height) * 100)
+      expect(share, `the screen's share of the window at ${where}`).toBeGreaterThan(0)
+      expect(share, `the screen's share of the window at ${where}`).toBeLessThanOrEqual(100)
       console.log(`figure: ${where}: window ${JSON.stringify(figures.window)}, bar ${String(figures.bar)}`)
       console.log(
         `figure: ${where}: screen ${JSON.stringify(figures.surface)} is ${String(share)} per cent of the window, cell ${JSON.stringify(figures.cell)}, padding ${String(figures.padding)}`
