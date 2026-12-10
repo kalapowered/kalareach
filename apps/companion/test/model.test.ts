@@ -33,6 +33,7 @@ import {
 import {
   describeState,
   failed,
+  outcomeOf,
   queued,
   reconnectBanner,
   sendOutcomeOf,
@@ -248,6 +249,34 @@ describe('what the person sent', () => {
       code: 'RESOURCE_UNAVAILABLE',
       message: 'the authority this request was decided under changed; ask again'
     })
+  })
+
+  // The one reader of what is known of a failed request: before the act's own call nothing was
+  // sent, and after it the failure's word decides, with no word read as unknown.
+  it('reads what is known of a failed request in one place', () => {
+    const words = ['refused', 'not_sent', 'unknown'] as const
+    for (const word of words) {
+      const failure = { code: 'REQUEST_FAILED', message: 'no', outcome: word }
+      // A failure before the act's call never holds the act, whatever it says.
+      expect(outcomeOf(failure, false)).toBe('not_sent')
+      // After the call the failure's own word decides.
+      expect(outcomeOf(failure, true)).toBe(word)
+    }
+    // A value with no valid member says nothing of what the computer did.
+    const withoutMember: unknown[] = [
+      new Error('the platform threw'),
+      { code: 'REQUEST_FAILED', message: 'no' },
+      { code: 'REQUEST_FAILED', message: 'no', outcome: 'retry' },
+      { code: 'REQUEST_FAILED', message: 'no', outcome: null },
+      { code: 'REQUEST_FAILED', message: 'no', outcome: 3 },
+      'a string',
+      null,
+      undefined
+    ]
+    for (const failure of withoutMember) {
+      expect(outcomeOf(failure, true)).toBe('unknown')
+      expect(outcomeOf(failure, false)).toBe('not_sent')
+    }
   })
 
   it('never lets the reconnect banner imply success', () => {
