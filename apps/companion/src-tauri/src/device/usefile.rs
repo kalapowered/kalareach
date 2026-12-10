@@ -213,6 +213,15 @@ pub fn write(path: &Path, state: &UseState) -> std::io::Result<()> {
     staged.sync_all()?;
     drop(staged);
     std::fs::rename(&staging, path)?;
+    flush_folder(path)
+}
+
+/// Flushes the folder that holds the file at `path`, so the file's name survives a power loss.
+///
+/// # Errors
+///
+/// Returns the failure of the flush.
+pub fn flush_folder(path: &Path) -> std::io::Result<()> {
     let folder = path
         .parent()
         .filter(|folder| !folder.as_os_str().is_empty())

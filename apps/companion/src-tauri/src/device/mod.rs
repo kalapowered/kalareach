@@ -1245,7 +1245,11 @@ impl Device {
         let before = state.seen.len();
         state.seen.extend(named);
         if state.seen.len() == before && !replaces {
-            return Ok(());
+            // Nothing is written, but an earlier write of these pairings may have renamed the file
+            // into place and failed to flush its folder: the file is proved durable before the
+            // attempt can be cleared on the strength of it.
+            return usefile::flush_folder(&self.use_file)
+                .map_err(|error| UseWrite::Stop.failed(&error));
         }
         let cached = if replaces {
             None

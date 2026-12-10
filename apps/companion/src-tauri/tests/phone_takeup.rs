@@ -1425,6 +1425,59 @@ async fn a_stop_whose_first_mark_is_refused_marks_the_file_again_before_its_seen
     host.stop().await;
 }
 
+/// A stop whose seen write renamed the choice file into place and then failed to flush its folder is
+/// retried while the flush is still refused: the retry finds the pairing seen, flushes the folder
+/// again before it clears the attempt, and is refused too, so the attempt stands until a flush goes
+/// through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retried_stop_flushes_the_folder_of_the_choice_file_before_it_clears_the_attempt() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+
+    let refused = kr_flush::testing::refuse_flushes_of(phone.data.path());
+    companion
+        .call("pairing_stop", json!({}))
+        .expect_err("the first stop is refused: the flush of the folder fails");
+    assert!(
+        is_seen(companion, &record),
+        "the file was renamed into place all the same"
+    );
+    assert!(
+        matches!(records.waiting_attempt(), Ok(Some(_))),
+        "the attempt stands"
+    );
+    companion
+        .call("pairing_stop", json!({}))
+        .expect_err("the retry flushes the folder again and is refused");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(Some(_))),
+        "the attempt still stands"
+    );
+
+    drop(refused);
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop goes through once the folder can be flushed");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    host.stop().await;
+}
+
 /// A stop marks the file, and the attempt's own clear then leaves the mark: a decision between the
 /// two finds a pairing under a stopped file, which is not owed, and takes nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
