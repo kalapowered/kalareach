@@ -21,6 +21,21 @@
   flex: 0 0 auto;
 }
 
+/*
+ * Where the view switch gives up its room (a keyboard is up at the dock, or the window is low), the
+ * control gives up its own, as the switch does, and is there again with the keyboard down or while a
+ * key has the focus on it.
+ */
+.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .ms-pane-bar > .icon-btn:not(:focus-visible) {
+  display: none;
+}
+
+@media (max-height: 530px) and (max-width: 480px) {
+  .m-session[data-pane='terminal']:has(.ms-dock) .ms-pane-bar > .icon-btn:not(:focus-visible) {
+    display: none;
+  }
+}
+
 .close-session-body {
   display: grid;
   gap: var(--gap-3, 12px);

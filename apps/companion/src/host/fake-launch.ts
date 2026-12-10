@@ -56,6 +56,8 @@ export class ScriptedLaunching {
   readonly installed: InstalledLaunch[] = []
   /** What the host refuses every launch with, when a test says so: the reader's other answers. */
   refusal: { readonly code: string; readonly message: string } | null = null
+  /** How many of the agents the host has a package for it offers; null offers all of them. */
+  offered: number | null = null
   /** The generation of the prompt the reader is at. */
   generation = 7
   /** The revision of its buffer. */
@@ -97,6 +99,7 @@ export class ScriptedLaunching {
       ...surface,
       session_id: sessionId,
       shell: state === 'stock_shell' && stockShell !== null ? stockShell : surface.shell,
+      offers: this.offered === null ? surface.offers : surface.offers.slice(0, this.offered),
       editor:
         surface.editor.state === 'verified'
           ? {
