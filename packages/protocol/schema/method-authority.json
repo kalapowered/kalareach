@@ -4587,6 +4587,14 @@
             }
           },
           "when": "always"
+        },
+        {
+          "authority": {
+            "right": {
+              "right": "host.manage"
+            }
+          },
+          "when": "always"
         }
       ],
       "resource_selectors": [
@@ -4626,6 +4634,14 @@
           "authority": {
             "right": {
               "right": "files.read"
+            }
+          },
+          "when": "always"
+        },
+        {
+          "authority": {
+            "right": {
+              "right": "host.manage"
             }
           },
           "when": "always"

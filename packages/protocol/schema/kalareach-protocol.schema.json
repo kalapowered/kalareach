@@ -22946,7 +22946,7 @@
       ]
     },
     "ItemInput": {
-      "description": "What a source asks `item.create` to raise.\n\n`Debug` prints no address and no path.",
+      "description": "What a source asks `item.create` to raise.\n\n`Debug` prints no address and no path. A file's path is absolute, at most\n[`crate::offer::OFFER_PATH_MAX_BYTES`] bytes, and holds no NUL: a path that breaks a bound is\nrefused when the input is read.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -22976,7 +22976,8 @@
               "type": "string"
             },
             "path": {
-              "description": "The path. The worker's own half opens it; no other part of the host does.",
+              "description": "The path. The worker opens it, and so does the control daemon when it stages the copy\nof an offer; no other part of the host does.",
+              "maxLength": 4096,
               "type": "string"
             }
           },
@@ -27630,11 +27631,12 @@
     },
     "OfferSourceAnswer": {
       "additionalProperties": false,
-      "description": "A worker's answer to an [`OfferSourceRequest`]: the file as the program offered it.\n\nThe paths and the name are the program's own words and are never logged, journalled or kept in\na retained result; `Debug` prints none of it.",
+      "description": "A worker's answer to an [`OfferSourceRequest`]: the file as the program offered it.\n\nThe paths and the name are the program's own words and are never logged, journalled or kept in\na retained result; `Debug` prints none of it. The directory is absolute and the name is one\ncomponent of it, and the size is within [`OFFER_MAX_BYTES`]: an answer that breaks a bound is\nrefused when it is read.",
       "properties": {
         "byte_len": {
           "$ref": "#/$defs/U64",
-          "description": "The file's size when it was offered."
+          "description": "The file's size when it was offered.",
+          "maxLength": 9
         },
         "device": {
           "$ref": "#/$defs/U64",
@@ -27657,10 +27659,13 @@
         },
         "name": {
           "description": "The file's own name in that directory.",
+          "maxLength": 255,
+          "minLength": 1,
           "type": "string"
         },
         "parent_path": {
           "description": "The directory that holds the file, as an absolute path.",
+          "maxLength": 4096,
           "type": "string"
         },
         "question_id": {
@@ -36592,7 +36597,7 @@
       "type": "object"
     },
     "QuietItem": {
-      "description": "What a quiet item carries, as a reader is shown it.\n\nThe item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file\nare null in every stored, journaled or retained form: the worker holds them in memory alone,\nand only the read of an owner device that declared the capability of the form\n([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills\nthem, for as long as the item lives. A device that declared the first alone is shown no file\nitem at all. `Debug` prints no address and no name.",
+      "description": "What a quiet item carries, as a reader is shown it.\n\nThe item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file\nare null in every stored, journaled or retained form: the worker holds them in memory alone,\nand only the read of an owner device that declared the capability of the form\n([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills\nthem, for as long as the item lives. A device that declared the first alone is shown no file\nitem at all. `Debug` prints no address and no name. A file's name is at most\n[`crate::offer::OFFER_NAME_MAX_BYTES`] bytes and exactly what the cleaner makes of it, and its\nsize is within [`crate::offer::OFFER_MAX_BYTES`]: an item that breaks a bound is refused when it\nis read.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -36626,7 +36631,8 @@
           "properties": {
             "byte_len": {
               "$ref": "#/$defs/U64",
-              "description": "The file's size when it was offered."
+              "description": "The file's size when it was offered.",
+              "maxLength": 9
             },
             "form": {
               "const": "file",
@@ -36641,7 +36647,8 @@
                   "type": "null"
                 }
               ],
-              "description": "The file's cleaned name ([`crate::offer::cleaned_name`]), or null where the item no\nlonger holds it."
+              "description": "The file's cleaned name, or null where the item no longer holds it.",
+              "maxLength": 120
             },
             "offer_id": {
               "$ref": "#/$defs/OfferId",

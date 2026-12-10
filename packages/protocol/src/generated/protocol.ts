@@ -1927,7 +1927,10 @@ export type ActionProvenance =
  * and only the read of an owner device that declared the capability of the form
  * ([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills
  * them, for as long as the item lives. A device that declared the first alone is shown no file
- * item at all. `Debug` prints no address and no name.
+ * item at all. `Debug` prints no address and no name. A file's name is at most
+ * [`crate::offer::OFFER_NAME_MAX_BYTES`] bytes and exactly what the cleaner makes of it, and its
+ * size is within [`crate::offer::OFFER_MAX_BYTES`]: an item that breaks a bound is refused when it
+ * is read.
  */
 export type QuietItem =
   | {
@@ -1944,8 +1947,7 @@ export type QuietItem =
       byte_len: string
       form: 'file'
       /**
-       * The file's cleaned name ([`crate::offer::cleaned_name`]), or null where the item no
-       * longer holds it.
+       * The file's cleaned name, or null where the item no longer holds it.
        */
       name: string | null
       /**
@@ -1956,7 +1958,9 @@ export type QuietItem =
 /**
  * What a source asks `item.create` to raise.
  *
- * `Debug` prints no address and no path.
+ * `Debug` prints no address and no path. A file's path is absolute, at most
+ * [`crate::offer::OFFER_PATH_MAX_BYTES`] bytes, and holds no NUL: a path that breaks a bound is
+ * refused when the input is read.
  */
 export type ItemInput =
   | {
@@ -1970,7 +1974,8 @@ export type ItemInput =
   | {
       form: 'file'
       /**
-       * The path. The worker's own half opens it; no other part of the host does.
+       * The path. The worker opens it, and so does the control daemon when it stages the copy
+       * of an offer; no other part of the host does.
        */
       path: string
     }
@@ -12479,7 +12484,9 @@ export interface OfferSourceRequest {
  * A worker's answer to an [`OfferSourceRequest`]: the file as the program offered it.
  *
  * The paths and the name are the program's own words and are never logged, journalled or kept in
- * a retained result; `Debug` prints none of it.
+ * a retained result; `Debug` prints none of it. The directory is absolute and the name is one
+ * component of it, and the size is within [`OFFER_MAX_BYTES`]: an answer that breaks a bound is
+ * refused when it is read.
  */
 export interface OfferSourceAnswer {
   /**
@@ -21923,7 +21930,8 @@ export interface ItemCreateParams {
     | {
         form: 'file'
         /**
-         * The path. The worker's own half opens it; no other part of the host does.
+         * The path. The worker opens it, and so does the control daemon when it stages the copy
+         * of an offer; no other part of the host does.
          */
         path: string
       }
