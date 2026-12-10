@@ -1236,6 +1236,17 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
   const topBar = () => document.querySelector('.m-connection')?.textContent ?? ''
   const topBarDot = () => document.querySelector('.m-connection .status-dot')
 
+  /** The words a line about the connection uses, in the bar of a place and in the host's lost-contact notice. */
+  const CONNECTION_LINE = /Checking the connection|cannot be contacted|Not in contact|did not answer/
+
+  /** The session screen's own bar, found from its way back: it must hold the session's title, or it is not that bar. */
+  function sessionBar(): HTMLElement {
+    const bar = screen.getByRole('button', { name: /^Back to/ }).closest('header')
+    if (bar === null) throw new Error('the way back is not inside a bar')
+    expect(within(bar).getByRole('heading', { level: 1 }).textContent).not.toBe('')
+    return bar
+  }
+
   /** Opens the phone on one session, as a person tapping a notification about it does. */
   function openFromNotification(port: HostPort): void {
     window.history.replaceState(null, '', `/?session=${MAIN}`)
@@ -1271,8 +1282,7 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
     await screen.findByRole('button', { name: /^Back to/ })
 
     // A session's bar has no line about the connection: the screen says it, once, in its own notice.
-    expect(topBar()).toBe('')
-    expect(topBarDot()).toBeNull()
+    expect(sessionBar().textContent).not.toMatch(CONNECTION_LINE)
     expect(screen.queryByText(LOST)).toBeNull()
 
     await act(async () => {
@@ -1281,8 +1291,7 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
         setTimeout(resolve, 0)
       })
     })
-    expect(topBar()).toBe('')
-    expect(topBarDot()).toBeNull()
+    expect(sessionBar().textContent).not.toMatch(CONNECTION_LINE)
     expect(screen.queryByText(LOST)).toBeNull()
   })
 
@@ -1314,7 +1323,8 @@ describe('the phone claims no contact before its first answer (KR-REQ-13.02)', (
       })
     })
     expect(await screen.findByText(LOST)).toBeInTheDocument()
-    expect(topBar()).toBe('')
+    // The bar of the session stays free of it: the notice is the one place that says it.
+    expect(sessionBar().textContent).not.toMatch(CONNECTION_LINE)
     // The computer is out of contact, so the banner says what to do about it.
     expect(
       screen.getByText(/Check that the computer is on and online\. .*run kr doctor on that computer\./)
