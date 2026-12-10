@@ -1662,8 +1662,11 @@ export function MobileSession({
   // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
   // share) the line stands at the foot of the body, in the same place for the person.
   const dockStands = pane === 'terminal' && liveScreen !== false && showsLiveScreen
-  // Where the host offers a send, the terminal view has the composer above the keys, one draft with the conversation.
-  const showsComposer = pane === 'semantic' || (dockStands && submitOffer.offered)
+  // Where the host offers a way to send, the terminal view has the composer above the keys, one draft with the
+  // conversation. Where it offers none, the composer's facts stand in the same place without the field: why nothing
+  // can be sent, what became of the earlier sends, the actions that remain and the control that opens the whole form.
+  const showsComposer = pane === 'semantic' || (dockStands && (submitOffer.offered || offers.queue.offered || offers.steer.offered))
+  const showsFacts = pane === 'semantic' || dockStands
   // The short form is the conversation's with a keyboard up, and the terminal view's until it is opened.
   const shortForm = pane === 'terminal' ? !composerOpen : keyboardUp
   // The draft's files stand as cards and paths in the composer. In the terminal view they stand only in its whole
@@ -2153,7 +2156,7 @@ export function MobileSession({
               ))}
             </ul>
           )}
-          {showsComposer ? (
+          {showsFacts ? (
             <>
               {/* What stands above the line: in the terminal view's short form it is the one part that scrolls. */}
               <div className="ms-compose-above">
@@ -2174,6 +2177,7 @@ export function MobileSession({
                 )}
               </div>
               <div className="m-composer-line ms-composer-line" ref={lineRef} tabIndex={-1}>
+                {showsComposer ? (
                 <div className="ms-field">
                   {field}
                   {fit === null ? null : (
@@ -2217,6 +2221,7 @@ export function MobileSession({
                     </>
                   )}
                 </div>
+                ) : null}
                 <div className="ms-composer-actions">
                 {pane === 'terminal' ? (
                   // The short form holds the field and Send; what needs more room (the reasons sending is held back,
@@ -2248,6 +2253,7 @@ export function MobileSession({
                     )}
                   </button>
                 ) : null}
+                {showsComposer || fileOffer.offered ? (
                 <AttachControl
                   session={sessionId}
                   disabled={!fileOffer.offered}
@@ -2280,6 +2286,8 @@ export function MobileSession({
                     />
                   )}
                 </AttachControl>
+                ) : null}
+                {showsComposer ? (
                 <SendControl
                   key={`send:${sessionId}:${token ?? ''}`}
                   sendId={sendId}
@@ -2307,6 +2315,7 @@ export function MobileSession({
                   onDropped={onDropped}
                   focusWhenGone={focusAfterSheet}
                 />
+                ) : null}
                 </div>
               </div>
               {lastState}

@@ -18,6 +18,7 @@ import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
 import { TerminalDock } from '../../src/mobile/session/TerminalDock'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
+import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -598,5 +599,58 @@ describe('the keys of the row, on their own', () => {
     fireEvent.pointerUp(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 500, clientY: 500 })
     fireEvent.click(escape)
     expect(heard).toEqual([{ id: 'esc', began: null }])
+  })
+})
+
+describe("the composer's facts in the terminal view when the host stops offering a send", () => {
+  const TIE = tieRefusals.ties.two_publishers.refusal
+  const TIE_NOTICE = `No package is bound to this agent. The host says ${TIE}.`
+
+  /**
+   * Opens the terminal view, sends once (its outcome left unconfirmed where `unconfirmed`), and has the host stop
+   * offering a send at the next read of the agent, which the host's return to the connection asks for.
+   */
+  async function sentThenWithdrawn(unconfirmed: boolean): Promise<void> {
+    let withdrawn = false
+    const { host, person } = await open((port) => ({
+      ...port,
+      sessionAgents: async (...args: Parameters<typeof port.sessionAgents>) => {
+        const read = await port.sessionAgents(...args)
+        if (!withdrawn) return read
+        const instances = read.instances.instances.map((each) => ({ ...each, plugin_id: null, refusal: TIE }))
+        return { ...read, instances: { ...read.instances, instances } }
+      }
+    }))
+    await onTerminal(person)
+    if (unconfirmed) host.controls.leaveNextSendUnconfirmed()
+    await person.type(await screen.findByLabelText('Message this session'), 'run the migration')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByTestId('send-state')
+    withdrawn = true
+    act(() => {
+      host.controls.setConnected(false)
+    })
+    act(() => {
+      host.controls.setConnected(true)
+    })
+    // The field goes with the offer, as it did: what follows is what stays.
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Message this session')).toBeNull()
+    })
+  }
+
+  it('keeps the reason and the outcome of the send, and the control that opens the whole form', async () => {
+    await sentThenWithdrawn(false)
+    expect(screen.getByText(TIE_NOTICE)).toBeInTheDocument()
+    expect(screen.getByTestId('send-state')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-form')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
+  it('keeps an outcome that nobody knows, with the action that belongs to it', async () => {
+    await sentThenWithdrawn(true)
+    expect(screen.getByTestId('send-state')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-send-anyway')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-form')).toBeInTheDocument()
   })
 })
