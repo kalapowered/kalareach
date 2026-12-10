@@ -43,6 +43,7 @@ pub mod backup;
 pub mod browser;
 pub mod call;
 pub mod device_name;
+pub mod link;
 pub mod notify;
 pub mod presence;
 pub mod protection;

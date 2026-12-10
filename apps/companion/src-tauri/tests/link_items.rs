@@ -432,6 +432,22 @@ async fn a_platform_that_does_not_take_the_address_leaves_the_item_for_another_p
     );
 }
 
+/// A device that has no phone platform to hand an address to opens nothing, ends nothing and says
+/// so by a fixed kind: no stand-in is set here, so the application's own opener is the one asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_with_no_phone_platform_hands_nothing_over_and_ends_nothing() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    let told = pressed(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    assert_eq!(told["refusal"]["kind"], "hand_off_failed", "{told}");
+    assert!(
+        link.quiet_for(Duration::from_millis(300)).await,
+        "an item that was not handed over is not ended"
+    );
+}
+
 /// A refused address is told to the page by its kind alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_address_is_told_to_the_page_by_its_kind_alone() {

@@ -88,6 +88,11 @@ class BackgroundArguments {
 }
 
 @InvokeArg
+class LinkArguments {
+    lateinit var href: String
+}
+
+@InvokeArg
 class CallOpenArguments {
     lateinit var call: String
     lateinit var events: Channel
@@ -297,6 +302,20 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
             }
             current.moveTaskToBack(true)
             invoke.resolve(done())
+        }
+    }
+
+    /**
+     * Hands a web address to the person's default browser, once, and answers one fixed kind of
+     * [LinkHandOff]. It answers no address and no error text.
+     */
+    @Command
+    fun openLink(invoke: Invoke) {
+        val arguments = invoke.parseArgs(LinkArguments::class.java)
+        activity.runOnUiThread {
+            val answer = JSObject()
+            answer.put("result", LinkHandOff.toBrowser(activity, arguments.href).kind)
+            invoke.resolve(answer)
         }
     }
 
