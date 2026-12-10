@@ -146,13 +146,25 @@ export function PhoneTerminal({
   // The one finger that may still be a tap: where it went down. A second finger or a move past the
   // tap's reach ends the chance.
   const tapping = useRef<{ pointer: number; x: number; y: number } | null>(null)
-  // One cell in pixels, measured once laid out at each zoom and screen, for drawing the shift.
+  // One cell in pixels, measured once laid out at each zoom and screen, and again as the probe changes
+  // size (a change of text size leaves the zoom and the screen as they were), for drawing the shift and
+  // the cursor.
   const [cell, setCell] = useState<CellSize | null>(null)
   useLayoutEffect(() => {
-    const measured = cellOf(probeRef.current)
-    setCell((current) =>
-      current?.width === measured?.width && current?.height === measured?.height ? current : measured
-    )
+    const probe = probeRef.current
+    const measure = () => {
+      const measured = cellOf(probe)
+      setCell((current) =>
+        current?.width === measured?.width && current?.height === measured?.height ? current : measured
+      )
+    }
+    measure()
+    if (probe === null || typeof ResizeObserver === 'undefined') return undefined
+    const watching = new ResizeObserver(measure)
+    watching.observe(probe)
+    return () => {
+      watching.disconnect()
+    }
   }, [probeRef, zoom, screen])
   const draggable = mode === 'view' && !ended
 

@@ -122,6 +122,68 @@ test.describe('the cursor', () => {
       await expect.poll(() => seeCursor(page).then((seen) => seen?.inSurface), { message: 'the cursor lies in the surface on its side' }).toBe(true)
     })
   }
+
+  test('follows a change of text size that leaves the surface as it was: the grid told to the host and the cursor’s cell', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    await placeCursor(page, { column: 3, line: 1, visible: true, style: 1 })
+    await expect(page.getByTestId('terminal-cursor')).toHaveCount(1)
+    // The surface is held at the size it has, so that only the text changes: a surface that was resized would
+    // tell the host its grid whatever the text did.
+    await page.evaluate(() => {
+      const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+      if (surface === null) return
+      const box = surface.getBoundingClientRect()
+      surface.style.flex = 'none'
+      surface.style.width = `${String(box.width)}px`
+      surface.style.height = `${String(box.height)}px`
+    })
+    /** The grid that the surface and the text give, the grid that the host was last told, and the surface's own size. */
+    const readGrid = () =>
+      page.evaluate(() => {
+        const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+        const grid = document.querySelector<HTMLElement>('.m-terminal-grid')
+        const probe = grid?.firstElementChild
+        const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
+        if (!surface || !grid || !probe || told === undefined) return null
+        const style = getComputedStyle(grid)
+        const cell = probe.getBoundingClientRect().width / 10
+        const across = surface.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        const down = surface.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        return {
+          fits: { columns: Math.floor(across / cell), rows: Math.floor(down / parseFloat(style.lineHeight)) },
+          told: { columns: told.columns, rows: told.rows },
+          room: { width: surface.clientWidth, height: surface.clientHeight }
+        }
+      })
+    await expect.poll(() => readGrid().then((seen) => seen !== null && seen.told.columns === seen.fits.columns)).toBe(true)
+    const before = await readGrid()
+    expect(before).not.toBeNull()
+
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--text-scale', '1.5')
+    })
+    const after = await readGrid()
+    expect(after?.room, 'the surface is as it was').toEqual(before?.room)
+    expect(after?.fits.columns ?? 1000, 'the text did grow').toBeLessThan(before?.fits.columns ?? 0)
+    await expect
+      .poll(() => readGrid().then((seen) => (seen === null ? null : seen.told)), { message: 'the grid told to the host after the text grew' })
+      .toEqual(after?.fits)
+
+    // The cursor is on the cell of the new text: three columns across and one line down.
+    await expect
+      .poll(async () => {
+        const seen = await seeCursor(page)
+        const cell = await page.evaluate(() => {
+          const grid = document.querySelector('.m-terminal-grid')
+          const probe = grid?.firstElementChild
+          return { width: (probe?.getBoundingClientRect().width ?? 0) / 10, pitch: grid === null ? 0 : parseFloat(getComputedStyle(grid).lineHeight) }
+        })
+        return seen !== null && Math.abs(seen.across - 3 * cell.width) < 1 && Math.abs(seen.down - cell.pitch) < 1 && Math.abs(seen.height - cell.pitch) < 1
+      })
+      .toBe(true)
+  })
 })
 
 /** How many inputs the stand-in host's view has been sent, and what kind each one is. */

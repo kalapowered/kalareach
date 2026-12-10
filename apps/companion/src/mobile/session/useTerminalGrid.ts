@@ -43,8 +43,9 @@ export function useTerminalGrid(): GridMeasure {
 
 /**
  * Tells the host the grid while the surface is drawn, whatever the cause (a first drawing, an opening
- * that answers or is replaced), when the zoom changes, and as the surface is resized. The watch on
- * the surface goes when the surface does.
+ * that answers or is replaced), when the zoom changes, as the surface is resized, and as the text of the
+ * grid changes size under a surface that stays as it was (the probe is the part that grows). The watch
+ * goes when the surface does.
  */
 export function useTellTerminalGrid(
   grid: GridMeasure,
@@ -52,7 +53,7 @@ export function useTellTerminalGrid(
   zoom: number,
   resize: (grid: TerminalGrid) => void
 ): void {
-  const { surfaceRef, measure } = grid
+  const { surfaceRef, probeRef, measure } = grid
   useEffect(() => {
     if (!shown) return
     resize(measure())
@@ -62,8 +63,9 @@ export function useTellTerminalGrid(
       resize(measure())
     })
     observer.observe(element)
+    if (probeRef.current) observer.observe(probeRef.current)
     return () => {
       observer.disconnect()
     }
-  }, [shown, zoom, resize, measure, surfaceRef])
+  }, [shown, zoom, resize, measure, surfaceRef, probeRef])
 }

@@ -102,18 +102,22 @@ function watchSurfaces(): () => void {
 }
 
 /**
- * Gives the phone's view what jsdom does not measure: cells of 8 by 16 pixels, 8 pixels of padding round
- * the grid, and a terminal surface of the size `surface` holds at each measure, which a case may change.
+ * Gives the phone's view what jsdom does not measure: cells of 8 by 16 pixels (of the size `cell` holds at
+ * each measure, which a case may change as the text changes size), 8 pixels of padding round the grid, and a
+ * terminal surface of the size `surface` holds at each measure, which a case may change.
  * Returns what puts jsdom's own answers back.
  */
-function measuredSurface(surface: { width: number; height: number }): () => void {
+function measuredSurface(
+  surface: { width: number; height: number },
+  cell: { width: number; height: number } = { width: 8, height: 16 }
+): () => void {
   const ownStyle = window.getComputedStyle.bind(window)
   const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: Element
   ) {
     const text = this.textContent ?? ''
     if (this.getAttribute('aria-hidden') !== 'true' || !/^M+$/.test(text)) return new DOMRect()
-    return DOMRect.fromRect({ x: 0, y: 0, width: text.length * 8, height: 16 })
+    return DOMRect.fromRect({ x: 0, y: 0, width: text.length * cell.width, height: cell.height })
   })
   const widths = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (
     this: Element
@@ -134,7 +138,7 @@ function measuredSurface(surface: { width: number; height: number }): () => void
           paddingBottom: '8px',
           borderLeftWidth: '0px',
           borderTopWidth: '0px',
-          lineHeight: '16px',
+          lineHeight: `${String(cell.height)}px`,
           fontSize: '12px'
         } as CSSStyleDeclaration)
       : ownStyle(element, pseudo)
@@ -1073,6 +1077,60 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       await waitFor(() => {
         expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 40, rows: 15 })
       })
+    } finally {
+      restoreObserver()
+      restoreLayout()
+    }
+  })
+
+  // A change of text size changes the grid's cells and not the surface: the grid is told again and the cursor
+  // is placed in the new cell. The surface stays 336 by 420; the cells go from 8 by 16 to 12 by 24, which is
+  // 26 columns and 16 rows with 8 pixels of padding.
+  it('tells the host the grid again, and draws the cursor in the new cell, when the text changes size under a surface that stays', async () => {
+    const surface = { width: 336, height: 420 }
+    const cell = { width: 8, height: 16 }
+    const restoreLayout = measuredSurface(surface, cell)
+    const restoreObserver = watchSurfaces()
+    try {
+      const { port, controls } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <OnFirstPane sessionId={SESSION_MAIN} />
+        </AppProvider>
+      )
+      const drawn = await screen.findByTestId('mobile-terminal', {}, { timeout: 8000 })
+      await waitFor(() => {
+        expect(controls.terminalViews).toHaveLength(1)
+      })
+      act(() => {
+        controls.terminalViews[0]?.show({ cursor: { column: 3, line: 1, visible: true, style: 1 } })
+      })
+      const cursor = await screen.findByTestId('terminal-cursor')
+      expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 40, rows: 25 })
+      expect(cursor.style.left).toBe('calc(var(--gap-2) + 24px)')
+      expect(cursor.style.top).toBe('calc(var(--gap-2) + 16px)')
+      expect(cursor.style.width).toBe('8px')
+      expect(cursor.style.height).toBe('16px')
+
+      // The probe is what the text's size changes: the observers that watch it are the ones that answer.
+      const probe = drawn.querySelector('.m-terminal-grid')?.firstElementChild
+      if (!probe) throw new Error('the grid has no probe')
+      expect(SurfaceWatch.watching(probe).length).toBeGreaterThan(0)
+      cell.width = 12
+      cell.height = 24
+      act(() => {
+        SurfaceWatch.say(probe)
+      })
+      await waitFor(() => {
+        expect(controls.terminalViews[0]?.grids.at(-1)).toEqual({ columns: 26, rows: 16 })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId('terminal-cursor').style.left).toBe('calc(var(--gap-2) + 36px)')
+      })
+      const moved = screen.getByTestId('terminal-cursor')
+      expect(moved.style.top).toBe('calc(var(--gap-2) + 24px)')
+      expect(moved.style.width).toBe('12px')
+      expect(moved.style.height).toBe('24px')
     } finally {
       restoreObserver()
       restoreLayout()
