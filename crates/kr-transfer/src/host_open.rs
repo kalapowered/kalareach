@@ -5,7 +5,8 @@
 //! else: the same descent from the root with no link followed, the same refusals, and the same
 //! facts, read once from the handle that was opened. The facts are the file's identity, its size
 //! and its modification time. A caller reads no metadata after the open, because that read can
-//! wait on the file system as the open can.
+//! wait on the file system as the open can. (On Windows the refusal of a reparse point reads the
+//! attributes of the same handle once more; that is the handle again, never the path.)
 //!
 //! An open of a path can wait for as long as a mount takes to answer. This module runs it as a job
 //! of its own on a thread of its own, so no lock and no runtime thread of the caller is held while
@@ -392,8 +393,9 @@ mod tests {
         );
     }
 
+    // The only case that goes through the process's own gate, so no other case can hold its permits.
     #[tokio::test]
-    async fn the_public_open_answers_for_a_regular_file() {
+    async fn the_public_open_answers_for_a_regular_file_and_stands_under_the_process_gate() {
         let (_held, base) = folder();
         let path = base.join("file.txt");
         std::fs::write(&path, b"x").expect("a file");
@@ -401,6 +403,50 @@ mod tests {
             .await
             .expect("a regular file opens");
         assert_eq!(opened.facts().byte_len, 1);
+        until("the first open's end", || PROCESS_GATE.standing() == 0).await;
+        // With the four permits of the process taken, the public open is busy at once.
+        let permits: Vec<Permit> = (0..4)
+            .map(|_| PROCESS_GATE.take().expect("a permit of the process gate"))
+            .collect();
+        let busy = open_host_file(environment(), text(&path), ANSWERS_WITHIN).await;
+        assert_eq!(busy.err(), Some(OpenRefusal::Busy));
+        // With them given back it opens again.
+        drop(permits);
+        let again = open_host_file(environment(), text(&path), ANSWERS_WITHIN).await;
+        assert_eq!(
+            again.expect("an open after the permits").facts().byte_len,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_job_that_panics_answers_failed_and_gives_its_permit_back() {
+        let (_held, base) = folder();
+        let path = base.join("file.txt");
+        std::fs::write(&path, b"x").expect("a file");
+        let gate = Gate::default();
+        let answer = open_with(&gate, &path, ANSWERS_WITHIN, || {
+            panic!("a hold that fails, as a job that panics")
+        })
+        .await;
+        assert_eq!(answer.err(), Some(OpenRefusal::Failed));
+        until("the panicking job's end", || gate.standing() == 0).await;
+        // A new open on the same gate answers as before.
+        let again = open_with(&gate, &path, ANSWERS_WITHIN, || {}).await;
+        assert_eq!(again.expect("an open after the panic").facts().byte_len, 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_root_of_the_file_system_is_a_folder_not_a_file() {
+        let gate = Gate::default();
+        for path in ["/", "//"] {
+            assert_eq!(
+                refused_text(&gate, path).await,
+                Some(OpenRefusal::Directory),
+                "{path:?} should be refused as a folder"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -763,7 +809,8 @@ mod tests {
         let gate = Gate::default();
         let mut releases = Vec::new();
         let mut standing = Vec::new();
-        for _ in 0..MAX_OPENS_IN_FLIGHT {
+        // The limit is four, asserted by a number of its own and not by the constant under test.
+        for _ in 0..4 {
             let (release, held) = hold();
             releases.push(release);
             let gate = gate.clone();
@@ -772,10 +819,7 @@ mod tests {
                 open_with(&gate, &path, ANSWERS_WITHIN, held).await
             }));
         }
-        until("four opens standing", || {
-            gate.standing() == MAX_OPENS_IN_FLIGHT
-        })
-        .await;
+        until("four opens standing", || gate.standing() == 4).await;
         let fifth = open_with(&gate, &path, ANSWERS_WITHIN, || {}).await;
         assert_eq!(fifth.err(), Some(OpenRefusal::Busy));
         // The four that stand are not disturbed: let them go, and each opens.
