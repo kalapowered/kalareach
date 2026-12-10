@@ -19,7 +19,7 @@ import type { Submission } from '../src/model/receipts'
 import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { bringAboveKeyboard, expectCaretInView, keyboard } from './keyboard'
-import { overrunning, stopWrapping } from './layout'
+import { overrunning, pastTheEdge, stopWrapping } from './layout'
 
 /**
  * The keys of the platform's own Shift-Tab, which goes back to the control before the focus. WebKit on a Mac passes
@@ -2801,6 +2801,14 @@ test.describe("the phone's room for its terminal", () => {
   const FLOOR = 4
 
   /**
+   * What lies under the terminal and must not run past the screen's edge: the controls and the field
+   * of the composer, the thin line, and the row of agent controls itself. The controls inside a row
+   * that scrolls sideways are reached by the row's own scroll, and `pastTheEdge` does not count them.
+   */
+  const UNDER_THE_TERMINAL =
+    '.m-composer button, .m-composer textarea, .ms-thin, .launch-chips-row'
+
+  /**
    * Two phones: how much of the screen a software keyboard covers on a phone that size, and the rows
    * the terminal keeps with the keyboard down and with it up.
    */
@@ -2889,17 +2897,8 @@ test.describe("the phone's room for its terminal", () => {
           await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
           if (mode === 'control') await takeControl(page)
           await expectRoom(page, phone.rows, 'with the keyboard down')
-          // Nothing under the terminal runs past the screen's edge; only the terminal keys scroll sideways.
-          const past = await page.evaluate(() =>
-            Array.from(document.querySelectorAll<HTMLElement>('.m-composer button, .m-composer textarea, .ms-thin'))
-              .filter(
-                (element) =>
-                  element.closest('.ms-keys') === null &&
-                  element.getBoundingClientRect().right > window.innerWidth + 0.5
-              )
-              .map((element) => element.textContent || element.tagName)
-          )
-          expect(past).toEqual([])
+          // Nothing under the terminal runs past the screen's edge; only the rows of controls scroll sideways.
+          expect(await pastTheEdge(page, UNDER_THE_TERMINAL)).toEqual([])
           // A keyboard over the page, as a phone's browser measures it: the thin line yields all but the
           // host's statement, and the switch and the keys keep their place above the keyboard. In control mode the program's
           // keyboard is a field that sits on the keyboard's top edge. A keyboard stands only while a text field has
@@ -2986,6 +2985,56 @@ test.describe("the phone's room for its terminal", () => {
     })
   }
 
+  // The measure of what runs past the screen's edge, both ways: the controls of a row that scrolls
+  // sideways are reached by the row's own scroll and are not counted; a control that reaches past the
+  // edge outside such a row is, and so is the row itself.
+  test('the measure of the screen’s edge spares the controls of a row that scrolls sideways and nothing else', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await takeControl(page)
+    const row = page.getByRole('group', { name: 'Start an agent' })
+    await expect(row).toBeVisible()
+    // The row's own box lies inside the screen, and its last control lies past the edge, where the row's scroll reaches it.
+    const placed = await row.evaluate((node) => ({
+      left: node.getBoundingClientRect().left,
+      right: node.getBoundingClientRect().right,
+      scrolls: node.scrollWidth > node.clientWidth + 1,
+      lastRight: node.lastElementChild?.getBoundingClientRect().right ?? 0,
+      screen: window.innerWidth
+    }))
+    expect(placed.left, 'the row’s left edge').toBeGreaterThanOrEqual(-0.5)
+    expect(placed.right, 'the row’s right edge').toBeLessThanOrEqual(placed.screen + 0.5)
+    expect(placed.scrolls, 'the row scrolls sideways').toBe(true)
+    expect(placed.lastRight, 'the row’s last control lies past the screen’s edge').toBeGreaterThan(placed.screen + 0.5)
+    expect(await pastTheEdge(page, UNDER_THE_TERMINAL), 'the row and its controls').toEqual([])
+    // A control moved past the edge by a style is found where it is out of the row's scroll width, in the row or beside it.
+    await page.evaluate(() => {
+      const probes = [
+        ['.launch-chips-row', 'A control in the row, moved'],
+        ['.m-composer', 'A control beside the row, moved']
+      ] as const
+      for (const [parent, words] of probes) {
+        const probe = document.createElement('button')
+        probe.textContent = words
+        probe.style.cssText = 'position: fixed; left: 400px; top: 0'
+        document.querySelector(parent)?.append(probe)
+      }
+    })
+    expect(await pastTheEdge(page, UNDER_THE_TERMINAL), 'the controls moved past the edge').toEqual(
+      expect.arrayContaining(['A control in the row, moved', 'A control beside the row, moved'])
+    )
+    // The row itself moved past the edge is found too.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>('.launch-chips-row')?.style.setProperty('position', 'fixed')
+      document.querySelector<HTMLElement>('.launch-chips-row')?.style.setProperty('left', '400px')
+    })
+    expect(await pastTheEdge(page, '.launch-chips-row'), 'the row moved past the edge').toEqual(['Start an agent'])
+  })
+
   // A person's own larger text size: every size given in rem grows with it. The field still shows
   // its whole line at no less than the platform's target, it and its focus ring are whole in view,
   // nothing runs past the screen's edge, and the terminal keeps its four rows of its own, larger,
@@ -3019,34 +3068,17 @@ test.describe("the phone's room for its terminal", () => {
               await page.getByRole('tab', { name: 'Terminal' }).click()
               await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
             }
-            const past = await page.evaluate(() =>
-              Array.from(document.querySelectorAll<HTMLElement>('.m-composer button, .m-composer textarea, .ms-thin'))
-                .filter(
-                  (element) =>
-                    element.closest('.ms-keys') === null &&
-                    element.getBoundingClientRect().right > window.innerWidth + 0.5
-                )
-                .map((element) => element.textContent || element.tagName)
-            )
-            expect(past, `${view}: what runs past the screen's edge`).toEqual([])
+            expect(await pastTheEdge(page, UNDER_THE_TERMINAL), `${view}: what runs past the screen's edge`).toEqual([])
             // Nor past the session's own box, whatever the fonts measure: with larger text the view
             // switch gives each choice a line of its own, and no row widens the session's column.
-            const spill = await page.evaluate(() => {
-              const session = document.querySelector('.m-session')?.getBoundingClientRect()
-              if (session === undefined) return ['no session']
-              return Array.from(
-                document.querySelectorAll<HTMLElement>(
-                  '.m-session > *, .m-session .segmented, .m-composer button, .m-composer textarea, .ms-thin'
-                )
-              )
-                .filter(
-                  (element) =>
-                    element.closest('.ms-keys') === null &&
-                    element.getBoundingClientRect().right > session.right + 0.5
-                )
-                .map((element) => element.textContent?.trim().slice(0, 24) || element.className || element.tagName)
-            })
-            expect(spill, `${view}: what reaches past the session's box`).toEqual([])
+            expect(
+              await pastTheEdge(
+                page,
+                '.m-session > *, .m-session .segmented, .m-composer button, .m-composer textarea, .ms-thin',
+                '.m-session'
+              ),
+              `${view}: what reaches past the session's box`
+            ).toEqual([])
           }
           await expectRoom(page, FLOOR, `text at ${scale}`)
         })
