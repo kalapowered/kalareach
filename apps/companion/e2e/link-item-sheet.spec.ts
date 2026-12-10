@@ -1,0 +1,258 @@
+/**
+ * The sheet of a quiet item that asks the phone to open a link, through the real sheet in a page, with the
+ * scripted host's stand-in for the commands: it opens no address and records the lines the page drew.
+ * Open is guarded by the sheet's own guard. A press before the settle time opens nothing; a press with the
+ * line of the host out of the room opens nothing; one good press opens once; a second press while an open
+ * runs opens nothing. At 320 points wide and the largest text, the foot's controls are whole and reached.
+ */
+
+import { expect, test, type Page } from './page-errors'
+
+import { PRESENTATION_DEADLINE } from './bounds'
+import { bringIntoView } from './answer-press'
+import { defineSeenRoom, type SeenRoom } from './seen-room'
+import { press } from './tap'
+import type { LinkFacts } from '../src/host/port'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** A press this long after a movement lies inside the settle time (500 ms) with room to spare. */
+const INSIDE = 100
+
+/** A press this long after the last movement or refusal comes after the settle time with room to spare. */
+const AFTER = 700
+
+/** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
+const LARGEST = 53 / 17
+
+/** What of the address the facts hold. */
+const FACTS: Omit<LinkFacts, 'question_id'> = {
+  session_id: SESSION_MAIN,
+  environment_id: 'e1000000-0000-4000-8000-000000000001',
+  revision: '2',
+  expires_at_ms: String(Date.now() + 1_800_000),
+  host: 'shop.example.com',
+  domain_start: 5,
+  domain_end: 16,
+  port: null,
+  path: '/inbox',
+  drawn: 'shop.example.com/inbox'
+}
+
+/** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
+async function withSystemTextScale(page: Page, ratio: number): Promise<void> {
+  await page.addInitScript((value) => {
+    const apply = (): boolean => {
+      const root = document.documentElement as HTMLElement | null
+      if (root === null) return false
+      root.style.setProperty('--text-scale', String(value))
+      return true
+    }
+    if (!apply()) {
+      new MutationObserver((_, observer) => {
+        if (apply()) observer.disconnect()
+      }).observe(document, { childList: true })
+    }
+  }, ratio)
+}
+
+/**
+ * Opens the phone's inbox at a size, raises one quiet item in the main session whose facts are `over` laid
+ * on `FACTS`, and opens the sheet that holds it. Says the item's question.
+ */
+async function openLinkSheet(
+  page: Page,
+  size: { readonly width: number; readonly height: number },
+  over: Partial<LinkFacts> = {}
+): Promise<string> {
+  await page.setViewportSize(size)
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  const facts = { ...FACTS, ...over }
+  const questionId = await page.evaluate(
+    ({ session, given }) => {
+      const host = window.krTestHost
+      if (host === undefined) throw new Error('the host is not held')
+      host.records.raiseQuietItem(session, 'link')
+      const id = host.questions.raiseItem(session)
+      host.linkItems.script(id, { outcome: 'facts', facts: { ...given, question_id: id } })
+      return id
+    },
+    { session: SESSION_MAIN, given: facts }
+  )
+  const card = page.locator('[data-attention^="attention.quiet_item"]').first()
+  await expect(card).toBeVisible({ timeout: 15_000 })
+  await card.click()
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
+  await expect(page.getByTestId('link-open')).toBeVisible()
+  await defineSeenRoom(page)
+  return questionId
+}
+
+/** The lines the stand-in was asked to open, and the items it was asked to end. */
+const opened = (page: Page) => page.evaluate(() => window.krTestHost?.linkItems.opened.length ?? -1)
+const dismissed = (page: Page) => page.evaluate(() => window.krTestHost?.linkItems.dismissed.length ?? -1)
+
+const refusedLine = (page: Page) => page.getByTestId('needs-you-refused')
+
+/**
+ * Resolves in the page, frame by frame, as soon as the sheet's answers do not take a press: the time that
+ * the answers stand still runs again. The state lasts for the settle time only, so it is watched in the
+ * page and not from outside.
+ */
+async function untilUnsettled(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="needs-you-sheet"]')?.getAttribute('data-settled') === 'false',
+    null,
+    { polling: 'raf', timeout: 10_000 }
+  )
+}
+
+test('a press before the settle time opens nothing, and one good press opens once', async ({ page }) => {
+  await openLinkSheet(page, { width: 390, height: 844 })
+  // A turn of the phone starts the time again, however long the sheet has stood: a press inside it opens
+  // nothing and says why.
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('resize'))
+  })
+  await untilUnsettled(page)
+  await page.waitForTimeout(INSIDE)
+  expect(await press(page, page.getByTestId('link-open')), 'the press is a pointer’s').toBe(true)
+  await expect(refusedLine(page)).toBeVisible()
+  await expect(refusedLine(page)).toContainText(/Nothing opened/)
+  expect(await opened(page), 'a press inside the time opened nothing').toBe(0)
+  // A refused press starts the clock again: a press well after it commits, once.
+  await page.waitForTimeout(AFTER)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  await expect.poll(() => opened(page), { message: 'a press after the time opens the line once' }).toBe(1)
+  const lines = await page.evaluate(() => window.krTestHost?.linkItems.opened.map((each) => each.drawn) ?? [])
+  expect(lines, 'the line that was opened is the line the page drew').toEqual(['shop.example.com/inbox'])
+  await expect(page.getByTestId('needs-you-ended')).toContainText('Opened.')
+  expect(await dismissed(page), 'an open is no dismissal').toBe(0)
+})
+
+test('a press when the facts arrive again inside the time opens nothing', async ({ page }) => {
+  const id = await openLinkSheet(page, { width: 390, height: 844 })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  // The item is revised on the computer: the next read lists a new revision and the facts are read again.
+  await page.evaluate(
+    ({ question, given }) => {
+      const host = window.krTestHost
+      if (host === undefined) throw new Error('the host is not held')
+      host.questions.revise(question, { question: 'A program opened a link, again.' })
+      host.linkItems.script(question, { outcome: 'facts', facts: { ...given, question_id: question, revision: '3' } })
+    },
+    { question: id, given: { ...FACTS } }
+  )
+  await untilUnsettled(page)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  expect(await opened(page), 'a press just after the facts arrive opens nothing').toBe(0)
+  await page.waitForTimeout(AFTER)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  await expect.poll(() => opened(page)).toBe(1)
+})
+
+test('a press just after the application returns to the foreground opens nothing', async ({ page }) => {
+  await openLinkSheet(page, { width: 390, height: 844 })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  // The page is hidden and shown again, as the application is when the person comes back from a browser.
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await untilUnsettled(page)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  expect(await opened(page), 'a press just after the return opens nothing').toBe(0)
+  await page.waitForTimeout(AFTER)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  await expect.poll(() => opened(page)).toBe(1)
+})
+
+test('a press with the line of the host out of view opens nothing', async ({ page }) => {
+  // A path so long that the sheet scrolls and Open, at the end of it, lies far from the host.
+  const path = `/${'x'.repeat(600)}`
+  await openLinkSheet(page, { width: 390, height: 560 }, { path, drawn: `shop.example.com${path}` })
+  const open = page.getByTestId('link-open')
+  const host = page.getByTestId('link-host')
+  const whole = (item: ReturnType<Page['getByTestId']>) =>
+    item.evaluate((node) => (window as unknown as { seen: SeenRoom }).seen.whole(node))
+  // The sheet is scrolled by a wheel over it, as a person scrolls, until Open is whole in the room and the
+  // line of the host is not: whichever form the sheet takes, the foot's Open stands in view at the end.
+  const box = await page.locator('.sheet').boundingBox()
+  if (box === null) throw new Error('the sheet has no box')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  for (let step = 0; step < 40 && !((await whole(open)) && !(await whole(host))); step += 1) {
+    await page.mouse.wheel(0, 160)
+    await page.waitForTimeout(60)
+  }
+  await page.waitForTimeout(AFTER)
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  expect(await whole(open), 'Open is whole in the room').toBe(true)
+  expect(await whole(host), 'the line of the host is not whole in the room').toBe(false)
+  expect(await press(page, open), 'a pointer made the press').toBe(true)
+  await expect(refusedLine(page), 'the press says why nothing opened').toBeVisible()
+  await expect(refusedLine(page)).toContainText(/Nothing opened|no room to open|Turn the phone/)
+  expect(await opened(page), 'a press with the host out of view opened nothing').toBe(0)
+})
+
+test('a second press while an open runs opens nothing', async ({ page }) => {
+  await openLinkSheet(page, { width: 390, height: 844 })
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  await page.waitForTimeout(AFTER)
+  // Two activations in one task, as an assistive technology or a double tap can make them: the lock is set
+  // before the first returns, so the second asks for nothing.
+  await page.getByTestId('link-open').evaluate((node) => {
+    const control = node as HTMLButtonElement
+    control.click()
+    control.click()
+  })
+  await expect.poll(() => opened(page)).toBe(1)
+  await page.waitForTimeout(AFTER)
+  expect(await opened(page), 'the item was opened once').toBe(1)
+})
+
+test('Dismiss ends the item and opens nothing', async ({ page }) => {
+  await openLinkSheet(page, { width: 390, height: 844 })
+  await page.getByTestId('link-dismiss').click()
+  await expect(page.getByTestId('needs-you-ended')).toContainText('Dismissed.')
+  expect(await dismissed(page)).toBe(1)
+  expect(await opened(page)).toBe(0)
+})
+
+test('an open, a dismissal and a view store nothing of the address', async ({ page }) => {
+  await openLinkSheet(page, { width: 390, height: 844 })
+  await page.waitForTimeout(AFTER)
+  const stored = () =>
+    page.evaluate(() => JSON.stringify([Object.entries(window.localStorage), Object.entries(window.sessionStorage)]))
+  expect(await stored(), 'a view stores nothing of the address').not.toMatch(/shop\.example\.com|\/inbox/)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  await expect.poll(() => opened(page)).toBe(1)
+  expect(await stored(), 'an open stores nothing of the address').not.toMatch(/shop\.example\.com|\/inbox/)
+})
+
+test('at 320 points wide and the largest text the foot’s controls are whole and reached', async ({ page }) => {
+  await withSystemTextScale(page, LARGEST)
+  await openLinkSheet(page, { width: 320, height: 568 })
+  const open = page.getByTestId('link-open')
+  const dismiss = page.getByTestId('link-dismiss')
+  await bringIntoView(page, open, { dismiss })
+  const facts = await page.evaluate(
+    ([first, second]) => {
+      const { seen } = window as unknown as { seen: SeenRoom }
+      const one = document.querySelector<HTMLElement>(first)
+      const two = document.querySelector<HTMLElement>(second)
+      if (one === null || two === null) throw new Error('the foot is not drawn')
+      return {
+        open: seen.whole(one) && seen.found(one),
+        dismiss: seen.whole(two) && seen.found(two),
+        wide: document.documentElement.scrollWidth <= window.innerWidth
+      }
+    },
+    ['[data-testid="link-open"]', '[data-testid="link-dismiss"]'] as const
+  )
+  expect(facts, 'Open and Dismiss are whole in the room, a finger finds each, and nothing is wider than the screen').toEqual({
+    open: true,
+    dismiss: true,
+    wide: true
+  })
+  // The host is drawn whole, wrapped, and never cut: its text is the host.
+  await expect(page.getByTestId('link-host')).toHaveText('shop.example.com')
+})
