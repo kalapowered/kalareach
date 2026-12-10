@@ -254,6 +254,13 @@ impl QuestionDesk {
             .cloned()
     }
 
+    /// The environment an answer to a question this desk has read goes to: the computer the
+    /// question's session runs on.
+    pub(crate) fn environment_of(&self, question_id: QuestionId) -> Option<EnvironmentId> {
+        self.recall(question_id)
+            .map(|shown| shown.target.environment_id)
+    }
+
     /// Every answer kept on this device that can be read, in every environment, oldest first, and
     /// how many environments had answers that could not be.
     ///
