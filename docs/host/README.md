@@ -710,9 +710,9 @@ it and always prints it, with a note for a host without a display: forward the p
 that has the browser, `ssh -L 8765:127.0.0.1:8765 <host>`, and open the printed address there. The
 daemon exchanges the answer with the service and keeps the grant in the host's secret store. `kr
 account show` says whether the host is signed out, waiting for the browser, signed in, or ended, and
-how the last attempt that ended ended. Nothing it prints or answers is a token. `kr setup` offers
-the sign-in as its `account` step, after the host starts and before the pairing; a person can skip
-it. Without an account your phone reaches this computer only over a direct connection, when both
+how the last attempt that ended ended. Nothing it prints or answers is a token. `kr setup` starts
+the sign-in as its `account` step, after the host starts and before the pairing, with no question:
+it waits until you are signed in, up to ten minutes, and a person can skip it. Without an account your phone reaches this computer only over a direct connection, when both
 are on the same network.
 
 A host whose `storage.origin` names a service its owner runs holds a second account, at that
@@ -3387,7 +3387,10 @@ confirmation may arrive on the `local_bootstrap_terminal` channel, signed with a
 caller presents. That key proves possession and nothing else. The command line only answers such a
 challenge at an interactive controlling terminal outside a KalaReach session, which protects against
 an agent starting the ceremony by accident; it is not isolation from other code running under the
-same account. The commit that pairs the first owner device writes the owner record in the same
+same account. It asks for no word to issue the first owner's invitation: the person typed the
+command at that terminal just now, under the same guards. It says, as the last line before the
+invitation's code, that the device the person approves becomes the owner, with full control until
+they revoke it. The commit that pairs the first owner device writes the owner record in the same
 transaction, and from then on the terminal channel is refused, even if every owner device is later
 revoked: revoking authority must never turn into a weaker way to confirm. The one exception is the
 end of exclusive management on a host that is exclusively organisation-managed, has an owner and
