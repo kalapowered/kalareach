@@ -790,8 +790,9 @@ export function MobileSession({
   // the deadline against the clock, which goes on while the application is held and a timer may not.
   // The route is told each time, so that a place restored later opens without the mark. Nothing asks
   // again after a refusal, after the view attaches again or after control is given back. This take
-  // does not check who holds the input: it can end another holder's only where a second device
-  // opened this session and took control within the seconds that the mark lasts.
+  // does not check who holds the input, so it ends the control of any holder at that moment (another
+  // device, a terminal attached by hand at the computer, the desktop application), from the time the
+  // host makes the session to the time the take is served.
   const startMark = useRef(startedHere)
   const [markDeadlineMs] = useState(() => Date.now() + START_MARK_LIFE_MS)
   const spendMark = useCallback(() => {
