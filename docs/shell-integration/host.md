@@ -228,11 +228,15 @@ shell's name and the commands the host offers. The answer is advice. A launch qu
 generation and the buffer revision the read named, and the worker and the reader refuse a quote
 that went stale before anything is typed.
 
-The answer also says, in `refuses_shadowed_command`, whether the session's bridge refuses a launch
-of `command` that a function or an alias of its shell would change. The worker reads it from the
+The answer also says, in `refuses_shadowed_command`, whether the session's bridge asks the shell's
+own tables before it installs a launch of `command`, and refuses it where a function, an alias, an
+abbreviation, a disabled or replaced `command` builtin or (in Zsh) a hash entry made by hand would
+change what runs. The member's own text lists what no check covers. The worker reads it from the
 integration version the bridge declared at its handshake (version 2 or later has the check), so a
 bridge of an earlier version and a session with no managed bridge state nothing, and the member is
-then absent.
+then absent. The host sends a `command` launch to a reader that states no check all the same, since
+the member is advice, and the PowerShell reader reaches the same end by writing the application's own
+path.
 
 How the connection stands to the input is a fact about that connection. A connection that holds an
 attachment with the input lease reads `held_here`, which is the only connection a launch is
