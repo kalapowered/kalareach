@@ -166,9 +166,9 @@ caller check_package_grants crates/kr-worker/src/broker/mod.rs check_invocation 
 caller checks crates/kr-worker/src/broker/methods.rs recheck_broker 1
 caller checks crates/kr-worker/src/broker/mod.rs commit_dispatch 1
 caller checks crates/kr-worker/src/broker/mod.rs admit_mutation_in 1
-# Four calls, each before the ledger is read: the cancel of the caller's own question, the check of
-# a link item (its counts and its look for an address raised lately read only pending rows, so an
-# item past its time has to be ended first), the answer and the cancel.
+# Four calls, each before the check that decides on a question's state: the cancel of the caller's
+# own question, the check of a link item (its open count and its look for an address raised lately
+# need the present pending state, so an item past its time is ended first), the answer, the cancel.
 caller sweep_questions crates/kr-worker/src/service.rs validate 4
 # The full check of the local owner, which raises the host's floor, stands outside the pass: the
 # two calls of the first admission's check and the one of the writer's.
