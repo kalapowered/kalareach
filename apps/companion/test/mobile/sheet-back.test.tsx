@@ -11,12 +11,16 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { createRef, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
 import { Sheet } from '../../src/components/ui'
 import { fakeHost } from '../../src/host/fake'
+import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { NewSessionSheet } from '../../src/mobile/places/new-session'
+import type { Connection } from '../../src/mobile/places/reach'
 
 afterEach(async () => {
   cleanup()
@@ -344,5 +348,101 @@ describe('the history entry of a sheet', () => {
       expect(window.history.state).toEqual(before)
     })
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+  })
+})
+
+const HERE: Connection = { connected: true, environmentId: 'env-a', reference: 'ref-a' }
+const ELSEWHERE: Connection = { connected: true, environmentId: 'env-b', reference: 'ref-b' }
+const opener = createRef<HTMLElement>()
+
+/** The message in passing, as the application holds it. */
+function Said(): ReactNode {
+  const { toast } = useApp()
+  return <p data-testid="said">{toast?.text ?? ''}</p>
+}
+
+/** The sheet that starts a session, over `connection`, with the message in passing beside it. */
+function sheetOver(port: HostPort, connection: Connection, onClose: () => void): ReactNode {
+  return (
+    <AppProvider port={port}>
+      <NewSessionSheet
+        open
+        surface="android"
+        computer="studio"
+        several={false}
+        folders={[]}
+        connection={connection}
+        mayStart
+        opener={opener}
+        onClose={onClose}
+        onOpenComputers={() => undefined}
+        onStarted={() => undefined}
+        onUnknown={() => undefined}
+      />
+      <Said />
+    </AppProvider>
+  )
+}
+
+function gate(): { readonly promise: Promise<void>; readonly open: () => void } {
+  let open: () => void = () => undefined
+  const promise = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { promise, open }
+}
+
+describe('the sheet that starts a session, where the connection changes under it', () => {
+  it('says once that nothing was started where the connection changed before the request left', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const wait = gate()
+    const slow: HostPort = { ...port, hostInfo: () => wait.promise.then(() => port.hostInfo()) }
+    const onClose = vi.fn()
+    const { rerender } = render(sheetOver(slow, HERE, onClose))
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    rerender(sheetOver(slow, ELSEWHERE, onClose))
+    expect(onClose).toHaveBeenCalled()
+    await act(async () => {
+      wait.open()
+      await wait.promise
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
+    })
+    expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('says only that it is not known where the connection changed while the request was out', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    controls.withCreateAnswer('unknown')
+    const wait = gate()
+    let sent = false
+    const slow: HostPort = {
+      ...port,
+      sessionCreate: (...args: Parameters<HostPort['sessionCreate']>) => {
+        sent = true
+        return wait.promise.then(() => port.sessionCreate(...args))
+      }
+    }
+    const { rerender } = render(sheetOver(slow, HERE, vi.fn()))
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await waitFor(() => {
+      expect(sent).toBe(true)
+    })
+    rerender(sheetOver(slow, ELSEWHERE, vi.fn()))
+    await act(async () => {
+      wait.open()
+      await wait.promise
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('Not known whether the session started.')
+    })
   })
 })
