@@ -5714,6 +5714,11 @@ fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
         r#"{"ok":true,"devices":[{}]}"#,
         r#"{"ok":false,"devices":[]}"#,
         "[]",
+        // The writer prints an object with entries that are objects: a sequence in place of the
+        // document, and entries that are sequences or plain values, are not its list.
+        "[true,[]]",
+        r#"{"ok":true,"devices":[[true]]}"#,
+        r#"{"ok":true,"devices":[true]}"#,
     ];
     for document in documents {
         let world = World::new();
