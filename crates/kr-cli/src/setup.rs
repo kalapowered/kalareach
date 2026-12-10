@@ -149,11 +149,15 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
     }
     // A run in a terminal lists what it will do and asks once; a run that is refused says why in
     // `execute`, and `--yes` and `--json` take no prompt at all.
-    if !json && !plan.yes() && host.refusal().is_none() && !opening::opening(host, plan, surface) {
+    let mut record = Record::start_from(&read);
+    if !json
+        && !plan.yes()
+        && host.refusal().is_none()
+        && !opening::opening(host, plan, &record, surface)
+    {
         surface.say(&Shown::said(opening::STOPPED));
         return Completion::Done;
     }
-    let mut record = Record::start_from(&read);
     let results = steps::execute(host, plan, surface, &mut record);
     let refused = results
         .iter()
