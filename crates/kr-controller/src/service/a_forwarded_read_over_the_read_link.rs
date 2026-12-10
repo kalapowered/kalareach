@@ -89,6 +89,8 @@ struct Script {
     ended: AtomicUsize,
     /// How many answers it wrote after a gate opened, whether or not anything could read them.
     gated_answers: AtomicUsize,
+    /// How many reads of a session, not forwarded, the worker was sent.
+    plain: AtomicUsize,
     /// Whether the worker takes a connection only when the one before it has ended.
     one_at_a_time: bool,
     /// What the worker saw of its connections, in the order it saw it: `accepted 1`, `ended 1`.
@@ -116,6 +118,7 @@ impl Script {
             connections: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             gated_answers: AtomicUsize::new(0),
+            plain: AtomicUsize::new(0),
             one_at_a_time,
             sightings: Mutex::new(Vec::new()),
             changed: Notify::new(),
@@ -149,15 +152,24 @@ impl Script {
         self.connections.load(Ordering::SeqCst)
     }
 
-    /// Notes a forwarded read and takes the behaviour it is to meet. A worker with none left
-    /// answers.
-    fn arrive(&self, connection: usize, read: &ForwardedRequest) -> (usize, Behaviour) {
+    /// How many reads of a session that were not forwarded the worker was sent.
+    fn session_reads(&self) -> usize {
+        self.plain.load(Ordering::SeqCst)
+    }
+
+    /// Notes a read and takes the behaviour it is to meet: a forwarded read, or `None` for a read
+    /// of a session that is not forwarded. A worker with none left answers.
+    fn arrive(&self, connection: usize, read: Option<&ForwardedRequest>) -> (usize, Behaviour) {
         let arrival = {
             let mut heard = self.heard.lock().unwrap_or_else(PoisonError::into_inner);
-            if heard.len() < KEPT_READS {
-                heard.push((connection, read.clone()));
+            match read {
+                Some(read) if heard.len() < KEPT_READS => heard.push((connection, read.clone())),
+                Some(_) => {}
+                None => {
+                    self.plain.fetch_add(1, Ordering::SeqCst);
+                }
             }
-            heard.len()
+            heard.len() + self.plain.load(Ordering::SeqCst)
         };
         let behaviour = self
             .behaviours
@@ -252,11 +264,18 @@ async fn serve(
             }
             continue;
         }
-        let ControlFrame::ForwardedRead(read) = frame else {
-            continue;
+        let (arrival, behaviour, request_id) = match &frame {
+            ControlFrame::ForwardedRead(read) => {
+                let read: &ForwardedRequest = read;
+                let (arrival, behaviour) = script.arrive(number, Some(read));
+                (arrival, behaviour, read.request.request_id)
+            }
+            ControlFrame::Request(request) if request.method == Method::SessionRead.into() => {
+                let (arrival, behaviour) = script.arrive(number, None);
+                (arrival, behaviour, request.request_id)
+            }
+            _ => continue,
         };
-        let (arrival, behaviour) = script.arrive(number, &read);
-        let request_id = read.request.request_id;
         let answering = |outcome| {
             ControlFrame::Response(Response {
                 request_id,
@@ -812,6 +831,60 @@ async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
         assert_eq!(which(&read), "read 1");
         assert_eq!(script.connections(), 1);
         end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// Reads the world's own session over its read link as a read of a session, which is not forwarded.
+async fn session_read_within(silent: &Silent, patience: Duration) -> Result<SessionReadResult> {
+    silent
+        .controller
+        .read_over_the_read_link(&silent.worker, patience)
+        .await
+}
+
+/// A read of a session over the read link ends a failing link as a forwarded read does. A link out
+/// of the slot that fails but not in the transport is not tried again: no second link, no second
+/// write, the slot empty. One that the worker ended since is closed before its replacement is
+/// opened, which a worker that takes one connection at a time shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_read_over_the_read_link_ends_a_failing_link_as_a_forwarded_read_does() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        for failing in [Behaviour::Fence, Behaviour::AnswerOther, Behaviour::Garbage] {
+            let (silent, script) = worker_that(vec![Behaviour::Answer, failing]).await;
+            let first = session_read_within(&silent, LONG_PATIENCE)
+                .await
+                .expect("the worker answers");
+            assert_eq!(which(&first), "read 1");
+            let failed = session_read_within(&silent, LONG_PATIENCE).await;
+            assert!(failed.is_err(), "the read fails: {failed:?}");
+            assert_eq!(script.session_reads(), 2, "no second write");
+            assert_eq!(script.connections(), 1, "no second link");
+            assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+            end(silent).await;
+        }
+
+        #[cfg(unix)]
+        {
+            let (silent, script) =
+                worker_that_takes_one_link_at_a_time(vec![Behaviour::Answer, Behaviour::HalfClose])
+                    .await;
+            let first = session_read_within(&silent, HELD_PATIENCE)
+                .await
+                .expect("the worker answers");
+            assert_eq!(which(&first), "read 1");
+            let second = session_read_within(&silent, HELD_PATIENCE)
+                .await
+                .expect("the read goes again over a fresh link");
+            assert_eq!(which(&second), "read 3");
+            assert_eq!(
+                script.sightings(),
+                ["accepted 1", "ended 1", "accepted 2"],
+                "the first link ended before the second was taken"
+            );
+            end(silent).await;
+        }
     })
     .await
     .expect("the case ends in time");

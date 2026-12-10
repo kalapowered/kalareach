@@ -84,6 +84,19 @@ impl<P: serde::Serialize + Sync + ?Sized> ForwardedCall<'_, P> {
     }
 }
 
+/// Whether an exchange over a read link failed in the transport: the peer closed, a frame was cut
+/// short or the socket failed. Only such a failure says that the worker or the path ended a link
+/// since it was last used. A refusal of the link, an answer to another request and a frame that
+/// cannot be read are the worker's words, and a read is not sent again for them.
+fn failed_in_transport(error: &kr_ipc::IpcError) -> bool {
+    matches!(
+        error,
+        kr_ipc::IpcError::PeerClosed
+            | kr_ipc::IpcError::TruncatedFrame { .. }
+            | kr_ipc::IpcError::Socket { .. }
+    )
+}
+
 /// This daemon's link to one worker, taken out of its slot for the work its holder does over it.
 ///
 /// The link goes back into the slot only when that work ended whole ([`Self::give_back`]), which is
@@ -560,9 +573,10 @@ impl Controller {
     /// are waits on one worker. The link is taken out of its slot for the exchange and goes back
     /// only when an answer was read to its end, so a read that ran out of time, or whose future was
     /// dropped, leaves the slot empty and the link closed: an answer still on its way would be
-    /// taken for the next read's own. A link that came out of the slot and fails at once is an old
-    /// one, which the worker or the path ended since; one fresh link is opened for it inside the
-    /// same deadline.
+    /// taken for the next read's own. A link that came out of the slot and fails in the transport
+    /// is an old one, which the worker or the path ended since: it is closed, and one fresh link is
+    /// opened for the read inside the same deadline. Any other failure of the exchange ends the
+    /// link and is the read's.
     pub(super) async fn read_over_the_read_link(
         self: &Arc<Self>,
         worker: &KnownWorker,
@@ -578,7 +592,9 @@ impl Controller {
                 None => (self.open_read_link(worker).await?, false),
             };
             let mut answered = link.request(Method::SessionRead, &params).await;
-            if from_slot && answered.is_err() {
+            if from_slot && answered.as_ref().is_err_and(failed_in_transport) {
+                // The old link is closed before the new one is opened.
+                drop(link);
                 link = self.open_read_link(worker).await?;
                 answered = link.request(Method::SessionRead, &params).await;
             }
@@ -671,19 +687,7 @@ impl Controller {
             };
             still_admitted()?;
             let mut answered = call.send_over(&mut link).await;
-            // Only a failure of the transport says that the worker or the path ended the link since
-            // it was last used. A refusal of the link, an answer to another request and a frame
-            // that cannot be read are the worker's words, and the read is not sent again for them.
-            if from_slot
-                && answered.as_ref().is_err_and(|error| {
-                    matches!(
-                        error,
-                        kr_ipc::IpcError::PeerClosed
-                            | kr_ipc::IpcError::TruncatedFrame { .. }
-                            | kr_ipc::IpcError::Socket { .. }
-                    )
-                })
-            {
+            if from_slot && answered.as_ref().is_err_and(failed_in_transport) {
                 // The old link is closed before the new one is opened.
                 drop(link);
                 link = self.open_read_link(worker).await?;
