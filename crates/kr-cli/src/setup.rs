@@ -52,7 +52,13 @@ const ATTACHED_BOUND: Duration = Duration::from_secs(30 * 60);
 const OUTPUT_LIMIT: usize = 1 << 20;
 
 /// How long a child that was asked to end has before it is ended without being asked.
-const POLITE_WAIT: Duration = Duration::from_secs(5);
+const POLITE_WAIT: Duration = Duration::from_secs(1);
+
+/// What setup spends after the bound of a command, at most, to end the command and to read what it
+/// printed. The bound is the one deadline of the command: the wait for the child, the polite wait,
+/// the end by force and the wait for its output all end by the deadline and this much more, so that
+/// a command that is given ten minutes returns before those ten minutes and this much have passed.
+const OVERRUN: Duration = Duration::from_secs(2);
 
 /// How often a running child is looked at.
 const LOOK: Duration = Duration::from_millis(50);
@@ -556,7 +562,9 @@ enum Streams {
 
 /// Runs this release's own `kr` with the fixed arguments of `call`, and ends it when it does not
 /// finish within `bound`: first with a request to end, then without one. It gives what the command
-/// came to, and the code it exited with where it ended on its own.
+/// came to, and the code it exited with where it ended on its own. `bound` is one deadline for the
+/// whole run: the wait for the child, its end and the wait for its output are all over by `bound`
+/// and [`OVERRUN`] after the start.
 fn run_own_program(
     program: &Path,
     call: &Call,
@@ -564,6 +572,7 @@ fn run_own_program(
     quiet: bool,
     bound: Duration,
 ) -> (Ran, Option<i32>) {
+    let deadline = Instant::now() + bound;
     let on_terminal = || {
         if quiet {
             Stdio::null()
@@ -619,13 +628,13 @@ fn run_own_program(
         .stderr
         .take()
         .and_then(|pipe| collected(Box::new(pipe)));
-    let status = wait_within(&mut child, bound, POLITE_WAIT, quiet, call);
+    let status = wait_within(&mut child, deadline, POLITE_WAIT, quiet, call);
     // A program that the child started can hold its pipe open: the readers are not waited for after
     // the child was ended at its limit, and only for a short time, both together, after it ended on
-    // its own. An answer whose pipe did not end in that time may be the front of the answer only,
-    // and that is a failure, never a done.
+    // its own, and never past the deadline and [`OVERRUN`]. An answer whose pipe did not end in that
+    // time may be the front of the answer only, and that is a failure, never a done.
     let wait = if status.is_some() {
-        crate::child_output::GRACE
+        crate::child_output::GRACE.min(stop_of(deadline).saturating_duration_since(Instant::now()))
     } else {
         Duration::ZERO
     };
@@ -653,45 +662,55 @@ fn run_own_program(
     (ran, code)
 }
 
-/// Ends a child that outlasted its bound: asks it to end, waits `polite` at most (the run passes
-/// [`POLITE_WAIT`]), and then ends it. It acts on that one child, by its own handle and number, and
-/// only one that nothing has waited for yet. Where a wait fails, the child may be collected already and its number may be
-/// another process's, so nothing more is sent to it.
-fn end_child(child: &mut impl Outlasting, polite: Duration) {
+/// The last moment of a command whose deadline is `deadline`: the deadline and [`OVERRUN`] after it.
+fn stop_of(deadline: Instant) -> Instant {
+    deadline + OVERRUN
+}
+
+/// Ends a child that outlasted its deadline: asks it to end, waits `polite` at most (the run passes
+/// [`POLITE_WAIT`]) and never past `stop`, and then ends it, waiting for that end no longer than
+/// `stop` either. It acts on that one child, by its own handle and number, and only one that
+/// nothing has waited for yet. Where a wait fails, the child may be collected already and its number
+/// may be another process's, so nothing more is sent to it.
+fn end_child(child: &mut impl Outlasting, polite: Duration, stop: Instant) {
     if !still_ours(&child.look()) {
         return;
     }
     child.ask_to_end();
-    let until = Instant::now() + polite;
+    let until = (Instant::now() + polite).min(stop);
     while Instant::now() < until {
         match child.look() {
-            Ok(None) => std::thread::sleep(LOOK),
+            Ok(None) => {
+                std::thread::sleep(LOOK.min(until.saturating_duration_since(Instant::now())))
+            }
             _ => return,
         }
     }
     // The last look shows whether the child ended in the meantime: only a child that this look
     // finds not collected and still running is sent the hard end.
     if still_ours(&child.look()) {
-        child.end_by_force();
+        child.end_by_force(stop);
     }
 }
 
-/// Waits for `child` until `bound` is spent, and ends it then (see [`end_child`]). It gives the
-/// status where the child ended on its own, and nothing where it was ended or the wait failed.
+/// Waits for `child` until `deadline`, and ends it then (see [`end_child`]), all of it over by
+/// [`OVERRUN`] after the deadline. It gives the status where the child ended on its own, and nothing
+/// where it was ended or the wait failed.
 fn wait_within(
     child: &mut impl Outlasting,
-    bound: Duration,
+    deadline: Instant,
     polite: Duration,
     quiet: bool,
     call: &Call,
 ) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + bound;
     loop {
         match child.look() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(LOOK),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(LOOK.min(deadline.saturating_duration_since(Instant::now())));
+            }
             Ok(None) => {
-                end_child(child, polite);
+                end_child(child, polite, stop_of(deadline));
                 return None;
             }
             // The wait failed, so the child may be collected already, and its number may belong to
@@ -718,8 +737,8 @@ trait Outlasting {
     fn look(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
     /// The polite request to end, sent to the child's own process number only.
     fn ask_to_end(&mut self);
-    /// The end by force, and the wait until the child is gone. The wait has no bound of its own.
-    fn end_by_force(&mut self);
+    /// The end by force, and the wait until the child is gone: no longer than until `stop`.
+    fn end_by_force(&mut self, stop: Instant);
 }
 
 impl Outlasting for std::process::Child {
@@ -742,9 +761,13 @@ impl Outlasting for std::process::Child {
     #[cfg(not(unix))]
     fn ask_to_end(&mut self) {}
 
-    fn end_by_force(&mut self) {
+    fn end_by_force(&mut self, stop: Instant) {
         let _ = self.kill();
-        let _ = self.wait();
+        // The end of a killed child is looked for until `stop` and no longer. A child that is still
+        // there then is left: this process collects it when it ends.
+        while matches!(self.try_wait(), Ok(None)) && Instant::now() < stop {
+            std::thread::sleep(LOOK);
+        }
     }
 }
 
@@ -915,6 +938,11 @@ mod tests {
     /// How long a case waits for its child to say `ready`.
     const READY_BOUND: Duration = Duration::from_secs(20);
 
+    /// A stop far enough away that a case which is not about it never meets it.
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(120)
+    }
+
     /// A shell of the case that says `ready` once its script has set what it needs. The wait for
     /// the word has a bound: a child that does not say it is ended, as the case's own child, and
     /// the case fails.
@@ -1043,9 +1071,9 @@ mod tests {
         assert!(wait.is_err(), "{wait:?}");
         assert!(!still_ours(&wait));
         let started = Instant::now();
-        end_child(&mut child, POLITE_WAIT);
+        end_child(&mut child, Duration::from_secs(10), far());
         assert!(
-            started.elapsed() < POLITE_WAIT,
+            started.elapsed() < Duration::from_secs(5),
             "no wait for the polite end: {:?}",
             started.elapsed()
         );
@@ -1055,7 +1083,7 @@ mod tests {
     fn a_child_that_is_asked_to_end_ends_before_the_hard_end() {
         let mut child = start_ready("echo ready; exec /bin/sleep 60");
         let started = Instant::now();
-        end_child(&mut child, POLITE_WAIT);
+        end_child(&mut child, Duration::from_secs(10), far());
         let status = child.wait().expect("the child is gone");
         assert!(
             started.elapsed() < Duration::from_secs(4),
@@ -1072,15 +1100,12 @@ mod tests {
     #[test]
     fn a_child_that_ignores_the_request_is_ended_after_the_bounded_wait() {
         let mut child = start_ready("trap '' TERM; echo ready; exec /bin/sleep 60");
+        let polite = Duration::from_secs(2);
         let started = Instant::now();
-        end_child(&mut child, POLITE_WAIT);
+        end_child(&mut child, polite, far());
         let status = child.wait().expect("the child is gone");
         // The hard end comes after the whole polite wait: an immediate hard end would fail here.
-        assert!(
-            started.elapsed() >= POLITE_WAIT - Duration::from_secs(1),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() >= polite, "{:?}", started.elapsed());
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "{:?}",
@@ -1109,6 +1134,8 @@ mod tests {
         script: Script,
         looks: usize,
         sent: Vec<(Sent, Instant)>,
+        /// The stop that the end by force was given.
+        forced_until: Option<Instant>,
     }
 
     impl Recorder {
@@ -1119,6 +1146,7 @@ mod tests {
                 script,
                 looks: 0,
                 sent: Vec::new(),
+                forced_until: None,
             }
         }
 
@@ -1141,8 +1169,9 @@ mod tests {
             self.sent.push((Sent::Request, Instant::now()));
         }
 
-        fn end_by_force(&mut self) {
+        fn end_by_force(&mut self, stop: Instant) {
             self.sent.push((Sent::End, Instant::now()));
+            self.forced_until = Some(stop);
         }
     }
 
@@ -1153,7 +1182,7 @@ mod tests {
     #[test]
     fn a_child_that_somebody_else_collected_is_sent_no_request_and_no_end() {
         let mut child = Recorder::new(Box::new(|_, _| failed_wait()));
-        end_child(&mut child, POLITE_WAIT);
+        end_child(&mut child, POLITE_WAIT, far());
         assert_eq!(child.calls(), Vec::<Sent>::new());
         assert_eq!(child.looks, 1, "the first look ends it");
     }
@@ -1167,7 +1196,7 @@ mod tests {
                 Ok(Some(ExitStatus::from_raw(0)))
             }
         }));
-        end_child(&mut child, POLITE_WAIT);
+        end_child(&mut child, POLITE_WAIT, far());
         assert_eq!(child.calls(), vec![Sent::Request]);
     }
 
@@ -1175,7 +1204,7 @@ mod tests {
     fn a_child_that_ignores_the_request_gets_the_end_once_after_the_whole_wait() {
         let polite = Duration::from_millis(300);
         let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
-        end_child(&mut child, polite);
+        end_child(&mut child, polite, far());
         assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
         let (asked, ended) = (child.sent[0].1, child.sent[1].1);
         assert!(
@@ -1194,8 +1223,40 @@ mod tests {
                 if looks == 1 { Ok(None) } else { failed_wait() }
             },
         ));
-        end_child(&mut child, Duration::ZERO);
+        end_child(&mut child, Duration::ZERO, far());
         assert_eq!(child.calls(), vec![Sent::Request]);
+    }
+
+    #[test]
+    fn the_polite_wait_never_runs_past_the_stop_of_the_run() {
+        // A polite wait of ten seconds against a stop 300 milliseconds away: the child that ignores
+        // the request is ended at the stop, and the case has a bound of its own on the wait.
+        let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
+        let started = Instant::now();
+        end_child(
+            &mut child,
+            Duration::from_secs(10),
+            started + Duration::from_millis(300),
+        );
+        assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the polite wait ran past the stop: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn the_end_by_force_is_given_the_stop_of_the_run() {
+        let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
+        let stop = Instant::now() + Duration::from_millis(300);
+        end_child(&mut child, Duration::ZERO, stop);
+        assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
+        assert_eq!(
+            child.forced_until,
+            Some(stop),
+            "the wait for the end ends at the stop of the run, and no later"
+        );
     }
 
     #[test]
@@ -1203,7 +1264,7 @@ mod tests {
         let mut child = Recorder::new(Box::new(|_, _| failed_wait()));
         let status = wait_within(
             &mut child,
-            Duration::from_secs(60),
+            Instant::now() + Duration::from_secs(60),
             POLITE_WAIT,
             true,
             &Call::ShellStatus,
@@ -1217,12 +1278,87 @@ mod tests {
         let mut child = Recorder::new(Box::new(|_, _| Ok(None)));
         let status = wait_within(
             &mut child,
-            Duration::from_millis(100),
+            Instant::now() + Duration::from_millis(100),
             Duration::from_millis(100),
             true,
             &Call::ShellStatus,
         );
         assert!(status.is_none());
         assert_eq!(child.calls(), vec![Sent::Request, Sent::End]);
+    }
+
+    /// The most that a case lets a command run past its bound. The run keeps to [`super::OVERRUN`];
+    /// this is larger, so that a slow machine does not fail the case.
+    const MARGIN: Duration = Duration::from_secs(3);
+
+    /// A program of the case that runs `body` as a shell script. A copier process places it (see
+    /// [`printing_program`]).
+    fn script_program(directory: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+        let text = directory.join(format!("{name}.sh"));
+        std::fs::write(&text, format!("#!/bin/sh\n{body}\n")).expect("a script");
+        let program = directory.join(name);
+        kr_ipc::testing::place_program(&text, &program);
+        program
+    }
+
+    #[test]
+    fn a_command_that_outlasts_its_bound_and_holds_its_pipe_open_returns_within_the_margin() {
+        // The command ignores the request to end and prints a line, and a program that it started
+        // holds the output open for eight seconds. Its bound is one second: the run ends it by force
+        // after the polite wait and does not wait for the output that the other program holds.
+        let directory = tempfile::tempdir().expect("a folder");
+        let program = script_program(
+            directory.path(),
+            "late-and-holding",
+            "trap '' TERM\necho partial\nsleep 8 &\nexec sleep 60",
+        );
+        let bound = Duration::from_secs(1);
+        let started = Instant::now();
+        let (ran, exit) =
+            run_own_program(&program, &Call::PowerMains, Streams::Captured, true, bound);
+        let took = started.elapsed();
+        assert!(
+            took < bound + MARGIN,
+            "the run went past its bound and the margin: {took:?}"
+        );
+        assert!(!ran.ok, "a command that was ended is no success");
+        assert_eq!(exit, None, "it did not end on its own");
+    }
+
+    #[test]
+    fn a_command_that_ends_and_leaves_its_pipe_held_gives_the_front_of_its_answer_within_the_margin()
+     {
+        // The command ends at once and a program that it started holds the output open for eight
+        // seconds: the run waits for the output a short time only, and what it read is the front of
+        // an answer, which is a failure and never a success.
+        let directory = tempfile::tempdir().expect("a folder");
+        let program = script_program(
+            directory.path(),
+            "ended-and-holding",
+            "echo partial\nsleep 8 &\nexit 0",
+        );
+        let started = Instant::now();
+        let (ran, exit) = run_own_program(
+            &program,
+            &Call::PowerMains,
+            Streams::Captured,
+            true,
+            Duration::from_secs(20),
+        );
+        let took = started.elapsed();
+        assert!(
+            took < MARGIN + Duration::from_secs(1),
+            "the run waited for the output that another program held: {took:?}"
+        );
+        assert_eq!(exit, Some(0));
+        assert!(
+            !ran.ok,
+            "an answer whose pipe stayed open is not a whole answer"
+        );
+        assert!(
+            String::from_utf8_lossy(&ran.output).contains("partial"),
+            "{:?}",
+            ran.output
+        );
     }
 }
