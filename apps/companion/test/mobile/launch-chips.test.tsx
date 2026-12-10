@@ -107,13 +107,13 @@ const HELD: LaunchChipsInput = {
   connected: true
 }
 
+/** What a drawing of the row may change: its input, and whether a keyboard stands over the page. */
+type Drawn = Partial<LaunchChipsInput> & { readonly keyboardUp?: boolean }
+
 /** Draws the row with the host stand-in's port around it. */
-function draw(
-  link: LaunchLink,
-  given: Partial<LaunchChipsInput> = {}
-): { redraw: (next?: Partial<LaunchChipsInput>) => void } {
+function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => void } {
   const host = fakeHost()
-  const tree = (next: Partial<LaunchChipsInput>) => (
+  const tree = (next: Drawn) => (
     <AppProvider port={host.port}>
       {/* The session screen: the row stands in it, and so does the terminal's own keyboard. */}
       <div className="m-session">
@@ -335,6 +335,38 @@ describe('the row of agent controls', () => {
       expect(row()).toBeNull()
     })
     expect(document.activeElement).toBe(document.body)
+  })
+
+  it('is not drawn while a keyboard stands over the page, and is back when the keyboard goes', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    await screen.findByRole('group', { name: 'Start an agent' })
+    view.redraw({ keyboardUp: true })
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    view.redraw({ keyboardUp: false })
+    await screen.findByRole('group', { name: 'Start an agent' })
+  })
+
+  it('is not drawn where a keyboard stands when the row is first weighed', async () => {
+    const host = scripted()
+    draw(host.link, { keyboardUp: true })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('gives the focus to the terminal’s keyboard when a keyboard comes up while a control of the row has it', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
+    chip.focus()
+    expect(document.activeElement).toBe(chip)
+    view.redraw({ keyboardUp: true })
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
   })
 })
 

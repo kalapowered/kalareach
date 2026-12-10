@@ -3073,14 +3073,11 @@ test.describe("the phone's room for its terminal", () => {
     })
   }
 
-  // The terminal's room comes first. Where the terminal with the row of agent starts would keep too
-  // few rows under a keyboard, the row is not drawn (it is not in the page at all) and it is back with
-  // the room: on the narrow phone with the keyboard up, and not on the larger one, where it fits.
-  for (const [phone, standsWithKeyboard] of [
-    [PHONES[0], false],
-    [PHONES[1], true]
-  ] as const) {
-    test(`the row of agent starts ${standsWithKeyboard ? 'stands' : 'gives way'} to the terminal with a keyboard up at ${phone.width}×${phone.height}`, async ({
+  // The terminal's room comes first. While a software keyboard stands the row of agent starts is not
+  // drawn (it is not in the page at all), on every phone: a person who types has the keyboard. It is
+  // back when the keyboard goes.
+  for (const phone of PHONES) {
+    test(`the row of agent starts gives way to the terminal with a keyboard up at ${phone.width}×${phone.height}`, async ({
       page
     }) => {
       await page.setViewportSize({ width: phone.width, height: phone.height })
@@ -3095,12 +3092,10 @@ test.describe("the phone's room for its terminal", () => {
       await keyboard(page, phone.keyboard)
       await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
       await expectRoom(page, phone.typing, 'with the keyboard up')
-      await expect(row).toHaveCount(standsWithKeyboard ? 1 : 0)
-      if (!standsWithKeyboard) {
-        await keyboard(page, 0)
-        await expect(row).toBeVisible()
-        await expectRoom(page, phone.rows, 'with the keyboard down again and the row back')
-      }
+      await expect(row).toHaveCount(0)
+      await keyboard(page, 0)
+      await expect(row).toBeVisible()
+      await expectRoom(page, phone.rows, 'with the keyboard down again and the row back')
       // The row's coming and going sent the host no launch request.
       expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
     })
