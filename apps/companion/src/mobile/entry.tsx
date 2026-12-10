@@ -59,11 +59,12 @@ export function Shell({
   // the first launch like the application: with no host paired there is nothing to talk to.
   const app = PHONE_SHOWS.voice && isVoice ? <VoiceRoute surface={surface} /> : <MobileApp surface={surface} build={build} />
   // Last, around all of it: what the bars themselves throw is caught here and not by the screen's own.
-  // The stack of open surfaces that the platform's Back closes stands above the first launch too, so
-  // that its pages and the application's surfaces answer one Back.
+  // The stack of open surfaces that the platform's Back closes stands outside that boundary and above
+  // the first launch, so that its pages and the application's surfaces answer one Back, and so that
+  // the error screen, with nothing open on it, sends the application to the background on a Back.
   return (
-    <PhoneBoundary form="app">
-      <PhoneBack>{firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app}</PhoneBack>
-    </PhoneBoundary>
+    <PhoneBack>
+      <PhoneBoundary form="app">{firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app}</PhoneBoundary>
+    </PhoneBack>
   )
 }
