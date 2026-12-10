@@ -545,6 +545,20 @@ test('starts no animation or transition on or around a host row, and one fade on
   await settle('a row arrives above the end under reduced motion')
 })
 
+/** The calls to the host that answer an approval, steer or interrupt the agent, or run a plugin's action. */
+const HOST_CHANGES = ['approvalRespond', 'composerSteer', 'composerInterrupt', 'pluginActionInvoke'] as const
+
+/** How many times the page made each of those calls, as the stand-in host's log of the calls it carried holds them. */
+function hostChangeCalls(page: Page): Promise<Record<string, number> | null> {
+  return page.evaluate((names) => {
+    const carried = window.krTestHost?.standings.carried
+    if (carried === undefined) return null
+    const counts: Record<string, number> = {}
+    for (const name of names) counts[name] = carried.filter((call) => call.command === name).length
+    return counts
+  }, [...HOST_CHANGES])
+}
+
 /**
  * Records, from the page's first document on, each insertion into a live region: a paragraph put into a region that
  * announces, the words that arrive in a status or an alert, and a change of their text. It is installed before the case
@@ -821,6 +835,8 @@ test('operates every control of the stream and the host is asked to do nothing',
   await open(page)
   const start = await asked(page)
   expect(start, 'the stand-in host counts what it is asked').not.toBeNull()
+  const none = { approvalRespond: 0, composerSteer: 0, composerInterrupt: 0, pluginActionInvoke: 0 }
+  expect(await hostChangeCalls(page), 'the stand-in host counts the calls that answer, steer, interrupt or run an action, and has none yet').toEqual(none)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
   await sayMany(page, 100)
   await say(page, [['tool.finished', 'one line'], ['message', paragraphs.join('\n\n')]])
@@ -853,6 +869,7 @@ test('operates every control of the stream and the host is asked to do nothing',
   await fresh.click()
   await expect(fresh).toHaveCount(0)
   expect(await asked(page), 'no send, no queued send and no action was asked of the host').toEqual(start)
+  expect(await hostChangeCalls(page), 'no approval was answered, no steer or interrupt was made and no plugin action was run').toEqual(none)
 })
 
 test('marks nothing by what an entry says it is and draws no product’s name for the agent', async ({ page }) => {
