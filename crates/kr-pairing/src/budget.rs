@@ -582,8 +582,8 @@ fn flush_resolution(path: &Path) -> Result<()> {
 /// itself, through the host's own walk of a path.
 ///
 /// That walk resolves the path the way this platform does, following a junction to where it leads,
-/// and passes over a directory on the way that this account may not add to, which holds no name
-/// this account made.
+/// and passes over a directory on the way where [`kr_flush::may_pass_over`] says to: on Windows,
+/// one whose flush is refused because this account may not add a name to it.
 #[cfg(not(unix))]
 fn flush_resolution(path: &Path) -> Result<()> {
     kr_ipc::paths::flush_path_names(path).map_err(|error| io_error("flush", path, &error))
@@ -1341,10 +1341,11 @@ mod tests {
         );
     }
 
-    /// A directory on the way to the budget that this account owns and cannot read is not passed
-    /// over: the walk cannot make the names in it durable, so the budget is refused rather than
-    /// opened on a path that may not survive a crash. (A directory of the system's that this
-    /// account may not add to is passed over, as the host's walk of a path is.)
+    /// A directory on the way to the budget that this account owns, and whose mode keeps it from
+    /// reading the directory, is not passed over: the walk cannot make the names in it durable, so
+    /// the budget is refused rather than opened on a path that may not survive a crash. (A
+    /// directory of the system's that this account may not add to is passed over, as the host's
+    /// walk of a path is.)
     #[cfg(unix)]
     #[test]
     fn an_unreadable_directory_of_this_accounts_own_on_the_way_refuses_the_budget() {
