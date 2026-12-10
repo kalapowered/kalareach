@@ -234,6 +234,11 @@ pub fn resume<R: Runtime>(app: &AppHandle<R>) {
     );
 }
 
+/// Decides from the records which host this application's commands go to, takes up a pairing that
+/// is owed, and answers once the next decision has ended. It does nothing yet: the cases that need
+/// it fail until it does.
+pub async fn take_up_now<R: Runtime>(_app: &AppHandle<R>) {}
+
 /// Keeps a connection to `host` for `choice`: reaches it, forwards what it publishes, and when it
 /// ends reaches it again. `first` is told once the first attempt has ended either way.
 async fn keep<R: Runtime>(
