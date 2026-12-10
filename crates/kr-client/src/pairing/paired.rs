@@ -391,17 +391,19 @@ crate::debug_as_name!(Records);
 pub enum ForgetOutcome {
     /// The host's record is of another pairing than the one named: nothing changed.
     Changed,
-    /// The host is no longer paired. `attempt_ended` is the attempt this call removed, and
-    /// `write_error` the failure of the write or of the flush that was to make the end durable: the
-    /// forget is finished, and what stands on disk is not yet proved.
+    /// The host is no longer paired, and the file on disk says so: where the attempt could not be
+    /// ended, the mark of the host stands in it. `attempt_ended` is the attempt this call removed,
+    /// and `write_error` the failure of the write that came after its rename, or of a flush: the
+    /// new file stands, and it is durable only once its folder is flushed.
     Gone {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
         /// What kept the end from being proved durable, if anything did.
         write_error: Option<PairingFailure>,
     },
-    /// The host is still paired, or its record could not be read again. `attempt_ended` says
-    /// whether the attempt went before the failure.
+    /// The host is still paired, its record could not be read again, or the file on disk does not
+    /// prove the forget: the write failed before its rename, so the old file stands and nothing
+    /// of the records changed. `attempt_ended` says whether the attempt went before the failure.
     Kept {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
@@ -1065,29 +1067,47 @@ impl PairedHosts {
                 attempt_ended,
                 write_error: None,
             },
-            // A write that failed after the rename leaves the host unlisted, and a host that is no
-            // longer listed is forgotten whatever the write said.
+            // A write that failed before the rename left the old file, and one that failed after it
+            // left the new file, which is durable only once its folder is flushed. The file that
+            // stands says which: a host that it no longer lists is forgotten whatever the write
+            // said, where the attempt could not be ended no further than by a mark, and that mark
+            // stands in it. Without the mark the old file stands, and nothing changed.
             Err(error) => match self.records_held(&guard) {
-                Records::Absent => ForgetOutcome::Gone {
-                    attempt_ended,
-                    write_error: Some(error),
-                },
+                Records::Absent if self.forget_is_proved(&ended, host_device_id) => {
+                    ForgetOutcome::Gone {
+                        attempt_ended,
+                        write_error: Some(error),
+                    }
+                }
                 Records::Present(left)
                     if !left
                         .iter()
-                        .any(|held| held.host_device_id == host_device_id) =>
+                        .any(|held| held.host_device_id == host_device_id)
+                        && self.forget_is_proved(&ended, host_device_id) =>
                 {
                     ForgetOutcome::Gone {
                         attempt_ended,
                         write_error: Some(error),
                     }
                 }
-                Records::Present(_) | Records::Unreadable(_) => ForgetOutcome::Kept {
-                    attempt_ended,
-                    error,
-                },
+                Records::Absent | Records::Present(_) | Records::Unreadable(_) => {
+                    ForgetOutcome::Kept {
+                        attempt_ended,
+                        error,
+                    }
+                }
             },
         })
+    }
+
+    /// Whether the file on disk proves a forget: where the attempt could not be read or its removal
+    /// was not proved, the host's mark stands in the file, which no pairing made from that attempt
+    /// can get past. Where the attempt was ended durably or none stood, the list says it all.
+    fn forget_is_proved(&self, ended: &AttemptEnd, host_device_id: DeviceId) -> bool {
+        !ended.needs_mark()
+            || self
+                .marks()
+                .is_ok_and(|marks| marks.contains(&host_device_id))
     }
 
     /// Removes the stored attempt when it reads and names `host_device_id`, flushes its folder, and

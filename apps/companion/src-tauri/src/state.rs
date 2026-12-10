@@ -264,22 +264,25 @@ impl AppState {
     /// have been in the middle of reaching the host, and its result is dropped because its choice
     /// is no longer the current one.
     ///
+    /// Answers what `forget` answered once it removed the host: an answer that says the removal is
+    /// not proved durable still ends the connection, since the records no longer list the host.
+    ///
     /// # Errors
     ///
-    /// Returns what `forget` returns, and then nothing has changed.
-    pub fn forget_host(
+    /// Returns what `forget` returns when it fails, and then nothing has changed.
+    pub fn forget_host<T>(
         &self,
         host: kr_protocol::ids::DeviceId,
         reason: &str,
-        forget: impl FnOnce() -> Result<()>,
-    ) -> Result<()> {
+        forget: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         let _gate = self.lock_choice_gate();
-        forget()?;
+        let answer = forget()?;
         let forgotten = self.contact.forget(host, reason);
         if forgotten.value {
             self.paired_links.close_all();
         }
-        Ok(())
+        Ok(answer)
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its

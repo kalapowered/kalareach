@@ -812,6 +812,100 @@ fn the_clear_after_a_refused_first_write_leaves_another_attempt_and_a_stopped_on
     );
 }
 
+/// A forget whose write fails before its rename leaves the old file, so where the attempt could not
+/// be read and no mark is on disk it answers the failure and changes nothing, listed computer or
+/// not, with a file of hosts or none. The same forget whose write fails after the rename answers
+/// 'gone' with the failure, and the mark stands in the new file.
+#[test]
+fn a_forget_answers_gone_only_where_the_file_on_disk_proves_it() {
+    for (listed_computer, other_listed) in [(true, true), (false, true), (false, false)] {
+        let (_directory, records) = store();
+        let (paired, other) = (host(1), host(5));
+        if listed_computer {
+            records.record(paired.clone()).expect("recorded");
+        }
+        if other_listed {
+            records.record(other.clone()).expect("recorded");
+        }
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        let what = format!("listed {listed_computer}, another listed {other_listed}");
+
+        let fault = records.fail_hosts_write();
+        let refused = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        drop(fault);
+        assert!(
+            matches!(refused, ForgetOutcome::Kept { .. }),
+            "{what}: a write that failed before its rename proves nothing: {refused:?}"
+        );
+        assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
+        assert_eq!(
+            listed(&records).contains(&paired.host_device_id),
+            listed_computer,
+            "{what}: the list is as it was"
+        );
+
+        let fault = records.fail_hosts_flush();
+        let unproved = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        drop(fault);
+        assert!(
+            matches!(
+                unproved,
+                ForgetOutcome::Gone {
+                    write_error: Some(_),
+                    ..
+                }
+            ),
+            "{what}: a failure after the rename answers gone with the failure: {unproved:?}"
+        );
+        assert_eq!(
+            marks(&records),
+            vec![id_of(&paired)],
+            "{what}: the new file holds the mark"
+        );
+        assert!(
+            !listed(&records).contains(&paired.host_device_id),
+            "{what}: the computer is not listed"
+        );
+    }
+}
+
+/// Where the attempt of the computer was removed durably, no mark is needed: the list says all, so
+/// a forget of a computer that is not listed answers 'gone' with the failure of a write that came
+/// before its rename, and the marks that stood stay.
+#[test]
+fn a_forget_that_removed_its_attempt_durably_answers_gone_where_the_list_says_so() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    let third = host(9);
+    let pending = waiting(&third, 2, AttemptMode::Direct);
+    std::fs::write(attempt_file(&records), attempt_bytes(&pending)).expect("an attempt");
+
+    let fault = records.fail_hosts_write();
+    let outcome = records
+        .forget_if(third.host_device_id, third.device_id)
+        .expect("the forget answers");
+    drop(fault);
+    assert!(
+        matches!(
+            outcome,
+            ForgetOutcome::Gone {
+                attempt_ended: Some(_),
+                write_error: Some(_)
+            }
+        ),
+        "the attempt is gone, and the computer is not listed: {outcome:?}"
+    );
+    assert_eq!(
+        marks(&records),
+        vec![id_of(&forgotten)],
+        "the write failed, so the marks stand"
+    );
+}
+
 /// A launch ends the attempt of a computer that the file holds a mark for, as it ends a stopped one,
 /// and takes up the attempt of another computer. Where the paired-host file cannot be read, the
 /// attempt is taken up as before.

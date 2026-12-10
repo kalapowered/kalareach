@@ -415,6 +415,48 @@ async fn a_host_forgotten_while_another_is_paired_leaves_none_in_use() {
     second.stop().await;
 }
 
+/// A forget whose write of the records fails after the rename that removed the host is told when
+/// the forgetting is done: the host is no longer listed and none is in use, so no connection is
+/// brought back to it, and the failure says that the change is not confirmed saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_connection_back() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let first = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&first, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &first, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&first)),
+        "the host is taken up"
+    );
+
+    let reference = reference_for(companion, &first);
+    let device = companion.device();
+    let fault = device.pairing().hosts.fail_hosts_flush();
+    let told = companion
+        .call("hosts_forget", json!({ "reference": reference }))
+        .expect_err("the failure that the records reported is told");
+    drop(fault);
+    assert!(
+        told["message"]
+            .as_str()
+            .is_some_and(|words| words.contains("could not confirm that the change is saved")),
+        "the failure says what is not confirmed: {told}"
+    );
+    assert!(
+        listed_by(companion).is_empty(),
+        "the host is no longer listed"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        in_use(companion),
+        None,
+        "no connection is brought back to the host that was forgotten"
+    );
+    first.stop().await;
+}
+
 /// The use file holds something that no build wrote: a pairing that ends does not replace it, and
 /// the person's choice by hand writes a file that reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

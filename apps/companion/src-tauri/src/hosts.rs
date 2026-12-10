@@ -120,7 +120,9 @@ pub(crate) fn target_of(host: &PairedHost) -> Target {
 ///
 /// Returns a local failure when this computer's pairing records could not be changed, and then the
 /// host is still listed; and a refusal when the attempt did not end within its bound, and then
-/// nothing has changed.
+/// nothing has changed. A failure that the records report after the host was removed is returned
+/// when all of the forgetting is done: the host is gone from the list, and the failure says that
+/// the change is not yet confirmed saved.
 pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> Result<Publication> {
     let state = app.state::<AppState>();
     let device = state.device()?;
@@ -130,10 +132,12 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
     let forgotten = state.forget_host(
         host.host_device_id,
         "no host is in use: you forgot the one this application was reaching",
-        || device.forget_host(host.host_device_id).map(|_| ()),
+        || device.forget_host(host.host_device_id),
     );
     drop(order);
-    forgotten?;
+    // What the records could not prove: told once the rest of the forgetting is done, since the
+    // host is forgotten all the same.
+    let unproved = forgotten?;
     // The feed of a host this computer no longer reaches is one it no longer reads, so a request
     // it left there is not waited for: nothing could say it is settled.
     if let Ok(settings) = state.settings() {
@@ -153,7 +157,7 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
     let (link, forgotten) = (Arc::clone(&device.pairing().link), host.clone());
     // A task that panics has left nothing to wait for, and the person's forgetting has been done.
     let _ = tauri::async_runtime::spawn(async move { link.forget_host(&forgotten).await }).await;
-    Ok(state.connection_state())
+    unproved.map_or_else(|| Ok(state.connection_state()), Err)
 }
 
 /// What the voice calls ask of the pairings: how this computer is paired with `host`, and nothing

@@ -1489,13 +1489,21 @@ impl Device {
     ///
     /// The caller holds the choice gate, which is the file's one lock against another writer.
     ///
+    /// Answers `None` when the host is forgotten and the records say so durably, and the failure
+    /// when it is forgotten and the records could not prove that: the write failed after its
+    /// rename, so the new file stands (the host unlisted, and where its attempt could not be ended
+    /// its mark in it) and is durable only once its folder is flushed. The forget is done all the
+    /// same: no connection is brought back to a host that the records no longer list.
+    ///
     /// # Errors
     ///
     /// Returns a local failure when the file could not be read or written or the records could not
     /// be changed, and then nothing is removed and the host stays in use. A first write whose folder
     /// could not be flushed after the rename leaves the new file in place: it is put back as it is
-    /// when the records refuse, and a file that cannot be put back is told in the failure.
-    pub fn forget_host(&self, host: DeviceId) -> Result<bool> {
+    /// when the records refuse, and a file that cannot be put back is told in the failure. A write
+    /// of the records that failed before its rename is such a refusal too, whether or not the host
+    /// was listed.
+    pub fn forget_host(&self, host: DeviceId) -> Result<Option<CommandError>> {
         let listed = self
             .pairing
             .hosts
@@ -1551,10 +1559,20 @@ impl Device {
                 }
             }
         }
+        // What the records could not prove of a forget that removed the host: the new file stands,
+        // and it is durable only once its folder is flushed.
+        let mut unproved = None;
         if refusal.is_none() {
             let pairing = target.map_or(host, |id| id.device_id);
             refusal = match self.pairing.hosts.forget_if(host, pairing) {
-                Ok(ForgetOutcome::Gone { .. }) => None,
+                Ok(ForgetOutcome::Gone { write_error, .. }) => {
+                    unproved = write_error.map(|error| {
+                        CommandError::local_failure(format!(
+                            "this computer forgot the host, but could not confirm that the change is saved: {error}"
+                        ))
+                    });
+                    None
+                }
                 Ok(ForgetOutcome::Changed) => Some(CommandError::refused(
                     "this computer's pairing with that host changed: try again",
                 )),
@@ -1592,7 +1610,7 @@ impl Device {
             leases.forget(host);
         }
         (self.changed)();
-        Ok(was_in_use)
+        Ok(unproved)
     }
 
     /// The hosts this computer is an owner of, which it watches for confirmations: none when the
