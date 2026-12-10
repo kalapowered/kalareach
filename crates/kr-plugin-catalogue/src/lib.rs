@@ -3224,6 +3224,7 @@ impl Catalogue {
         change.authority.check()?;
         let confirmed = change.authority.owner_confirmed();
         let root = self.root.clone();
+        let trust = &self.trust;
         committing(&mut self.db, &*self.broker, change, |changes| {
             let mut current = changes
                 .installation(environment_id, plugin_id)?
@@ -3267,38 +3268,28 @@ impl Catalogue {
                     ),
                 });
             }
-            // A grant is changed only where the index of the installation's catalogue can be read:
-            // while it cannot, no state is sent for the release, so a withdrawal would commit and
-            // reach no binding, and the host would say that it was done. A disable needs no entry
-            // of the index, and is not refused.
-            let readable = admission::current_lookup(
-                &root,
-                changes,
-                &current.enrolment,
-                plugin_id,
-                current.package_digest,
-            )?;
-            if let Err(error) = readable {
-                return Err(CatalogueError::StorageUnavailable {
-                    detail: format!(
-                        "the grant of {plugin_id} was not changed: the index of its catalogue {} \
-                         cannot be read now ({error}); disabling the package reaches the running \
-                         integration at once, and the grant can be changed when the index reads \
-                         again",
-                        current.repository
-                    ),
-                });
-            }
             // What this change withdraws is withdrawn from every release the installation left as
             // well, and what it adds is added to none of them: a release no installation holds is
             // one nobody confirmed anything for since.
             let held = ceiling::effective(&current.requested, &current.ceiling, &current.grant);
             let now = ceiling::effective(&current.requested, &current.ceiling, &grant);
-            changes.narrow_retired(
+            let withdrawn: BTreeSet<PluginCapability> = held.difference(&now).copied().collect();
+            // A grant is changed only where every index that the change reaches can be read: the
+            // installation's catalogue, and the catalogue of each release the installation left
+            // whose cap the change narrows. While one cannot be read, no state is sent for that
+            // release, so a withdrawal would commit and reach no binding, and the host would say
+            // that it was done. A disable needs no entry of an index, and is not refused.
+            if let Some(refusal) = unreadable_index_of_a_change(
+                &root,
+                trust,
+                changes,
                 environment_id,
-                plugin_id,
-                &held.difference(&now).copied().collect(),
-            )?;
+                &current,
+                &withdrawn,
+            )? {
+                return Err(refusal);
+            }
+            changes.narrow_retired(environment_id, plugin_id, &withdrawn)?;
             current.grant = grant;
             changes.install(&current)?;
             let view = installation_view(&root, changes, current)?;
@@ -3654,6 +3645,77 @@ fn replaced_is_honoured(
     previous.map_or(Ok(true), |previous| {
         tester::honours(trust, records, &previous.enrolment)
     })
+}
+
+/// The refusal of a change to one installation's grant while an index that the change reaches
+/// cannot be read, or `None` where every one of them reads.
+///
+/// The change reaches the index of the installation's catalogue, and the index of the catalogue of
+/// each release the installation left whose cap it narrows (`withdrawn` is what it takes away): no
+/// state is sent for a release whose index cannot be read, so the narrower cap would reach no
+/// binding. A release of an enrolment this build does not honour keeps an empty cap and its end
+/// whatever its index says, so no index is read for it.
+///
+/// # Errors
+///
+/// Returns [`CatalogueError::StorageUnavailable`] when a record cannot be read.
+fn unreadable_index_of_a_change(
+    root: &Path,
+    trust: &SeedTrust,
+    records: &Records<'_>,
+    environment_id: EnvironmentId,
+    installation: &Installation,
+    withdrawn: &BTreeSet<PluginCapability>,
+) -> CatalogueResult<Option<CatalogueError>> {
+    let refusal = |which: String, error: &CatalogueError| CatalogueError::StorageUnavailable {
+        detail: format!(
+            "the grant of {} was not changed: the index of {which} cannot be read now ({error}); \
+             disabling the package reaches the running integration at once, and the grant can be \
+             changed when the index reads again",
+            installation.plugin_id
+        ),
+    };
+    let mut checked = BTreeSet::new();
+    if tester::honours(trust, records, &installation.enrolment)? {
+        checked.insert(installation.enrolment.clone());
+        if let Err(error) = admission::current_lookup(
+            root,
+            records,
+            &installation.enrolment,
+            &installation.plugin_id,
+            installation.package_digest,
+        )? {
+            return Ok(Some(refusal(
+                format!("its catalogue {}", installation.repository),
+                &error,
+            )));
+        }
+    }
+    for row in records.retired_releases(environment_id)? {
+        let key = &row.origin.enrolment_key;
+        if row.plugin_id != installation.plugin_id
+            || row.cap.is_disjoint(withdrawn)
+            || checked.contains(key)
+        {
+            continue;
+        }
+        checked.insert(key.clone());
+        if !tester::honours(trust, records, key)? {
+            continue;
+        }
+        if let Err(error) =
+            admission::current_lookup(root, records, key, &row.plugin_id, row.package_digest)?
+        {
+            return Ok(Some(refusal(
+                format!(
+                    "the catalogue {}, which an earlier release of it came through,",
+                    row.origin.repository_id
+                ),
+                &error,
+            )));
+        }
+    }
+    Ok(None)
 }
 
 /// What the seed holds an installation to: every rule of [`check_installation`] for a package
