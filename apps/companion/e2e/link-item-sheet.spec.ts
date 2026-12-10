@@ -209,6 +209,29 @@ test('a second press while an open runs opens nothing', async ({ page }) => {
   expect(await opened(page), 'the item was opened once').toBe(1)
 })
 
+test('a phone with no default browser says so, keeps the item and offers Open again', async ({ page }) => {
+  await openLinkSheet(page, { width: 390, height: 844 })
+  await page.evaluate(() => {
+    const host = window.krTestHost
+    if (host === undefined) throw new Error('the host is not held')
+    host.linkItems.answerNextOpen({ outcome: 'refused', refusal: { kind: 'no_browser' } })
+  })
+  await page.waitForTimeout(AFTER)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  await expect(page.getByTestId('link-said')).toContainText('This phone has no default browser.')
+  expect(await opened(page), 'the refused open opened nothing').toBe(0)
+  expect(await dismissed(page), 'the item is not ended').toBe(0)
+  await expect(page.getByTestId('link-dismiss')).toBeVisible()
+  await expect(page.getByTestId('link-open')).toBeVisible()
+  // The person chose a browser and came back: the return starts the time again, and Open then opens once.
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await page.waitForTimeout(AFTER)
+  expect(await press(page, page.getByTestId('link-open'))).toBe(true)
+  await expect.poll(() => opened(page)).toBe(1)
+})
+
 test('Dismiss ends the item and opens nothing', async ({ page }) => {
   await openLinkSheet(page, { width: 390, height: 844 })
   await page.getByTestId('link-dismiss').click()

@@ -35,6 +35,7 @@ const KINDS = {
   not_an_item: 'state',
   mismatch: 'open',
   busy: 'open',
+  no_browser: 'open',
   hand_off_failed: 'open',
   not_built: 'open'
 } as const satisfies Record<LinkRefusalKind, 'address' | 'state' | 'open'>
@@ -93,6 +94,13 @@ describe('the words for a refusal', () => {
     for (const kind of ALL.filter((each) => KINDS[each] === 'address')) expect(afterRefusal(kind)).toBe('stays')
     expect(afterRefusal('unreachable')).toBe('stays')
     expect(afterRefusal('hand_off_failed')).toBe('stays')
+  })
+
+  it('says_one_sentence_for_a_phone_with_no_default_browser_and_keeps_the_item', () => {
+    expect(refusalWords('no_browser')).toBe('This phone has no default browser.')
+    expect(isAddressRefusal('no_browser')).toBe(false)
+    // The person can choose a browser and press again: the item is not ended.
+    expect(afterRefusal('no_browser')).toBe('stays')
   })
 })
 
