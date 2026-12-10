@@ -687,7 +687,8 @@ test('shows a send that the host holds as sending, and says nothing of it once t
   // The agent's host rows are not the person's own, and the person's own words are not an agent's row.
   await expect(page.locator('.m-node', { hasText: 'Please run the tests.' })).toHaveCount(0)
   // A send that was queued behind the turn the first one began stands with the host's word for it, once. Then the conversation
-  // changes: each send says that it was for an earlier conversation, once each, and the queue line is still drawn once.
+  // changes, as it does when the agent is quit and launched again (a new revision alone does not say so): each send says that
+  // it was for an earlier conversation, once each, and the queue line is still drawn once.
   const queued = page.locator('.m-own', { hasText: 'Then run the linter.' })
   await page.getByLabel('Message this session').fill('Then run the linter.')
   // Queue is one of the ways to send that the small control beside Send opens, while the first send's turn runs.
@@ -698,7 +699,7 @@ test('shows a send that the host holds as sending, and says nothing of it once t
   await expect(page.getByText('Sent to the agent’s queue.')).toHaveCount(1)
   await expect(page.getByText('For an earlier conversation.')).toHaveCount(0)
   await page.evaluate((session) => {
-    window.krTestHost?.records.moveBinding(session)
+    window.krTestHost?.records.restartAgent(session)
   }, SESSION)
   await expect(page.getByText('For an earlier conversation.')).toHaveCount(2, { timeout: READ })
   await expect(mine.getByText('For an earlier conversation.')).toHaveCount(1)
