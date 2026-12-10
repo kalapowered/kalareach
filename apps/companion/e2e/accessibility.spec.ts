@@ -2039,6 +2039,11 @@ async function rowBox(page: Page): Promise<{ left: number; top: number; right: n
  */
 const UNCUT = ".m-node[data-row='message'] .m-clip { max-block-size: none; }"
 /**
+ * The row without the bubble's padding at its sides, as the pane laid a message out before the bubble: the words reach the edge of the
+ * row, where the edge cuts the area of a link on one side, and a line has the width of the pane.
+ */
+const FLUSH = ".m-node[data-row='message'] { padding-inline: 0; } .m-node[data-row='message'] .m-clip { margin-inline: 0; padding-inline: 0; }"
+/**
  * A pane that scrolls sideways, as a run of characters with no place to break makes it, or a table or a box wider than the pane.
  * The conversation breaks such a run and clips it, so the case lets the run stand, to weigh a link whose words the scroll took away.
  */
@@ -2506,10 +2511,11 @@ test.describe('the area in which a tap opens a link', () => {
       for (const [where, href, markdown] of EDGES) {
         test(`is the least size for a link ${where}, where the pane's edge cuts one side, on ${surface} at ${size} text size`, async ({ page }) => {
           // Every line of the paragraph of a link at the end runs to the pane's right edge, as a full line does: the link's words end at the edge.
+          // The bubble's padding keeps the words more than half the least size from the edge of the row: the case takes it off, so that the edge is near.
           await pressPage(page, surface, {
             scale: ratio,
             only: [PLAIN, PLAIN, ...markdown, PLAIN, PLAIN],
-            ...(where === 'at the end of a line' ? { style: justifiedAt(href) } : {})
+            style: [FLUSH, where === 'at the end of a line' ? justifiedAt(href) : ''].join(' ')
           })
           const words = await wordsOf(page, href)
           const pane = await rowBox(page)
@@ -2628,7 +2634,8 @@ test.describe('the area in which a tap opens a link', () => {
         // One line with two links and a plain run between their words: hair spaces joined by word joiners, so that no break opens in the run.
         // The run's length is measured: the case sets the count of hair spaces that makes the gap between the words 36 px to twice the reach less 4 px
         // (40 on iOS, 44 on Android): at those gaps at least two taps on each side of the middle lie past both engines' search and inside both targets.
-        await pressPage(page, surface, { scale: ratio, only: [PLAIN, PLAIN, ...ORDER, PLAIN, PLAIN] })
+        // The two links and the run must lie on one line at the largest text: the case gives the line the width that the pane gave it.
+        await pressPage(page, surface, { scale: ratio, only: [PLAIN, PLAIN, ...ORDER, PLAIN, PLAIN], style: FLUSH })
         await wordsOf(page, ORDER_ONE)
         const fitted = await page.evaluate(
           ({ one, two, unit, most }) => {
