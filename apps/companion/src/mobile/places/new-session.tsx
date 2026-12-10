@@ -9,11 +9,13 @@
  * when the host applies it.
  *
  * A refusal keeps the sheet and says the host's reason. An answer that does not say whether the
- * session was made is never taken for either: the sheet says so, and the list is read again, which
- * shows the session if there is one.
+ * session was made is never taken for either: the sheet closes, the list is read again, which shows
+ * the session if there is one, and one passing message says that it is not known. The sheet waits
+ * for an answer only so long; an answer that comes after the person has left changes nothing on
+ * the screen, and a passing message says what it was.
  */
 
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import type { SessionCreateParams } from '@kalareach/protocol'
 
@@ -38,8 +40,14 @@ export const WINDOW_KEY = 'kr.mobile.new-session.window'
 /** What the sheet says when the session was not started, whichever way that is known. */
 export const NOT_STARTED = 'The session was not started'
 
-/** What the sheet says when the host did not say whether the session was started. */
-export const NOT_KNOWN = 'It is not known whether it started. The list shows it if it did.'
+/** What is said when the host did not say whether the session was started. */
+export const NOT_KNOWN = 'Not known whether the session started. The list shows it if it did.'
+
+/** What the sheet says when the computer did not answer before any request was sent. */
+export const NO_ANSWER = 'The computer did not answer.'
+
+/** How long the sheet waits for the host after the press, in milliseconds, before it stops waiting. */
+export const ANSWER_BOUND_MS = 20_000
 
 /** The shell a host without an answer of its own starts a session in. */
 const DEFAULT_SHELL_MODE: SessionCreateParams['shell_mode'] = 'managed'
@@ -194,6 +202,17 @@ interface Failure {
   readonly detail: string
 }
 
+/** How one press of `Start` ended. */
+type Outcome =
+  /** The host made the session. */
+  | { readonly kind: 'started'; readonly sessionId: string; readonly number: string }
+  /** The host did not make it, or nothing was sent: the words say why. */
+  | { readonly kind: 'failed'; readonly words: string }
+  /** The request left and no answer says what became of it. */
+  | { readonly kind: 'unknown' }
+  /** The person had left before anything was sent. */
+  | { readonly kind: 'left' }
+
 /** The sheet that starts a session on the computer in use. */
 export function NewSessionSheet({
   open,
@@ -222,7 +241,7 @@ export function NewSessionSheet({
   /** Called when the host did not say whether a session was made, so that the list is read again. */
   readonly onUnknown: () => void
 }): ReactNode {
-  const { port } = useApp()
+  const { port, say } = useApp()
   const [store] = useState<DurableStore>(() =>
     deviceStore(typeof localStorage === 'undefined' ? null : localStorage)
   )
@@ -234,6 +253,18 @@ export function NewSessionSheet({
   const [failure, setFailure] = useState<Failure | null>(null)
   // A second press that comes before the first has rendered is still the first press's.
   const pressed = useRef(false)
+  // The press that is out now: an answer that was given up on does not end a later one's wait.
+  const presses = useRef(0)
+  // Which time the sheet has been open: each close, and each removal of the sheet, ends it, so that an
+  // answer which comes after the person has left is told from one that comes while they are here.
+  const sitting = useRef(0)
+  useLayoutEffect(() => {
+    if (!open) return undefined
+    const counter = sitting
+    return () => {
+      counter.current += 1
+    }
+  }, [open])
 
   const [wasOpen, setWasOpen] = useState(open)
   if (open !== wasOpen) {
@@ -255,10 +286,17 @@ export function NewSessionSheet({
     pressed.current = true
     setStarting(true)
     setFailure(null)
-    void (async () => {
-      let sent = false
+    const press = ++presses.current
+    const mine = sitting.current
+    // Whether the request has left, and whether the sheet has stopped waiting for its answer.
+    let sent = false
+    let givenUp = false
+    const here = (): boolean => !givenUp && sitting.current === mine
+
+    const settle = async (): Promise<Outcome> => {
       try {
         const info = await ask(() => port.hostInfo())
+        if (!here()) return { kind: 'left' }
         const mode = info.default_shell_mode?.mode ?? DEFAULT_SHELL_MODE
         const params: SessionCreateParams = {
           environment_id: info.environment_id,
@@ -285,27 +323,79 @@ export function NewSessionSheet({
         const created = answer.value?.session ?? null
         const state = answeredState(answer)
         if (state === 'applied' && created !== null) {
-          onClose()
-          onStarted(created.session_id)
-          return
+          return { kind: 'started', sessionId: created.session_id, number: created.display_number }
         }
         if (state === 'refused' || state === 'rejected' || state === 'not_taken') {
-          setFailure({ detail: outcomeMessage('Started', answer) })
-          return
+          return { kind: 'failed', words: outcomeMessage('Started', answer) }
         }
-        setFailure({ detail: NOT_KNOWN })
-        onUnknown()
+        return { kind: 'unknown' }
       } catch (error: unknown) {
-        if (sent && isHostError(error) && leavesOutcomeUnknown(error)) {
-          setFailure({ detail: NOT_KNOWN })
-          onUnknown()
-          return
-        }
-        setFailure({ detail: failureMessage(error) })
-      } finally {
-        pressed.current = false
-        setStarting(false)
+        // A request that left and failed in a way that is not the host's own refusal may have been
+        // taken, so it is no more known than one that got no answer.
+        if (sent && (!isHostError(error) || leavesOutcomeUnknown(error))) return { kind: 'unknown' }
+        return { kind: 'failed', words: failureMessage(error) }
       }
+    }
+
+    // What the outcome does. Where the person is still here the sheet and the screen answer it; where
+    // they have left, nothing on the screen moves, and one passing message says what happened.
+    const apply = (outcome: Outcome, present: boolean): void => {
+      switch (outcome.kind) {
+        case 'left':
+          return
+        case 'started':
+          if (present) {
+            onClose()
+            onStarted(outcome.sessionId)
+          } else {
+            say(`Session ${outcome.number} started.`, 'success')
+          }
+          return
+        case 'failed':
+          if (present) setFailure({ detail: outcome.words })
+          else say(outcome.words, 'danger')
+          return
+        case 'unknown':
+          if (present) onClose()
+          onUnknown()
+          say(NOT_KNOWN, 'neutral')
+          return
+      }
+    }
+
+    // The press ends when its outcome is known or when the wait is given up, and ends only its own.
+    const release = (): void => {
+      if (presses.current !== press) return
+      pressed.current = false
+      setStarting(false)
+    }
+
+    void (async () => {
+      const work = settle()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const bound = new Promise<'bound'>((resolve) => {
+        timer = setTimeout(() => {
+          resolve('bound')
+        }, ANSWER_BOUND_MS)
+      })
+      const first = await Promise.race([work, bound])
+      clearTimeout(timer)
+      if (first !== 'bound') {
+        const present = here()
+        release()
+        apply(first, present)
+        return
+      }
+      // No answer in time. A request that left is of unknown outcome; one that never left is not
+      // started, and is not sent later either, since the wait is over.
+      const present = here()
+      const wasSent = sent
+      givenUp = true
+      release()
+      apply(wasSent ? { kind: 'unknown' } : { kind: 'failed', words: NO_ANSWER }, present)
+      // An answer that does come later is the host's word on a request that left, and no more.
+      const late = await work
+      if (wasSent && (late.kind === 'started' || late.kind === 'failed')) apply(late, false)
     })()
   }
 
