@@ -10,7 +10,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { expectKeyboardDown, keyboard } from './keyboard'
-import { SCREENS, TEXTS, withSystemTextScale } from './phone-sizes'
+import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -798,6 +798,32 @@ test('takes the words out of an open sheet when the host withdraws the authority
   // The sheet goes with its words, and the row it was opened from stays as the page drew it.
   await expect(sheet).toHaveCount(0)
 })
+
+// A link in the sheet has the box of a link in a row: the least size (44 points on iOS and 48 dp on Android) high and wide, and a press opens it.
+for (const surface of ['ios', 'android'] as const) {
+  for (const text of TEXTS) {
+    test(`gives a short link in the sheet the least size, and a press opens it, on ${surface} at ${text.name}`, async ({ page }) => {
+      await withSystemTextScale(page, text.scale)
+      await open(page, { width: 390, height: 844 }, surface)
+      const target = 'https://c.test/short'
+      await say(page, [['message', longMessage(`See [a](${target}) for it.`)]])
+      await expect(page.getByText('Paragraph 70 of the message.')).toHaveCount(1, { timeout: READ })
+      await openSheet(page)
+      const link = page.getByTestId('stream-sheet').getByRole('button', { name: 'a', exact: true })
+      await expect(link).toHaveCount(1)
+      const box = (): Promise<{ width: number; height: number }> =>
+        link.evaluate((element) => {
+          const { width, height } = element.getBoundingClientRect()
+          return { width, height }
+        })
+      const least = TARGET[surface]
+      await expect.poll(async () => (await box()).height, 'the height of the link in the sheet').toBeGreaterThanOrEqual(least - 0.01)
+      await expect.poll(async () => (await box()).width, 'the width of the link in the sheet').toBeGreaterThanOrEqual(least - 0.01)
+      await link.click()
+      await expect.poll(() => openedLinks(page), 'the link of the sheet opened by a press').toEqual([target])
+    })
+  }
+}
 
 for (const screen of SCREENS) {
   for (const text of TEXTS) {

@@ -267,7 +267,9 @@ export function Stream({
         focusWhenGone={() => scroller.current}
       >
         <SheetWords gone={sheetGone}>
-          <div className="m-sheet-text" data-testid="stream-sheet">
+          {/* The sheet's text is a message to the page, as a row is: the box and the press of a link in a row (the
+              stylesheet's `.m-node .md-link`, and the pane's measure and press of its messages) reach a link here. */}
+          <div className="m-sheet-text m-node" data-testid="stream-sheet">
             {copy === null ? null : copy.markdown ? (
               renderMarkdown(copy.text, contextOf(openLink, images))
             ) : (

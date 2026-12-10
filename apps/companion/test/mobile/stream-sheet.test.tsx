@@ -172,6 +172,23 @@ describe("the phone's sheet that holds all the words of an entry", () => {
     })
   })
 
+  it('draws a link in the sheet inside a message of the page, as a link in a row is, and a press opens it', async () => {
+    const { port, controls } = fakeHost()
+    controls.records.appendEntry(SESSION, 'message', '[a short link](https://c.test/short)')
+    render(
+      <AppProvider port={port}>
+        <Screen sessionId={SESSION} grantId={null} onStore={() => undefined} />
+      </AppProvider>
+    )
+    await openSheetOf('a short link')
+    const sheet = screen.getByTestId('stream-sheet')
+    const link = within(sheet).getByRole('button', { name: 'a short link' })
+    // The stylesheet sizes `.m-node .md-link` and the pane measures and presses the links of its messages.
+    expect(link.closest('.m-node'), 'the message that the link is in').toBe(sheet)
+    await userEvent.click(link)
+    expect(controls.openedLinks).toEqual(['https://c.test/short'])
+  })
+
   it('never shows the first words in a second sheet that another row opens after a close', async () => {
     await withSheetOpen()
     await userEvent.click(screen.getByRole('button', { name: 'Close message' }))
