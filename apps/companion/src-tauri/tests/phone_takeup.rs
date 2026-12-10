@@ -434,10 +434,15 @@ async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_conn
     let reference = reference_for(companion, &first);
     let device = companion.device();
     let fault = device.pairing().hosts.fail_hosts_flush();
-    let told = companion
-        .call("hosts_forget", json!({ "reference": reference }))
-        .expect_err("the failure that the records reported is told");
+    let answered = companion.call("hosts_forget", json!({ "reference": reference }));
     drop(fault);
+    assert!(
+        answered.is_err(),
+        "the failure that the records reported is told"
+    );
+    let Err(told) = answered else {
+        return;
+    };
     assert!(
         told["message"]
             .as_str()
@@ -1501,7 +1506,14 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
         }
     })
     .await
-    .expect("a start is refused while the forget is under way");
+    .ok();
+    assert!(
+        refused.is_some(),
+        "a start is refused while the forget is under way"
+    );
+    let Some(refused) = refused else {
+        return;
+    };
     assert!(
         listed_by(companion).len() == 1 && refused.to_string().contains("try again"),
         "the host is still listed while the forget waits: {refused}"
@@ -1564,9 +1576,14 @@ async fn a_forget_that_the_attempt_keeps_waiting_fails_and_changes_nothing() {
         .device()
         .bound_the_forget_wait(Duration::from_millis(300));
     let reference = reference_for(companion, &listed);
-    let refusal = companion
-        .call("hosts_forget", json!({ "reference": reference }))
-        .expect_err("the attempt does not end within the bound");
+    let answered = companion.call("hosts_forget", json!({ "reference": reference }));
+    assert!(
+        answered.is_err(),
+        "the attempt does not end within the bound"
+    );
+    let Err(refusal) = answered else {
+        return;
+    };
     assert!(
         refusal.to_string().contains("has not ended yet"),
         "the forget says why: {refusal}"

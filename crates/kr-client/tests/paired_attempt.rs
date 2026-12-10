@@ -957,9 +957,11 @@ fn the_records_are_written_up_to_the_limit_of_a_read_and_no_further() {
     let base = usize::try_from(std::fs::metadata(&file).expect("the file").len())
         .expect("a length that fits");
 
-    records
-        .record(named(LIMIT - base))
-        .expect("a file of exactly the limit is written");
+    let written = records.record(named(LIMIT - base));
+    assert!(
+        written.is_ok(),
+        "a file of exactly the limit is written: {written:?}"
+    );
     assert_eq!(
         std::fs::metadata(&file).expect("the file").len(),
         u64::try_from(LIMIT).expect("a limit that fits"),
