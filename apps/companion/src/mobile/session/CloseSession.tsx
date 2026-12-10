@@ -7,7 +7,7 @@
  * list of sessions with a message in passing; a refusal is said in the sheet, which stays.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
@@ -33,12 +33,19 @@ export function CloseSession({
   /** Leads back to the list of sessions, once a close is applied. */
   readonly onClosed: () => void
 }): ReactNode {
-  const { port, say } = useApp()
+  const { port, say, openings } = useApp()
   const [open, setOpen] = useState(false)
   // Whether the sheet shows the question that closing asks first, and not the list of actions. It
   // keeps what it showed while the sheet leaves.
   const [asking, setAsking] = useState(false)
-  // The name of the computer the session runs on, read while the sheet is open.
+  // The session screen's opening: what a close is made under, and which computer it is made on.
+  const subscribe = useCallback(
+    (listener: () => void) => openings.subscribe(listener),
+    [openings]
+  )
+  const record = useSyncExternalStore(subscribe, () => openings.get(sessionId))
+  const grantId = record?.grantId ?? null
+  // The name of the computer the opening is on, read while the sheet is open.
   const [computer, setComputer] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
   const pressed = useRef(false)
@@ -47,18 +54,21 @@ export function CloseSession({
   const size = Math.max(LEAST_TARGET, target)
 
   useEffect(() => {
-    if (!open) return
+    // A pairing's own opening runs on the computer in use. An opening under a share is on the
+    // computer that shared it, which the page holds no name for: it is called "the computer".
+    if (!open || grantId !== null) return
     let current = true
     port.pairingView().then(
       (view) => {
-        if (current) setComputer(view.hosts.find((host) => host.in_use)?.name ?? null)
+        const name = view.hosts.find((host) => host.in_use)?.name.trim() ?? ''
+        if (current) setComputer(name === '' ? null : name)
       },
       () => undefined
     )
     return () => {
       current = false
     }
-  }, [port, open])
+  }, [port, open, grantId])
 
   if (!holdsClose) return null
 
@@ -67,25 +77,39 @@ export function CloseSession({
   }
 
   // Closes the session once: the session is read for its epoch and its number, which the close names.
+  // Over a computer this device is paired with the host serves a close only under the opening of the
+  // session screen, so the close carries the opening it was pressed under, and an answer that comes
+  // after the screen has left or opened the session again is not acted on.
   const close = (): void => {
     if (pressed.current) return
+    const opening = openings.tokenOf(sessionId)
+    if (opening === undefined) {
+      setRefusal('Not closed. Try again.')
+      return
+    }
+    const stillHere = (): boolean => openings.isCurrent(sessionId, opening)
     pressed.current = true
     setClosing(true)
     setRefusal(null)
     port
       .sessionRead({ session_id: sessionId })
       .then((read) =>
-        port
-          .sessionClose(
-            { session_id: sessionId },
-            { sessionId, sessionEpoch: read.session.session_epoch }
-          )
-          .then((result) => ({ result, number: read.session.display_number }))
+        stillHere()
+          ? port
+              .sessionClose(
+                { session_id: sessionId },
+                { sessionId, sessionEpoch: read.session.session_epoch },
+                opening
+              )
+              .then((result) => ({ result, number: read.session.display_number }))
+          : null
       )
       .then(
-        ({ result, number }) => {
+        (answered) => {
           pressed.current = false
           setClosing(false)
+          if (answered === null || !stillHere()) return
+          const { result, number } = answered
           if (answeredState(result) === 'applied') {
             shut()
             say(`Session ${number} closed.`, 'success')
@@ -97,7 +121,7 @@ export function CloseSession({
         (failure: unknown) => {
           pressed.current = false
           setClosing(false)
-          setRefusal(failureMessage(failure))
+          if (stillHere()) setRefusal(failureMessage(failure))
         }
       )
   }
@@ -152,7 +176,7 @@ export function CloseSession({
         {asking ? (
           <div className="close-session-body" aria-busy={closing}>
             <p data-testid="close-session-words">
-              {`Its terminal on ${computer ?? 'this computer'} ends, and a program that runs in it stops.`}
+              {`Its terminal on ${grantId === null ? (computer ?? 'the computer') : 'the computer'} ends, and a program that runs in it stops.`}
             </p>
             {refusal === null ? null : (
               <p className="warning-text" role="alert" data-testid="close-session-refusal">
