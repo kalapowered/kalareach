@@ -1,0 +1,266 @@
+/**
+ * The row of agent controls in a session on the phone.
+ *
+ * It shows above the place where the person types, only while the prompt is ready, the host offers an
+ * agent, no launch of the screen is in flight, the device holds the right a launch needs and the
+ * screen lets the person type to the program. A press starts one agent, once.
+ */
+
+import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { ShellLaunchResult } from '@kalareach/protocol'
+
+import recorded from '../../../../fixtures/shell-launch/answers.json'
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
+import { chipsDrawing } from '../../src/mobile/session/launch-chips'
+import { LaunchChips } from '../../src/mobile/session/LaunchChips'
+import type { LaunchChipsInput, LaunchLink } from '../../src/mobile/session/useLaunchChips'
+
+afterEach(() => {
+  cleanup()
+})
+
+/** A reading the host recorded, with the agents it offers cut to `count` where one is given. */
+function reading(name: keyof typeof recorded, count?: number): LaunchSurfaceReading {
+  const surface = structuredClone(recorded[name]) as unknown as { offers: unknown[] }
+  if (count !== undefined) surface.offers = surface.offers.slice(0, count)
+  return { state: 'served', surface } as unknown as LaunchSurfaceReading
+}
+
+const READY = (): LaunchSurfaceReading => reading('verified_held_here', 2)
+
+const LAUNCHED: ShellLaunchResult = {
+  fence_id: '00000000-0000-4000-8000-0000000000ff',
+  prompt_generation: '1',
+  buffer_revision: '2'
+}
+
+/** A link whose newest reading a case sets, and whose presses it settles itself. */
+function scripted(): {
+  readonly link: LaunchLink
+  readonly now: { reading: LaunchSurfaceReading }
+  readonly reads: { count: number }
+  readonly pressed: LaunchPress[]
+  readonly settle: () => void
+  readonly refuse: (failure: unknown) => void
+} {
+  const now = { reading: READY() }
+  const reads = { count: 0 }
+  const pressed: LaunchPress[] = []
+  let waiting: { readonly ok: () => void; readonly no: (failure: unknown) => void } | null = null
+  return {
+    link: {
+      read: () => {
+        reads.count += 1
+        return Promise.resolve(now.reading)
+      },
+      press: (press: LaunchPress) => {
+        pressed.push(press)
+        return new Promise<ShellLaunchResult>((resolve, reject) => {
+          waiting = {
+            ok: () => {
+              resolve(LAUNCHED)
+            },
+            no: reject
+          }
+        })
+      }
+    },
+    now,
+    reads,
+    pressed,
+    settle: () => {
+      waiting?.ok()
+    },
+    refuse: (failure: unknown) => {
+      waiting?.no(failure)
+    }
+  }
+}
+
+const HELD: LaunchChipsInput = {
+  launch: null,
+  inputs: undefined,
+  stamp: 0,
+  controlState: 'controlling',
+  holdsRight: true,
+  typing: true,
+  connected: true
+}
+
+/** Draws the row with the host stand-in's port around it. */
+function draw(
+  link: LaunchLink,
+  given: Partial<LaunchChipsInput> = {}
+): { redraw: (next?: Partial<LaunchChipsInput>) => void } {
+  const host = fakeHost()
+  const tree = (next: Partial<LaunchChipsInput>) => (
+    <AppProvider port={host.port}>
+      <LaunchChips {...HELD} launch={link} target={44} {...given} {...next} />
+    </AppProvider>
+  )
+  const view = render(tree({}))
+  return {
+    redraw: (next = {}) => {
+      view.rerender(tree(next))
+    }
+  }
+}
+
+const row = () => screen.queryByRole('group', { name: 'Start an agent' })
+
+/** Waits until the surface has been read once and the answer has been taken. */
+async function surfaceRead(host: { readonly reads: { readonly count: number } }): Promise<void> {
+  await waitFor(() => {
+    expect(host.reads.count).toBeGreaterThan(0)
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+describe('the row of agent controls', () => {
+  it('shows one control for each offered agent, in the host’s order, named Start and the label', async () => {
+    const host = scripted()
+    draw(host.link)
+    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const names = within(group)
+      .getAllByRole('button')
+      .map((button) => button.textContent)
+    expect(names).toEqual(['Start Claude Code', 'Start Codex CLI'])
+  })
+
+  it('is not drawn where the prompt is not ready', async () => {
+    const host = scripted()
+    host.now.reading = reading('not_at_prompt', 2)
+    draw(host.link)
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('is not drawn where the host offers no agent', async () => {
+    const host = scripted()
+    host.now.reading = reading('verified_held_here', 0)
+    draw(host.link)
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('is not drawn where this device lacks the right a launch needs', async () => {
+    const host = scripted()
+    draw(host.link, { holdsRight: false })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('is not drawn where the screen does not let the person type to the program', async () => {
+    const host = scripted()
+    draw(host.link, { typing: false })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('goes while a launch of the screen is in flight', async () => {
+    const host = scripted()
+    draw(host.link)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    expect(host.pressed).toHaveLength(1)
+  })
+
+  it('makes one launch with the pressed offer and the prompt of the newest reading', async () => {
+    const host = scripted()
+    draw(host.link)
+    const codex = await screen.findByRole('button', { name: 'Start Codex CLI' })
+    // A second press before the first has settled does nothing.
+    act(() => {
+      codex.click()
+      codex.click()
+    })
+    expect(host.pressed).toEqual([
+      {
+        command: { arguments: ['codex'] },
+        expected_prompt_generation: '1',
+        expected_buffer_revision: '1'
+      }
+    ])
+  })
+
+  it('goes after the launch and comes back when the prompt is ready again', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    // The launch put an agent on the prompt: the next reading says it is not ready.
+    host.now.reading = reading('not_at_prompt', 2)
+    await act(async () => {
+      host.settle()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(row()).toBeNull()
+    // The agent ended: the prompt is ready, and a woken read says so.
+    host.now.reading = READY()
+    view.redraw({ stamp: 1 })
+    expect(await screen.findByRole('group', { name: 'Start an agent' })).toBeTruthy()
+  })
+
+  it('says the host’s reason in one line under the row when it refuses a launch', async () => {
+    const host = scripted()
+    draw(host.link)
+    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await act(async () => {
+      host.refuse({ code: 'DRAFT_CONFLICT', message: 'The prompt moved.' })
+      await Promise.resolve()
+    })
+    const line = await screen.findByTestId('launch-chips-line')
+    expect(line.textContent).toBe('The prompt changed before the launch was installed. Nothing was typed.')
+    // The line stands under the row, and goes with the next press.
+    expect(line.previousElementSibling).toBe(row())
+    fireEvent.click(screen.getByRole('button', { name: 'Start Codex CLI' }))
+    expect(screen.queryByTestId('launch-chips-line')).toBeNull()
+  })
+})
+
+describe('when the row is drawn', () => {
+  const ready = (over: Partial<Parameters<typeof chipsDrawing>[0]> = {}) =>
+    chipsDrawing({
+      reading: READY(),
+      holdsRight: true,
+      typing: true,
+      inFlight: false,
+      ...over
+    })
+
+  it('says the agents to start and the prompt a press quotes', () => {
+    const drawn = ready()
+    expect(drawn.kind).toBe('row')
+    if (drawn.kind !== 'row') return
+    expect(drawn.offers.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
+    expect([drawn.promptGeneration, drawn.bufferRevision]).toEqual(['1', '1'])
+  })
+
+  it('names the first condition that is false', () => {
+    expect(ready({ holdsRight: false })).toEqual({ kind: 'absent', because: 'right' })
+    expect(ready({ typing: false })).toEqual({ kind: 'absent', because: 'typing' })
+    expect(ready({ inFlight: true })).toEqual({ kind: 'absent', because: 'flight' })
+    expect(ready({ reading: reading('not_at_prompt', 2) })).toEqual({
+      kind: 'absent',
+      because: 'prompt'
+    })
+    expect(ready({ reading: null })).toEqual({ kind: 'absent', because: 'prompt' })
+    expect(ready({ reading: reading('verified_held_elsewhere', 2) })).toEqual({
+      kind: 'absent',
+      because: 'prompt'
+    })
+    expect(ready({ reading: reading('verified_held_here', 0) })).toEqual({
+      kind: 'absent',
+      because: 'offers'
+    })
+  })
+})
