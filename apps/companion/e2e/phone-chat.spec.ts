@@ -128,6 +128,26 @@ test('cuts a long message at twelve lines, opens it in place and holds all of it
   await expect(clip).not.toHaveAttribute('data-more', '')
 })
 
+/** How far a button lies inside the top or the bottom edge of the pane, in pixels: negative where it lies beyond the edge. */
+function edgeGap(button: ReturnType<Page['locator']>, edge: 'top' | 'bottom'): Promise<number> {
+  return button.evaluate((element, which) => {
+    const frame = document.querySelector('.m-pane')?.getBoundingClientRect()
+    if (frame === undefined) throw new Error('the page has no pane')
+    const box = element.getBoundingClientRect()
+    return which === 'top' ? box.top - frame.top : frame.bottom - box.bottom
+  }, edge)
+}
+
+/** Scrolls the pane until a button lies `gap` pixels inside its top or bottom edge, and answers how far inside the edge it lies then. */
+async function standAtEdge(page: Page, button: ReturnType<Page['locator']>, edge: 'top' | 'bottom', gap: number): Promise<number> {
+  const by = (await edgeGap(button, edge)) - gap
+  await page.locator('.m-pane').evaluate((pane, move) => {
+    pane.scrollTop += move
+  }, edge === 'top' ? by : -by)
+  await frames(page)
+  return edgeGap(button, edge)
+}
+
 /** One animation or transition: what it is, what it is called, and the classes of the element that it runs on. */
 interface Motion {
   kind: string
@@ -808,13 +828,20 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)
   await say(page, [['message', paragraphs.join('\n\n')]])
-  // The row is the last one only once the page has read the log: the seeded message before it has a Show more of its own.
+  // The page has read the log once the row says its last line. Rows follow it, so that the row can stand near either edge of the
+  // pane and not only at its end.
   await expect(page.getByText('Line 70 of the long output.')).toHaveCount(1, { timeout: READ })
-  const row = page.locator('.m-node[data-row="message"]').last()
+  await sayMany(page, 30)
+  await expect(page.getByText('Entry 30 said.')).toHaveCount(1, { timeout: READ })
+  const row = page.locator('.m-node[data-row="message"]', { hasText: 'Line 70 of the long output.' })
   await row.getByRole('button', { name: 'Show more' }).click()
   const opener = row.getByRole('button', { name: 'Show all' })
-  for (const how of ['button', 'drag'] as const) {
-    await opener.scrollIntoViewIfNeeded()
+  for (const [how, edge] of [['button', 'bottom'], ['drag', 'top']] as const) {
+    // The opener stands a few pixels inside an edge of the pane and not at its middle, where a script that scrolls it into view
+    // leaves it: a focus that came back to it and scrolled the list would be seen as a move.
+    const gap = await standAtEdge(page, opener, edge, 12)
+    expect(gap, `the opener stands near the ${edge} edge of the pane`).toBeGreaterThanOrEqual(0)
+    expect(gap, `the opener stands near the ${edge} edge of the pane`).toBeLessThanOrEqual(24)
     // The place is read before the sheet opens: the page behind a sheet is not where the reader's place is read.
     const place = await reading(page)
     await opener.click()
@@ -835,8 +862,10 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
       await page.mouse.up()
     }
     await expect(page.getByTestId('stream-sheet'), `the sheet is gone after the ${how}`).toHaveCount(0, { timeout: READ })
+    await frames(page)
     const back = await reading(page)
     expect(Math.abs(back.top - place.top), `closing by the ${how} moved nothing (${JSON.stringify([place, back])})`).toBeLessThanOrEqual(1)
+    expect(Math.abs((await edgeGap(opener, edge)) - gap), `the opener stands where it did after the ${how}`).toBeLessThanOrEqual(1)
     const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
     expect(focused, `the focus is on the opener after the ${how}`).toBe('Show all')
   }
