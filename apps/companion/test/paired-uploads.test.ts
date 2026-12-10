@@ -465,7 +465,7 @@ describe('the store reads the application, and the application is the one that s
     // once, so the file is kept with the bind's words. No call waits for the file any more, and the older
     // list, which describes the upload as it was while it was sending, comes after.
     const { uploads, scripted, replies, real } = held()
-    const refused = { code: 'PERMISSION_DENIED', message: words.DRAFT_GONE }
+    const refused = { code: 'PERMISSION_DENIED', message: words.DRAFT_GONE, outcome: 'refused' }
     const sent = uploads.send({ key: 'k-13', sessionId: 's-1', subject, file }, () => Promise.reject(refused))
     await wait(() => scripted.started.length === 1)
     scripted.progress('k-13', 5, 10)
@@ -526,7 +526,7 @@ describe('the store reads the application, and the application is the one that s
 
   it('keeps the reason a finished file was not added when the application is read again', async () => {
     const { uploads, scripted } = reached()
-    const refused = { code: 'PERMISSION_DENIED', message: words.DRAFT_GONE }
+    const refused = { code: 'PERMISSION_DENIED', message: words.DRAFT_GONE, outcome: 'refused' }
     const sent = uploads.send({ key: 'k-8', sessionId: 's-1', subject, file }, () => Promise.reject(refused))
     await wait(() => scripted.started.length === 1)
     scripted.finish('k-8')
@@ -604,7 +604,9 @@ describe('the store reads the application, and the application is the one that s
     const { uploads, scripted } = reached()
     let refuse = true
     const bind = () =>
-      refuse ? Promise.reject({ code: 'PERMISSION_DENIED', message: words.DRAFT_GONE }) : Promise.resolve()
+      refuse
+        ? Promise.reject({ code: 'PERMISSION_DENIED', message: words.DRAFT_GONE, outcome: 'refused' })
+        : Promise.resolve()
     const sent = uploads.send({ key: 'k-4', sessionId: 's-1', subject, file }, bind)
     await wait(() => scripted.started.length === 1)
     scripted.finish('k-4')
@@ -957,7 +959,9 @@ describe('a bind the application refuses for want of a record of the file', () =
         })
     )
     const delayed = uploads.restore()
-    await uploads.bind('found-1', handle, () => Promise.reject({ code: 'INVALID_ARGUMENT', message: words.NO_OPEN_UPLOAD }))
+    await uploads.bind('found-1', handle, () =>
+      Promise.reject({ code: 'INVALID_ARGUMENT', message: words.NO_OPEN_UPLOAD, outcome: 'refused' })
+    )
     const refused = { kind: 'refused', refusal: { kind: 'other', words: words.NO_LONGER_HELD } }
     expect(uploads.snapshot().get('found-1')?.phase).toEqual(refused)
     expect(canCancel(uploads.snapshot().get('found-1')?.phase ?? { kind: 'bound' })).toBe(false)

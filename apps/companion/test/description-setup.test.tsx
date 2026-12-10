@@ -184,7 +184,8 @@ describe('the setup card for session descriptions', () => {
       descriptionDownload: () =>
         Promise.reject(
           Object.assign(new Error('this host has no model to fetch'), {
-            code: 'RESOURCE_UNAVAILABLE'
+            code: 'RESOURCE_UNAVAILABLE',
+            outcome: 'refused'
           })
         )
     }

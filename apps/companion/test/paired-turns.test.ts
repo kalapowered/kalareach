@@ -111,7 +111,7 @@ describe('what is asked of a session runs in the order it was asked for', () => 
   it('keeps every row when the end fails, and says what failed', async () => {
     const { uploads, note, phase } = window()
     note('A', true)
-    const refused = { code: 'HOST_NOT_CONFIGURED', message: 'the host is not connected' }
+    const refused = { code: 'HOST_NOT_CONFIGURED', message: 'the host is not connected', outcome: 'not_sent' }
     await expect(uploads.end(SESSION, 'A', () => Promise.reject(refused))).rejects.toBe(refused)
     expect(phase('A')).toBe('bound')
     // A later turn still runs: a failed one does not hold the queue.
@@ -160,7 +160,7 @@ describe('the reconciliation of a session with the draft the device keeps', () =
   })
 
   it('stays not ready when the kept draft cannot be read, and binds nothing for it', async () => {
-    const failure = { code: 'HOST_NOT_CONFIGURED', message: 'the host is not connected' }
+    const failure = { code: 'HOST_NOT_CONFIGURED', message: 'the host is not connected', outcome: 'not_sent' }
     const { uploads, note, phase, apply } = attached(() => Promise.reject(failure))
     note('C', false)
     const bind = vi.fn(() => Promise.resolve())
@@ -175,7 +175,7 @@ describe('the reconciliation of a session with the draft the device keeps', () =
 
   it('says the application’s own words for a kept draft it cannot read, not a right the device lacks', async () => {
     // The application refuses it with the code of a missing right.
-    const failure = { code: 'PERMISSION_DENIED', message: NEWER_DRAFT }
+    const failure = { code: 'PERMISSION_DENIED', message: NEWER_DRAFT, outcome: 'refused' }
     const { uploads, note } = attached(() => Promise.reject(failure))
     note('C', false)
     await uploads.bind('C', handle('C'), () => Promise.resolve())

@@ -1166,7 +1166,8 @@ describe('a hand-over whose host cannot be reached for a moment', () => {
             return Promise.reject({
               code: 'RESOURCE_UNAVAILABLE',
               message: 'the host could not be read',
-              user_action: 'none'
+              user_action: 'none',
+              outcome: 'unknown'
             })
           }
           return host.port.transferAnswered(reference)
@@ -1244,7 +1245,8 @@ describe('what the host says about a device whose name turns text round', () => 
           Promise.reject({
             code: 'PERMISSION_DENIED',
             message: 'An invitation of this session to Sam‮s iPhone is still under way',
-            user_action: 'none'
+            user_action: 'none',
+            outcome: 'refused'
           })
       }
     }
@@ -1329,7 +1331,8 @@ describe('a hand-over the person cancelled', () => {
               reject({
                 code: 'RESOURCE_UNAVAILABLE',
                 message: 'the host did not answer, so it is not known whether an owner device was asked',
-                user_action: 'none'
+                user_action: 'none',
+                outcome: 'unknown'
               })
             }
           })
@@ -1434,7 +1437,8 @@ describe('what is left of the sharing page when a control goes', () => {
           return Promise.reject({
             code: 'RESOURCE_UNAVAILABLE',
             message: 'the record could not be removed',
-            user_action: 'none'
+            user_action: 'none',
+            outcome: 'not_sent'
           })
         }
       }
