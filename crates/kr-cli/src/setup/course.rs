@@ -129,7 +129,7 @@ impl Course {
         course.set(
             Step::Power,
             judge(Step::Power, true, &|| {
-                login::keep_awake_has_work(host, surface)
+                login::keep_awake_has_work(host, surface, daemon, starting)
             }),
         );
         if wanted(Step::Agents) {

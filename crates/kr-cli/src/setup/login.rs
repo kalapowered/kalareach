@@ -278,14 +278,24 @@ fn power_declared(ran: &Ran) -> Option<bool> {
 }
 
 /// Whether staying awake has work here: a computer with a battery whose power setting is not chosen
-/// yet. Where no host has started on this account nothing is read, and nothing is chosen. A read
-/// that the daemon did not answer is work too, since the daemon may start in this run and the step
-/// reads again then. An answer that says the configuration could not be read is no work: the run
-/// takes no step for it, and the step says that it could not read the setting and changes nothing.
-pub(super) fn keep_awake_has_work(host: &Host, surface: &dyn Surface) -> bool {
+/// yet. The setting is the daemon's to read and to change. Where the daemon answers (`daemon`) the
+/// setting is read; where none answers, the step has work only where this run starts the daemon
+/// (`starting`), and it reads again then. A run that starts no daemon cannot keep the computer
+/// awake, so it has no line for it. An answer that says the configuration could not be read is no
+/// work: the run takes no step for it, and the step says that it could not read the setting and
+/// changes nothing.
+pub(super) fn keep_awake_has_work(
+    host: &Host,
+    surface: &dyn Surface,
+    daemon: bool,
+    starting: bool,
+) -> bool {
     host.machine.battery
-        && (matches!(host.environment, Environment::Absent)
-            || power_work_in(&surface.invoke(&Call::PowerShow)))
+        && if daemon {
+            power_work_in(&surface.invoke(&Call::PowerShow))
+        } else {
+            starting
+        }
 }
 
 /// Whether what `host power` said leaves the setting to be made: a read that failed does, and an
