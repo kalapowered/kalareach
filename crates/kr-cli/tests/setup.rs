@@ -58,6 +58,9 @@ struct Stand {
     replies: BTreeMap<&'static str, &'static str>,
     /// What the command that turns lingering on printed and how it ended, where a case gives it.
     enable: Option<Ran>,
+    /// What a command that fails writes on its output and on its errors, by the command that does
+    /// its step again.
+    printed_on_failure: BTreeMap<&'static str, (&'static str, &'static str)>,
     /// What `kr account show --json` answers, one answer to each read and the last one for every
     /// read after it. Where a case gives none, the stand-in answers from its world: signed out
     /// until a sign-in has run.
@@ -105,6 +108,7 @@ fn account_document(name: &str) -> Ran {
     Ran {
         ok: true,
         output: text.as_bytes().to_vec(),
+        ..Ran::default()
     }
 }
 
@@ -147,6 +151,7 @@ impl Stand {
             unreadable: BTreeSet::new(),
             replies: BTreeMap::new(),
             enable: None,
+            printed_on_failure: BTreeMap::new(),
             account: Vec::new(),
             account_reads: Cell::new(0),
             waited: Cell::new(Duration::ZERO),
@@ -266,6 +271,19 @@ impl Stand {
         self
     }
 
+    /// A stand-in whose command for `retry` fails, writing `output` on its output and `errors` on
+    /// its errors.
+    fn failing_with(
+        mut self,
+        retry: &'static str,
+        output: &'static str,
+        errors: &'static str,
+    ) -> Self {
+        self.failing.insert(retry);
+        self.printed_on_failure.insert(retry, (output, errors));
+        self
+    }
+
     /// A stand-in whose attached command exits with `code`.
     fn exiting(mut self, code: i32) -> Self {
         self.exit = Some(code);
@@ -382,6 +400,7 @@ impl Stand {
         Ran {
             ok: true,
             output: document.into_bytes(),
+            ..Ran::default()
         }
     }
 }
@@ -430,7 +449,7 @@ impl Surface for Stand {
                 self.world.borrow_mut().insert(key);
                 Ran {
                     ok: true,
-                    output: Vec::new(),
+                    ..Ran::default()
                 }
             }
         };
@@ -598,15 +617,27 @@ impl Surface for Stand {
                 Some(fs::read_to_string(state.join("setup.json")).ok());
         }
         let ran = self.invoke(call);
-        // The sign-in command prints its document. Any other command prints what the real one
-        // prints. A run at a terminal holds it back: it is given as the command's output, and shown
-        // only if the product shows it.
+        // A command that fails writes what a case says it wrote, on each stream.
+        if !ran.ok
+            && let Some((output, errors)) = self.printed_on_failure.get(call.retry())
+        {
+            return Ran {
+                output: output.as_bytes().to_vec(),
+                errors: errors.as_bytes().to_vec(),
+                ..ran
+            };
+        }
+        // The sign-in command and the command that turns lingering on print their documents. Any
+        // other command prints what the real one prints. A run at a terminal holds it back: it is
+        // given as the command's output, and shown only if the product shows it.
         let output = if *call == Call::AccountSignIn && ran.ok {
             format!(
                 r#"{{"ok":true,"opened":{},"authorise_url":"{SIGN_IN_ADDRESS}","redirect_address":"127.0.0.1:8765","expires_at_ms":1}}"#,
                 self.browser
             )
             .into_bytes()
+        } else if *call == Call::LingerEnable {
+            ran.output.clone()
         } else {
             summary_of(call).into_bytes()
         };
@@ -1827,6 +1858,7 @@ fn real_enable(ending: Ending) -> Option<Ran> {
     Some(Ran {
         ok: status.success(),
         output: fs::read(&answer).unwrap_or_default(),
+        ..Ran::default()
     })
 }
 
@@ -1914,6 +1946,7 @@ fn a_document_that_setup_cannot_read_is_an_end_of_its_own() {
     let answer = |ok: bool, text: &str| Ran {
         ok,
         output: text.as_bytes().to_vec(),
+        ..Ran::default()
     };
     for (what, ran) in [
         ("an empty answer after a success", answer(true, "")),
@@ -2052,6 +2085,118 @@ fn an_enable_that_fails_and_prints_no_document_is_neither_a_refusal_nor_a_succes
     assert!(
         !said.contains("ask an administrator"),
         "it is not a refusal by the system: {said}"
+    );
+}
+
+#[test]
+fn the_end_of_an_enable_is_read_from_its_output_alone_and_a_failure_shows_both_streams() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    // A command that went well and wrote a notice on its errors: the document is its output, and
+    // the notice does not spoil it.
+    let stand = Stand::new().holding("boot").enabling(Ran {
+        ok: true,
+        output: br#"{"ok":true,"linger":"on","changed":true,"end":"turned_on_and_recorded"}"#
+            .to_vec(),
+        errors: b"a notice on the errors\n".to_vec(),
+    });
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let linger = outcome(&results, Step::Linger);
+    assert!(matches!(linger, Outcome::Done), "{linger:?}");
+    assert!(
+        stand
+            .said()
+            .iter()
+            .all(|line| !line.contains("a notice on the errors")),
+        "nothing is shown of a command that went well: {:?}",
+        stand.said()
+    );
+    // A command that failed shows the sentence of its document and what it wrote on its errors,
+    // never the raw document, and the step still reads the end that the document names.
+    let stand = Stand::new().holding("boot").enabling(Ran {
+        ok: false,
+        output: br#"{"ok":false,"code":"refused","message":"the system refused to turn lingering on","exit_code":1,"end":"refused_by_the_system"}"#
+            .to_vec(),
+        errors: b"access denied by the system\n".to_vec(),
+    });
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let linger = outcome(&results, Step::Linger);
+    let said = linger.detail().expect("a detail").to_string();
+    assert!(said.contains("sudo loginctl enable-linger 1000"), "{said}");
+    let lines = stand.said();
+    for shown in [
+        "the system refused to turn lingering on",
+        "access denied by the system",
+    ] {
+        assert!(lines.iter().any(|line| line == shown), "{shown}: {lines:?}");
+    }
+    assert!(
+        lines.iter().all(|line| !line.contains(r#""ok""#)),
+        "the raw document is not shown: {lines:?}"
+    );
+}
+
+#[test]
+fn a_failed_restart_shows_what_the_command_wrote_on_both_streams() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().failing_with(
+        "kr host restart",
+        "the daemon was asked to start",
+        "no key could be read",
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Start], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(outcome(&results, Step::Start).fails());
+    let said = stand.said();
+    for shown in ["the daemon was asked to start", "no key could be read"] {
+        assert!(said.iter().any(|line| line == shown), "{shown}: {said:?}");
+    }
+}
+
+#[test]
+fn a_failed_sign_in_says_the_sentence_of_its_failure_and_shows_no_raw_document() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().failing_with(
+        "kr account sign-in",
+        r#"{"ok":false,"code":"unreachable","message":"the account service did not answer","exit_code":1}"#,
+        "",
+    );
+    execute(
+        &host,
+        &only(&[Step::Account], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let said = stand.said();
+    assert!(
+        said.iter()
+            .any(|line| line == "the account service did not answer"),
+        "{said:?}"
+    );
+    assert!(
+        said.iter().all(|line| !line.contains(r#""ok""#)),
+        "the raw document is not shown: {said:?}"
+    );
+    assert!(
+        said.iter()
+            .all(|line| !line.contains("run it yourself to see why")),
+        "{said:?}"
     );
 }
 
@@ -2845,11 +2990,12 @@ fn a_host_whose_relay_is_another_service_needs_no_account_and_its_step_is_alread
             &mut Record::default(),
         );
         assert_eq!(stand.sign_in_started(), !first, "first read: {first}");
+        // The step is already done, and explains nothing before it says so.
         assert!(
             stand
                 .said()
                 .iter()
-                .any(|line| line.contains("this host's relay is another service")),
+                .all(|line| !line.contains("relay is another service")),
             "first read: {first}: {:?}",
             stand.said()
         );
@@ -2921,6 +3067,7 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
     let said = |text: &str| Ran {
         ok: true,
         output: text.as_bytes().to_vec(),
+        ..Ran::default()
     };
     let unreadable = [
         // The command failed: no daemon answers.
@@ -3314,6 +3461,7 @@ fn account_runs() -> Vec<AccountRun> {
     let said = |text: &str| Ran {
         ok: true,
         output: text.as_bytes().to_vec(),
+        ..Ran::default()
     };
     vec![
         (

@@ -12,7 +12,9 @@ use serde::Deserialize;
 
 use super::course::Go;
 use super::plan::Outcome;
-use super::steps::{Call, Environment, Host, Ran, Surface, act, not_in_the_course, unread};
+use super::steps::{
+    Call, Environment, Host, Ran, Surface, act, not_in_the_course, run_action, unread,
+};
 use crate::linger::End;
 
 /// The `login-item status` answer.
@@ -210,14 +212,15 @@ pub(super) fn lingering(host: &Host, surface: &dyn Surface, go: Option<Go>) -> O
     if linger_on(surface) {
         return Outcome::AlreadyDone;
     }
-    let Some(_go) = go else {
+    let Some(go) = go else {
         return not_in_the_course();
     };
     let uid = host.machine.uid;
     // The command names the end that it reached, and setup says one sentence for each. A document
     // that cannot be read is an end of its own: it is never taken for success, and never for the
-    // system's refusal.
-    match enable_end(&surface.invoke(&Call::LingerEnable)) {
+    // system's refusal. The document stands on the command's output alone; a failure shows what the
+    // command printed on both of its streams, as every other step does.
+    match enable_end(&run_action(surface, &Call::LingerEnable, go)) {
         Some(End::TurnedOnAndRecorded) => Outcome::Done,
         Some(End::AlreadyOn) => Outcome::AlreadyDone,
         Some(End::RefusedBySystem) => Outcome::Pending(shown!(

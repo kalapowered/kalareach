@@ -153,6 +153,13 @@ impl Call {
         }
     }
 
+    /// Whether the command prints a JSON document that the run reads. Such a command's output is
+    /// never summary lines for the person: every run holds it, and a step reads it.
+    #[must_use]
+    pub fn prints_a_document(&self) -> bool {
+        self.arguments().contains(&"--json")
+    }
+
     /// The command the person runs to do again what this call did, as the run prints it.
     #[must_use]
     pub const fn retry(&self) -> &'static str {
@@ -185,8 +192,12 @@ impl Call {
 pub struct Ran {
     /// Whether the command ended with success within its bound.
     pub ok: bool,
-    /// What it wrote on its standard output, up to the bound of the runner.
+    /// What it wrote on its standard output alone, up to the bound of the runner: the document of
+    /// a command that is run for its JSON stands here and nowhere else.
     pub output: Vec<u8>,
+    /// What it wrote on its standard error, up to the same bound. Only a held command
+    /// ([`Surface::act`]) keeps it; a read drops it.
+    pub errors: Vec<u8>,
 }
 
 kr_client::debug_as_name!(Ran);
@@ -212,10 +223,11 @@ pub trait Surface {
     /// is left of it.
     fn invoke_within(&self, call: &Call, within: Duration) -> Ran;
     /// Runs one command of this program that changes something, and waits for it, within a bound.
-    /// In a run at a terminal what the command prints, its output and its errors together, is held
-    /// back and given in `output`; [`run_action`] shows it only where the command did not end with
-    /// success. A run under `--yes` lets the command write its own summary lines to the terminal
-    /// as it goes, and gives none back.
+    /// In a run at a terminal what the command prints is held back and given in `output` (what it
+    /// wrote on its standard output) and `errors` (what it wrote on its standard error), apart;
+    /// [`run_action`] shows both only where the command did not end with success. A run under
+    /// `--yes` lets the command write its own summary lines to the terminal as it goes, and gives
+    /// none back.
     fn act(&self, call: &Call) -> Ran;
     /// Shows what a command printed, line by line, as the command wrote it.
     fn show(&self, printed: &[u8]);
@@ -480,13 +492,26 @@ fn say_the_end_of(
     }
 }
 
+/// What a command that is run for its JSON writes on its standard output where it fails: the
+/// sentence of the failure is in `message`.
+#[derive(Deserialize)]
+struct FailureDocument {
+    ok: bool,
+    message: String,
+}
+
 /// Runs one command that changes something, with the right that the run's course gave the step.
-/// What it printed is shown only where it did not end with success, so that the person sees why;
-/// where it did, setup's own short line says what was done.
+/// What it printed, on both of its streams, is shown only where it did not end with success, so that
+/// the person sees why; where it did, setup's own short line says what was done. A failure document
+/// is shown as the sentence that it carries, never as its raw text.
 pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
     let ran = surface.act(call);
     if !ran.ok {
-        surface.show(&ran.output);
+        match serde_json::from_slice::<FailureDocument>(&ran.output) {
+            Ok(failure) if !failure.ok => surface.show(failure.message.as_bytes()),
+            _ => surface.show(&ran.output),
+        }
+        surface.show(&ran.errors);
     }
     ran
 }
@@ -1158,13 +1183,9 @@ fn without_the_relay_right(
         Relay::Account if after_this_sign_in && started_here(results) => fewer_rights(),
         Relay::Account => no_relay_right(),
         Relay::Nothing => names_no_relay(),
-        Relay::Another => {
-            surface.say(&Shown::said(
-                "   this computer is signed in, and this host's relay is another service, which \
-                 does not need the account",
-            ));
-            Outcome::AlreadyDone
-        }
+        // A host whose relay is another service needs no account: the step has nothing to do and
+        // says nothing.
+        Relay::Another => Outcome::AlreadyDone,
         Relay::Unread => network_unread(),
     }
 }
@@ -1529,6 +1550,7 @@ mod tests {
         Ran {
             ok: true,
             output: serde_json::to_vec(&document.json()).expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -1548,6 +1570,7 @@ mod tests {
         Ran {
             ok: true,
             output: serde_json::to_vec(&document(&[report]).json()).expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -1891,6 +1914,7 @@ mod tests {
             let ran = Ran {
                 ok: true,
                 output: text.as_bytes().to_vec(),
+                ..Ran::default()
             };
             assert_eq!(standing(&ran), Standing::Unread, "{text}");
         }
@@ -1914,6 +1938,7 @@ mod tests {
             ok: true,
             output: serde_json::to_vec(&serde_json::json!({ "ok": true, "network": network }))
                 .expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -1955,6 +1980,7 @@ mod tests {
             let ran = Ran {
                 ok: true,
                 output: text.as_bytes().to_vec(),
+                ..Ran::default()
             };
             assert_eq!(relay_of(&ran), relay, "{text}");
         }
@@ -1979,6 +2005,7 @@ mod tests {
             let ran = Ran {
                 ok: true,
                 output: text.as_bytes().to_vec(),
+                ..Ran::default()
             };
             assert_eq!(relay_of(&ran), Relay::Unread, "{text}");
         }
