@@ -1902,7 +1902,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     expect(programKeyboard()).toBeNull()
     // Taking: still nothing reaches the program.
     await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
-    expect(screen.getByText('Asking the session for control…')).toBeInTheDocument()
+    // The switch's own description says it, and the tray's status says it for a screen reader: both stand in the page.
+    expect(screen.getAllByText('Asking the session for control…').length).toBeGreaterThan(0)
     expect(escape()).toBeDisabled()
     expect(programKeyboard()).toBeNull()
     act(() => {
@@ -1923,7 +1924,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         key('ArrowUp', 'release')
       ])
     })
-    expect(screen.getByText('Control: your keys and drags go to the program in this terminal.')).toBeInTheDocument()
+    expect(screen.getAllByText('Control: your keys and drags go to the program in this terminal.').length).toBeGreaterThan(0)
   })
 
   it('stands the program keyboard under the terminal while the view controls it, and takes it away when control ends', async () => {
@@ -2036,16 +2037,16 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     if (keyboard === null) throw new Error('no program keyboard')
     fireEvent.keyDown(keyboard, { key: 'q', code: 'KeyQ' })
     const refused = "That key did not reach the program: the view is waiting for the session's screen."
-    // Above the field, which stays in view with a software keyboard up, and in the field's own
-    // status for a screen reader; not in the bar, which a software keyboard hides.
-    await waitFor(() => {
-      expect(screen.getAllByText(refused)).toHaveLength(2)
-    })
-    expect(keyboard.parentElement?.querySelector('[role="status"]')?.textContent).toBe(refused)
-    expect(document.querySelector('.ms-thin')?.textContent ?? '').not.toContain(refused)
     act(() => {
       controls.terminalViews[0]?.show()
     })
+    // In the status line, which stands above the keys and is a status for a screen reader, once the view shows
+    // the screen and has nothing to say about how it is presented.
+    const thinLine = () => document.querySelector('.ms-thin')?.textContent ?? ''
+    await waitFor(() => {
+      expect(thinLine()).toContain(refused)
+    })
+    expect(screen.getAllByText(refused)).toHaveLength(1)
     // The release of the refused press is taken and writes nothing: the words stay.
     fireEvent.keyUp(keyboard, { key: 'q', code: 'KeyQ' })
     await act(async () => {
@@ -2053,7 +2054,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         setTimeout(resolve, 0)
       })
     })
-    expect(screen.getAllByText(refused)).toHaveLength(2)
+    expect(thinLine()).toContain(refused)
     await person.click(screen.getByRole('button', { name: 'Escape' }))
     await waitFor(() => {
       expect(screen.queryByText(refused)).toBeNull()
@@ -2286,7 +2287,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     act(() => {
       controls.terminalViews[0]?.loseControl()
     })
-    expect(await screen.findByText(LOST_CONTROL)).toBeInTheDocument()
+    // The switch's description and the status line both say why control ended.
+    expect((await screen.findAllByText(LOST_CONTROL)).length).toBeGreaterThan(0)
     expect(escape).toBeDisabled()
     const mode = screen.getByRole('switch', { name: 'Take control', checked: false })
     expect(mode).toHaveFocus()
@@ -2388,7 +2390,7 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     }
   })
 
-  it('keeps its controls in keyboard order: the switch, the keys, the tray control and the program keyboard', async () => {
+  it('keeps its controls in keyboard order: the keys, the tray control, the switch and the program keyboard', async () => {
     const { port, controls } = fakeHost()
     const person = await onTerminal(port)
     await waitFor(() => {
@@ -2408,27 +2410,30 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         reached.push(
           focused?.tagName === 'TEXTAREA'
             ? 'the program keyboard'
-            : (focused?.getAttribute('aria-label') ?? focused?.textContent ?? '')
+            : focused?.getAttribute('role') === 'switch'
+              ? 'the switch'
+              : (focused?.getAttribute('aria-label') ?? focused?.textContent ?? '')
         )
       }
       return reached
     }
     const at = (reached: string[], name: string) => reached.indexOf(name)
-    // Watching: the switch, then the tray control. The keys wait for control, out of the way.
-    const watching = await tabbing(screen.getByRole('switch', { name: 'Take control' }))
-    expect(at(watching, 'More keys and options')).toBe(0)
+    // Watching: the tray control, then the switch, which stands at the end of the row. The keys wait for control, out of the way.
+    const watching = await tabbing(tray)
+    expect(at(watching, 'the switch')).toBe(0)
     expect(at(watching, 'Escape')).toBe(-1)
-    // Controlling: the switch, the keys, the tray control and the program's keyboard, which keeps
+    // Controlling: the keys, the tray control, the switch and the program's keyboard, which keeps
     // Tab for the program: the focus stays in it.
     await takeControl(person, controls)
-    const controlling = await tabbing(screen.getByRole('switch', { name: 'Take control' }))
-    expect(at(controlling, 'Escape')).toBe(0)
-    expect(at(controlling, 'More keys and options')).toBeGreaterThan(at(controlling, 'Escape'))
-    expect(at(controlling, 'the program keyboard')).toBeGreaterThan(at(controlling, 'More keys and options'))
+    const controlling = await tabbing(screen.getByRole('button', { name: 'Escape' }))
+    expect(at(controlling, 'More keys and options')).toBeGreaterThan(-1)
+    expect(at(controlling, 'the switch')).toBeGreaterThan(at(controlling, 'More keys and options'))
+    expect(at(controlling, 'the program keyboard')).toBeGreaterThan(at(controlling, 'the switch'))
     expect(controlling.slice(at(controlling, 'the program keyboard'))).toEqual(
       controlling.slice(at(controlling, 'the program keyboard')).map(() => 'the program keyboard')
     )
-    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    // The composer's row above the keys has its Send, off while the draft is empty: the program's field is another control.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 
   it('ends with the host words and attaches again when asked', async () => {
