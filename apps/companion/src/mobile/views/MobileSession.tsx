@@ -148,6 +148,7 @@ import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { fitField } from '../session/field-fit'
+import { LaunchChips } from '../session/LaunchChips'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
 import { tapKey } from '../session/key-send'
 import { TerminalDock } from '../session/TerminalDock'
@@ -742,6 +743,9 @@ export function MobileSession({
     controlTake,
     refuse,
     unsent,
+    launch,
+    inputs,
+    stamp,
     note
   } = useTerminalView(
     port,
@@ -1863,6 +1867,16 @@ export function MobileSession({
       <div className="m-composer ms-composer">
         {/* One child, so a composer taller than the room it has scrolls with its bottom in view. */}
         <div className="m-composer-body">
+          <LaunchChips
+            launch={launch}
+            inputs={inputs}
+            stamp={stamp}
+            controlState={control?.state ?? null}
+            holdsRight={canControl}
+            typing={typingToProgram}
+            connected={connected === true}
+            target={target}
+          />
           {pane === 'terminal' && liveScreen !== false && showsLiveScreen ? (
             <TerminalDock
               surface={surface}

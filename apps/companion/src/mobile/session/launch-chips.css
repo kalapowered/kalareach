@@ -1,0 +1,43 @@
+/*
+ * The row of agent controls above the place where the person types. It has no motion of its own:
+ * it comes and goes with the prompt, many times a session, and a drawn or an undrawn row is the whole
+ * of it.
+ */
+
+.launch-chips {
+  display: grid;
+  gap: var(--gap-1, 4px);
+  min-inline-size: 0;
+  padding-block-end: var(--gap-2, 8px);
+}
+
+/* One line of controls that scrolls sideways where they are wider than the screen. */
+.launch-chips-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--gap-2, 8px);
+  min-inline-size: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  /* The row's edge crops a control that is part way across, where the finger's push left off. */
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: var(--gap-2, 8px);
+}
+
+.launch-chips-row::-webkit-scrollbar {
+  display: none;
+}
+
+/* A control keeps its width; one wider than the row wraps its words instead of leaving the screen. */
+.launch-chips-row > .btn {
+  flex: 0 0 auto;
+  max-inline-size: 100%;
+  white-space: normal;
+  scroll-snap-align: start;
+}
+
+.launch-chips-line {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
