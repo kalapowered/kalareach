@@ -267,9 +267,13 @@ struct HostsFile {
     /// not record the computer again. A mark lives only in the write that removes the record, so
     /// the removal and the mark are one rename, and it ends with the attempt file that it guards.
     /// It is left out while empty, so a file with no mark is byte for byte what it was before the
-    /// member existed; a build that does not know the member reads a file that holds a mark as
-    /// unreadable for as long as the mark stands, and one instance of the application works on one
-    /// data folder.
+    /// member existed.
+    ///
+    /// Two limits. A build without this member reads a file that holds a mark as an error (some
+    /// views show that as no computers) for as long as a mark stands, which is the life of one
+    /// attempt file: the next attempt that is created, or the next removal of the attempt file,
+    /// ends every mark. And one instance of the application works on one data folder: nothing here
+    /// claims that an older writer beside a newer one keeps a mark.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     forgotten: Vec<DeviceId>,
 }
