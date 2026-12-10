@@ -28,6 +28,7 @@ import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnounce
 import { frameOfElement } from './resting'
 import { useSheetBackEntry } from './sheet-back'
 import { failureMessage, type HostPort } from '../host/port'
+import { SLOP } from '../markdown/link-target'
 import { currentToastDock, offerToastDock, toastDwell, useToastDock } from './toast'
 import { applyMode, modeApplications, shownMode, type ColourMode } from '../theme-init'
 import {
@@ -520,7 +521,25 @@ export function Switch({
   )
 }
 
-/** A set of mutually exclusive choices. */
+/** A press that began on a choice: the pointer, where it began, and whether it has moved past the slop. */
+interface ChoicePress {
+  readonly pointer: number
+  readonly x: number
+  readonly y: number
+  moved: boolean
+}
+
+/**
+ * A set of mutually exclusive choices.
+ *
+ * A press that begins on a choice keeps the pointer (the choice takes its capture), and lifted within
+ * the slop of where it began it chooses that choice once, whatever lies under the finger by then: a
+ * row that moves between the press and its lift (the keyboard going down, a scroll that rests) sends
+ * the lift and its click to the frame that is under the finger, and a choice that waited for a click
+ * on itself heard nothing. The click that follows a press chooses nothing more, and a press that moved
+ * past the slop or was cancelled (the platform took the gesture for a scroll) chooses nothing. A click
+ * with no press before it (the keyboard's Enter or Space, an assistive tool) chooses as it did.
+ */
 export function Segmented<T extends string>({
   value,
   options,
@@ -532,6 +551,9 @@ export function Segmented<T extends string>({
   readonly label: string
   readonly onChange: (next: T) => void
 }): ReactNode {
+  const press = useRef<ChoicePress | null>(null)
+  // The choice whose press has just been lifted, whether it chose or not: its click is that press's own.
+  const lifted = useRef<T | null>(null)
   return (
     <div className="segmented" role="tablist" aria-label={label}>
       {options.map((option, index) => (
@@ -541,6 +563,34 @@ export function Segmented<T extends string>({
           role="tab"
           aria-selected={option.value === value}
           tabIndex={option.value === value ? 0 : -1}
+          onPointerDown={(event) => {
+            lifted.current = null
+            press.current = null
+            if (event.button !== 0) return
+            press.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+            try {
+              event.currentTarget.setPointerCapture(event.pointerId)
+            } catch {
+              // A pointer that the engine no longer holds: the press goes the way a click does.
+            }
+          }}
+          onPointerMove={(event) => {
+            const held = press.current
+            if (held === null || held.pointer !== event.pointerId) return
+            if (Math.hypot(event.clientX - held.x, event.clientY - held.y) > SLOP) held.moved = true
+          }}
+          onPointerUp={(event) => {
+            const held = press.current
+            if (held === null || held.pointer !== event.pointerId) return
+            press.current = null
+            lifted.current = option.value
+            if (held.moved || Math.hypot(event.clientX - held.x, event.clientY - held.y) > SLOP) return
+            onChange(option.value)
+          }}
+          onPointerCancel={() => {
+            press.current = null
+            lifted.current = null
+          }}
           onKeyDown={(event) => {
             const wrapped = (position: number) =>
               (position + options.length) % options.length
@@ -565,7 +615,10 @@ export function Segmented<T extends string>({
             const buttons = list?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
             buttons?.[target]?.focus()
           }}
-          onClick={() => {
+          onClick={(event) => {
+            const own = lifted.current === option.value && event.detail > 0
+            lifted.current = null
+            if (own) return
             onChange(option.value)
           }}
         >
