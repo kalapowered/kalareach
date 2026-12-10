@@ -2089,7 +2089,10 @@ test.describe('how the host presents a raw view', () => {
         const placed = await strip.evaluate((row) => {
           const tray = row.closest<HTMLElement>('.ms-tray')
           if (tray === null) throw new Error('the row of keys is not inside the tray')
-          tray.scrollTop += row.getBoundingClientRect().top - (tray.getBoundingClientRect().top + tray.clientTop)
+          // The grab strip stands at the tray's top edge over what scrolls under it: the row is brought to its lower edge.
+          const grip = tray.querySelector('.ms-tray-grab')
+          const edge = grip === null ? tray.getBoundingClientRect().top + tray.clientTop : grip.getBoundingClientRect().bottom
+          tray.scrollTop += row.getBoundingClientRect().top - edge
           const box = row.getBoundingClientRect()
           const x = box.left + box.width / 2
           const y = box.top + box.height / 2
