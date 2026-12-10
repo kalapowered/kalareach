@@ -9,7 +9,7 @@
 import type { AgentSnapshotEntry } from '@kalareach/protocol'
 import { useEffect, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useApp } from '../../src/app/state'
@@ -72,12 +72,12 @@ function Hand({ onAnswers }: { readonly onAnswers: (answers: Answers) => void })
   return null
 }
 
-/** A log of `count` messages of the agent. */
-function log(count: number): ConversationItem[] {
-  return Array.from({ length: count }, (_, node) => {
+/** The entries of a log, one of each kind given. */
+function entries(kinds: readonly string[]): ConversationItem[] {
+  return kinds.map((kind, node) => {
     const body: AgentSnapshotEntry = {
       binding_revision: '1',
-      kind: 'message',
+      kind,
       node: String(node),
       observed_at: '0',
       omitted_text_bytes: '0',
@@ -86,6 +86,25 @@ function log(count: number): ConversationItem[] {
     }
     return { source: 'entry', ...agentEntry('instance', body) }
   })
+}
+
+/** A log of `count` messages of the agent. */
+function log(count: number): ConversationItem[] {
+  return entries(Array.from({ length: count }, () => 'message'))
+}
+
+/** Makes every row that is cut at twelve lines read as cut, as a long message is: jsdom measures no layout. */
+function cutRows(): () => void {
+  const inner = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.parentElement?.classList.contains('m-clip') === true ? 1000 : 0
+  })
+  const room = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+    return this.classList.contains('m-clip') ? 100 : 0
+  })
+  return () => {
+    inner.mockRestore()
+    room.mockRestore()
+  }
 }
 
 /** The sends of this device, drawn under the rows of the host's log, which is none unless the case gives one. */
@@ -194,6 +213,67 @@ describe('the words that a send says of itself, in every phase', () => {
     )
     expect(screen.getAllByText('Sent to the agent’s queue.')).toHaveLength(1)
     expect(screen.queryByText('Queued for the agent')).toBeNull()
+  })
+})
+
+describe('the names of the controls of a cut row', () => {
+  /** Opens the row in place, then the sheet of all its words, shuts the sheet by `label`, and says that no other control shuts it. */
+  async function shutBy(more: HTMLElement, label: string): Promise<void> {
+    const row = more.closest<HTMLElement>('.m-node, .m-own')
+    expect(row, 'the row of the control').not.toBeNull()
+    await userEvent.click(more)
+    await userEvent.click(within(row ?? document.body).getByRole('button', { name: 'Show all' }))
+    await screen.findByTestId('stream-sheet')
+    expect(
+      screen.getAllByRole('button', { name: /^Close / }).map((button) => button.getAttribute('aria-label')),
+      'the controls that shut the sheet'
+    ).toEqual([label])
+    await userEvent.click(screen.getByRole('button', { name: label }))
+    await waitFor(() => {
+      expect(screen.queryByTestId('stream-sheet')).toBeNull()
+    }, { timeout: 4000 })
+  }
+
+  it('names the speaker in each Show more, and shuts each kind of sheet by one fixed label', async () => {
+    const restore = cutRows()
+    try {
+      const { port } = fakeHost()
+      const mine: OwnSend = {
+        localId: 'mine',
+        text: 'my words',
+        state: 'applied',
+        error: null,
+        shown: { after: null, files: false, queued: false }
+      }
+      render(
+        <AppProvider port={port}>
+          <Sends items={entries(['message', 'tool.finished', 'status.changed'])} sends={[mine]} aim={null} />
+        </AppProvider>
+      )
+      // The tool's text is drawn when its row is opened.
+      await userEvent.click(screen.getByRole('button', { name: /Tool finished/ }))
+      const names = screen.getAllByRole('button', { name: /^Show more/ }).map((button) => button.getAttribute('aria-label'))
+      expect(names).toEqual([
+        'Show more of your message',
+        'Show more of the agent’s message',
+        'Show more of this output',
+        'Show more of this output'
+      ])
+      expect(screen.queryAllByRole('button', { name: 'Show more' }), 'no control is named by the two words alone').toHaveLength(0)
+
+      const [yours, agents, tool, quiet] = screen.getAllByRole('button', { name: /^Show more/ })
+      for (const [control, label] of [
+        [yours, 'Close this message'],
+        [agents, 'Close this message'],
+        [tool, 'Close this output'],
+        [quiet, 'Close this output']
+      ] as const) {
+        expect(control, 'a control of a row').toBeDefined()
+        await shutBy(control ?? document.body, label)
+      }
+    } finally {
+      restore()
+    }
   })
 })
 

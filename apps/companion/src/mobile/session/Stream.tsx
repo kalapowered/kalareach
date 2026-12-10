@@ -77,9 +77,17 @@ interface Held {
   /** The entry's identity in the stream: the host's row, or the send of this device. */
   readonly id: string
   readonly title: string
+  /** What the words are: a message, the agent's or the person's, or the output of a tool or of another entry. */
+  readonly kind: 'message' | 'output'
   readonly text: string
   readonly markdown: boolean
   readonly omitted: number
+}
+
+/** What shuts the sheet of each kind: one fixed label for the kind, whatever the title says. */
+const CLOSE_LABEL: Readonly<Record<Held['kind'], string>> = {
+  message: 'Close this message',
+  output: 'Close this output'
 }
 
 /**
@@ -322,7 +330,7 @@ export function Stream({
       <Sheet
         open={sheetOpen && copy !== null}
         title={copy?.title ?? 'Message'}
-        closeLabel={`Close ${(copy?.title ?? 'message').toLowerCase()}`}
+        closeLabel={CLOSE_LABEL[copy?.kind ?? 'message']}
         onClose={() => {
           setSheetOpen(false)
         }}
@@ -414,9 +422,10 @@ function OwnRowView({
           <Clipped
             id={row.id}
             keeper={keeper}
+            speaker="your message"
             signature={row.text.length}
             onAll={(from) => {
-              showAll(from, { id: row.id, title: 'Your message', text: row.text, markdown: false, omitted: 0 })
+              showAll(from, { id: row.id, title: 'Your message', kind: 'message', text: row.text, markdown: false, omitted: 0 })
             }}
           >
             <p className="m-pre">{row.text}</p>
@@ -456,9 +465,10 @@ function HostRowView({
           <Clipped
             id={row.id}
             keeper={keeper}
+            speaker="the agent’s message"
             signature={row.text.length}
             onAll={(from) => {
-              showAll(from, { id: row.id, title: 'Message', text: row.text, markdown: true, omitted: row.omitted })
+              showAll(from, { id: row.id, title: 'Message', kind: 'message', text: row.text, markdown: true, omitted: row.omitted })
             }}
           >
             <div className="m-text">
@@ -506,9 +516,10 @@ function HostRowView({
               <Clipped
                 id={row.id}
                 keeper={keeper}
+                speaker="this output"
                 signature={row.text.length}
                 onAll={(from) => {
-                  showAll(from, { id: row.id, title: row.label, text: row.text, markdown: false, omitted: row.omitted })
+                  showAll(from, { id: row.id, title: row.label, kind: 'output', text: row.text, markdown: false, omitted: row.omitted })
                 }}
               >
                 <p className="m-pre">{row.text}</p>
@@ -527,9 +538,10 @@ function HostRowView({
             <Clipped
               id={row.id}
               keeper={keeper}
+              speaker="this output"
               signature={row.text.length}
               onAll={(from) => {
-                showAll(from, { id: row.id, title: row.label, text: row.text, markdown: false, omitted: row.omitted })
+                showAll(from, { id: row.id, title: row.label, kind: 'output', text: row.text, markdown: false, omitted: row.omitted })
               }}
             >
               <p className="m-pre m-quiet-text">{row.text}</p>
@@ -549,12 +561,15 @@ function HostRowView({
 function Clipped({
   id,
   keeper,
+  speaker,
   signature,
   onAll,
   children
 }: {
   readonly id: string
   readonly keeper: Keeper
+  /** Whose words are cut, as the controls name them: 'the agent’s message', 'your message' or 'this output'. */
+  readonly speaker: string
   /** Changes when the text does, so that the measure is taken again. */
   readonly signature: number
   readonly onAll: (from: HTMLElement) => void
@@ -619,6 +634,7 @@ function Clipped({
             type="button"
             className="m-more"
             aria-expanded={more}
+            aria-label={`${more ? 'Show less' : 'Show more'} of ${speaker}`}
             onClick={() => {
               closing.current = more
               keeper.toggle(`${id}:more`)

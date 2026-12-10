@@ -83,7 +83,7 @@ async function openSheetOf(words: string): Promise<void> {
   const row = (await screen.findByText(words)).closest<HTMLElement>('.m-node')
   expect(row, `the row that says "${words}"`).not.toBeNull()
   if (row === null) return
-  await userEvent.click(within(row).getByRole('button', { name: 'Show more' }))
+  await userEvent.click(within(row).getByRole('button', { name: 'Show more of the agent’s message' }))
   await userEvent.click(within(row).getByRole('button', { name: 'Show all' }))
   await waitFor(() => {
     expect(sheetWords()).toContain(words)
@@ -191,7 +191,7 @@ describe("the phone's sheet that holds all the words of an entry", () => {
 
   it('never shows the first words in a second sheet that another row opens after a close', async () => {
     await withSheetOpen()
-    await userEvent.click(screen.getByRole('button', { name: 'Close message' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close this message' }))
     await waitFor(() => {
       expect(screen.queryByTestId('stream-sheet')).toBeNull()
     }, { timeout: 4000 })

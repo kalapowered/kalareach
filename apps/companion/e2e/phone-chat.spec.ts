@@ -475,7 +475,7 @@ test('operates every control of the stream and the host is asked to do nothing',
   await row.getByRole('button', { name: 'Show more' }).click()
   await row.getByRole('button', { name: 'Show all' }).click()
   await expect(page.getByTestId('stream-sheet')).toBeVisible()
-  await page.getByRole('button', { name: 'Close message' }).click()
+  await page.getByRole('button', { name: 'Close this message' }).click()
   await expect(page.getByTestId('stream-sheet')).toHaveCount(0)
   await row.getByRole('button', { name: 'Show less' }).click()
   // Show earlier, and New messages after a row that arrives while the reader is above.
@@ -611,7 +611,7 @@ test('closes a sheet by its button and by a drag of its grip, with the place kep
     // The sheet is still arriving when the engine first calls it visible: the grip is taken where a person would take it, once it is there.
     await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here', { timeout: READ })
     if (how === 'button') {
-      await page.getByRole('button', { name: 'Close message' }).click()
+      await page.getByRole('button', { name: 'Close this message' }).click()
     } else {
       const grip = await page.getByTestId('sheet-grip').boundingBox()
       expect(grip, 'the sheet has a grip').not.toBeNull()
