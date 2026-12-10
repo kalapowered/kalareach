@@ -110,26 +110,32 @@ export function overrunning(page: Page, roots: string): Promise<string[]> {
   }, roots)
 }
 
+/** The rows that scroll sideways on purpose: the row of agent starts, and the row of keys. */
+const SIDEWAYS_ROWS = '.launch-chips-row, .ms-keys'
+
 /**
  * The elements that `selector` selects whose boxes reach past the screen's right edge, or past the
  * right edge of the one box that `within` selects, each named by its label, its words or its class.
  * Empty when all of them lie inside.
  *
  * A control inside a row that scrolls sideways is not past the edge: the row's own scroll reaches it.
- * A row holds a control only while the row's own box lies inside the edge and the control lies inside
- * the row's scroll width, so the row itself is held to the edge like anything else, and so is a control
- * that reaches past the edge outside every such row.
+ * Only the named rows count (`SIDEWAYS_ROWS`: the row of agent starts and the row of keys): a page or
+ * any other box whose overflow is `auto` scrolls sideways as soon as a control runs past the edge, and
+ * would spare the very control the measure is there to find. A row holds a control only while the row's
+ * own box lies inside the edge and the control lies inside the row's scroll width, so the row itself is
+ * held to the edge like anything else, and so is a control that reaches past the edge outside every
+ * such row.
  */
 export function pastTheEdge(page: Page, selector: string, within?: string): Promise<string[]> {
   return page.evaluate(
-    ({ query, boundary }) => {
+    ({ query, boundary, rows }) => {
       const frame = boundary === null ? null : document.querySelector(boundary)
       if (boundary !== null && frame === null) return [`${boundary}: not in the page`]
       const edge = frame === null ? window.innerWidth : frame.getBoundingClientRect().right
-      // A box that really scrolls sideways: its content is wider than it is, and it lets the person across.
+      // A named row that really scrolls sideways: its content is wider than it is, and it lets the person across.
       const scrollsSideways = (box: Element): boolean => {
         const { overflowX } = getComputedStyle(box)
-        return (overflowX === 'auto' || overflowX === 'scroll') && box.scrollWidth > box.clientWidth + 1
+        return box.matches(rows) && (overflowX === 'auto' || overflowX === 'scroll') && box.scrollWidth > box.clientWidth + 1
       }
       // Whether the nearest box above `element` that scrolls sideways holds it: it lies inside the edge
       // itself, and the element lies inside its scroll width, where its scroll can reach it.
@@ -153,7 +159,7 @@ export function pastTheEdge(page: Page, selector: string, within?: string): Prom
             element.tagName
         )
     },
-    { query: selector, boundary: within ?? null }
+    { query: selector, boundary: within ?? null, rows: SIDEWAYS_ROWS }
   )
 }
 

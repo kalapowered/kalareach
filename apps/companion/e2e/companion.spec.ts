@@ -2985,9 +2985,9 @@ test.describe("the phone's room for its terminal", () => {
     })
   }
 
-  // The measure of what runs past the screen's edge, both ways: the controls of a row that scrolls
+  // The measure of what runs past the screen's edge, both ways: the controls of a named row that scrolls
   // sideways are reached by the row's own scroll and are not counted; a control that reaches past the
-  // edge outside such a row is, and so is the row itself.
+  // edge outside such a row is, in flow or out of it, and so is the row itself.
   test('the measure of the screen’s edge spares the controls of a row that scrolls sideways and nothing else', async ({
     page
   }) => {
@@ -3027,6 +3027,18 @@ test.describe("the phone's room for its terminal", () => {
     })
     expect(await pastTheEdge(page, UNDER_THE_TERMINAL), 'the controls moved past the edge').toEqual(
       expect.arrayContaining(['In the row, moved', 'Beside the row, moved'])
+    )
+    // A control in flow, with a start margin that runs it past the edge, makes the box that holds it
+    // (the composer, the page) scroll sideways. Neither is a named row: the control is found though
+    // the scroll of the box could reach it.
+    await page.evaluate(() => {
+      const probe = document.createElement('button')
+      probe.textContent = 'In flow, past the edge'
+      probe.style.cssText = 'margin-inline-start: 400px'
+      document.querySelector('.m-composer')?.append(probe)
+    })
+    expect(await pastTheEdge(page, UNDER_THE_TERMINAL), 'the control in flow past the edge').toEqual(
+      expect.arrayContaining(['In flow, past the edge'])
     )
     // The row itself moved past the edge is found too.
     await page.evaluate(() => {
