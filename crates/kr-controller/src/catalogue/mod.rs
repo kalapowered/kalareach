@@ -434,7 +434,7 @@ struct SnapshotCache {
 }
 
 /// How many times one call computes the admissions again because the result it made is out of
-/// date, before it gives no result.
+/// date, before it gives no result. The documentation of `snapshot_within` states this number.
 const SNAPSHOT_ATTEMPTS: usize = 3;
 
 /// One computed snapshot and what it was computed for.
@@ -622,9 +622,9 @@ impl CatalogueModule {
     /// Returns `RESOURCE_UNAVAILABLE` when the catalogue stays busy or the computation runs past
     /// `deadline`, and the refusal the catalogue decided when its records cannot be read. A whole
     /// result whose computation began before a snapshot that holds a release back was recorded is
-    /// not given: the admissions are computed again, at most [`SNAPSHOT_ATTEMPTS`] times in one
-    /// call, and the caller then gets `RESOURCE_UNAVAILABLE` and no result; its round comes again
-    /// on the cadence.
+    /// not given: the admissions are computed again, at most three times in one call, and the
+    /// caller then gets `RESOURCE_UNAVAILABLE` and no result; its round comes again on the
+    /// cadence.
     pub async fn snapshot_within(
         &self,
         live: &[kr_protocol::admission::LiveRelease],
