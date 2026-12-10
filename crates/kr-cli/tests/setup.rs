@@ -5570,6 +5570,28 @@ fn the_power_step_leaves_a_setting_that_it_could_not_read_as_it_is_and_says_so()
 }
 
 #[test]
+fn the_course_takes_no_power_step_for_a_setting_that_it_could_not_read() {
+    // A setting that the host could not read is no work that the run takes: the opening has no line
+    // for it. Where the daemon did not answer, the read says nothing of the setting, and the daemon
+    // may start in this run: the line stands then, as it does where the setting is read as not chosen.
+    let world = World::new();
+    let host = linux(&world, true, true);
+    let awake = |line: &String| line.contains("keep this computer awake");
+    let unread = Stand::new().holding("daemon").holding("power-unread");
+    let said = said_before_the_first_prompt(&host, &asking(), &unread);
+    assert!(!said.iter().any(awake), "{said:?}");
+    assert!(
+        !unread.calls().contains(&Call::PowerMains),
+        "{:?}",
+        unread.calls()
+    );
+    for stand in [Stand::new().holding("daemon"), Stand::new()] {
+        let said = said_before_the_first_prompt(&host, &asking(), &stand);
+        assert!(said.iter().any(awake), "{said:?}");
+    }
+}
+
+#[test]
 fn a_run_where_every_step_is_already_done_keeps_no_record() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
