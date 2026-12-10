@@ -29,8 +29,9 @@ use kr_shell_integration::host::startup::HomeLayout;
 
 use crate::cli::SetupArguments;
 use crate::error::{CliError, Result};
-use crate::output::{self, Document};
+use crate::output::{self, Asked, Document, Request};
 use crate::report::Completion;
+use crate::stdout_line;
 use crate::terminal::ControllingTerminal;
 
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
@@ -131,6 +132,7 @@ pub async fn first_run(
     let console = Console {
         program: running.own(Program::Kr),
         quiet: json,
+        yes: arguments.yes,
     };
     Ok(run_steps(&host, &plan, &console, json))
 }
@@ -405,6 +407,8 @@ fn report(results: &[(Step, Outcome)], recorded: &Recorded, notes: &[Shown]) -> 
 struct Console {
     program: PathBuf,
     quiet: bool,
+    /// The run is `--yes` or `--json`: the commands it runs write their own summary lines.
+    yes: bool,
 }
 
 impl Surface for Console {
@@ -435,16 +439,27 @@ impl Surface for Console {
         .0
     }
 
-    fn act(&self, call: &Call) -> bool {
-        run_own_program(
-            &self.program,
-            call,
-            Streams::Summary,
-            self.quiet,
-            COMMAND_BOUND,
-        )
-        .0
-        .ok
+    fn act(&self, call: &Call) -> Ran {
+        // At a terminal what the command prints is held back, and setup's own short line says what
+        // was done; `--yes` and `--json` keep what the command writes.
+        // The sign-in's own lines say where to open the page, which the person acts on.
+        let streams = if self.yes || matches!(call, Call::AccountSignIn) {
+            Streams::Summary
+        } else {
+            Streams::Held
+        };
+        run_own_program(&self.program, call, streams, self.quiet, COMMAND_BOUND).0
+    }
+
+    fn show(&self, printed: &[u8]) {
+        if self.quiet {
+            return;
+        }
+        for line in String::from_utf8_lossy(printed).lines() {
+            if !line.trim().is_empty() {
+                output::line(&stdout_line!("{}", Asked::text(Request::Setup, line)));
+            }
+        }
     }
 
     fn ask(&self, prompt: &Shown) -> Option<String> {
@@ -503,6 +518,9 @@ enum Streams {
     /// Input closed, output and errors on the terminal, where the person reads the command's own
     /// summary lines (and nowhere, for a script that reads a document).
     Summary,
+    /// Input closed, output and errors piped together, kept up to a bound and given back: nothing
+    /// is shown unless the caller shows it.
+    Held,
     /// Input, output and errors are the terminal's own.
     Attached,
 }
@@ -526,6 +544,8 @@ fn run_own_program(
     };
     let mut command = std::process::Command::new(program);
     command.args(call.arguments());
+    // The one pipe of a held command: its output and its errors, in the order they were written.
+    let mut held = None;
     match streams {
         Streams::Captured => {
             command
@@ -539,6 +559,16 @@ fn run_own_program(
                 .stdout(on_terminal())
                 .stderr(on_terminal());
         }
+        Streams::Held => {
+            let Ok((pipe, writer)) = std::io::pipe() else {
+                return (Ran::default(), None);
+            };
+            let Ok(errors) = writer.try_clone() else {
+                return (Ran::default(), None);
+            };
+            command.stdin(Stdio::null()).stdout(writer).stderr(errors);
+            held = Some(pipe);
+        }
         Streams::Attached => {
             command
                 .stdin(Stdio::inherit())
@@ -546,13 +576,22 @@ fn run_own_program(
                 .stderr(Stdio::inherit());
         }
     }
-    let Ok(mut child) = command.spawn() else {
+    let spawned = command.spawn();
+    // The command holds the pipe's write ends: they close here, so that the pipe ends with the child.
+    drop(command);
+    let Ok(mut child) = spawned else {
         return (Ran::default(), None);
     };
-    let reader = child
-        .stdout
-        .take()
-        .and_then(|pipe| crate::child_output::collect(pipe, OUTPUT_LIMIT, "setup answer").ok());
+    let collected = |pipe: Box<dyn std::io::Read + Send>| {
+        crate::child_output::collect(pipe, OUTPUT_LIMIT, "setup answer").ok()
+    };
+    let reader = match held {
+        Some(pipe) => collected(Box::new(pipe)),
+        None => child
+            .stdout
+            .take()
+            .and_then(|pipe| collected(Box::new(pipe))),
+    };
     let status = wait_within(&mut child, bound, POLITE_WAIT, quiet, call);
     // A program that the child started can hold its pipe open: the reader is not waited for after
     // the child was ended at its limit, and only for a short time after it ended on its own. An
@@ -833,8 +872,8 @@ mod tests {
     use std::process::{Child, Command, ExitStatus, Stdio};
 
     use super::{
-        Call, Duration, Instant, Outlasting, POLITE_WAIT, end_child, signalled_number, still_ours,
-        wait_within,
+        Call, Duration, Instant, Outlasting, POLITE_WAIT, Streams, end_child, run_own_program,
+        signalled_number, still_ours, wait_within,
     };
 
     /// How long a case waits for its child to say `ready`.
@@ -866,6 +905,57 @@ mod tests {
             panic!("the child of the case did not say ready: {said:?}");
         }
         child
+    }
+
+    /// A program of the case that prints a line on its output and a line on its errors, and ends
+    /// with `code`.
+    fn printing_program(directory: &std::path::Path, code: i32) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let program = directory.join(format!("prints-and-exits-{code}"));
+        std::fs::write(
+            &program,
+            format!("#!/bin/sh\necho 'on the output'\necho 'on the errors' >&2\nexit {code}\n"),
+        )
+        .expect("a program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("a mode");
+        program
+    }
+
+    #[test]
+    fn a_held_command_gives_back_its_output_and_its_errors_and_shows_none_of_them() {
+        let directory = tempfile::tempdir().expect("a folder");
+        for code in [0, 3] {
+            let program = printing_program(directory.path(), code);
+            let (ran, exit) = run_own_program(
+                &program,
+                &Call::PowerMains,
+                Streams::Held,
+                false,
+                Duration::from_secs(20),
+            );
+            let printed = String::from_utf8_lossy(&ran.output).into_owned();
+            assert_eq!(ran.ok, code == 0, "{printed}");
+            assert_eq!(exit, Some(code));
+            assert!(
+                printed.contains("on the output") && printed.contains("on the errors"),
+                "both of its streams are given back: {printed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_writes_its_own_lines_gives_none_back() {
+        let directory = tempfile::tempdir().expect("a folder");
+        let program = printing_program(directory.path(), 0);
+        let (ran, _) = run_own_program(
+            &program,
+            &Call::PowerMains,
+            Streams::Summary,
+            true,
+            Duration::from_secs(20),
+        );
+        assert!(ran.ok && ran.output.is_empty(), "{:?}", ran.output);
     }
 
     #[test]
