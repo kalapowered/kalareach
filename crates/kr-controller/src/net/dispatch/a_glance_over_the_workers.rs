@@ -52,6 +52,12 @@ const NEVER: Duration = Duration::from_secs(600);
 /// then has no bound that works, and the case says so by an assertion of its own.
 const TEN_SECONDS: Duration = Duration::from_secs(10);
 
+/// How long a stand-in holds an answer, or a case holds the directory, so that the answer or the
+/// release comes after a bound a case sets to end the read ([`SHORT`]). It is far under
+/// [`TEN_SECONDS`]: where the bound is gone, the glance ends by the late answer and the case fails
+/// by what it was told, not by a wait that never ends.
+const LATE: Duration = Duration::from_secs(2);
+
 /// How a stand-in answers a forwarded glance.
 #[derive(Clone, Copy)]
 enum Mode {
@@ -80,6 +86,18 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     Arc::new(move || -> Pin<Box<dyn Future<Output = ()> + Send>> { Box::pin(make()) })
+}
+
+/// A [`Step`] that holds a worker for [`LATE`] and then tells `given` that its answer follows.
+fn a_late_answer(given: &Arc<tokio::sync::Notify>) -> Step {
+    let given = Arc::clone(given);
+    a_step(move || {
+        let given = Arc::clone(&given);
+        async move {
+            tokio::time::sleep(LATE).await;
+            given.notify_one();
+        }
+    })
 }
 
 /// An endpoint that proves itself as a worker and answers each forwarded glance as `mode` says.
@@ -214,6 +232,14 @@ fn glance_worker_stepping(
 async fn world(mode: Mode) -> (Silent, Seen) {
     let seen = Seen::default();
     let world = fake::fake_world_reached(glance_worker(mode, Arc::clone(&seen))).await;
+    (world, seen)
+}
+
+/// A daemon with one worker, a stand-in that answers as `mode` says after it has run `step`.
+async fn world_stepping(mode: Mode, step: Step) -> (Silent, Seen) {
+    let seen = Seen::default();
+    let world =
+        fake::fake_world_reached(glance_worker_stepping(mode, Arc::clone(&seen), Some(step))).await;
     (world, seen)
 }
 
@@ -580,13 +606,16 @@ async fn a_list_that_names_none_too_many_or_one_twice_is_refused() {
     .expect("the case ends in time");
 }
 
-/// A worker that is silent, one that names another session and a session with no worker are three
-/// different failures of a session the grant admits: the first two are told as not available
-/// under the worker's own bound, and the third has no entry. Neither refuses the call.
+/// A worker that answers after the bound, one that names another session and a session with no
+/// worker are three different failures of a session the grant admits: the first two are told as
+/// not available under the worker's own bound, and the third has no entry. Neither refuses the
+/// call. The late answer, when it is given, changes nothing of what was told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_worker_has_no_entry() {
     tokio::time::timeout(CASE_DEADLINE, async {
-        let (world, _seen) = world(Mode::Stalled).await;
+        let late = Arc::new(tokio::sync::Notify::new());
+        let (world, _seen) =
+            world_stepping(Mode::Says(GlanceState::NeedsYou), a_late_answer(&late)).await;
         let (wrong, _wrong_seen, wrong_serving) =
             another_worker(&world, Mode::Another, Level::this()).await;
         let device = paired(&world.controller, 13, |_| {});
@@ -614,6 +643,26 @@ async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_work
             assert_eq!(entry.age_ms, Nullable::null());
             assert_eq!(entry.stands_for_ms, Nullable::null());
         }
+        // The worker's answer comes now, after the glance was told, and is waited for within a
+        // bound. The next glance, whose own read is as late, is told what the first was.
+        tokio::time::timeout(TEN_SECONDS, late.notified())
+            .await
+            .expect("the worker gave its late answer");
+        let again = tokio::time::timeout(
+            TEN_SECONDS,
+            glance_within(
+                &connection,
+                &glance_request(2, &[world.session_id, wrong, without]),
+                bounds(SHORT, NEVER),
+            ),
+        )
+        .await
+        .expect("the second glance ended");
+        assert_eq!(
+            told(&again),
+            Ok(entries),
+            "the late answer changed nothing of what was told: {again:?}"
+        );
         wrong_serving.abort();
         world.serving.abort();
     })
@@ -622,11 +671,14 @@ async fn a_worker_that_fails_is_told_as_not_available_and_a_session_with_no_work
 }
 
 /// The batch's bound ends a read on its own where the worker's bound is far off: a worker that
-/// is silent, and a lookup of a worker that waits on the directory, are told as not available.
+/// answers after it, and a lookup of a worker that waits on a directory that is let go after it,
+/// are told as not available. Neither late event changes what was told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
     tokio::time::timeout(CASE_DEADLINE, async {
-        let (world, _seen) = world(Mode::Stalled).await;
+        let late = Arc::new(tokio::sync::Notify::new());
+        let (world, seen) =
+            world_stepping(Mode::Says(GlanceState::NeedsYou), a_late_answer(&late)).await;
         let device = paired(&world.controller, 14, |_| {});
         let connection = super::RemoteConnection::for_test(&world.controller, device);
         let request = glance_request(1, &[world.session_id]);
@@ -645,14 +697,32 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
                 .collect::<Vec<_>>(),
             vec![GlanceState::NotAvailable]
         );
-        // The directory held: the lookup inside the batch waits, and the batch's bound ends it.
-        let held = world.controller.directory.lock().await;
+        // The worker's answer comes now, after the glance was told. It is waited for within a bound.
+        tokio::time::timeout(TEN_SECONDS, late.notified())
+            .await
+            .expect("the worker gave its late answer");
+        assert_eq!(reads(&seen).len(), 1, "the worker was asked once");
+        // The directory is held by a task that lets it go by itself after [`LATE`], not when the
+        // call ends: the lookup inside the batch waits, and the batch's bound ends it first.
+        let (holding, held) = tokio::sync::oneshot::channel();
+        let holder = tokio::spawn({
+            let controller = Arc::clone(&world.controller);
+            async move {
+                let directory = controller.directory.lock().await;
+                let _ = holding.send(());
+                tokio::time::sleep(LATE).await;
+                drop(directory);
+            }
+        });
+        tokio::time::timeout(TEN_SECONDS, held)
+            .await
+            .expect("the directory was held in time")
+            .expect("the holder took the directory");
         let ended = tokio::time::timeout(
             TEN_SECONDS,
             glance_within(&connection, &request, bounds(NEVER, SHORT)),
         )
         .await;
-        drop(held);
         assert!(ended.is_ok(), "the batch's bound ended a stalled lookup");
         let lookup = ended.expect("the glance ended");
         assert_eq!(
@@ -662,6 +732,16 @@ async fn the_batch_bound_ends_a_stalled_worker_and_a_stalled_lookup_alone() {
                 .map(|entry| entry.state)
                 .collect::<Vec<_>>(),
             vec![GlanceState::NotAvailable]
+        );
+        // The directory is let go, and the glance that was ended has nothing left to do with it.
+        tokio::time::timeout(TEN_SECONDS, holder)
+            .await
+            .expect("the directory was let go in time")
+            .expect("the holder ended");
+        assert_eq!(
+            reads(&seen).len(),
+            1,
+            "the glance whose lookup was ended sent the worker nothing"
         );
         world.serving.abort();
     })
