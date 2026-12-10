@@ -252,8 +252,15 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     let file = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&file);
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    // The helper reads a list that cannot be read as none, so the case asks the file and the memory
+    // of the device themselves: nothing was written and nothing is remembered as in use.
     assert_eq!(
-        in_use(companion),
+        companion.device().use_read(),
+        UseRead::State(UseState::default()),
+        "a list that cannot be read writes no choice"
+    );
+    assert_eq!(
+        companion.device().remembered_in_use(),
         None,
         "a list that cannot be read chooses nothing"
     );
@@ -616,7 +623,9 @@ async fn an_absent_file_where_no_host_is_listed_sees_nothing_and_the_first_pairi
     host.stop().await;
 }
 
-/// A file in the new shape is not rewritten by the migration, whatever it holds.
+/// A file in the new shape is not rewritten by the migration, whatever it holds. It names a host in
+/// use, so a rewrite as an absent file is made (no host in use) would change its bytes and its
+/// reading.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_in_the_new_shape_is_left_as_it_is() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -628,7 +637,7 @@ async fn a_file_in_the_new_shape_is_left_as_it_is() {
         .list()
         .expect("the records read");
     let state = UseState {
-        in_use: None,
+        in_use: Some(Mark::of(&PairingId::of(&listed[0]))),
         seen: marks_of(&listed),
     };
     let file = data.path().join("command-host");
@@ -640,7 +649,11 @@ async fn a_file_in_the_new_shape_is_left_as_it_is() {
         std::fs::read(&file).expect("the file stands"),
         state.to_bytes()
     );
-    assert_eq!(in_use(&phone.companion), None);
+    assert_eq!(
+        in_use(&phone.companion),
+        Some(declared_by(&host)),
+        "the host the file names is in use"
+    );
     host.stop().await;
 }
 
