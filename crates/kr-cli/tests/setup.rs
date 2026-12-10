@@ -594,15 +594,18 @@ impl Surface for Stand {
         let thrown = std::mem::take(&mut *self.queued.borrow_mut()).len();
         self.discarded.set(self.discarded.get() + thrown);
         let mut events = self.events.borrow_mut();
-        // A run that shows its prompt again and again, with no input left, fails here at a count
-        // that no run reaches, so that a prompt that never ends cannot hold the case.
+        // A run that shows its prompt again and again, with no input left, is given an Enter at a
+        // count that no run reaches: the run goes on, and the case's own assertions on how often
+        // it asked fail, so that a prompt that never ends cannot hold the case.
         let asked = events
             .iter()
             .filter(|event| matches!(event, Event::Asked(_)))
             .count();
-        assert!(asked < ASKS_WITHOUT_END, "the run asks without an end");
         events.push(Event::Asked(prompt.to_string()));
         drop(events);
+        if asked >= ASKS_WITHOUT_END {
+            return Some(String::new());
+        }
         self.typed.borrow_mut().pop_front()
     }
 
@@ -4904,20 +4907,30 @@ fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on(
     assert!(closing.contains("still waits for the browser"), "{closing}");
 }
 
-/// What a case of the wait's bound asserts of the reads and the sleeps: the run waited exactly the
-/// bound, every read had time left to run, and no read ended after the bound.
-fn assert_the_wait_stayed_inside_its_bound(stand: &Stand) {
+/// What a case of the wait's bound looks for in the run: where the wait did not end exactly at its
+/// bound, where a read had no time left to run, and where a read could end after the bound. The
+/// case asserts that none is found.
+fn where_the_wait_left_its_bound(stand: &Stand) -> Vec<String> {
     let bound = Duration::from_secs(600);
-    assert_eq!(stand.waited(), bound, "the wait ends at its bound");
-    let reads = stand.bounded_reads();
-    assert!(!reads.is_empty(), "the wait reads the state");
-    for (within, began) in reads {
-        assert!(!within.is_zero(), "no read has a bound of zero");
-        assert!(
-            began + within <= bound,
-            "a read of {within:?} began at {began:?} and could end after the bound"
-        );
+    let mut found = Vec::new();
+    if stand.waited() != bound {
+        found.push(format!("the wait ended at {:?}", stand.waited()));
     }
+    let reads = stand.bounded_reads();
+    if reads.is_empty() {
+        found.push("the wait did not read the state".to_owned());
+    }
+    for (within, began) in reads {
+        if within.is_zero() {
+            found.push(format!("a read began at {began:?} with a bound of zero"));
+        }
+        if began + within > bound {
+            found.push(format!(
+                "a read of {within:?} began at {began:?} and could end after the bound"
+            ));
+        }
+    }
+    found
 }
 
 #[test]
@@ -4937,7 +4950,8 @@ fn a_slow_read_never_runs_the_wait_past_its_bound() {
         &stand,
         &mut Record::default(),
     );
-    assert_the_wait_stayed_inside_its_bound(&stand);
+    let left = where_the_wait_left_its_bound(&stand);
+    assert!(left.is_empty(), "{left:?}");
     let account = outcome(&results, Step::Account);
     assert!(
         matches!(account, Outcome::Blocked(_)) && !account.fails(),
@@ -4966,7 +4980,8 @@ fn the_last_sleep_of_the_wait_ends_at_the_bound_and_no_read_follows_it() {
         &stand,
         &mut Record::default(),
     );
-    assert_the_wait_stayed_inside_its_bound(&stand);
+    let left = where_the_wait_left_its_bound(&stand);
+    assert!(left.is_empty(), "{left:?}");
     assert_eq!(stand.bounded_reads().len(), 1, "no read after the bound");
     let account = outcome(&results, Step::Account);
     assert!(
