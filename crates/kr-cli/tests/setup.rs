@@ -107,6 +107,11 @@ fn account_document(name: &str) -> Ran {
 /// How many times the stand-in is asked before it counts the run as one that asks without an end.
 const ASKS_WITHOUT_END: usize = 100;
 
+/// How long a run waits, and how often it reads where the sign-in stands, before the stand-in says
+/// that the sign-in ended: six times the ten minutes of the wait, and far more reads than any run.
+const WAIT_WITHOUT_END: Duration = Duration::from_secs(3600);
+const READS_WITHOUT_END: usize = 1000;
+
 /// The address that the stand-in's sign-in command gives.
 const SIGN_IN_ADDRESS: &str = "https://account.example/sign-in?code=1";
 
@@ -319,6 +324,7 @@ impl Stand {
                         | Call::LingerStatus
                         | Call::AccountShow
                         | Call::NetworkShow
+                        | Call::DeviceList
                 )
             })
             .collect()
@@ -477,10 +483,17 @@ impl Surface for Stand {
             Call::AccountShow => {
                 let read = self.account_reads.get();
                 self.account_reads.set(read + 1);
-                match self.account.get(read).or_else(|| self.account.last()) {
-                    Some(answer) => answer.clone(),
-                    None if done("signed-in") => account_document("signed_in"),
-                    None => account_document("signed_out"),
+                // A run that has waited for longer than any wait it has, or has read more often
+                // than any run does, is told that the sign-in ended: a wait that never ends
+                // then ends in the case's own assertions, not in this helper.
+                if self.waited.get() > WAIT_WITHOUT_END || read >= READS_WITHOUT_END {
+                    account_document("ended")
+                } else {
+                    match self.account.get(read).or_else(|| self.account.last()) {
+                        Some(answer) => answer.clone(),
+                        None if done("signed-in") => account_document("signed_in"),
+                        None => account_document("signed_out"),
+                    }
                 }
             }
             Call::AccountSignIn => make("signed-in".to_owned()),
@@ -598,14 +611,8 @@ impl Surface for Stand {
     }
 
     fn wait(&self, time: Duration) {
-        // The stand-in's clock moves and nothing sleeps. A run that waits for longer than any
-        // bound it has fails here, so that a wait that never ends fails the case.
-        let waited = self.waited.get() + time;
-        assert!(
-            waited <= Duration::from_secs(3600),
-            "the run waits without an end"
-        );
-        self.waited.set(waited);
+        // The stand-in's clock moves and nothing sleeps.
+        self.waited.set(self.waited.get() + time);
     }
 
     fn attach(&self, call: &Call) -> Option<i32> {
@@ -1409,7 +1416,7 @@ fn a_failed_command_names_what_to_run() {
 }
 
 #[test]
-fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only() {
+fn a_run_at_the_keyboard_starts_the_host_by_itself_and_keeps_it_awake_on_mains_power_only() {
     let world = World::new();
     let mut host = world.with_everything();
     host.machine = Machine {
@@ -1419,8 +1426,9 @@ fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only()
         uid: 1000,
     };
     // First a host that has chosen the directory for its keys, so that the boot start is made;
-    // then one whose boot start is chosen and lingering is off. Every step that can enable
-    // something runs with no question, and the power call is the one for mains power.
+    // then one whose boot start is chosen and lingering is off. A run at the keyboard takes every
+    // step that can enable something, and the power call is the one for mains power. A run under
+    // `--yes` takes none of those four steps, and waits for nothing.
     for held in [&["keys-directory"][..], &["keys-directory", "boot"][..]] {
         let make = || {
             held.iter()
@@ -1431,16 +1439,21 @@ fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only()
         let by_hand = make();
         execute(&host, &asking(), &by_hand, &mut Record::default());
         assert_eq!(by_yes.asks(), 0, "--yes waits for nothing");
+        assert!(
+            !by_yes.calls().iter().any(is_start_by_itself_or_power),
+            "--yes changes none of the four: {:?}",
+            by_yes.calls()
+        );
+        let actions = by_hand.actions();
+        for call in [Call::LoginItemInstall, Call::LingerEnable, Call::PowerMains] {
+            assert!(actions.contains(&call), "{call:?}: {actions:?}");
+        }
+        assert_eq!(
+            actions.contains(&Call::StartupBoot),
+            !held.contains(&"boot"),
+            "{actions:?}"
+        );
         for stand in [&by_yes, &by_hand] {
-            let actions = stand.actions();
-            for call in [Call::LoginItemInstall, Call::LingerEnable, Call::PowerMains] {
-                assert!(actions.contains(&call), "{call:?}: {actions:?}");
-            }
-            assert_eq!(
-                actions.contains(&Call::StartupBoot),
-                !held.contains(&"boot"),
-                "{actions:?}"
-            );
             assert!(
                 stand
                     .calls()
@@ -1562,6 +1575,7 @@ fn staying_awake_is_set_only_with_a_battery() {
 fn power_is_set_to_mains_power_only_and_never_to_the_battery_too() {
     let world = World::new();
     let host = linux(&world, false, true);
+    // Only a run at the keyboard changes the power policy: `--yes` declines the step.
     for yes_plan in [false, true] {
         let stand = Stand::new().holding("daemon");
         let results = execute(
@@ -1583,8 +1597,16 @@ fn power_is_set_to_mains_power_only_and_never_to_the_battery_too() {
             .into_iter()
             .filter(|call| matches!(call, Call::PowerMains))
             .collect();
-        assert_eq!(changes, [Call::PowerMains], "--yes {yes_plan}");
-        assert!(matches!(outcome(&results, Step::Power), Outcome::Done));
+        if yes_plan {
+            assert!(
+                changes.is_empty(),
+                "--yes leaves the power policy: {changes:?}"
+            );
+            assert!(matches!(outcome(&results, Step::Power), Outcome::Declined));
+        } else {
+            assert_eq!(changes, [Call::PowerMains], "at the keyboard");
+            assert!(matches!(outcome(&results, Step::Power), Outcome::Done));
+        }
         assert_eq!(stand.asks(), 0, "--yes {yes_plan}");
     }
 }
@@ -4483,6 +4505,19 @@ fn under_yes_and_json_the_four_steps_that_start_by_themselves_or_change_power_an
             stand.calls()
         );
     }
+    // `--json` is `--yes` that writes a document: the run goes through the whole of `run_steps`,
+    // and none of the four is taken there either.
+    let world = World::new();
+    world.program("git");
+    let host = linux(&world, true, true);
+    let stand = Stand::new().holding("keys-directory");
+    let _completion = run_steps(&host, &yes(), &stand, true);
+    assert!(
+        !stand.calls().iter().any(is_start_by_itself_or_power),
+        "{:?}",
+        stand.calls()
+    );
+    assert_eq!(stand.asks(), 0, "--json waits for nothing");
 }
 
 #[test]
@@ -4681,8 +4716,8 @@ fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
         "{said:?}"
     );
     assert!(
-        said.iter().all(|line| !line.contains("Setup is done")),
-        "{said:?}"
+        said.iter().all(|line| !line.contains("KalaReach is ready")),
+        "a run that stopped at the opening does not say it is ready: {said:?}"
     );
 }
 
@@ -5124,7 +5159,8 @@ fn a_run_with_yes_in_which_a_step_ran_writes_the_record() {
     );
 }
 
-/// ... and a run in which no step ran writes none, though the record differs from the one read.
+/// A record that names a step that no longer exists is read, and the name is not carried on: the
+/// run says nothing of it.
 #[test]
 fn a_record_that_names_the_removed_terminal_step_is_read_without_a_note() {
     let world = World::new();
@@ -5159,6 +5195,7 @@ fn a_record_that_names_the_removed_terminal_step_is_read_without_a_note() {
     );
 }
 
+/// A run in which no step ran writes no record, though the record differs from the one read.
 #[test]
 fn a_run_in_which_no_step_ran_writes_no_record() {
     let world = World::new();
