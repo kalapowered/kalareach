@@ -1,7 +1,8 @@
 //! `kr setup`: the guided first run of a host.
 //!
-//! Setup runs numbered steps, each said in one line before it acts, each one skippable, and each
-//! one reading what is already done first, so that a second run changes nothing. It runs as the
+//! A run in a terminal first lists what it will do and asks once; then every step runs with no
+//! question, each one skippable and each one reading what is already done first, so that a second
+//! run changes nothing. It runs as the
 //! person's own user and never as root. Where a step needs one of this program's own commands, it
 //! runs that command as a child, with one fixed argument list, through the [`steps::Surface`]
 //! seam. The child is the `kr` of this very release, so that the command a step runs is the one
@@ -10,6 +11,7 @@
 //! keep.
 
 mod login;
+mod opening;
 pub mod path;
 pub mod plan;
 pub mod start;
@@ -76,7 +78,7 @@ pub fn refuse_root() -> Result<()> {
     }
 }
 
-/// Refuses `--json` without `--yes`, from the arguments alone: a script cannot answer questions.
+/// Refuses `--json` without `--yes`, from the arguments alone: a script cannot press Enter.
 /// The entry calls it before a package manager's release is admitted to a store, and the run calls
 /// it again, so that the words stay in one place.
 ///
@@ -86,7 +88,7 @@ pub fn refuse_root() -> Result<()> {
 pub fn refuse_json_without_yes(arguments: &SetupArguments, json: bool) -> Result<()> {
     if json && !arguments.yes {
         Err(CliError::Usage(Shown::said(
-            "--json needs --yes: a script cannot answer questions",
+            "--json needs --yes: a script cannot press Enter",
         )))
     } else {
         Ok(())
@@ -108,7 +110,7 @@ pub async fn first_run(
     refuse_json_without_yes(arguments, json)?;
     if !arguments.yes && !std::io::stdin().is_terminal() {
         return Err(CliError::Usage(Shown::said(
-            "setup asks questions, so it needs a terminal: run it in one, or add --yes",
+            "setup waits for your Enter before it starts, so it needs a terminal: run it in one, or add --yes",
         )));
     }
     let running = kr_ipc::install::this_process()
@@ -137,6 +139,12 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
     }
     for note in &notes {
         surface.say(note);
+    }
+    // A run in a terminal lists what it will do and asks once; a run that is refused says why in
+    // `execute`, and `--yes` and `--json` take no prompt at all.
+    if !json && !plan.yes() && host.refusal().is_none() && !opening::opening(host, plan, surface) {
+        surface.say(&Shown::said(opening::STOPPED));
+        return Completion::Done;
     }
     let mut record = Record::start_from(&read);
     let results = steps::execute(host, plan, surface, &mut record);
@@ -411,10 +419,6 @@ impl Surface for Console {
         output::unwritten_output().is_none()
     }
 
-    fn confirm(&self, question: &Shown, default_yes: bool) -> bool {
-        answered(&mut std::io::stdin().lock(), question, default_yes)
-    }
-
     fn invoke(&self, call: &Call) -> Ran {
         run_own_program(
             &self.program,
@@ -463,26 +467,6 @@ fn whole_line(input: &mut impl std::io::BufRead) -> Option<String> {
         Ok(count) if count > 0 && line.ends_with('\n') => Some(line),
         _ => None,
     }
-}
-
-/// Asks a yes or no question and reads the answer from `input`. A bare return gives the answer
-/// `default_yes`; the end of the input gives no.
-fn answered(input: &mut impl std::io::BufRead, question: &Shown, default_yes: bool) -> bool {
-    let hint = if default_yes { "[Y/n]" } else { "[y/N]" };
-    // Three tries at an answer, and then no: a question has no answer without end.
-    for _ in 0..3 {
-        output::say(&shown!("{} {}", question.clone(), hint));
-        let Some(answer) = whole_line(input) else {
-            return false;
-        };
-        match answer.trim().to_ascii_lowercase().as_str() {
-            "" => return default_yes,
-            "y" | "yes" => return true,
-            "n" | "no" => return false,
-            _ => output::say(&Shown::said("Answer y or n.")),
-        }
-    }
-    false
 }
 
 /// Says a prompt and waits for an Enter: a whole line from `input`, whatever it says.
@@ -688,11 +672,7 @@ fn signalled_number(id: u32) -> Option<i32> {
 mod reading {
     use kr_client::shown::Shown;
 
-    use super::{answered, paused, whole_line};
-
-    fn asks(input: &str, default_yes: bool) -> bool {
-        answered(&mut input.as_bytes(), &Shown::said("Go on?"), default_yes)
-    }
+    use super::{paused, whole_line};
 
     fn pauses(input: &str) -> bool {
         paused(&mut input.as_bytes(), &Shown::said("Press Enter."))
@@ -706,30 +686,6 @@ mod reading {
         assert_eq!(whole_line(&mut " ".as_bytes()), None);
         assert_eq!(whole_line(&mut "".as_bytes()), None);
         assert_eq!(whole_line(&mut [0xff_u8, b'\n'].as_slice()), None);
-    }
-
-    #[test]
-    fn text_with_no_line_feed_is_no_yes_and_no_default() {
-        // 'y' and then the end of the input: no yes.
-        assert!(!asks("y", false));
-        assert!(!asks("y", true));
-        // A space and then the end: not the default answer of a question whose default is yes.
-        assert!(!asks(" ", true));
-        // Nothing and then the end: no.
-        assert!(!asks("", true));
-        // The same text with its line feed is an answer.
-        assert!(asks("y\n", false));
-        assert!(asks(" \n", true));
-        assert!(!asks(" \n", false));
-        assert!(!asks("n\n", true));
-        assert!(!asks("no\n", true));
-    }
-
-    #[test]
-    fn a_question_has_three_tries() {
-        assert!(asks("what\ny\n", false));
-        assert!(!asks("a\nb\nc\ny\n", false));
-        assert!(!asks("what\ny", false));
     }
 
     #[test]
