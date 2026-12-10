@@ -2533,6 +2533,37 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     })
   }
 
+  it('keeps the repeats and the release of the Escape that closed the tray from the program', async () => {
+    const { port, controls } = fakeHost()
+    const person = await onTerminal(port)
+    await takeControl(person, controls)
+    const field = programKeyboard()
+    if (field === null) throw new Error('no program keyboard')
+    act(() => {
+      field.focus()
+    })
+    const more = screen.getByRole('button', { name: 'More keys and options' })
+    expect(more).toHaveAttribute('aria-expanded', 'true')
+    // A held Escape: its press closes the tray, the key then repeats, and it is released.
+    fireEvent.keyDown(field, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => {
+      expect(more).toHaveAttribute('aria-expanded', 'false')
+    })
+    expect(field).toHaveFocus()
+    fireEvent.keyDown(field, { key: 'Escape', code: 'Escape', repeat: true })
+    fireEvent.keyDown(field, { key: 'Escape', code: 'Escape', repeat: true })
+    fireEvent.keyDown(field, { key: 'Escape', code: 'Escape', repeat: true })
+    fireEvent.keyUp(field, { key: 'Escape', code: 'Escape' })
+    await afterTask()
+    expect(programInputs(controls)).toEqual([])
+    // The next press of Escape is the program's.
+    fireEvent.keyDown(field, { key: 'Escape', code: 'Escape' })
+    fireEvent.keyUp(field, { key: 'Escape', code: 'Escape' })
+    await waitFor(() => {
+      expect(programInputs(controls).map((input) => input.kind)).toContain('key')
+    })
+  })
+
   it('keeps its controls in keyboard order: the keys, the tray control, the switch and the program keyboard', async () => {
     const { port, controls } = fakeHost()
     const person = await onTerminal(port)

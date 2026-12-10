@@ -32,6 +32,38 @@ interface Drag {
   offset: number
 }
 
+/**
+ * Takes the rest of a held Escape, its repeats and its release, so that none of it reaches the program.
+ * A new press of Escape ends it (the release of the old one was lost, the page having lost the focus
+ * between) and goes its way. Returns the end of it.
+ */
+function consumeHeldEscape(): () => void {
+  function end(): void {
+    document.removeEventListener('keydown', down, true)
+    document.removeEventListener('keyup', up, true)
+    window.removeEventListener('blur', end)
+  }
+  function down(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return
+    if (!event.repeat) {
+      end()
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  function up(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    end()
+  }
+  document.addEventListener('keydown', down, true)
+  document.addEventListener('keyup', up, true)
+  window.addEventListener('blur', end)
+  return end
+}
+
 export interface ControlSwitch {
   readonly id: string
   /** Whether the host has granted this device the control. */
@@ -181,6 +213,16 @@ export function TerminalDock({
   // Escape closes the tray and nothing else: the tray takes the key before the program's field would
   // send it to the program. The focus goes back to the control that opened the tray only where it was
   // inside the tray; a field that has it keeps it, and the keyboard stays up.
+  // The Escape that closed the tray stays the tray's until it is released: its repeats come after the
+  // tray's listener is gone, and would reach the program's field.
+  const heldEscape = useRef<(() => void) | null>(null)
+  useEffect(
+    () => () => {
+      heldEscape.current?.()
+      heldEscape.current = null
+    },
+    []
+  )
   useEffect(() => {
     if (!trayOpen) return undefined
     const close = (event: KeyboardEvent) => {
@@ -188,6 +230,8 @@ export function TerminalDock({
       event.preventDefault()
       event.stopPropagation()
       const inside = dock.current?.querySelector('.ms-tray')?.contains(document.activeElement) ?? false
+      heldEscape.current?.()
+      heldEscape.current = consumeHeldEscape()
       onTray(false)
       if (inside) more.current?.focus()
     }
