@@ -277,7 +277,9 @@ test('holds the text of a sheet as it was when the sheet opened', async ({ page 
   await row.getByRole('button', { name: 'Show all' }).click()
   const sheet = page.getByTestId('stream-sheet')
   await expect(sheet.getByText('Part 70 of it.')).toBeVisible()
-  await expect(sheet).toContainText(opened)
+  // The sheet draws each paragraph of the entry as an element of its own, and the text that it reads as has no space between them.
+  const sheetWords = paragraphs.join('')
+  await expect(sheet).toContainText(sheetWords)
   // The agent says one more thing while the sheet is open: the sheet keeps what it held.
   await say(page, [['message', 'A later thing the agent said.']])
   await expect(page.getByText('A later thing the agent said.')).toHaveCount(1, { timeout: READ })
@@ -291,7 +293,7 @@ test('holds the text of a sheet as it was when the sheet opened', async ({ page 
   const listed = page.locator('.m-node[data-row="message"]', { hasText: 'Part 70 of it.' })
   await expect(listed, 'the row shows the revised words').toContainText(revised, { timeout: READ })
   await expect(listed, 'the row no longer shows the words it had').not.toContainText('Part 1 of it.')
-  await expect(sheet, 'the sheet holds the words it opened with').toContainText(opened)
+  await expect(sheet, 'the sheet holds the words it opened with').toContainText(sheetWords)
   await expect(sheet, 'and none of the revised words').not.toContainText(revised)
 })
 
