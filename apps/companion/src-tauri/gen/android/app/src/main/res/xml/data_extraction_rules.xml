@@ -11,10 +11,14 @@
   So each section excludes every domain whole, one rule for each: the platform reads each domain
   from its own directory, and a rule for the data directory does not reach the others (see
   https://developer.android.com/guide/topics/data/autobackup). The manifest also states that the
-  application takes no backup, but on some makers' phones that does not stop a transfer between
-  phones, and these rules do. The Pictures folder of the external files, where the camera path
+  application takes no backup, but a transfer from device to device can ignore the attribute, so
+  these rules are what holds there. The Pictures folder of the external files, where the camera path
   leaves its photos, is inside the external domain; the application still removes those photos when
   it starts with no saved state.
+
+  There is no section for a transfer to another platform: that transfer is opt-in, and an app takes
+  part only with a cross-platform-transfer section and its own backup agent's logic. This app has
+  neither, so nothing of it moves that way.
 -->
 <data-extraction-rules>
     <cloud-backup>

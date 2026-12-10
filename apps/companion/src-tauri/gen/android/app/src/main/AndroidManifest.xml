@@ -45,11 +45,12 @@
       The application takes no backup, and nothing of what it keeps goes onto another phone. What it
       holds of the person's pairings is bound to this phone's keys, which never leave the phone, so a
       restored copy would hold records that phone cannot use, and the person pairs again instead. The
-      rest is the person's own text, and a copy of it is a separate decision. On some makers' phones
-      this statement does not stop a transfer between phones, so both rules files also exclude every
-      domain whole (the first is read from Android 12, the second before it). The camera path leaves
-      each photo in this application's own Pictures folder on external storage, which those rules
-      cover too, and MainActivity empties the folder when it starts with no saved state.
+      rest is the person's own text, and a copy of it is a separate decision. A transfer from device
+      to device can ignore this attribute, so both rules files also exclude every domain whole and
+      are what holds there (the first is read from Android 12, the second before it). The camera
+      path leaves each photo in this application's own Pictures folder on external storage, which
+      those rules cover too, and MainActivity empties the folder when it starts with no saved
+      state.
     -->
     <application
         android:allowBackup="false"
