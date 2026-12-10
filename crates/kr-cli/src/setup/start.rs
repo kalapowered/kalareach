@@ -9,7 +9,7 @@ use std::path::Path;
 
 use kr_client::shown::Shown;
 
-use super::plan::{Outcome, Plan, Step};
+use super::plan::{Outcome, Plan};
 use super::steps::{Call, Environment, Host, Surface, goes_ahead};
 
 /// What setup reads of the machine and the way the person is connected to it.
@@ -143,7 +143,7 @@ pub(super) fn start_daemon(host: &Host, plan: &Plan, surface: &dyn Surface) -> O
         ));
     }
     let question = Shown::said("   Start the host's daemon now?");
-    if !goes_ahead(Step::Start, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     if surface.invoke(&Call::Restart).ok {

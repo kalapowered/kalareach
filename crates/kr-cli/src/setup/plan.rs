@@ -34,8 +34,6 @@ pub enum Step {
     Power,
     /// Connect the agents found on the search path.
     Agents,
-    /// Add the terminal profile.
-    Terminal,
     /// Sign this computer in to a KalaReach account, which the relay needs to serve it.
     Account,
     /// Pair the first phone.
@@ -44,7 +42,7 @@ pub enum Step {
 
 impl Step {
     /// Every step, in the order they run.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::Check,
         Self::Path,
         Self::Shell,
@@ -56,7 +54,6 @@ impl Step {
         Self::Linger,
         Self::Power,
         Self::Agents,
-        Self::Terminal,
         Self::Account,
         Self::Pair,
     ];
@@ -76,7 +73,6 @@ impl Step {
             Self::Linger => "linger",
             Self::Power => "power",
             Self::Agents => "agents",
-            Self::Terminal => "terminal",
             Self::Account => "account",
             Self::Pair => "pair",
         }
@@ -103,7 +99,6 @@ impl Step {
             Self::Linger => "Keep your service manager running after you sign out",
             Self::Power => "Keep this computer awake while an agent works",
             Self::Agents => "Connect your agents",
-            Self::Terminal => "Add the terminal profile",
             Self::Account => "Sign this computer in",
             Self::Pair => "Pair your phone",
         }
@@ -141,13 +136,10 @@ impl Step {
                 "After a boot start, runs `kr host linger --enable`: your service manager, and so the daemon, then starts at boot, not at your next sign-in. Never uses `sudo`."
             }
             Self::Power => {
-                "On a computer with a battery, runs `kr host power --set <choice>` so that the computer stays awake while an agent works."
+                "On a computer with a battery, runs `kr host power --set mains_only`, so that the computer stays awake on mains power while an agent works."
             }
             Self::Agents => {
                 "Runs `kr skill install` at user scope for `claude` and `codex`, where your search path has them."
-            }
-            Self::Terminal => {
-                "Runs `kr host terminal-profile install` for each supported terminal program you have: each new window becomes a session."
             }
             Self::Account => {
                 "Runs `kr account sign-in`, so that your phone reaches this computer from another network. You can skip it."
@@ -173,19 +165,7 @@ impl Step {
                 | Self::Linger
                 | Self::Power
                 | Self::Agents
-                | Self::Terminal
                 | Self::Account
-        )
-    }
-
-    /// The answer a question of this step has when the person only presses return, and the answer
-    /// `--yes` gives it. A step that makes the host start by itself, or changes the computer's
-    /// power policy, has the answer no.
-    #[must_use]
-    pub const fn default_yes(self) -> bool {
-        !matches!(
-            self,
-            Self::Terminal | Self::Login | Self::Boot | Self::Linger | Self::Power
         )
     }
 }
@@ -309,7 +289,7 @@ impl Plan {
                     return Err(Shown::said(
                         "--skip names something that is not a step; the steps are check, path, \
                          shell, startup, network, start, login, boot, linger, power, agents, \
-                         terminal, account and pair",
+                         account and pair",
                     ));
                 }
             }

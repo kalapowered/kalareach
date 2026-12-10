@@ -730,7 +730,6 @@ fn the_readme_lists_setup_steps_as_the_plan_runs_them() {
         Step::Linger => "On Linux, the lingering setting",
         Step::Power => "On a computer with a battery",
         Step::Agents => "Claude Code and Codex",
-        Step::Terminal => "A terminal profile",
         Step::Account => "Do you want to sign this computer in",
         Step::Pair => "Pairing your phone",
     };

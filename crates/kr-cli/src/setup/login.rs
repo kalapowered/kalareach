@@ -2,15 +2,15 @@
 //! start, lingering and the stay-awake choice.
 //!
 //! Each step reads what is already done through a command of this program, asks with the answer
-//! no for a bare return (and so under `--yes`), and changes something only through one command with
-//! one fixed argument list. Which questions show depends on the machine ([`super::start::Machine`]);
+//! yes for a bare return (and so under `--yes`), and changes something only through one command
+//! with one fixed argument list. Which questions show depends on the machine ([`super::start::Machine`]);
 //! no refusal rests on it, since each command refuses root and a keyring host itself.
 
 use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::Deserialize;
 
-use super::plan::{Outcome, Plan, Step};
+use super::plan::{Outcome, Plan};
 use super::steps::{Call, Host, Ran, Surface, act, goes_ahead};
 use crate::linger::End;
 
@@ -124,7 +124,7 @@ pub(super) fn login_item(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
         ));
     }
     let question = Shown::said("   Start the host when you sign in?");
-    if !goes_ahead(Step::Login, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     act(surface, &Call::LoginItemInstall)
@@ -192,7 +192,7 @@ pub(super) fn boot_start(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
         "   Start the host when the system starts? (This has your service manager start the \
          daemon, in place of `kr new`.)",
     );
-    if !goes_ahead(Step::Boot, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     act(surface, &Call::StartupBoot)
@@ -218,7 +218,7 @@ pub(super) fn lingering(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outc
         "   Without lingering the boot start runs at your next sign-in, not at boot.",
     ));
     let question = Shown::said("   Turn lingering on for your user?");
-    if !goes_ahead(Step::Linger, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
     let uid = host.machine.uid;
@@ -297,19 +297,9 @@ pub(super) fn keep_awake(host: &Host, plan: &Plan, surface: &dyn Surface) -> Out
     let question = Shown::said(
         "   Keep this computer awake while an agent works, when it runs on mains power?",
     );
-    if !goes_ahead(Step::Power, plan, surface, &question) {
+    if !goes_ahead(plan, surface, &question) {
         return Outcome::Declined;
     }
-    let also_battery = surface.confirm(
-        &Shown::said("   Also while it runs on its battery?"),
-        Step::Power.default_yes(),
-    );
-    act(
-        surface,
-        if also_battery {
-            &Call::PowerBattery
-        } else {
-            &Call::PowerMains
-        },
-    )
+    // Setup keeps the computer awake on mains power only; the battery choice is the person's own.
+    act(surface, &Call::PowerMains)
 }

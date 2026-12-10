@@ -20,7 +20,7 @@ use kr_cli::error::CliError;
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
-use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, TerminalId, execute};
+use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface, execute};
 use kr_cli::setup::{first_run, run_steps};
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
@@ -45,11 +45,6 @@ enum Answers {
     Defaults,
     /// The same answer to every question.
     Always(bool),
-    /// Yes to a question that holds one of these words, and no to every other.
-    YesTo(&'static [&'static str]),
-    /// Yes to a question that holds one of these words, and the answer a bare return gives to every
-    /// other.
-    YesToThenReturns(&'static [&'static str]),
 }
 
 /// The terminal and this program's own commands, recorded. The stand-in keeps a small world of
@@ -59,7 +54,6 @@ struct Stand {
     world: RefCell<BTreeSet<String>>,
     failing: BTreeSet<&'static str>,
     exit: Option<i32>,
-    terminals: Vec<&'static str>,
     answers: Answers,
     /// Whether `pause` ends with an Enter. False is the end of the input.
     enter: bool,
@@ -117,7 +111,6 @@ impl Stand {
             world: RefCell::new(BTreeSet::new()),
             failing: BTreeSet::new(),
             exit: None,
-            terminals: Vec::new(),
             answers,
             enter: true,
             unreadable: BTreeSet::new(),
@@ -210,11 +203,6 @@ impl Stand {
         self
     }
 
-    fn with_terminal(mut self, terminal: &'static str) -> Self {
-        self.terminals.push(terminal);
-        self
-    }
-
     /// Starts with `fact` already true in the stand-in's small world: `daemon` (a daemon answers),
     /// `login`, `boot` (the boot start is chosen), `linger` (lingering is on), `power` (a power
     /// setting is chosen) or `keys-<word>` (the host's record of where it keeps its keys).
@@ -272,7 +260,6 @@ impl Stand {
                     Call::ShellStatus
                         | Call::StartupShow
                         | Call::SkillStatus(_)
-                        | Call::ProfileStatus
                         | Call::PowerShow
                         | Call::LoginItemStatus
                         | Call::LingerStatus
@@ -323,14 +310,6 @@ impl Surface for Stand {
         match self.answers {
             Answers::Defaults => default_yes,
             Answers::Always(answer) => answer,
-            Answers::YesTo(words) => {
-                let text = question.to_string();
-                words.iter().any(|word| text.contains(word))
-            }
-            Answers::YesToThenReturns(words) => {
-                let text = question.to_string();
-                words.iter().any(|word| text.contains(word)) || default_yes
-            }
         }
     }
 
@@ -341,7 +320,6 @@ impl Surface for Stand {
             Call::ShellStatus
                 | Call::StartupShow
                 | Call::SkillStatus(_)
-                | Call::ProfileStatus
                 | Call::AccountShow
                 | Call::NetworkShow
         );
@@ -429,23 +407,6 @@ impl Surface for Stand {
                 ))
             }
             Call::SkillInstall(agent) => make(agent.id().to_owned()),
-            Call::ProfileStatus => {
-                let listed: Vec<String> = self
-                    .terminals
-                    .iter()
-                    .map(|terminal| {
-                        format!(
-                            r#"{{"terminal":"{terminal}","installed":true,"profile":"{}"}}"#,
-                            if done(terminal) { "default" } else { "none" }
-                        )
-                    })
-                    .collect();
-                self.answer(format!(
-                    r#"{{"ok":true,"terminals":[{}]}}"#,
-                    listed.join(",")
-                ))
-            }
-            Call::ProfileInstall(terminal) => make(terminal.as_str().to_owned()),
             Call::Pair => make("pair".to_owned()),
             // One answer to each read: the case's own, or the world's (a sign-in has run or not).
             Call::AccountShow => {
@@ -469,7 +430,7 @@ impl Surface for Stand {
                     Ran::default()
                 }
             }
-            Call::PowerMains | Call::PowerBattery => make("power".to_owned()),
+            Call::PowerMains => make("power".to_owned()),
             Call::LoginItemStatus => self.answer(format!(
                 r#"{{"state":"{}"}}"#,
                 if done("login") { "installed" } else { "none" }
@@ -1054,7 +1015,6 @@ fn the_profile_is_the_shells_own() {
 
 #[test]
 fn call_argument_lists_are_fixed() {
-    let terminal = TerminalId::parse("iterm2").expect("an identifier");
     let table = [
         (Call::ShellStatus, "shell status --json"),
         (Call::ShellInstall, "shell install"),
@@ -1077,15 +1037,9 @@ fn call_argument_lists_are_fixed() {
         (Call::Pair, "pair"),
         (Call::AccountShow, "account show --json"),
         (Call::AccountSignIn, "account sign-in"),
-        (Call::ProfileStatus, "host terminal-profile status --json"),
-        (
-            Call::ProfileInstall(terminal),
-            "host terminal-profile install iterm2",
-        ),
         (Call::Restart, "host restart"),
         (Call::PowerShow, "host power --json"),
         (Call::PowerMains, "host power --set mains_only"),
-        (Call::PowerBattery, "host power --set battery_too"),
         (Call::LoginItemStatus, "host login-item status --json"),
         (Call::LoginItemInstall, "host login-item install"),
         (Call::StartupBoot, "host startup --set service --boot"),
@@ -1101,7 +1055,7 @@ fn call_argument_lists_are_fixed() {
 fn each_step_runs_the_fixed_list_of_its_step() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true)).with_terminal("iterm2");
+    let stand = Stand::new(Answers::Always(true));
     execute(&host, &asking(), &stand, &mut Record::default());
     let words: Vec<String> = stand
         .calls()
@@ -1126,8 +1080,6 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "skill install --agent claude-code --scope user",
             "skill status --agent codex --scope user --json",
             "skill install --agent codex --scope user",
-            "host terminal-profile status --json",
-            "host terminal-profile install iterm2",
             // The sign-in reads where it stands and starts the sign-in; one read after the pairing
             // says how it stands.
             "account show --json",
@@ -1138,33 +1090,11 @@ fn each_step_runs_the_fixed_list_of_its_step() {
 }
 
 #[test]
-fn a_terminal_name_is_checked() {
-    for bad in ["", "../evil", "a b", "ITerm", "-x", "a;b", &"a".repeat(33)] {
-        assert!(TerminalId::parse(bad).is_none(), "{bad}");
-    }
-    for good in ["iterm2", "gnome-terminal", "apple_terminal", "ptyxis"] {
-        assert!(TerminalId::parse(good).is_some(), "{good}");
-    }
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new(Answers::Always(true)).with_terminal("../evil");
-    execute(&host, &asking(), &stand, &mut Record::default());
-    assert!(
-        stand
-            .actions()
-            .iter()
-            .all(|call| !matches!(call, Call::ProfileInstall(_))),
-        "{:?}",
-        stand.actions()
-    );
-}
-
-#[test]
 fn root_changes_nothing_and_says_so() {
     let world = World::new();
     let mut host = world.with_everything();
     host.root = true;
-    let stand = Stand::new(Answers::Defaults).with_terminal("iterm2");
+    let stand = Stand::new(Answers::Defaults);
     let mut record = Record::default();
     let results = execute(&host, &yes(), &stand, &mut record);
     assert!(
@@ -1207,7 +1137,7 @@ fn a_skipped_step_changes_nothing() {
     for step in Step::ALL {
         let world = World::new();
         let host = world.with_everything();
-        let stand = Stand::new(Answers::Always(true)).with_terminal("iterm2");
+        let stand = Stand::new(Answers::Always(true));
         let results = execute(
             &host,
             &skipping(&[step.id()]),
@@ -1224,11 +1154,10 @@ fn a_skipped_step_changes_nothing() {
             Call::StartupStandalone => step == Step::Startup,
             Call::NetworkJoin => step == Step::Network,
             Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
-            Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
             Call::Pair => step == Step::Pair,
             Call::AccountShow | Call::AccountSignIn | Call::NetworkShow => step == Step::Account,
             Call::Restart => step == Step::Start,
-            Call::PowerMains | Call::PowerBattery => step == Step::Power,
+            Call::PowerMains => step == Step::Power,
             Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
             Call::StartupBoot => step == Step::Boot,
             Call::LingerStatus | Call::LingerEnable => step == Step::Linger,
@@ -1275,13 +1204,13 @@ fn a_name_that_is_not_a_step_is_refused() {
 fn yes_does_what_the_default_answers_do() {
     let world = World::new();
     let host = world.with_everything();
-    let by_yes = Stand::new(Answers::Defaults).with_terminal("iterm2");
+    let by_yes = Stand::new(Answers::Defaults);
     execute(&host, &yes(), &by_yes, &mut Record::default());
     assert_eq!(by_yes.questions(), 0, "--yes asks nothing");
 
     let world = World::new();
     let host = world.with_everything();
-    let by_questions = Stand::new(Answers::Defaults).with_terminal("iterm2");
+    let by_questions = Stand::new(Answers::Defaults);
     execute(&host, &asking(), &by_questions, &mut Record::default());
     assert!(by_questions.questions() > 0);
     // `--yes` stops before the sign-in, which needs the person at the keyboard: the questions run
@@ -1294,14 +1223,6 @@ fn yes_does_what_the_default_answers_do() {
     assert_eq!(by_yes.actions(), others);
     assert!(by_questions.actions().contains(&Call::AccountSignIn));
     assert!(!by_yes.actions().contains(&Call::AccountSignIn));
-    assert!(
-        by_yes
-            .actions()
-            .iter()
-            .all(|call| !matches!(call, Call::ProfileInstall(_))),
-        "a step whose default is no does not run under --yes: {:?}",
-        by_yes.actions()
-    );
     assert!(by_yes.actions().contains(&Call::ShellInstall));
 }
 
@@ -1349,13 +1270,12 @@ fn each_step_says_what_it_does_before_it_acts() {
                 Call::StartupStandalone => step == Step::Startup,
                 Call::NetworkJoin => step == Step::Network,
                 Call::SkillStatus(_) | Call::SkillInstall(_) => step == Step::Agents,
-                Call::ProfileStatus | Call::ProfileInstall(_) => step == Step::Terminal,
                 Call::Pair => step == Step::Pair,
                 Call::AccountShow | Call::AccountSignIn | Call::NetworkShow => {
                     step == Step::Account
                 }
                 Call::Restart => step == Step::Start,
-                Call::PowerMains | Call::PowerBattery => step == Step::Power,
+                Call::PowerMains => step == Step::Power,
                 Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
                 Call::StartupBoot => step == Step::Boot,
                 Call::LingerStatus | Call::LingerEnable => step == Step::Linger,
@@ -1365,13 +1285,7 @@ fn each_step_says_what_it_does_before_it_acts() {
             Event::Said(_) | Event::Paused(_) | Event::Attached(_) => false,
         })
     };
-    for step in [
-        Step::Shell,
-        Step::Startup,
-        Step::Network,
-        Step::Agents,
-        Step::Terminal,
-    ] {
+    for step in [Step::Shell, Step::Startup, Step::Network, Step::Agents] {
         let said = events
             .iter()
             .position(|event| matches!(event, Event::Said(line) if line.contains(step.does())))
@@ -1428,10 +1342,7 @@ fn a_failed_command_names_what_to_run() {
 }
 
 #[test]
-fn nothing_that_starts_the_host_by_itself_or_changes_power_is_enabled_without_a_yes() {
-    for step in [Step::Login, Step::Boot, Step::Linger, Step::Power] {
-        assert!(!step.default_yes(), "{} has the answer no", step.id());
-    }
+fn the_defaults_start_the_host_by_itself_and_keep_it_awake_on_mains_power_only() {
     let world = World::new();
     let mut host = world.with_everything();
     host.machine = Machine {
@@ -1442,7 +1353,8 @@ fn nothing_that_starts_the_host_by_itself_or_changes_power_is_enabled_without_a_
     };
     // First a host that has chosen the directory for its keys, so that the boot question shows;
     // then one whose boot start is chosen and lingering is off, so that the lingering question
-    // shows. Every question that can enable something is asked, and its default is no.
+    // shows. Every question that can enable something has the answer yes, and the power call is
+    // the one for mains power.
     for held in [&["keys-directory"][..], &["keys-directory", "boot"][..]] {
         let make = |answers| {
             held.iter()
@@ -1454,17 +1366,22 @@ fn nothing_that_starts_the_host_by_itself_or_changes_power_is_enabled_without_a_
         execute(&host, &asking(), &by_return, &mut Record::default());
         assert_eq!(by_yes.questions(), 0, "--yes asks nothing");
         for stand in [&by_yes, &by_return] {
+            let actions = stand.actions();
+            for call in [Call::LoginItemInstall, Call::LingerEnable, Call::PowerMains] {
+                assert!(actions.contains(&call), "{call:?}: {actions:?}");
+            }
+            assert_eq!(
+                actions.contains(&Call::StartupBoot),
+                !held.contains(&"boot"),
+                "{actions:?}"
+            );
             assert!(
-                !stand.actions().iter().any(|call| matches!(
-                    call,
-                    Call::LoginItemInstall
-                        | Call::StartupBoot
-                        | Call::LingerEnable
-                        | Call::PowerMains
-                        | Call::PowerBattery
-                )),
-                "no default answer enables anything: {:?}",
-                stand.actions()
+                stand
+                    .calls()
+                    .iter()
+                    .all(|call| !call.arguments().contains(&"battery_too")),
+                "the battery choice is never made: {:?}",
+                stand.calls()
             );
         }
         let enabling: Vec<(String, bool)> = by_return
@@ -1487,8 +1404,8 @@ fn nothing_that_starts_the_host_by_itself_or_changes_power_is_enabled_without_a_
             "the login, the boot or lingering, and the power question are all asked: {enabling:?}"
         );
         assert!(
-            enabling.iter().all(|(_, default_yes)| !default_yes),
-            "every question that can enable something has the answer no: {enabling:?}"
+            enabling.iter().all(|(_, default_yes)| *default_yes),
+            "every question that can enable something has the answer yes: {enabling:?}"
         );
     }
 }
@@ -1587,9 +1504,7 @@ fn staying_awake_is_asked_only_with_a_battery() {
         Outcome::Pending(_)
     ));
     assert_eq!(stand.questions(), 0);
-    assert!(
-        !stand.calls().contains(&Call::PowerMains) && !stand.calls().contains(&Call::PowerBattery)
-    );
+    assert!(!stand.calls().contains(&Call::PowerMains));
 
     // A setting that is already chosen is left alone.
     let stand = Stand::new(Answers::Always(true))
@@ -1609,7 +1524,7 @@ fn staying_awake_is_asked_only_with_a_battery() {
 }
 
 #[test]
-fn power_changes_only_after_a_yes_and_to_the_chosen_value() {
+fn power_is_set_to_mains_power_only_and_never_to_the_battery_too() {
     let world = World::new();
     let host = linux(&world, false, true);
     let power_calls = |answers: Answers, yes_plan: bool| {
@@ -1620,10 +1535,18 @@ fn power_changes_only_after_a_yes_and_to_the_chosen_value() {
             &stand,
             &mut Record::default(),
         );
+        assert!(
+            stand
+                .calls()
+                .iter()
+                .all(|call| !call.arguments().contains(&"battery_too")),
+            "the battery choice is never made: {:?}",
+            stand.calls()
+        );
         let changes: Vec<Call> = stand
             .calls()
             .into_iter()
-            .filter(|call| matches!(call, Call::PowerMains | Call::PowerBattery))
+            .filter(|call| matches!(call, Call::PowerMains))
             .collect();
         (
             changes,
@@ -1631,56 +1554,21 @@ fn power_changes_only_after_a_yes_and_to_the_chosen_value() {
             matches!(outcome(&results, Step::Power), Outcome::Declined),
         )
     };
-    // No: nothing is set, and the second question is never asked.
+    // No: nothing is set.
     let (changes, questions, declined) = power_calls(Answers::Always(false), false);
     assert!(changes.is_empty() && declined, "{changes:?}");
     assert_eq!(questions, 1);
-    // The bare return and `--yes` are no.
+    // The bare return and `--yes` are yes, and they set mains power only.
     let (changes, questions, declined) = power_calls(Answers::Defaults, false);
     assert!(
-        changes.is_empty() && declined && questions == 1,
+        changes == [Call::PowerMains] && !declined && questions == 1,
         "{changes:?}"
     );
     let (changes, questions, declined) = power_calls(Answers::Defaults, true);
     assert!(
-        changes.is_empty() && declined && questions == 0,
+        changes == [Call::PowerMains] && !declined && questions == 0,
         "{changes:?}"
     );
-    // Yes to the first question only: mains power.
-    let (changes, questions, _) = power_calls(Answers::YesTo(&["Keep this computer awake"]), false);
-    assert_eq!(changes, [Call::PowerMains]);
-    assert_eq!(questions, 2);
-    // Yes to both: the battery too.
-    let (changes, _, _) = power_calls(
-        Answers::YesTo(&["Keep this computer awake", "on its battery"]),
-        false,
-    );
-    assert_eq!(changes, [Call::PowerBattery]);
-}
-
-#[test]
-fn a_bare_return_at_the_battery_question_keeps_the_battery_out() {
-    let world = World::new();
-    let host = linux(&world, false, true);
-    let stand =
-        Stand::new(Answers::YesToThenReturns(&["Keep this computer awake"])).holding("daemon");
-    let _ = execute(
-        &host,
-        &only(&[Step::Power], false),
-        &stand,
-        &mut Record::default(),
-    );
-    let changes: Vec<Call> = stand
-        .calls()
-        .into_iter()
-        .filter(|call| matches!(call, Call::PowerMains | Call::PowerBattery))
-        .collect();
-    assert_eq!(
-        changes,
-        [Call::PowerMains],
-        "a bare return at the battery question set the power for battery too"
-    );
-    assert_eq!(stand.questions(), 2);
 }
 
 #[test]
@@ -1710,18 +1598,18 @@ fn lingering_is_asked_only_where_the_boot_start_is_chosen() {
     // macOS has no lingering.
     let (outcome, questions, _) = linger(true, &["boot"], Answers::Always(true), true);
     assert_eq!((outcome.as_str(), questions), ("NotNeeded", 0));
-    // A boot start is chosen: asked, on a server and on a desktop host alike; the default is no.
+    // A boot start is chosen: asked, on a server and on a desktop host alike; the default is yes.
     for desktop in [false, true] {
         let (outcome, questions, calls) = linger(desktop, &["boot"], Answers::Defaults, false);
         assert_eq!(
             (outcome.as_str(), questions),
-            ("Declined", 1),
+            ("Done", 1),
             "desktop {desktop}"
         );
-        assert!(calls.contains(&Call::LingerStatus) && !calls.contains(&Call::LingerEnable));
-        let (outcome, _, calls) = linger(desktop, &["boot"], Answers::Always(true), false);
-        assert_eq!(outcome, "Done", "desktop {desktop}");
-        assert!(calls.contains(&Call::LingerEnable));
+        assert!(calls.contains(&Call::LingerStatus) && calls.contains(&Call::LingerEnable));
+        let (outcome, _, calls) = linger(desktop, &["boot"], Answers::Always(false), false);
+        assert_eq!(outcome, "Declined", "desktop {desktop}");
+        assert!(!calls.contains(&Call::LingerEnable));
     }
     // Already on: left alone, no question.
     let (outcome, questions, calls) =
@@ -2155,8 +2043,8 @@ fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_asked_for_again() {
         "{:?}",
         outcome(&results, Step::Boot)
     );
-    // With a bare return (and under `--yes`) nothing runs.
-    let stand = held(Answers::Defaults);
+    // With a no the boot command does not run, and lingering is not offered.
+    let stand = held(Answers::Always(false));
     let results = execute(
         &host,
         &only(&[Step::Boot, Step::Linger], false),
@@ -2173,6 +2061,20 @@ fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_asked_for_again() {
         matches!(outcome(&results, Step::Linger), Outcome::NotNeeded),
         "lingering is offered only after a true enable: {:?}",
         outcome(&results, Step::Linger)
+    );
+    // With a bare return the boot command runs again, as it does with a yes.
+    let stand = held(Answers::Defaults);
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(stand.calls().contains(&Call::StartupBoot));
+    assert!(
+        matches!(outcome(&results, Step::Boot), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Boot)
     );
 }
 
@@ -2602,14 +2504,16 @@ const FROM_ANOTHER_NETWORK: &str =
 #[test]
 fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
     let ids: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
-    assert_eq!(ids.len(), 14);
+    assert_eq!(ids.len(), 13);
     assert_eq!(ids[ids.len() - 2..], ["account", "pair"]);
     let place = |step: Step| ids.iter().position(|id| *id == step.id()).expect("a step");
     assert!(place(Step::Start) < place(Step::Account));
     assert_eq!(Step::from_id("account"), Some(Step::Account));
     // The start at login keeps its own name.
     assert_eq!(Step::from_id("login"), Some(Step::Login));
-    assert!(Step::Account.asks() && Step::Account.default_yes());
+    assert!(Step::Account.asks());
+    // The terminal profile is no step of setup, so `--skip terminal` names no step.
+    assert_eq!(Step::from_id("terminal"), None);
 }
 
 #[test]
@@ -4467,6 +4371,40 @@ fn a_run_with_yes_in_which_a_step_ran_writes_the_record() {
 
 /// ... and a run in which no step ran writes none, though the record differs from the one read.
 #[test]
+fn a_record_that_names_the_removed_terminal_step_is_read_without_a_note() {
+    let world = World::new();
+    fs::write(
+        world.state().join(Record::FILE),
+        r#"{"version":1,"steps":{"terminal":"done","shell":"done"},"path_files":[]}"#,
+    )
+    .expect("a record");
+    let Loaded::Found(record) = Record::read(&world.state()) else {
+        panic!("a record that names the terminal step is read");
+    };
+    assert!(record.holds(Step::Shell));
+    assert!(
+        !record.steps.contains_key("terminal"),
+        "a name that is no step is not carried on: {:?}",
+        record.steps
+    );
+    let stand = Stand::new(Answers::Defaults);
+    let _completion = run_steps(
+        &world.with_everything(),
+        &skipping(&["pair"]),
+        &stand,
+        false,
+    );
+    assert!(
+        stand
+            .said()
+            .iter()
+            .all(|line| !line.contains("setup record")),
+        "{:?}",
+        stand.said()
+    );
+}
+
+#[test]
 fn a_run_in_which_no_step_ran_writes_no_record() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
@@ -4488,8 +4426,7 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
     let world = World::new();
     let mut host = world.with_everything();
     host.environment = Environment::Absent;
-    // Every status command of the steps, the terminal's and the start step's power reading among
-    // them, in three runs: the start step declined, the start step skipped, and the start step
+    // Every status command of the steps, the start step's power reading among them, in three runs: the start step declined, the start step skipped, and the start step
     // declined where an earlier run recorded the start as done.
     let mut old_start = Record::default();
     old_start.note(Step::Start, &Outcome::Done);
@@ -4498,16 +4435,12 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
         ("skipped", skipping(&["pair", "start"]), Record::default()),
         ("an old record", skipping(&["pair"]), old_start),
     ] {
-        let stand = Stand::new(Answers::Always(false)).with_terminal("terminal");
+        let stand = Stand::new(Answers::Always(false));
         let results = execute(&host, &plan, &stand, &mut record);
         let asked_for_state = stand.calls().iter().any(|call| {
             matches!(
                 call,
-                Call::StartupShow
-                    | Call::SkillStatus(_)
-                    | Call::ProfileStatus
-                    | Call::AccountShow
-                    | Call::PowerShow
+                Call::StartupShow | Call::SkillStatus(_) | Call::AccountShow | Call::PowerShow
             )
         });
         assert!(
@@ -4524,38 +4457,11 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
         );
         assert!(!stand.sign_in_started(), "{name}");
     }
-    // Under `--yes` the terminal step is declined, with words, and reads nothing.
-    let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
-    let results = run_yes(&host, &stand);
-    assert!(matches!(
-        outcome(&results, Step::Terminal),
-        Outcome::Declined
-    ));
-    assert!(
-        !stand.calls().contains(&Call::ProfileStatus),
-        "{:?}",
-        stand.calls()
-    );
-    // A run that asks reads the terminal programs only after the yes.
-    let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
-    let results = execute(&host, &skipping(&["pair"]), &stand, &mut Record::default());
-    assert!(matches!(outcome(&results, Step::Terminal), Outcome::Done));
-    let events = stand.events.borrow();
-    let asked = events
-        .iter()
-        .position(|event| matches!(event, Event::Asked(question, _) if question.contains("terminal programs")))
-        .expect("the terminal question");
-    let read = events
-        .iter()
-        .position(|event| *event == Event::Ran(Call::ProfileStatus))
-        .expect("the terminal status read");
-    assert!(asked < read, "the question comes before the read");
-    drop(events);
     // Where the identity cannot be read, the steps that need it do nothing and say what to run.
     host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
-    let stand = Stand::new(Answers::Always(true)).with_terminal("terminal");
+    let stand = Stand::new(Answers::Always(true));
     let results = run_yes(&host, &stand);
-    for step in [Step::Startup, Step::Agents, Step::Terminal] {
+    for step in [Step::Startup, Step::Agents] {
         assert!(
             matches!(outcome(&results, step), Outcome::Pending(_)),
             "{}",
@@ -4563,15 +4469,10 @@ fn no_status_command_that_makes_the_identity_runs_before_a_yes() {
         );
     }
     assert!(
-        !stand.calls().contains(&Call::ProfileStatus),
-        "{:?}",
-        stand.calls()
-    );
-    assert!(
-        !stand.actions().iter().any(|call| matches!(
-            call,
-            Call::StartupStandalone | Call::SkillInstall(_) | Call::ProfileInstall(_)
-        )),
+        !stand
+            .actions()
+            .iter()
+            .any(|call| matches!(call, Call::StartupStandalone | Call::SkillInstall(_))),
         "{:?}",
         stand.actions()
     );
@@ -4582,12 +4483,10 @@ fn a_status_that_cannot_be_read_changes_nothing() {
     let world = World::new();
     let host = world.with_everything();
     let stand = Stand::new(Answers::Always(true))
-        .with_terminal("terminal")
         .unreadable("kr shell install")
-        .unreadable("kr host startup --set standalone")
-        .unreadable("kr host terminal-profile status");
+        .unreadable("kr host startup --set standalone");
     let results = run_yes(&host, &stand);
-    for step in [Step::Shell, Step::Startup, Step::Terminal] {
+    for step in [Step::Shell, Step::Startup] {
         let found = outcome(&results, step);
         assert!(
             matches!(found, Outcome::Pending(_)),
@@ -4596,10 +4495,10 @@ fn a_status_that_cannot_be_read_changes_nothing() {
         );
     }
     assert!(
-        !stand.actions().iter().any(|call| matches!(
-            call,
-            Call::ShellInstall | Call::StartupStandalone | Call::ProfileInstall(_)
-        )),
+        !stand
+            .actions()
+            .iter()
+            .any(|call| matches!(call, Call::ShellInstall | Call::StartupStandalone)),
         "{:?}",
         stand.actions()
     );
@@ -4612,8 +4511,7 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
     let shell = "kr shell install";
     let startup = "kr host startup --set standalone";
     let agent = "kr skill install --agent claude-code --scope user";
-    let terminal = "kr host terminal-profile status";
-    let cases: [(&str, Step, &[&'static str]); 4] = [
+    let cases: [(&str, Step, &[&'static str]); 3] = [
         (
             shell,
             Step::Shell,
@@ -4646,23 +4544,12 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
                 r#"{"ok":true,"status":{}}"#,
             ],
         ),
-        (
-            terminal,
-            Step::Terminal,
-            &[
-                "{}",
-                r#"{"terminals":[{}]}"#,
-                r#"{"terminals":[{"terminal":"terminal","installed":true}]}"#,
-            ],
-        ),
     ];
     for (retry, step, documents) in cases {
         for document in documents {
             let world = World::new();
             let host = world.with_everything();
-            let stand = Stand::new(Answers::Always(true))
-                .with_terminal("terminal")
-                .replying(retry, document);
+            let stand = Stand::new(Answers::Always(true)).replying(retry, document);
             let results = run_yes(&host, &stand);
             let found = outcome(&results, step);
             assert!(
@@ -4673,8 +4560,7 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
             let changed = stand.actions().iter().any(|call| match step {
                 Step::Shell => matches!(call, Call::ShellInstall),
                 Step::Startup => matches!(call, Call::StartupStandalone),
-                Step::Agents => matches!(call, Call::SkillInstall(Agent::ClaudeCode)),
-                _ => matches!(call, Call::ProfileInstall(_)),
+                _ => matches!(call, Call::SkillInstall(Agent::ClaudeCode)),
             });
             assert!(!changed, "{} with {document}", step.id());
         }

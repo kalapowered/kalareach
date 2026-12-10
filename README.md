@@ -38,20 +38,19 @@ On unsupported systems, the script will print an explanation and will not downlo
 5. The network: it joins the KalaReach service, which gives your computer its relay and discovery
    settings.
 6. The start of the daemon, with no session.
-7. Start at login, on macOS and on a Linux desktop. The default is no.
-8. On Linux, start at boot. The default is no.
-9. On Linux, the lingering setting that boot needs. The default is no.
-10. On a computer with a battery, keeping the computer awake while an agent works. The default is
-    no.
+7. Start at login, on macOS and on a Linux desktop. The default is yes.
+8. On Linux, start at boot. The default is yes.
+9. On Linux, the lingering setting that boot needs. The default is yes.
+10. On a computer with a battery, keeping the computer awake while an agent works, on mains power
+    only. The default is yes.
 11. Claude Code and Codex, when it finds them on the search path: it connects each one. The default
     is yes.
-12. A terminal profile for each supported terminal program that is installed. The default is no.
-13. Do you want to sign this computer in to a KalaReach account? To use the relay server, you must
+12. Do you want to sign this computer in to a KalaReach account? To use the relay server, you must
     sign in. To sign in, your computer will either open your web browser or print a web address for
     you to open. Then you'll type in your email address on the website, and then the code you
     receive in an email. You can choose not to sign in, but then your phone will only be able to
     connect to your computer when they're both on the same network. The default is yes.
-14. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
+13. Pairing your phone: it tells you how to get the application, waits for Enter, then runs
     `kr pair`.
 
 In all questions, pressing enter will accept the default answer. Pass `--yes` to `kr setup` to accept all default answers without asking. It will not ask any questions. It exits before signing in and pairing, since those steps require user interaction. Pass `--skip <step>` to `kr setup` to skip any of the steps listed above. If a step fails, `kr setup` will still complete but will indicate failure upon exit. You can run it again at any time and it will indicate which steps have already been done. For each step it was not able to complete, it will give you the command to run to do that step yourself. [Setup](docs/host/setup.md) describes each step.
@@ -115,8 +114,8 @@ next `kr pair` finds it. `kr pair cancel <invitation>` withdraws an invitation a
 
 Type `kr` in a terminal. It makes a session and attaches the terminal to it. (`kr new` does the same thing and takes the options.) The session will appear under the computer running it in Sessions on your phone. `kr list` lists your sessions. You can leave the session in that terminal with `kr detach` and come back with `kr attach`. To end a session and all its processes, run `kr close`.
 
-If you chose a terminal profile in setup, a window that you open through the profile makes a
-session in the same way.
+If you added a terminal profile with `kr host terminal-profile install`, a window that you open
+through the profile makes a session in the same way.
 
 ## Agents
 
