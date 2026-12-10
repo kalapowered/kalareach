@@ -2038,6 +2038,46 @@ fn no_android_rules_file_includes_anything() {
     }
 }
 
+/// The names of the two rules files that the manifest names.
+const ANDROID_RULES_FILES: [&str; 2] = ["data_extraction_rules.xml", "backup_rules.xml"];
+
+/// Every file under a folder, at any depth, that is called `name`. A link is a file here and is not
+/// followed, so a link called `name` counts and no link leads the walk out of the folder.
+fn files_called(folder: &Path, name: &str, found: &mut Vec<PathBuf>) {
+    let entries = std::fs::read_dir(folder)
+        .unwrap_or_else(|error| panic!("{} could not be read: {error}", folder.display()));
+    for entry in entries {
+        let entry = entry.expect("an entry of the folder can be read");
+        if entry
+            .file_type()
+            .expect("the type of an entry can be read")
+            .is_dir()
+        {
+            files_called(&entry.path(), name, found);
+        } else if entry.file_name() == name {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// The platform reads a rules file from the resources of every source set that the build merges, and
+/// from a folder for a later version of the platform before one for all versions, so a second file
+/// of the same name would win where no case reads it. The application's source sets hold exactly
+/// one file of each name, the one in `res/xml` of the main source set that the other cases read.
+#[test]
+fn the_android_source_sets_hold_one_file_of_each_rules_file_name() {
+    let sources = crate_root().join("gen/android/app/src");
+    for name in ANDROID_RULES_FILES {
+        let mut found = Vec::new();
+        files_called(&sources, name, &mut found);
+        assert_eq!(
+            found,
+            [android_main().join("res/xml").join(name)],
+            "the source sets hold these files called {name}, and only the one in res/xml of the main source set is read by the cases: a copy elsewhere can win on the platform"
+        );
+    }
+}
+
 /// The scan reads each way a file can write a floor, so a floor written another way is held to the
 /// baseline like any other and is never passed over.
 #[test]
