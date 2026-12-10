@@ -3136,10 +3136,7 @@ async fn a_look_beside_a_run_reaches_its_host_and_the_run_keeps_its_connection()
             .host_by_reference(&references[number])
             .expect("a paired host")
     };
-    phone
-        .device
-        .use_host(host(0).host_device_id)
-        .expect("the host in use");
+    phone.device.use_host(&host(0)).expect("the host in use");
     let visited_host = host(2);
     let holding = |held: bool| {
         phone
@@ -3217,10 +3214,7 @@ async fn a_look_reaches_a_host_beside_the_one_in_use_and_the_one_in_use_keeps_an
             .host_by_reference(&references[number])
             .expect("a paired host")
     };
-    phone
-        .device
-        .use_host(host(0).host_device_id)
-        .expect("the host in use");
+    phone.device.use_host(&host(0)).expect("the host in use");
 
     // The person turns notifications on for the host beside the host in use.
     phone
@@ -3301,10 +3295,7 @@ async fn a_forgotten_host_that_never_answers_ends_its_run_and_a_host_on_its_rela
             .host_by_reference(&references[number])
             .expect("a paired host")
     };
-    phone
-        .device
-        .use_host(host(0).host_device_id)
-        .expect("the host in use");
+    phone.device.use_host(&host(0)).expect("the host in use");
     let (silent_host, other_host) = (host(1), host(2));
     phone.registered.lock().expect("what was sent").hold_answer = true;
 

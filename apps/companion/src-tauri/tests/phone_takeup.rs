@@ -358,7 +358,7 @@ async fn the_reads_of_the_records_keep_their_answers_apart() {
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host))
     );
-    assert!(matches!(device.use_read(), UseRead::Host(_)));
+    assert!(matches!(device.use_read(), UseRead::State(_)));
 
     let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = list.with_file_name("hosts.aside");

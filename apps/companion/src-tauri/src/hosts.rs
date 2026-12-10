@@ -95,7 +95,7 @@ async fn choose<R: Runtime>(
                     {
                         return Err(CommandError::refused("a host is already in use"));
                     }
-                    device.use_host(host.host_device_id)?;
+                    device.use_host(&host)?;
                     Ok(Started {
                         target: target_of(&host),
                         spawn: Box::new(move |choice| {

@@ -18,6 +18,7 @@
 
 pub mod hosts;
 pub mod identity;
+pub mod usefile;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use companion_platform::scan::Sources;
 use kr_client::pairing::candidate::{AttemptState, Candidate, CandidateRoom, Pairing};
+use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::clock::DeviceClock;
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
@@ -47,6 +49,7 @@ use kr_protocol::invitation::{DEFAULT_RENDEZVOUS_ORIGIN, default_rendezvous_orig
 use kr_protocol::pairing::RendezvousOrigin;
 use serde::Serialize;
 use tokio::sync::watch;
+pub use usefile::UseRead;
 
 pub use hosts::{Contact, HostRow};
 pub use identity::DeviceIdentity;
@@ -307,8 +310,10 @@ pub struct Device {
     running: Mutex<Running>,
     progress: watch::Sender<AttemptState>,
     contact: Mutex<BTreeMap<DeviceId, Contact>>,
-    /// The host this application's commands go to, remembered across runs in `use_file`.
-    in_use: Mutex<Option<DeviceId>>,
+    /// The pairing this application's commands go to, remembered across runs in `use_file`. It
+    /// holds only a pairing that a read of the file named and the list held, and a failed read
+    /// never changes it.
+    in_use: Mutex<Option<PairingId>>,
     use_file: PathBuf,
     /// What gives a host this computer's membership lease, when it has any to give.
     leases: Option<LeaseDesk>,
@@ -327,30 +332,23 @@ impl std::fmt::Debug for Device {
     }
 }
 
-/// What the file that keeps the host in use holds, as one read finds it. The answers are never read
-/// as one another: a file that cannot be read or understood is not an absent one.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UseRead {
-    /// There is no file: no host was chosen.
-    Absent,
-    /// The file names this host.
-    Host(DeviceId),
-    /// The file is there and could not be read; the words say why.
-    Unreadable(String),
-    /// The file was read and does not name a host.
-    Invalid(String),
+/// The listed pairing that `mark` names, when the list can be read and holds one.
+fn listed_as(pairing: &Pairing, mark: usefile::Mark) -> Option<PairingId> {
+    pairing
+        .hosts
+        .list()
+        .ok()?
+        .iter()
+        .map(PairingId::of)
+        .find(|id| usefile::Mark::of(id) == mark)
 }
 
-/// Reads the file at `path` that keeps the host in use.
-fn read_use_file(path: &std::path::Path) -> UseRead {
-    match std::fs::read_to_string(path) {
-        Ok(text) => text.trim().parse::<DeviceId>().map_or_else(
-            |_| UseRead::Invalid("the file does not name a host".to_owned()),
-            UseRead::Host,
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => UseRead::Absent,
-        Err(error) => UseRead::Unreadable(error.to_string()),
-    }
+/// The ONE listed pairing with the host identity `host`; none when no pairing or two declare it.
+fn listed_by_host(pairing: &Pairing, host: DeviceId) -> Option<PairingId> {
+    let list = pairing.hosts.list().ok()?;
+    let mut declared = list.iter().filter(|each| each.host_device_id == host);
+    let only = declared.next()?;
+    declared.next().is_none().then(|| PairingId::of(only))
 }
 
 /// What the reader of the release matrix tells at the end of each read.
@@ -595,8 +593,9 @@ impl Device {
         };
         let origin_file = data.join("pairing-origin");
         let use_file = data.join("command-host");
-        let in_use = match read_use_file(&use_file) {
-            UseRead::Host(id) => Some(id),
+        let in_use = match usefile::read(&use_file) {
+            UseRead::State(state) => state.in_use.and_then(|mark| listed_as(&pairing, mark)),
+            UseRead::Old(host) => listed_by_host(&pairing, host),
             UseRead::Absent => None,
             // Each later read of the file tells its own answer, so a file that cannot be used is
             // not cached as "none" here.
@@ -745,7 +744,7 @@ impl Device {
                 let contact = host
                     .is_owner()
                     .then(|| contact.get(&host.host_device_id).unwrap_or(&Contact::Out));
-                HostRow::of(host, in_use == Some(host.host_device_id), contact)
+                HostRow::of(host, in_use == Some(PairingId::of(host)), contact)
             })
             .collect();
         PairingView {
@@ -787,13 +786,14 @@ impl Device {
             .list()
             .map_err(|failure| failed(&failure))?
             .into_iter()
-            .find(|host| host.host_device_id == id))
+            .find(|host| PairingId::of(host) == id))
     }
 
-    /// What the file that keeps the host in use holds now: absent, a host, unreadable or invalid.
+    /// What the file that keeps the host in use holds now: absent, a state, a bare identity of an
+    /// earlier build, unreadable or invalid.
     #[must_use]
     pub fn use_read(&self) -> UseRead {
-        read_use_file(&self.use_file)
+        usefile::read(&self.use_file)
     }
 
     /// The host this computer paired with last, when it has paired with any.
@@ -813,16 +813,32 @@ impl Device {
     ///
     /// Returns a local failure when the choice could not be kept, and then it is not made: a
     /// choice the next run would not find is not one this run reports.
-    pub fn use_host(&self, host: DeviceId) -> Result<()> {
-        let staging = self.use_file.with_extension("new");
-        std::fs::write(&staging, host.to_string())
-            .and_then(|()| std::fs::rename(&staging, &self.use_file))
-            .map_err(|error| {
-                CommandError::local_failure(format!(
-                    "this computer could not keep which host you chose: {error}"
-                ))
-            })?;
-        *lock(&self.in_use) = Some(host);
+    pub fn use_host(&self, host: &PairedHost) -> Result<()> {
+        let id = PairingId::of(host);
+        // The pairings seen so far stay seen, and every listed pairing joins them: a choice in
+        // force is never replaced by a pairing that was owed. A file that cannot be used is
+        // replaced, which is its repair.
+        let mut state = match usefile::read(&self.use_file) {
+            UseRead::State(state) => state,
+            _ => usefile::UseState::default(),
+        };
+        let listed = self
+            .pairing
+            .hosts
+            .list()
+            .map_err(|failure| failed(&failure))?;
+        state.in_use = Some(usefile::Mark::of(&id));
+        state.seen.extend(
+            listed
+                .iter()
+                .map(|each| usefile::Mark::of(&PairingId::of(each))),
+        );
+        usefile::write(&self.use_file, &state).map_err(|error| {
+            CommandError::local_failure(format!(
+                "this computer could not keep which host you chose: {error}"
+            ))
+        })?;
+        *lock(&self.in_use) = Some(id);
         (self.changed)();
         Ok(())
     }
@@ -877,7 +893,7 @@ impl Device {
         }
         let was_in_use = {
             let mut in_use = lock(&self.in_use);
-            let was = *in_use == Some(host);
+            let was = in_use.is_some_and(|id| id.host_device_id == host);
             if was {
                 *in_use = None;
             }
