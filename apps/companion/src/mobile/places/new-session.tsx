@@ -571,10 +571,10 @@ export function NewSessionSheet({
         </section>
 
         <Group>
-          <ControlRow surface={surface} title="Open a terminal window on the computer" testId="new-session-window">
+          <ControlRow surface={surface} title="Window on the computer" testId="new-session-window">
             <Switch
               checked={windowOpen}
-              label="Open a terminal window on the computer"
+              label="Window on the computer"
               disabled={starting}
               onChange={(next) => {
                 setWindowOpen(next)
