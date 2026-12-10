@@ -7538,15 +7538,14 @@ mod offer_rows {
         );
         let later = after(16);
         let mut removed = Vec::new();
-        let released = store
-            .reserve_offer_snapshot(&a_row(3, 3, 10, &later), &later, &mut |row| {
-                removed.push(row.transfer_id);
-                true
-            })
-            .expect("reserves");
+        let reserved = store.reserve_offer_snapshot(&a_row(3, 3, 10, &later), &later, &mut |row| {
+            removed.push(row.transfer_id);
+            true
+        });
         assert_eq!(
-            released, 2,
-            "both ended rows were released in the same call"
+            reserved.as_ref().ok(),
+            Some(&2),
+            "the row is reserved and both ended rows are released in the same call: {reserved:?}"
         );
         removed.sort_by_key(|id| id.get());
         assert_eq!(removed, vec![transfer(1), transfer(2)]);
