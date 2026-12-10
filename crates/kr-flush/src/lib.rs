@@ -1389,16 +1389,45 @@ mod tests {
         }
         let directories = std::env::var_os(CHILD_DIRECTORIES).expect("the directories");
         for directory in std::env::split_paths(&directories) {
-            let error = match flush_directory(&directory, NameKind::Directory) {
-                Err(error) if flush_failure(&error) == Flush::NotPermitted => error,
+            // The real result of the flush, by its raw number, before any answer.
+            let real = flush_directory(&directory, NameKind::Directory);
+            let eperm = real
+                .as_ref()
+                .is_err_and(|error| flush_failure(error) == Flush::NotPermitted);
+            println!(
+                "flush {} {}",
+                directory.display(),
+                if eperm { "eperm" } else { "other" }
+            );
+            // What the function answers to EPERM: the real error where the flush failed with it,
+            // and EPERM made here where it did not. The line above says which.
+            let error = match real {
+                Err(error) if eperm => error,
                 _ => std::io::Error::from_raw_os_error(rustix::io::Errno::PERM.raw_os_error()),
             };
+            let answer = |said: bool| if said { "passed" } else { "reported" };
             for (name, system) in [("device", System::IosDevice), ("other", System::Other)] {
-                let said = if passed_over_as(system, &directory, &error) {
-                    "passed"
-                } else {
-                    "reported"
-                };
+                let said = answer(passed_over_as(system, &directory, &error));
+                println!("{name} {} {said}", directory.display());
+            }
+            println!(
+                "public {} {}",
+                directory.display(),
+                answer(may_pass_over(&directory, &error))
+            );
+            // As a build for an iOS device, errors that are not EPERM.
+            let not_eperm = [
+                ("io", rustix::io::Errno::IO.raw_os_error()),
+                ("access", rustix::io::Errno::ACCESS.raw_os_error()),
+            ]
+            .map(|(name, number)| (name, std::io::Error::from_raw_os_error(number)))
+            .into_iter()
+            .chain([(
+                "numberless",
+                std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            )]);
+            for (name, error) in not_eperm {
+                let said = answer(passed_over_as(System::IosDevice, &directory, &error));
                 println!("{name} {} {said}", directory.display());
             }
         }
@@ -1460,6 +1489,13 @@ mod tests {
         printed.lines().map(str::to_owned).collect()
     }
 
+    /// Whether the child said that the real flush of `directory` failed with EPERM.
+    #[cfg(unix)]
+    fn child_flush_was_eperm(lines: &[String], directory: &Path) -> bool {
+        let start = format!("flush {} ", directory.display());
+        lines.iter().find_map(|line| line.strip_prefix(&start)) == Some("eperm")
+    }
+
     /// Whether the child said that `system` (`device` or `other`) passed `directory` over.
     #[cfg(unix)]
     fn child_passed(lines: &[String], system: &str, directory: &Path) -> bool {
@@ -1508,6 +1544,24 @@ mod tests {
                 !child_passed(&lines, "other", directory),
                 "off a device, {directory:?}"
             );
+        }
+        // The public function uses the system of this build, which is not an iOS device here.
+        for directory in [&top, &real, &home, &inside, &elsewhere] {
+            assert_eq!(
+                child_passed(&lines, "public", directory),
+                child_passed(&lines, "other", directory),
+                "{directory:?}"
+            );
+        }
+        // Through the whole function, as a device build above a real home, an error that is not
+        // EPERM is reported.
+        for directory in [&top, &real] {
+            for name in ["io", "access", "numberless"] {
+                assert!(
+                    !child_passed(&lines, name, directory),
+                    "{name} {directory:?}"
+                );
+            }
         }
     }
 
@@ -1636,6 +1690,22 @@ mod tests {
             assert!(child_passed(&lines, "device", refused), "{refused:?}");
             assert!(!child_passed(&lines, "other", refused), "{refused:?}");
         }
+        // The profile refuses both folders: the real flush of each fails with EPERM, as said by
+        // the child from the crate's own flush and not made here.
+        for refused in [&folder, &top] {
+            assert!(
+                child_flush_was_eperm(&lines, refused),
+                "the real flush of {refused:?} failed with EPERM: {lines:?}"
+            );
+        }
+        // The public function uses the system of this build, which is not an iOS device here.
+        for directory in [&folder, &top, &home, &inside] {
+            assert_eq!(
+                child_passed(&lines, "public", directory),
+                child_passed(&lines, "other", directory),
+                "{directory:?}"
+            );
+        }
         for not_above in [&home, &inside] {
             for system in ["device", "other"] {
                 assert!(
@@ -1658,6 +1728,8 @@ mod tests {
                 );
             }
         }
+        // The one line that shows the case ran in full and did not stand down.
+        println!("{CASE}: completed in full");
     }
 
     /// A directory is above the home when the home lies below it by path components, and is not
