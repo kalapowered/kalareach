@@ -403,9 +403,9 @@ impl Surface for Stand {
             // The paired devices: one that is not revoked where the world holds `paired`.
             Call::DeviceList => self.answer(
                 if done("paired") {
-                    r#"{"devices":[{"revoked":true},{"revoked":false}]}"#
+                    r#"{"ok":true,"devices":[{"revoked":true},{"revoked":false}]}"#
                 } else {
-                    r#"{"devices":[{"revoked":true}]}"#
+                    r#"{"ok":true,"devices":[{"revoked":true}]}"#
                 }
                 .to_owned(),
             ),
@@ -5022,12 +5022,49 @@ fn a_device_list_that_cannot_be_read_starts_no_pairing_and_the_step_is_not_done_
         matches!(pair, Outcome::Pending(_)) && !pair.fails(),
         "{pair:?}"
     );
+    let detail = pair.detail().expect("a detail").to_string();
+    // The line says that the list could not be read, and what to run.
     assert!(
-        pair.detail()
-            .expect("a detail")
-            .to_string()
-            .contains("kr pair")
+        detail.contains("could not read") && detail.contains("kr pair"),
+        "{detail}"
     );
+}
+
+#[test]
+fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
+    // A document without the list, one of another shape, and one that says it failed: none reads
+    // as 'no device is paired'.
+    let documents = [
+        "{}",
+        r#"{"ok":true}"#,
+        r#"{"ok":true,"items":[]}"#,
+        r#"{"ok":true,"devices":[{}]}"#,
+        r#"{"ok":false,"devices":[]}"#,
+        "[]",
+    ];
+    for document in documents {
+        let world = World::new();
+        let stand = Stand::new().replying("kr device list", document);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        assert!(
+            stand.attached().is_empty(),
+            "{document}: {:?}",
+            stand.attached()
+        );
+        let pair = outcome(&results, Step::Pair);
+        let detail = pair.detail().expect("a detail").to_string();
+        assert!(
+            matches!(pair, Outcome::Pending(_))
+                && !pair.fails()
+                && detail.contains("could not read"),
+            "{document}: {pair:?}"
+        );
+    }
 }
 
 #[test]

@@ -859,28 +859,31 @@ fn connect_agents(host: &Host, surface: &dyn Surface) -> Outcome {
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 
-/// What setup reads of `kr device list --json`: whether any device is paired and not revoked.
+/// What setup reads of `kr device list --json`: whether any device is paired and not revoked. No
+/// member has a default: a document that lacks one is not the list.
 #[derive(Deserialize)]
 struct DeviceListDocument {
-    #[serde(default)]
+    ok: bool,
     devices: Vec<DeviceEntry>,
 }
 
 #[derive(Deserialize)]
 struct DeviceEntry {
-    #[serde(default)]
     revoked: bool,
 }
 
 /// Whether a device is paired with this host, as the command line's own list says: nothing where
-/// the list could not be read.
+/// the list could not be read, that is, where the command failed or its document is not the
+/// successful list.
 pub(super) fn devices_paired(surface: &dyn Surface) -> Option<bool> {
     let ran = surface.invoke(&Call::DeviceList);
     if !ran.ok {
         return None;
     }
     let document: DeviceListDocument = serde_json::from_slice(&ran.output).ok()?;
-    Some(document.devices.iter().any(|device| !device.revoked))
+    document
+        .ok
+        .then(|| document.devices.iter().any(|device| !device.revoked))
 }
 
 fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
@@ -906,7 +909,14 @@ fn pair(host: &Host, plan: &Plan, surface: &dyn Surface) -> Outcome {
     match devices_paired(surface) {
         Some(true) => return Outcome::AlreadyDone,
         Some(false) => {}
-        None => return later(),
+        None => {
+            // The first owner's invitation never starts on a list that was not read.
+            return Outcome::Pending(shown!(
+                "could not read which devices are paired, so no pairing was started. Run `{}` to \
+                 pair your phone",
+                Call::Pair.retry()
+            ));
+        }
     }
     surface.say(&shown!(
         "Get the app on your phone: {}",
