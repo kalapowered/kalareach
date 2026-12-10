@@ -1942,9 +1942,14 @@ pub async fn link_item_open(
 
 /// Ends one quiet item on the computer. It refuses every question that is not an item.
 #[tauri::command]
-pub async fn link_item_dismiss(params: Value, opening: Option<String>) -> Result<Value> {
+pub async fn link_item_dismiss(
+    links: State<'_, crate::agent::WorkerLinks>,
+    state: State<'_, AppState>,
+    params: Value,
+    opening: Option<String>,
+) -> Result<Value> {
     let typed: crate::link_item::LinkItemParams = decode(params)?;
-    encode(&crate::link_item::dismiss(&typed, opening.as_deref()))
+    encode(&crate::link_item::dismiss(&state, &links, opening.as_deref(), &typed).await)
 }
 
 /// Lists the answers kept on this device, in every environment.

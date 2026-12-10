@@ -33,14 +33,14 @@ use kr_client::answers::{
 };
 use kr_client::{ClientError, Session};
 use kr_ipc::install::Writing;
-use kr_protocol::envelope::ActionTarget;
+use kr_protocol::envelope::{ActionTarget, ParamsValue};
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::ids::{ActionId, EnvironmentId, QuestionId, QuestionRevision, SessionId};
 use kr_protocol::local::LocalBuild;
 use kr_protocol::method::Method;
 use kr_protocol::question::{
-    Question, QuestionAnswerParams, QuestionReadParams, QuestionReadResult, QuestionResolveResult,
-    QuestionState,
+    Question, QuestionAnswerParams, QuestionCancelParams, QuestionReadParams, QuestionReadResult,
+    QuestionResolveResult, QuestionState,
 };
 use kr_protocol::receipt::Receipt;
 use kr_protocol::scalars::{Nullable, TimestampMs};
@@ -395,6 +395,66 @@ impl<'a> Host<'a> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Ends a quiet item on its computer, at the revision `params` name, over the link held for the
+    /// session. The send is its own action: one that has not answered by the time is lost, and
+    /// nothing here sends it again.
+    async fn cancel(
+        &self,
+        target: ActionTarget,
+        params: QuestionCancelParams,
+    ) -> std::result::Result<QuestionResolveResult, AnswerFailure> {
+        let session_id = params.session_id;
+        let link = self
+            .link(session_id)
+            .await
+            .map_err(AnswerFailure::unwritten)?;
+        // An end goes only to the host the item was read on.
+        if target.environment_id != link.ids.environment_id {
+            return Err(AnswerFailure::unwritten(ClientError::ConnectionEnded));
+        }
+        // Counted in flight until the worker has answered, so that leaving the screen waits for it.
+        let _flying = crate::standing::Flight::enter(link.link());
+        let action_id = ActionId::new(kr_ipc::new_uuid());
+        let ended = tokio::time::timeout(self.exchange, async {
+            let composed = link
+                .session
+                .compose(
+                    Method::QuestionCancel,
+                    action_id,
+                    target,
+                    link.grant_id,
+                    &ParamsValue::empty(),
+                    &params,
+                    answers::ANSWER_TTL,
+                )
+                .await
+                .map_err(AnswerFailure::unwritten)?;
+            match link.session.send(&composed).await {
+                Ok(settled) => {
+                    if settled.result().is_some() {
+                        link.session.settle(action_id).await;
+                    }
+                    settled.to_typed().map_err(AnswerFailure::from)
+                }
+                Err(error) => {
+                    let failure = AnswerFailure::from(error);
+                    if failure.settled() {
+                        link.session.settle(action_id).await;
+                    }
+                    Err(failure)
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(AnswerFailure::from(ClientError::ConnectionEnded)));
+        if let Err(failure) = &ended
+            && ends_the_link(&failure.error)
+        {
+            self.links.forget(self.state, session_id, link.link());
+        }
+        ended
     }
 
     /// Runs one exchange within its time. One that has not ended by then has no known outcome, which
@@ -920,6 +980,31 @@ pub async fn read(
         target_for,
     );
     Ok(result)
+}
+
+/// Ends a quiet item on its computer, at the revision `params` name, over the route the connection
+/// gives. The item must have been read first: the place the end goes is the one that read gave.
+///
+/// # Errors
+///
+/// Returns why the end was not confirmed: the item was not read, the worker could not be reached or
+/// refused it, or it did not answer in time.
+pub(crate) async fn cancel(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    params: QuestionCancelParams,
+) -> std::result::Result<QuestionResolveResult, AnswerFailure> {
+    let Some(target) = state
+        .questions()
+        .recall(params.question_id)
+        .map(|shown| shown.target)
+    else {
+        return Err(AnswerFailure::unwritten(ClientError::ConnectionEnded));
+    };
+    Host::new(links, state, opening)
+        .cancel(target, params)
+        .await
 }
 
 /// Answers a question, or keeps the answer on this device when the host did not confirm that it

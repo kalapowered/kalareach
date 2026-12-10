@@ -2627,8 +2627,8 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     .expect_err("no answer is kept");
     assert_eq!(code(&none_kept), "INVALID_ARGUMENT", "{none_kept}");
     // The three commands of a quiet item are reached on the share's link. The item named here does
-    // not exist: a view reads it on the session's worker, which refuses an identifier it does not
-    // hold, an open has no kept value for it, and a dismissal is not offered by this build yet.
+    // not exist: a view and a dismissal read it on the session's worker, which refuses an identifier
+    // it does not hold, and an open has no kept value for it.
     let item = ActionId::new(kr_ipc::new_uuid()).to_string();
     for (command, body, kind) in [
         (
@@ -2649,7 +2649,7 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
         (
             "link_item_dismiss",
             json!({ "session_id": session, "question_id": item, "expected_revision": "1" }),
-            "not_built",
+            "unreachable",
         ),
     ] {
         let answer = about(command, body).expect("the command answers");
