@@ -2112,8 +2112,10 @@ export function MobileSession({
                         onClick={() => {
                           // The press takes the field's focus like every press that blurs it, so it takes the guard's
                           // snapshot first. The mark goes with the keyboard: the focus goes where it goes after a
-                          // sheet, never to the page's body.
+                          // sheet, never to the page's body. In the terminal view the field stays one line until
+                          // the whole form is open, so the mark that says there is more of the draft opens it.
                           guard.pressed()
+                          if (pane === 'terminal') setComposerOpen(true)
                           leaveField()
                           focusAfterSheet()?.focus({ preventScroll: true })
                         }}
@@ -2134,7 +2136,7 @@ export function MobileSession({
                         </span>
                       </button>
                       <span className="visually-hidden" id={markHint}>
-                        Closes the keyboard.
+                        {pane === 'terminal' ? 'Closes the keyboard and opens the whole composer.' : 'Closes the keyboard.'}
                       </span>
                     </>
                   )}

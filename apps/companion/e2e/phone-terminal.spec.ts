@@ -356,6 +356,38 @@ test.describe("the composer's short form in the terminal view", () => {
     expect(whole, 'the whole form shows more of the draft than one line').toBeGreaterThan(oneLine)
   })
 
+  // The short form holds one line of the draft. The mark that says there is more of it opens the whole form, so a press
+  // on it shows more lines, with the keyboard up or down.
+  for (const keyboardUp of [false, true]) {
+    test(`the mark of more lines opens the whole form and shows more of the draft, with the keyboard ${keyboardUp ? 'up' : 'down'}`, async ({
+      page
+    }) => {
+      await openTerminal(page, 390, 844)
+      const field = page.getByLabel('Message this session')
+      if (keyboardUp) {
+        await field.focus()
+        await keyboard(page, 336)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'composer')
+      }
+      await field.fill('one\ntwo\nthree\nfour')
+      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+      const oneLine = await field.evaluate((node) => node.getBoundingClientRect().height)
+      const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+      await expect(mark).toBeVisible()
+      await expect(mark).toHaveAccessibleDescription('Closes the keyboard and opens the whole composer.')
+      await mark.click()
+      await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
+      await expect(page.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+      const whole = await page.getByLabel('Message this session').evaluate((node) => ({
+        height: node.getBoundingClientRect().height,
+        shown: node.scrollHeight - node.clientHeight
+      }))
+      expect(whole.height, 'the press shows more lines of the draft than one').toBeGreaterThan(oneLine)
+      expect(whole.shown, 'the field holds no line that it does not show').toBeLessThanOrEqual(1)
+      await expect(mark, 'the mark goes once the field shows the whole draft').toHaveCount(0)
+    })
+  }
+
   test('gives way to the keys where the program’s field has the focus, with a keyboard up, and back', async ({ page }) => {
     await openTerminal(page, 390, 844)
     await takeControl(page)
