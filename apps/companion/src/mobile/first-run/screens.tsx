@@ -18,6 +18,7 @@ import {
   type ReactNode
 } from 'react'
 
+import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { sayingAddresses, ServiceAddress } from '../../components/ServiceAddress'
 import { Button, CommitButton } from '../../components/ui'
 import { useApp } from '../../app/state'
@@ -385,6 +386,8 @@ function EnterCode({
   // Whether the view came back after an attempt is decided as it appears, and stays so.
   const [after] = useState(returned)
   useViewShown(shown)
+  // The platform's Back is the page's own Back control.
+  useBackItem(BACK_LAYER.page, true, back)
   // The field takes focus as the view opens, so that the person can type at once, and a code kept
   // after a refusal is selected; a view that comes back after an attempt says where it is first.
   useEffect(() => {
@@ -475,6 +478,8 @@ function ServiceScreen({
   readonly shown: () => void
 }): ReactNode {
   useViewShown(shown)
+  // The platform's Back is the page's own Back control.
+  useBackItem(BACK_LAYER.page, true, model.closeServiceForm)
   return (
     <Page
       title="Change the pairing service"
