@@ -2825,6 +2825,10 @@ pub(crate) fn open_host_path(
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     no_wait(&mut options);
+    // A device that is named directly is refused before it is opened. This look, like the open
+    // after it, runs inside the caller's job, under the same permit and deadline.
+    #[cfg(unix)]
+    refuse_device_by_name(&here, leaf)?;
     let file = open_object_as_noting(&here, leaf, "", &options).map_err(|(escape, kind)| {
         refusal_after_failed_open(&here, leaf, refusal_of(&escape, kind, true))
     })?;
@@ -2958,6 +2962,26 @@ fn refusal_of(escape: &Escape, kind: Option<std::io::ErrorKind>, last_name: bool
         },
         _ => OpenRefusal::Failed,
     }
+}
+
+/// Refuses a character device or a block device that the last name is, before any open of it.
+///
+/// The open of a serial device can change the hardware's state, and a non-blocking open does not
+/// prevent that. The look is at the name through the folder's handle with no link followed, so a
+/// link to a device is not looked through; the open that follows refuses a link at the name. The
+/// kind of the opened handle stays the decision: an entry replaced between this look and the open
+/// is opened, and is refused by its handle's kind afterwards. That is the limit that remains.
+#[cfg(unix)]
+fn refuse_device_by_name(directory: &Dir, name: &str) -> Result<(), OpenRefusal> {
+    let Ok(metadata) = directory.symlink_metadata(name) else {
+        // The open says why there is nothing to look at.
+        return Ok(());
+    };
+    let kind = metadata.file_type();
+    if kind.is_char_device() || kind.is_block_device() {
+        return Err(OpenRefusal::Device);
+    }
+    Ok(())
 }
 
 /// Says what a last name is that would not open and was read as another failure.
