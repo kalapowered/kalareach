@@ -21,9 +21,37 @@ const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 const OPENING = 'opening-one'
 const UNANSWERED_MS = 20_000
 
-afterEach(() => {
+/**
+ * Lets the pop that a sheet asks for as it leaves arrive, before the next case begins. The history
+ * drops a pop that is still on its way when an entry is pushed, and the sheets count the pops they
+ * asked for: a case that opened a sheet straight after the one before it left one pop counted that
+ * never arrived, and a later Back that the person makes was then taken for it and closed nothing.
+ */
+async function historySettled(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      const listening = new AbortController()
+      // A case that left no sheet standing has no pop on its way: the wait ends by itself.
+      const timer = setTimeout(() => {
+        listening.abort()
+        resolve()
+      }, 50)
+      window.addEventListener(
+        'popstate',
+        () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        { once: true, signal: listening.signal }
+      )
+    })
+  })
+}
+
+afterEach(async () => {
   cleanup()
   vi.restoreAllMocks()
+  await historySettled()
 })
 
 type Host = ReturnType<typeof fakeHost>
@@ -604,16 +632,8 @@ describe('the sheet while a close is on its way', () => {
   })
 })
 
-/** Lets a pop that the sheet of an earlier case asked for arrive before this case begins. */
-async function historySettled(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30))
-  })
-}
-
 describe('the platform’s back, with the sheet of actions open', () => {
   it('closes the sheet, and the session and its control stay', async () => {
-    await historySettled()
     const { onClosed } = draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
     const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
@@ -631,7 +651,6 @@ describe('the platform’s back, with the sheet of actions open', () => {
   })
 
   it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
-    await historySettled()
     const before: unknown = window.history.state
     draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
