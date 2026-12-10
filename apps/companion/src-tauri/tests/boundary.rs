@@ -1753,14 +1753,31 @@ fn foreign_parts(rest: &str) -> Vec<&str> {
 }
 
 /// The forms in a rules file that the cases' text reading could take for something else: a CDATA
-/// section holds text that is no element, a single quote or white space around an `=` writes an
-/// attribute that the reading does not find, an element whose name only begins as `<exclude` is
-/// no exclude, and an exclude with an attribute besides `domain` and `path` can be conditional. The
-/// files are ours, so a form out of the ordinary is a fault of the file and not a form to read.
+/// section, a declaration or a processing instruction holds text that is no element, a single
+/// quote or white space around an `=` writes an attribute that the reading does not find, an
+/// element whose name only begins as `<exclude` is no exclude, and an exclude with an attribute
+/// besides `domain` and `path` can be conditional. The files are ours, so a form out of the
+/// ordinary is a fault of the file and not a form to read.
 fn unread_forms(document: &str) -> Vec<String> {
     let mut found = Vec::new();
-    if document.contains("<![CDATA[") {
-        found.push("a CDATA section".to_owned());
+    // The document is read with its comments taken out, so a `<!` here is no comment: a CDATA
+    // section or a declaration, each of which holds text that is no element.
+    for (at, _) in document.match_indices("<!") {
+        found.push(if document[at..].starts_with("<![CDATA[") {
+            "a CDATA section".to_owned()
+        } else {
+            "a declaration that is no comment".to_owned()
+        });
+    }
+    // The file's own declaration at its start is the one `<?` it may hold: a processing instruction
+    // after it holds text that is no element.
+    let after_declaration = document
+        .strip_prefix("<?xml")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .and_then(|rest| rest.split_once("?>"))
+        .map_or(document, |(_, rest)| rest);
+    if after_declaration.contains("<?") {
+        found.push("a processing instruction after the file's declaration".to_owned());
     }
     for tag in document
         .split('<')
@@ -1982,7 +1999,8 @@ fn each_section_of_the_android_rules_excludes_every_domain_whole() {
 }
 
 /// The cases read the rules files as text, so a file is held to the forms that reading takes for
-/// what they are: no CDATA section, no single-quoted attribute, no white space around an `=`, an
+/// what they are: no CDATA section, declaration or processing instruction besides the file's own
+/// declaration, no single-quoted attribute, no white space around an `=`, an
 /// element named `exclude` and nothing that only begins so, an exclude that holds a domain and a
 /// path and no other attribute, and each section once. A file in another form fails here, in words
 /// that say so, and is written in the accepted form.
