@@ -541,6 +541,26 @@ fn cleared(result: std::result::Result<(), PairingFailure>) -> Ended {
     }
 }
 
+/// What a refused forget answers once the file that keeps the host in use was to be put back as it
+/// was. A file that could not be put back is told, in the log and in the answer: it holds what the
+/// forget wrote, and the host that stays in use is not the one it names.
+fn told_if_not_put_back(mut refusal: CommandError, put_back: Result<bool>) -> CommandError {
+    let words = match put_back {
+        Ok(true) => return refusal,
+        Ok(false) => "the list of computers changed while it was put back".to_owned(),
+        Err(error) => error.message,
+    };
+    tracing::warn!(
+        %words,
+        "the file that keeps the host in use could not be put back after a forget was refused"
+    );
+    refusal.message = format!(
+        "{}; and the saved choice of host could not be put back: {words}",
+        refusal.message
+    );
+    refusal
+}
+
 /// What an attempt is refused with while the file that keeps the host in use is not on disk.
 fn unsaved(words: &str) -> CommandError {
     CommandError::local_failure(format!(
@@ -1370,9 +1390,14 @@ impl Device {
         };
         if let Some(refusal) = refusal {
             // Nothing is removed, so the file goes back to what it held and the host stays in use.
-            if written && readable {
-                let _ = self.write_use_if(&listed, &before, cached, UseWrite::Forget);
-            }
+            let refusal = if written && readable {
+                told_if_not_put_back(
+                    refusal,
+                    self.write_use_if(&listed, &before, cached, UseWrite::Forget),
+                )
+            } else {
+                refusal
+            };
             self.remember_in_use(cached);
             return Err(refusal);
         }
@@ -1775,5 +1800,44 @@ impl Device {
         // The attempt does not wait for it.
         self.resumed();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A refused forget answers as it was refused while the file was put back, and says so when it
+    /// was not put back, whether the write failed or the list of computers had changed.
+    #[test]
+    fn a_refused_forget_tells_a_file_that_was_not_put_back() {
+        let refused =
+            CommandError::refused("this computer's pairing with that host changed: try again");
+        assert_eq!(
+            told_if_not_put_back(refused.clone(), Ok(true)),
+            refused,
+            "a file that was put back adds nothing"
+        );
+
+        let failed = told_if_not_put_back(
+            refused.clone(),
+            Err(UseWrite::Forget.failed(&"the folder is full")),
+        );
+        assert!(
+            failed.message.starts_with(&refused.message)
+                && failed.message.contains("could not be put back")
+                && failed.message.contains("the folder is full"),
+            "the write's failure is told: {}",
+            failed.message
+        );
+
+        let changed = told_if_not_put_back(refused.clone(), Ok(false));
+        assert!(
+            changed.message.starts_with(&refused.message)
+                && changed.message.contains("could not be put back")
+                && changed.message.contains("the list of computers changed"),
+            "a list that changed is told: {}",
+            changed.message
+        );
     }
 }
