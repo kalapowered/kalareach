@@ -1358,8 +1358,8 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
 }
 
 /// A direct invitation of `host` is read into the phone's pasted slot, as a person pastes it, and
-/// no pairing starts.
-async fn pasted_invitation_of(phone: &Phone, host: &Host, owner: &DeviceKeys) {
+/// no pairing starts. Says which invitation it is.
+async fn pasted_invitation_of(phone: &Phone, host: &Host, owner: &DeviceKeys) -> InvitationId {
     let mut client = host.client().await;
     let invited = calls::invite_direct(
         host.environment_id,
@@ -1378,6 +1378,16 @@ async fn pasted_invitation_of(phone: &Phone, host: &Host, owner: &DeviceKeys) {
         .companion
         .call("pairing_paste", json!({}))
         .expect("the invitation is read");
+    invited.invitation_id
+}
+
+/// The owner of `host` withdraws `invitation`, which no pairing used, so that the host offers none
+/// and can issue another: a host offers one invitation at a time.
+async fn withdrawn(host: &Host, invitation: InvitationId) {
+    let mut client = host.client().await;
+    calls::cancel(host.environment_id, &mut client, invitation, false)
+        .await
+        .expect("the owner withdraws the invitation");
 }
 
 /// Waits until `control` holds `count` connections, for at most [`TAKEN_WITHIN`].
@@ -1409,7 +1419,7 @@ async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing
         .record(paired_with(&listed, "Desk"))
         .expect("the first host is listed");
 
-    pasted_invitation_of(&phone, &waited_for, &owner).await;
+    let offered = pasted_invitation_of(&phone, &waited_for, &owner).await;
     control.hold();
     companion
         .call("pairing_start_read", json!({}))
@@ -1445,6 +1455,9 @@ async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing
         "the stopped attempt left no file"
     );
 
+    // The invitation that the stopped attempt held is still on offer, and a host offers one at a
+    // time: the owner withdraws it before the person starts the later pairing.
+    withdrawn(&waited_for, offered).await;
     pair(&phone, &waited_for, &owner, &[ActionRight::SessionView]).await;
     assert_eq!(
         listed_by(companion)
@@ -1473,7 +1486,7 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
         .hosts
         .record(paired_with(&listed, "Desk"))
         .expect("the host is listed");
-    pasted_invitation_of(&phone, &other, &owner).await;
+    let _offered = pasted_invitation_of(&phone, &other, &owner).await;
 
     // The choice gate is held, so the forget stops at it after it has taken its place.
     let (gate_taken, taken) = tokio::sync::oneshot::channel::<()>();
