@@ -389,6 +389,43 @@ describe('what reaches the terminal without the control', () => {
     expect(more).toHaveAttribute('aria-expanded', 'false')
     expect(more).not.toHaveFocus()
   })
+
+  it('closes the tray with Escape while the program’s field has the focus: the field keeps it and the program gets no key', async () => {
+    const { host, person } = await open()
+    await onTerminal(person)
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+    await waitFor(() => {
+      expect(host.controls.terminalViews[0]?.control.state).toBe('controlling')
+    })
+    const field = await screen.findByLabelText('Type to the program')
+    act(() => {
+      field.focus()
+    })
+    expect(field).toHaveFocus()
+    const more = screen.getByRole('button', { name: 'More keys and options' })
+    await person.click(more)
+    expect(more).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('group', { name: 'More terminal keys' })).toBeInTheDocument()
+    // The press on the opener took no focus: the keyboard of the field is still the one that is up.
+    expect(field).toHaveFocus()
+    await settle()
+    const before = programInputs(host).length
+
+    await person.keyboard('{Escape}')
+    expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    // The focus stays on the field, and the key that closed the tray reached the program neither as a press nor as a release.
+    expect(field).toHaveFocus()
+    await settle()
+    expect(programInputs(host)).toHaveLength(before)
+
+    // With the tray shut the next Escape is the program's: the field sends keys, so the count above was a guard and not a dead field.
+    await person.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(programInputs(host).length).toBeGreaterThan(before)
+    })
+    expect(programInputs(host).map((input) => input.kind)).toContain('key')
+  })
 })
 
 describe('the keys of the row, on their own', () => {
