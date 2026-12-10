@@ -17,7 +17,7 @@ import type { ActionRight } from '@kalareach/protocol'
 
 import { ShellConnection } from '../app/rights'
 import { useApp } from '../app/state'
-import { takeSheetPop } from '../components/sheet-back'
+import { BACK_LAYER, useBackItem } from '../components/back-stack'
 import { Toast } from '../components/ui'
 import { failureMessage, type StillReaching } from '../host/port'
 import {
@@ -340,61 +340,18 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     setPlace({ tab: 'sessions', drafts: true })
   }, [])
 
-  // Android's system back does what the bar's control does, so the two are one behaviour rather than
+  // Android's system Back does what the bar's control does, so the two are one behaviour rather than
   // two. A place with a way back (a session, the voice screen, the kept drafts, the account page)
-  // holds one history entry, and the open settings hold one more over it: a back closes what is on
-  // top first and leaves the place with the next.
+  // stands in the phone's stack of open surfaces as one item, under the sheets and the settings,
+  // which stand there themselves: a Back closes what is on top first and leaves the place with the
+  // next. The ways out that the application has of its own (the bar's control, the bottom bar) only
+  // change the place, and the item goes with the way back.
   const withWayBack = inSession || inVoice || inDrafts || inAccount
-  // The entries that this code made go by `history.back()` as well, and each of those is answered by
-  // a `popstate` that is not the person's.
-  const ownPops = useRef(0)
-  // Whether the settings' entry stands, and whether the account page takes it over as its own.
-  const settingsEntry = useRef(false)
-  const entryLent = useRef(false)
-  useEffect(() => {
-    if (!withWayBack) return
-    if (entryLent.current) {
-      entryLent.current = false
-      return
-    }
-    window.history.pushState({ kr: 'place' }, '')
-  }, [withWayBack])
-  useEffect(() => {
-    if (!settingsOpen) return
-    window.history.pushState({ kr: 'settings' }, '')
-    settingsEntry.current = true
-    return () => {
-      if (!settingsEntry.current) return
-      settingsEntry.current = false
-      ownPops.current += 1
-      window.history.back()
-    }
-  }, [settingsOpen])
   const comeBackTo = place.from
-  useEffect(() => {
-    const onPop = (event: PopStateEvent) => {
-      // A sheet that is open holds an entry of its own over the place's, so a back that takes it
-      // closes the sheet and nothing else; and the entries that the sheets took away by themselves
-      // are answered by a `popstate` that is not the person's.
-      if (takeSheetPop(event)) return
-      if (ownPops.current > 0) {
-        ownPops.current -= 1
-        return
-      }
-      if (settingsEntry.current) {
-        settingsEntry.current = false
-        setSettings(false)
-      } else if (inAccount) {
-        setPlace(comeBackTo ?? { tab: 'attention' })
-      } else if (withWayBack) {
-        setPlace({ tab: 'sessions' })
-      }
-    }
-    window.addEventListener('popstate', onPop)
-    return () => {
-      window.removeEventListener('popstate', onPop)
-    }
-  }, [withWayBack, inAccount, comeBackTo, setSettings])
+  useBackItem(BACK_LAYER.place, withWayBack, () => {
+    if (inAccount) setPlace(comeBackTo ?? { tab: 'attention' })
+    else setPlace({ tab: 'sessions' })
+  })
 
   const openSettings = useCallback(() => {
     setSettings(true)
@@ -402,13 +359,10 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const openComputers = useCallback(() => {
     setPlace({ tab: 'hosts' })
   }, [])
-  // The account page opens over the place the settings were opened on, and goes back to it. The
-  // history entry of the open settings becomes the page's own where the place held none.
+  // The account page opens over the place the settings were opened on, and goes back to it.
   const openAccount = useCallback(() => {
-    settingsEntry.current = false
-    entryLent.current = !withWayBack
     setPlace((current) => ({ tab: 'account', from: { ...current, settings: false } }))
-  }, [withWayBack])
+  }, [])
 
   const held = useMemo(
     () => ({ rights: connection?.rights ?? null, paired: connection?.paired ?? false }),

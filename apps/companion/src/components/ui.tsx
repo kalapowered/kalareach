@@ -26,7 +26,7 @@ import markLight from '../assets/kala-mark.svg'
 import markDark from '../assets/kala-mark-dark.svg'
 import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnouncer } from './announcements'
 import { frameOfElement } from './resting'
-import { useSheetBackEntry } from './sheet-back'
+import { BACK_LAYER, useBackItem } from './back-stack'
 import { failureMessage, type HostPort } from '../host/port'
 import { currentToastDock, offerToastDock, toastDwell, useToastDock } from './toast'
 import { applyMode, modeApplications, shownMode, type ColourMode } from '../theme-init'
@@ -1576,7 +1576,7 @@ export function Sheet({
   focusWhenGone,
   returnTo,
   held = false,
-  backEntry = false
+  layer = BACK_LAYER.sheet
 }: {
   readonly open: boolean
   readonly title: string
@@ -1603,16 +1603,16 @@ export function Sheet({
   /**
    * Whether the surface may not be dismissed now, as while a request that it started is still out.
    * Nothing of its own dismisses it for as long as this is set: a drag does not move it, its cross is
-   * disabled, and the scrim and Escape ask nothing of `onClose`. The platform's Back (`backEntry`) is
-   * not one of its own controls: it closes the surface, held or not.
+   * disabled, and the scrim and Escape ask nothing of `onClose`. The platform's Back is not one of
+   * its own controls: it closes the surface, held or not.
    */
   readonly held?: boolean
   /**
-   * Whether the surface, while it is open, holds one entry of the history, so that the platform's
-   * Back closes it and nothing else, even while it is `held`. The phone's sheets set it; the
-   * desktop's do not.
+   * Where the surface stands in the phone's stack of open surfaces, which the platform's Back closes
+   * from the top. Every sheet stands in it while it is open; the shell's settings sheet stands above
+   * the place's sheets. The desktop has no stack, so a desktop sheet stands in none.
    */
-  readonly backEntry?: boolean
+  readonly layer?: number
 }): ReactNode {
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
@@ -1657,7 +1657,7 @@ export function Sheet({
 
   // The platform's Back is not held: it closes the surface even while `held` is set, and the owner of
   // what is out says its outcome in passing.
-  useSheetBackEntry(open && backEntry, onClose)
+  useBackItem(layer, open, onClose)
 
   // Back to where it sits from wherever it is on the screen now, with the velocity it has.
   const returnToRest = useCallback(
