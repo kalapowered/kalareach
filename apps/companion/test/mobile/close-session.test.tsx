@@ -6,7 +6,7 @@
  * to the list with a message in passing.
  */
 
-import type { ReactNode } from 'react'
+import { useLayoutEffect, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
@@ -15,6 +15,8 @@ import { fakeHost } from '../../src/host/fake'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+const OPENING = 'opening-one'
 
 afterEach(() => {
   cleanup()
@@ -29,26 +31,67 @@ function Said(): ReactNode {
   return <p data-testid="said">{toast?.text ?? ''}</p>
 }
 
-/** Draws the control with the host stand-in's port around it, and notes each close it makes. */
+/** The session screen's opening, as the screen holds it and as the host stand-in does. */
+function Opened({
+  host,
+  token,
+  grantId
+}: {
+  readonly host: Host
+  readonly token: string
+  readonly grantId: string | null
+}): ReactNode {
+  const { openings } = useApp()
+  useLayoutEffect(() => {
+    void host.port.openSession({ sessionId: SESSION, grantId, opening: token })
+    openings.begin(SESSION, token, grantId, Date.now())
+    return () => {
+      openings.end(SESSION, token)
+    }
+  }, [host, openings, token, grantId])
+  return null
+}
+
+/**
+ * Draws the control with the host stand-in's port around it, under the opening a session screen
+ * holds, and notes each close it makes with the opening it carries.
+ */
 function draw(
-  given: { readonly holdsClose?: boolean; readonly close?: Port['sessionClose'] } = {}
+  given: {
+    readonly holdsClose?: boolean
+    readonly close?: Port['sessionClose']
+    /** Whether this device is a phone paired with the computer, which serves a close only on an opening. */
+    readonly phone?: boolean
+    readonly grantId?: string | null
+    /** Whether the call that reaches the host leaves out the opening the control gave it. */
+    readonly leavesOpeningOut?: boolean
+  } = {}
 ): {
   readonly host: Host
   readonly closes: unknown[]
+  readonly sent: (string | undefined)[]
   readonly onClosed: ReturnType<typeof vi.fn>
 } {
   const host = fakeHost()
+  if (given.phone === true) host.controls.reachAsPhone()
   const closes: unknown[] = []
+  const sent: (string | undefined)[] = []
   const onClosed = vi.fn()
   const port: Port = {
     ...host.port,
     sessionClose: (params, subject, opening) => {
       closes.push(params)
-      return (given.close ?? host.port.sessionClose)(params, subject, opening)
+      sent.push(opening)
+      return (given.close ?? host.port.sessionClose)(
+        params,
+        subject,
+        given.leavesOpeningOut === true ? undefined : opening
+      )
     }
   }
   render(
     <AppProvider port={port}>
+      <Opened host={host} token={OPENING} grantId={given.grantId ?? null} />
       <CloseSession
         sessionId={SESSION}
         holdsClose={given.holdsClose ?? true}
@@ -58,7 +101,7 @@ function draw(
       <Said />
     </AppProvider>
   )
-  return { host, closes, onClosed }
+  return { host, closes, sent, onClosed }
 }
 
 /** Opens the sheet of actions and presses its action, which asks. */
@@ -102,8 +145,24 @@ describe('closing a session', () => {
     expect(closes).toHaveLength(0)
   })
 
-  it('makes one close call, leads back and says the session’s number', async () => {
-    const { host, closes, onClosed } = draw()
+  it('calls the computer “the computer” under a share, and never names the computer in use', async () => {
+    const { host, closes } = draw({ grantId: SHARE })
+    const view = await host.port.pairingView()
+    const inUse = view.hosts.find((each) => each.in_use)?.name
+    expect(inUse).toBeTruthy()
+    await ask()
+    await waitFor(() => {
+      expect(screen.getByTestId('close-session-words').textContent).toBe(
+        'Its terminal on the computer ends, and a program that runs in it stops.'
+      )
+    })
+    // The pairing is read while the sheet is open; it is no name for a share's computer.
+    expect(screen.getByTestId('close-session-words').textContent).not.toContain(inUse ?? '')
+    expect(closes).toHaveLength(0)
+  })
+
+  it('makes one close call under the screen’s opening, leads back and says the session’s number', async () => {
+    const { host, closes, sent, onClosed } = draw()
     const read = await host.port.sessionRead({ session_id: SESSION })
     await ask()
     const confirm = screen.getByTestId('close-session-confirm')
@@ -116,7 +175,31 @@ describe('closing a session', () => {
       expect(onClosed).toHaveBeenCalledTimes(1)
     })
     expect(closes).toEqual([{ session_id: SESSION }])
+    expect(sent).toEqual([OPENING])
     expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
+  })
+
+  it('closes over a computer that serves a close only under the screen’s opening', async () => {
+    const { host, sent, onClosed } = draw({ phone: true })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(onClosed).toHaveBeenCalledTimes(1)
+    })
+    expect(sent).toEqual([OPENING])
+    expect(host.controls.standings.carried.filter((each) => each.command === 'sessionClose')).toEqual([
+      { command: 'sessionClose', sessionId: SESSION, opening: OPENING }
+    ])
+  })
+
+  it('is refused over a paired computer when it names no opening, as the native side refuses it', async () => {
+    // The close leaves its opening out, as the control did before it named one.
+    const { onClosed } = draw({ phone: true, leavesOpeningOut: true })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toContain("this is asked from the session's own screen")
+    expect(onClosed).not.toHaveBeenCalled()
   })
 
   it('calls nothing when it is cancelled', async () => {

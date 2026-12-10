@@ -113,6 +113,24 @@ for (const size of SIZES) {
       await confirm.click()
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
       await expect(page.locator('.toast')).toContainText(/Session \d+ closed\./)
+
+      // The close is made under the opening of the session screen, which a computer this phone is
+      // paired with demands: a close with none, or under another, is not the close of this screen.
+      const made = await page.evaluate((sessionId) => {
+        const host = window.krTestHost
+        return {
+          closes: host?.standings.carried.filter((call) => call.command === 'sessionClose') ?? [],
+          openings:
+            host?.standings.opens
+              .filter((open) => open.sessionId === sessionId)
+              .map((open) => open.opening) ?? []
+        }
+      }, SESSION)
+      expect(made.closes, 'one close was made').toHaveLength(1)
+      const opening = made.closes[0]?.opening
+      expect(typeof opening, 'the close names an opening').toBe('string')
+      expect(made.openings, 'the opening it names is the screen’s own, the newest').toContain(opening)
+      expect(made.openings.at(-1)).toBe(opening)
     })
 
     test('a question that is cancelled closes nothing', async ({ page }) => {

@@ -2525,6 +2525,14 @@ export function fakeHost(
       requireConnection()
       const sessionId = (params as { session_id?: string }).session_id ?? SESSION_MAIN
       checkOpening('sessionClose', sessionId, opening)
+      // Over a computer this device is paired with, the host serves a close only on the link of the
+      // session screen's own opening.
+      if (pairedDevice && opening === undefined) {
+        refuse(
+          'INVALID_ARGUMENT',
+          "over a host this device is paired with, this is asked from the session's own screen"
+        )
+      }
       const closure: ClosureRecord = {
         closed_at_ms: String(FAKE_NOW_MS),
         durability: 'durable',
