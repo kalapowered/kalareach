@@ -267,8 +267,11 @@ export function NewSessionSheet({
   readonly onClose: () => void
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
-  /** Opens the screen of the session that was made, as one that this phone has just started. */
-  readonly onStarted: (sessionId: string) => void
+  /**
+   * Opens the screen of the session that was made, as one that this phone has just started. The second
+   * argument is the switch for a terminal window as it was at the press, the value the request carried.
+   */
+  readonly onStarted: (sessionId: string, windowOpened: boolean) => void
   /** Called when the host did not say whether a session was made, so that the list is read again. */
   readonly onUnknown: () => void
 }): ReactNode {
@@ -343,6 +346,8 @@ export function NewSessionSheet({
     setFailure(null)
     const press = ++presses.current
     const mine = sitting.current
+    // The switch as it is at the press: the request carries it, and so does the route that opens.
+    const windowed = windowOpen
     // Whether the request has left, and whether the sheet has stopped waiting for its answer.
     let sent = false
     let givenUp = false
@@ -358,7 +363,7 @@ export function NewSessionSheet({
           environment_id: under.environmentId ?? info.environment_id,
           // The default folder is the host's own start: the host is told no folder.
           cwd: selected,
-          presentation: windowOpen ? 'terminal' : 'invisible',
+          presentation: windowed ? 'terminal' : 'invisible',
           shell: null,
           shell_mode: mode,
           dimensions: null,
@@ -409,7 +414,7 @@ export function NewSessionSheet({
         case 'started':
           if (present) {
             onClose()
-            onStarted(outcome.sessionId)
+            onStarted(outcome.sessionId, windowed)
             if (outcome.windowFailed) say(NO_WINDOW, 'danger')
           } else {
             const done = `Session ${outcome.number} started.`
