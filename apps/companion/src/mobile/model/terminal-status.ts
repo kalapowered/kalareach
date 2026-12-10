@@ -88,10 +88,12 @@ export function hourAndMinute(at: number): string {
 }
 
 /**
- * What the line says while the host is out of contact: the time is the phone's own clock, said as such. Where
- * nothing has recorded when this phone first saw the loss, no time is said.
+ * What the line says while the host is out of contact: that this phone is trying to reach it, since the time of its
+ * own clock when it first saw the loss. The time is not when the loss began (the app may have opened out of contact),
+ * and the phone itself may be the side with no network, so the words claim neither. Where nothing has recorded that
+ * time, none is said.
  */
 export function lostWords(since: number | null, format: (at: number) => string = hourAndMinute): string {
   if (since === null) return 'Your computer is out of contact.'
-  return `Your computer has been out of contact since ${format(since)} on this phone's clock.`
+  return `Trying to reach your computer since ${format(since)}.`
 }

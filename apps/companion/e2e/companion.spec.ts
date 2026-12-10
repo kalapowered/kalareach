@@ -2527,8 +2527,7 @@ test.describe('how the host presents a raw view', () => {
             hit: hit !== null && node.contains(hit)
           }
         })
-        expect(said.text).toContain('out of contact since')
-        expect(said.text).toContain("on this phone's clock")
+        expect(said.text).toContain('Trying to reach your computer since')
         expect(said.cutDown, 'no line of it is cut down').toBeLessThanOrEqual(1)
         expect(said.left, 'it lies inside the window').toBeGreaterThanOrEqual(0)
         expect(said.right, 'it lies inside the window').toBeLessThanOrEqual(320)

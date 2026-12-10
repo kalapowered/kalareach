@@ -63,10 +63,11 @@ describe('the status line', () => {
     expect(statusLineOf({ ...held, waiting: null })?.tier).toBe('presentation')
   })
 
-  it('says the time of the phone’s own clock where the host is out of contact', () => {
+  it('says that the phone is trying to reach the computer since the time it first saw the loss, and no more', () => {
     const words = lostWords(0, () => '14:05')
-    expect(words).toContain('14:05')
-    expect(words).toContain("on this phone's clock")
+    expect(words).toBe('Trying to reach your computer since 14:05.')
+    // It claims neither that the computer has been out of contact since then nor that the loss is the computer's.
+    expect(words).not.toMatch(/out of contact|has been/)
   })
 
   it('names no time where none was recorded', () => {
