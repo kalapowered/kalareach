@@ -278,11 +278,20 @@ fn power_declared(ran: &Ran) -> Option<bool> {
 }
 
 /// Whether staying awake has work here: a computer with a battery whose power setting is not chosen
-/// yet. Where no host has started on this account nothing is read, and nothing is chosen.
+/// yet. Where no host has started on this account nothing is read, and nothing is chosen. A read
+/// that the daemon did not answer is work too, since the daemon may start in this run and the step
+/// reads again then. An answer that says the configuration could not be read is no work: the run
+/// takes no step for it, and the step says that it could not read the setting and changes nothing.
 pub(super) fn keep_awake_has_work(host: &Host, surface: &dyn Surface) -> bool {
     host.machine.battery
         && (matches!(host.environment, Environment::Absent)
-            || power_declared(&surface.invoke(&Call::PowerShow)) != Some(true))
+            || power_work_in(&surface.invoke(&Call::PowerShow)))
+}
+
+/// Whether what `host power` said leaves the setting to be made: a read that failed does, and an
+/// answer does only where it says that no value is declared.
+fn power_work_in(ran: &Ran) -> bool {
+    !ran.ok || power_declared(ran) == Some(false)
 }
 
 /// Keeps a computer with a battery awake on mains power, after the daemon runs.
@@ -333,6 +342,7 @@ mod tests {
         Ran {
             ok: true,
             output: serde_json::to_vec(&document.json()).expect("a document"),
+            ..Ran::default()
         }
     }
 
@@ -383,5 +393,28 @@ mod tests {
         let document: serde_json::Value = serde_json::from_slice(&ran.output).expect("JSON");
         assert!(document["setting_declared"].is_null(), "{document}");
         assert_eq!(power_declared(&ran), None);
+    }
+
+    #[test]
+    fn a_failed_read_and_a_setting_never_chosen_are_work_and_no_other_state_is() {
+        assert!(power_work_in(&Ran::default()), "the daemon did not answer");
+        let states: [(&str, configuration::Loaded, bool); 5] = [
+            ("never chosen", configuration::load(None), true),
+            ("chosen off", document_with("off"), false),
+            ("chosen mains_only", document_with("mains_only"), false),
+            (
+                "unreadable",
+                configuration::unreadable(Sentence::new().stated("no access")),
+                false,
+            ),
+            (
+                "not valid",
+                configuration::load(Some(b"{\"version\":1,\"preferences\":[]}")),
+                false,
+            ),
+        ];
+        for (name, loaded, work) in states {
+            assert_eq!(power_work_in(&written(&loaded)), work, "{name}");
+        }
     }
 }
