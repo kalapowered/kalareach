@@ -1976,13 +1976,14 @@ fn the_android_rules_files_are_written_in_the_forms_the_cases_read() {
     }
 }
 
-/// An include names a path for a copy to take, so no rules file includes anything.
+/// An include in a rules file offers a path to a copy, and nothing of the application is offered
+/// to a copy, so no rules file includes anything.
 #[test]
 fn no_android_rules_file_includes_anything() {
     for attribute_name in ["dataExtractionRules", "fullBackupContent"] {
         assert!(
             !android_rules(attribute_name).contains("<include"),
-            "the {attribute_name} file includes a path, so a copy takes it"
+            "the {attribute_name} file holds an include, which offers a path to a copy: nothing of the application is offered to a copy"
         );
     }
 }
