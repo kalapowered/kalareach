@@ -13,11 +13,12 @@ use kr_ipc::client::BoundLink;
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::envelope::{ControlFrame, Outcome};
-use kr_protocol::error::ErrorCode;
+use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
-    BuildId, ControllerGeneration, EnvironmentId, OfferId, RequestId, SessionEpoch, SessionId,
+    AuthorityRevision, BuildId, ControllerGeneration, EnvironmentId, OfferId, RequestId,
+    SessionEpoch, SessionId,
 };
 use kr_protocol::local::ControllerConnectionRole;
 use kr_protocol::offer::{
@@ -25,8 +26,9 @@ use kr_protocol::offer::{
 };
 use kr_protocol::scalars::Uuid;
 use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
+use kr_protocol::worker::{AuthorityRevisionNotice, RevisionReach};
 use kr_worker::runtime::SessionRuntime;
-use kr_worker::service::{ServiceBinding, WorkerService};
+use kr_worker::service::{LATER_CONNECTION_HOLDS_AUTHORITY, ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 /// How long an answer may take.
@@ -333,8 +335,36 @@ fn a_caller_is_given_only_the_reach_its_frame_said_and_only_when_it_is_a_named_d
     );
 }
 
+/// Writes one call to a connection that a newer one replaced, and returns how the worker ended it:
+/// `None` when the connection is closed, or the refusal that answered it, with the request number
+/// it carries. A frame that is a response of any other kind, or a frame that is no response, is
+/// a failure of the case.
+async fn fenced_or_closed(
+    link: &mut BoundLink,
+    frame: ControlFrame,
+) -> Option<(RequestId, ProtocolError)> {
+    within("the replaced connection answers or ends", async {
+        if link.send(&frame).await.is_err() {
+            return None;
+        }
+        loop {
+            match link.recv().await {
+                Ok(ControlFrame::Response(response)) => match response.outcome {
+                    Outcome::Error(error) => return Some((response.request_id, error)),
+                    Outcome::Ok(_) => panic!("the replaced connection was served"),
+                },
+                Ok(ControlFrame::Notification(_) | ControlFrame::Event(_)) => {}
+                Ok(other) => panic!("the replaced connection answered {other:?}"),
+                Err(_) => return None,
+            }
+        }
+    })
+    .await
+}
+
 /// A newer offer connection replaces the one before it, whose next call is refused as one that
-/// no longer holds the authority, and the authority connection is not displaced.
+/// no longer holds the authority (or whose connection ends), and the authority connection is not
+/// displaced: a statement that only it may make still passes the check of its binding.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_newer_offer_connection_replaces_the_one_before_it_and_displaces_no_other() {
     let host = host().await;
@@ -348,23 +378,27 @@ async fn a_newer_offer_connection_replaces_the_one_before_it_and_displaces_no_ot
         ErrorCode::UnsupportedCapability,
         "the newer connection holds the role"
     );
-    // The older one is fenced: its connection ends, or its call is refused as one that no longer
-    // holds the authority. Either way it is not served.
-    let outcome = within("the older connection answers or ends", async {
-        if older.send(&call(41)).await.is_err() {
-            return None;
-        }
-        match older.recv().await {
-            Ok(ControlFrame::Response(response)) => match response.outcome {
-                Outcome::Error(error) => Some(error.code),
-                _ => panic!("the older connection was served"),
-            },
-            Ok(_) | Err(_) => None,
-        }
-    })
+    // The older one is fenced: its connection ends, or its call is refused with its own request
+    // number as the call of a link that a later connection displaced.
+    if let Some((id, error)) = fenced_or_closed(&mut older, call(41)).await {
+        assert_eq!(id, RequestId::new(41));
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert!(error.link_fenced, "{error:?}");
+        assert_eq!(error.message, LATER_CONNECTION_HOLDS_AUTHORITY);
+    }
+    // The authority connection still holds its binding: an announcement that only it may make
+    // passes that check and is refused for the environment it names, not as a displaced link.
+    let (_, code, words) = refusal(
+        &mut authority,
+        ControlFrame::AuthorityRevision(AuthorityRevisionNotice {
+            environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+            revision: AuthorityRevision::new(2),
+            reach: RevisionReach::Host,
+            evidence_from: 0,
+        }),
+    )
     .await;
-    assert_ne!(outcome, Some(ErrorCode::UnsupportedCapability));
-    // The authority connection still speaks: a call on it is refused for its role, not fenced.
-    let (_, code, _) = refusal(&mut authority, call(42)).await;
     assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_ne!(words, LATER_CONNECTION_HOLDS_AUTHORITY);
+    assert!(words.contains("another environment"), "{words}");
 }
