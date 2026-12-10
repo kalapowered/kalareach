@@ -41099,6 +41099,25 @@
       "pattern": "^(0|[1-9][0-9]*)$",
       "type": "string"
     },
+    "StartDirectoryIdentity": {
+      "additionalProperties": false,
+      "description": "The identity of one directory on the chain of a session's start: the device and the object\nnumber that the host's file system reports for it, as this boot numbers them.\n\nThe numbers are compared and never an authority: the worker compares each one with what it\nreads from the directory it opened. A remount gives a directory new numbers.",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/U64",
+          "description": "The device or volume the directory lives on."
+        },
+        "file_id": {
+          "$ref": "#/$defs/U64",
+          "description": "The directory's number within that device or volume."
+        }
+      },
+      "required": [
+        "device",
+        "file_id"
+      ],
+      "type": "object"
+    },
     "StartupSelection": {
       "additionalProperties": false,
       "description": "How this environment's control daemon is started when a command finds none running.\n\nSection 7 lets `kr new` start the per-user controller only on a host that was set up for\nit, and makes every other host answer `HOST_NOT_CONFIGURED` with the setup action. This is\nwhere that setup is recorded: absent unless an owner, or an installer, chose it. No request,\nprofile or environment variable reaches it, so a variable exported in one terminal cannot\nmake a command start a daemon on a host that was never set up to have one started.",
@@ -46054,7 +46073,7 @@
         "start_chain": {
           "description": "The identities of the directory the session is to start in and of every directory above\nit, nearest first, as the daemon read them before it launched this worker.\n\nAbsent from the wire when absent. A worker that is given a chain opens the directory,\nreads the same chain from what it opened, and starts no root shell when the two differ,\nwhen it cannot read its own or when the directory does not open; a worker that is given\nnone starts in the directory the create named and reads nothing above it. The whole list\ntravels and never a digest of it, so the worker compares each identity in its place.",
           "items": {
-            "$ref": "#/$defs/FilesystemIdentity"
+            "$ref": "#/$defs/StartDirectoryIdentity"
           },
           "type": [
             "array",
@@ -46181,7 +46200,7 @@
         "start_chain": {
           "description": "The identities of the directory the root shell started in and of every directory above it,\nnearest first, as the worker read them from the directory it opened before the root shell's\nprocess existed.\n\nAbsent from the wire when absent: a worker that was given no chain to compare reads none,\nand a report without it is a start that was not held to a chain.",
           "items": {
-            "$ref": "#/$defs/FilesystemIdentity"
+            "$ref": "#/$defs/StartDirectoryIdentity"
           },
           "type": [
             "array",

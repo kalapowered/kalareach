@@ -155,7 +155,7 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "WorkerReady",
-        digest: "d5c85bfeed4e1c14d4a5065c2fd4dd740d01d2eb618f224f2d5b677a1771b825",
+        digest: "3b46d829aa8d958f2acb502c1eacef26c0ce5b07a71b646db3fa194ea6b55fba",
         reason: "Two members that are absent from the wire: `gateway_peer_check`, unless a Windows \
                  worker's check of its host finished within its bound, and `start_chain`, unless \
                  the worker held the start of its root shell to a chain, which it does only for a \
@@ -168,7 +168,7 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "WorkerLaunchSpec",
-        digest: "9bfaf0a3010996c41e9c97421b8bf9a9862a3d9daff3f4aceed7ff9bfb9a9bd9",
+        digest: "49b972b5f1ac9866340f2159f2f4742e45a21bc8e76a1181bf98ce1ce9901a51",
         reason: "A member that is absent from the wire unless the daemon read the chain of the \
                  directory a session is to start in and sent it to the worker it launched. A \
                  daemon of the retained level never writes it, and this build's worker reads a \
