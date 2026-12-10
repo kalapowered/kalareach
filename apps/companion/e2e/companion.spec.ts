@@ -2934,8 +2934,10 @@ test.describe("the phone's room for its terminal", () => {
   /**
    * The grid the terminal's surface shows, measured from what it draws: the line pitch between two
    * drawn lines, a cell from a drawn piece, and the part of the surface a person sees, inside its
-   * border and the grid's padding, above the keyboard and inside the pane and the session's scroll
-   * area, which each clip it. With every grid the page has told the host.
+   * border and the grid's padding, above the keyboard and inside the pane, the session's scroll
+   * area and the body (and under its switch row), which each clip it. A row counts only where its
+   * box lies inside that frame. `loose` is the count before the body's clip. With every grid the
+   * page has told the host.
    */
   async function shownAndTold(page: Page) {
     return page.evaluate(() => {
@@ -2947,7 +2949,8 @@ test.describe("the phone's room for its terminal", () => {
       const piece = lines[0]?.querySelector<HTMLElement>('[data-cells]')
       const pane = document.querySelector<HTMLElement>('.m-pane')
       const main = document.querySelector<HTMLElement>('.m-main')
-      if (!surface || !grid || !piece || !pane || !main || lines.length < 2) return null
+      const body = document.querySelector<HTMLElement>('.ms-body')
+      if (!surface || !grid || !piece || !pane || !main || !body || lines.length < 2) return null
       const pitch = (lines[1]?.getBoundingClientRect().top ?? 0) - (lines[0]?.getBoundingClientRect().top ?? 0)
       const cell = piece.getBoundingClientRect().width / Number(piece.dataset.cells)
       const style = getComputedStyle(grid)
@@ -2955,15 +2958,40 @@ test.describe("the phone's room for its terminal", () => {
         parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--keyboard')) || 0
       const top = surface.getBoundingClientRect().top + surface.clientTop
       const clips = [pane.getBoundingClientRect(), main.getBoundingClientRect()]
+      // The rows that the pane and the session's scroll area leave, before the body's own clip.
       const seen =
         Math.min(top + surface.clientHeight, window.innerHeight - covered, ...clips.map((box) => box.bottom)) -
         Math.max(top, ...clips.map((box) => box.top))
-      const room = seen - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
-      const rows = Math.floor(room / pitch)
+      const loose = Math.floor((seen - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / pitch)
+      // The frame a row must lie inside: what the surface shows above the keyboard and inside the pane and the
+      // session's scroll area, and inside the visible box of `.ms-body`, which clips what it holds and keeps its
+      // switch row over the rows that scrolled up under it. The rows are laid from the grid's first row, which
+      // the body may have scrolled up out of view.
+      const bodyBox = body.getBoundingClientRect()
+      const switchRow = body.querySelector<HTMLElement>(':scope > .ms-switch')
+      const cover =
+        switchRow !== null && getComputedStyle(switchRow).display !== 'none'
+          ? switchRow.getBoundingClientRect().bottom
+          : bodyBox.top
+      const frameTop = Math.max(top, bodyBox.top, cover, ...clips.map((box) => box.top))
+      const frameBottom =
+        Math.min(top + surface.clientHeight, window.innerHeight - covered, bodyBox.bottom, ...clips.map((box) => box.bottom)) -
+        parseFloat(style.paddingBottom)
+      const first = grid.getBoundingClientRect().top + parseFloat(style.paddingTop)
+      const from = Math.max(0, Math.ceil((frameTop - first - 0.01) / pitch))
+      const to = Math.floor((frameBottom - first + 0.01) / pitch) - 1
+      const rows = Math.max(0, to - from + 1)
+      const room = frameBottom - (first + from * pitch)
       const columns = Math.floor(
         (surface.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / cell
       )
-      return { shown: { columns, rows }, told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [], room, pitch }
+      return {
+        shown: { columns, rows },
+        told: window.krTestHost?.terminalViews.at(-1)?.grids ?? [],
+        room,
+        pitch,
+        loose
+      }
     })
   }
 
@@ -3005,7 +3033,7 @@ test.describe("the phone's room for its terminal", () => {
     // The margin: how many pixels the rows that are shown hold beyond the rows that were asked (negative where short).
     const margin = seen === null ? 'none' : `${(seen.room - rows * seen.pitch).toFixed(1)} px`
     console.log(
-      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}, margin ${margin}`
+      `SHOWN-TOLD ${test.info().project.name}, ${String(sized?.width)}x${String(sized?.height)}, ${what}: shown ${JSON.stringify(seen?.shown)}, told ${JSON.stringify(seen?.told.at(-1))}, rows asked ${String(rows)}, margin ${margin}, rows before the body's clip ${String(seen?.loose)}`
     )
     // With a keyboard up the host's statement keeps its one line, and the terminal gives that line up:
     // one row fewer where the statement stands.
@@ -3474,16 +3502,9 @@ test.describe("the phone's room for its terminal", () => {
           expect.arrayContaining(['the field line', 'the key row'])
         )
         expect(parts.problems, 'where a part of the foot lies over another, out of the foot or short of its content').toEqual([])
-        // The terminal shows one row or more where nothing is held back; with an action held back the rows it keeps are
-        // printed with the margin.
-        if (held) {
-          const seen = await shownAndTold(page)
-          console.log(
-            `SHOWN-TOLD ${test.info().project.name}, 320x568, ${surface}, sending held back, text at 312%: shown ${JSON.stringify(seen?.shown)}`
-          )
-        } else {
-          await expectRoom(page, 1, `text at 312% at 320×568 on ${surface}`)
-        }
+        // The terminal shows one row or more, with an action held back or not: a row counts only inside the frame and
+        // inside what the body shows of it. The rows it keeps are printed with the margin.
+        await expectRoom(page, 1, `text at 312% at 320×568 on ${surface}${held ? ', sending held back' : ''}`)
         await still(page, `foot-13.19-${surface}-320x568-312${held ? '-held' : ''}${withFile ? '-file' : ''}`)
       })
     }
