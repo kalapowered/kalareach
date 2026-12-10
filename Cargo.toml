@@ -211,6 +211,10 @@ portable-pty = "=0.9.0"
 # the pieces of a token stream it follows from one definition to the next. Both are already in the
 # tree through `syn`.
 proc-macro2 = "=1.0.107"
+# The public suffix list, compiled in, with its private section. It decides the registrable domain the
+# phone shows for a link a computer asks it to open, so a tenant of a hosting domain shows as its own
+# domain. The list is as old as the locked version: a release updates it.
+psl = "=2.1.276"
 # Draws an invitation's QR code in the terminal `kr pair invite` runs in. MIT licensed, with no
 # dependencies of its own.
 qrcodegen = "=1.8.0"
