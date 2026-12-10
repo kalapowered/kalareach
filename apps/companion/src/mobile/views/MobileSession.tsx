@@ -90,6 +90,7 @@ import {
   describeState,
   queued,
   awaitsHost,
+  outWhileLost,
   reconnectBanner,
   applyReceipt,
   SEND_ANYWAY_WORDS,
@@ -1384,10 +1385,17 @@ export function MobileSession({
   // says that cause, but only while the connection to the host is up: a host that is out of
   // contact is not full. Only the loss of the host names what to do next: for a session's own link
   // the host is in contact, and "check that the computer is on" would be false.
+  const ownLinkDown = standing?.state === 'reconnecting' && connected === true
+  // What was out while a connection, the host's or the session's own, stood lost, kept from one
+  // render to the next: the banner that says the connection is back speaks of those and of no send
+  // made since.
+  const [outAtLoss, setOutAtLoss] = useState<ReadonlySet<string>>(() => new Set())
+  const nowOut = outWhileLost(outAtLoss, ownLinkDown ? false : connected, mine)
+  if (nowOut !== outAtLoss) setOutAtLoss(nowOut)
   const contact =
-    standing?.state === 'reconnecting' && connected === true
+    standing?.state === 'reconnecting' && ownLinkDown
       ? reconnectBanner(false, mine, { noRoom: standing.capacity ? standing.reason : null })
-      : reconnectBanner(connected, mine, null, true)
+      : reconnectBanner(connected, mine, null, true, nowOut)
   // A submission whose outcome nobody knows is the one case where sending again could run the
   // same thing twice. Until a receipt settles it, this session sends nothing more.
   const waiting = unresolved(mine).filter(awaitsHost)

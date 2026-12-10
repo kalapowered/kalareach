@@ -115,6 +115,7 @@ import {
   leavesOutcomeUnknown,
   outcomeMessage,
   outcomeTone,
+  outWhileLost,
   queued,
   reconnectBanner,
   SEND_ANYWAY_WORDS,
@@ -729,7 +730,12 @@ export function Conversation({
   useEffect(() => watch([port.onFilesDropped(dropped)]).stop, [port, dropped])
 
 
-  const banner = reconnectBanner(connected, state.submissions)
+  // What was out while the connection stood lost, kept from one render to the next: the banner that
+  // says the connection is back speaks of those and of no send made since.
+  const [outAtLoss, setOutAtLoss] = useState<ReadonlySet<string>>(() => new Set())
+  const nowOut = outWhileLost(outAtLoss, connected, state.submissions)
+  if (nowOut !== outAtLoss) setOutAtLoss(nowOut)
+  const banner = reconnectBanner(connected, state.submissions, null, false, nowOut)
   const rendered = useMemo(() => visibleNodes(state.conversation), [state.conversation])
   const hidden = nodesAbove(state.conversation)
 

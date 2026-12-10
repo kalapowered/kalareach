@@ -353,10 +353,34 @@ export function unresolved(submissions: readonly Submission[]): readonly Submiss
 const NEXT_STEP = 'Check that the computer is on and online. To find the cause, run kr doctor on that computer.'
 
 /**
+ * Carries what a screen knows of the submissions that were out while a connection stood lost: their
+ * answers could no longer come on the connection they were sent on. It adds the ones now waiting
+ * while `connected` is false and changes nothing otherwise, so a send made on a live connection is
+ * never among them. It answers the set it was given when nothing is added, so a caller can tell a
+ * change by identity.
+ */
+export function outWhileLost(
+  known: ReadonlySet<string>,
+  connected: boolean | null,
+  submissions: readonly Submission[]
+): ReadonlySet<string> {
+  if (connected !== false) return known
+  const added = unresolved(submissions)
+    .filter(awaitsHost)
+    .filter((each) => !known.has(each.localId))
+  return added.length === 0 ? known : new Set([...known, ...added.map((each) => each.localId)])
+}
+
+const NONE_OUT: ReadonlySet<string> = new Set()
+
+/**
  * What the reconnect banner says.
  *
- * It never says an action succeeded. While anything is unresolved it says so and counts them; when
- * nothing is, it says the connection is back and nothing more. Before anything has answered
+ * It never says an action succeeded. While anything is unresolved it says so and counts them. Once
+ * the connection is back it speaks only of the actions in `out`, the ones that were out while it
+ * stood lost (`outWhileLost`), and says nothing when none of them still waits: a connection that
+ * was never lost has nothing to come back from, and an action on its way over a live one is not
+ * waiting for a receipt that was lost. Before anything has answered
  * whether the host is in contact, `connected` is null and it says nothing at all: neither contact
  * nor its loss is known yet.
  *
@@ -373,7 +397,8 @@ export function reconnectBanner(
   connected: boolean | null,
   submissions: readonly Submission[],
   ownLink: { readonly noRoom: string | null } | null = null,
-  nextStep = false
+  nextStep = false,
+  out: ReadonlySet<string> = NONE_OUT
 ): { readonly tone: 'warning' | 'accent'; readonly title: string; readonly detail: string } | null {
   if (connected === null) return null
   const pending = unresolved(submissions).filter(awaitsHost)
@@ -391,11 +416,12 @@ export function reconnectBanner(
             : 'Its processes may still be running. Nothing here says they are not.'
     }
   }
-  if (pending.length > 0) {
+  const lost = pending.filter((each) => out.has(each.localId))
+  if (lost.length > 0) {
     return {
       tone: 'accent',
       title: 'Connected again',
-      detail: `${pending.length} ${pending.length === 1 ? 'action is' : 'actions are'} still waiting for a receipt. The connection coming back is not an outcome.`
+      detail: `${lost.length} ${lost.length === 1 ? 'action is' : 'actions are'} still waiting for a receipt. The connection coming back is not an outcome.`
     }
   }
   return null
