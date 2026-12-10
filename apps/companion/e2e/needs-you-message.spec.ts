@@ -1008,7 +1008,10 @@ test('with no composer drawn the message on the session rests above the platform
   ).not.toBe('')
   // The composer's foot grows by the inset when the page next lays out, and the message then measures its new reach.
   await expect
-    .poll(async () => (await readings()).aboveComposer, { message: 'the message rests above the composer' })
+    .poll(async () => (await readings()).aboveComposer, {
+      message: 'the message rests above the composer',
+      timeout: 500
+    })
     .toBeGreaterThanOrEqual(-0.5)
 
   // The composer stops being drawn: the message goes on resting above what stands at the screen's foot.
