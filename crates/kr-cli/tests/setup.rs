@@ -3442,10 +3442,12 @@ fn account_runs() -> Vec<AccountRun> {
             ]),
             as_it_is,
         ),
+        // No host has run on this account and the run does not start one: the start step is
+        // skipped. A run that starts the host makes the identity before the sign-in step.
         (
             "no-identity",
             Closes::FirstFix,
-            asking(),
+            skipping(&["start"]),
             Stand::new(),
             with_no_identity,
         ),
