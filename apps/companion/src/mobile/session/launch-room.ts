@@ -12,12 +12,20 @@
  */
 export const LEAST_ROWS = 7
 
-/** The terminal's room as it stands, in rows. */
+/**
+ * Two heights that differ by less than this are one height. The layout measures in 64ths of a pixel,
+ * so a real shortfall is at least twice this, and what a sum of fractions leaves over is far below it.
+ */
+const SAME_HEIGHT = 1 / 128
+
+/** The terminal's room as it stands, in pixels, as the layout measures it. */
 export interface RowRoom {
-  /** The terminal's rows now. */
-  readonly rows: number
-  /** The rows of the terminal that the row of agent starts takes where it stands. */
+  /** The height of the terminal's pane as it is drawn now: with the row where it stands, without it where it is gone. */
+  readonly pane: number
+  /** What the row takes of the pane's height where it stands: its own height and the gap that follows it. */
   readonly taken: number
+  /** The height of one terminal row. */
+  readonly rowHeight: number
 }
 
 /** What the weighing reads. */
@@ -31,14 +39,19 @@ export interface RowWeight {
 }
 
 /**
- * Whether the row gives way. While a keyboard stands it does, whatever the room. With none, the answer
- * comes from the room the terminal has without the row and from the row's own height, never from the
- * room with it: with the row standing its rows are given back first, so a standing row and a gone one
- * are weighed alike and the answer does not turn with the row's coming and going.
+ * Whether the row gives way. While a keyboard stands it does, whatever the room. With none, the
+ * terminal keeps `LEAST_ROWS` rows with the row, or the row gives way.
+ *
+ * The room the terminal keeps with the row is one height for one layout, whether the row is drawn or
+ * not. Where the row stands, the pane has that height already. Where it is gone, the pane has the
+ * row's room as well, and the row's take comes off once. No rows are counted and given back, and no
+ * height is added to the pane to be taken off again: each answer is one comparison of heights in
+ * pixels, so a standing row and a gone one are weighed alike and the answer does not turn with the
+ * row's coming and going.
  */
 export function rowGivesWay({ keyboardUp, standing, room }: RowWeight): boolean {
   if (keyboardUp) return true
   if (room === null) return false
-  const without = standing ? room.rows + room.taken : room.rows
-  return without - room.taken < LEAST_ROWS
+  const kept = standing ? room.pane : room.pane - room.taken
+  return kept < LEAST_ROWS * room.rowHeight - SAME_HEIGHT
 }
