@@ -345,13 +345,20 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   // stands in the phone's stack of open surfaces as one item, under the sheets and the settings,
   // which stand there themselves: a Back closes what is on top first and leaves the place with the
   // next. The ways out that the application has of its own (the bar's control, the bottom bar) only
-  // change the place, and the item goes with the way back.
+  // change the place, and the item goes with the way back. The account page gives back the screen it
+  // was opened over, which is another place with a way back: the item stands again for that screen,
+  // so that the next Back leaves it too.
   const withWayBack = inSession || inVoice || inDrafts || inAccount
   const comeBackTo = place.from
-  useBackItem(BACK_LAYER.place, withWayBack, () => {
-    if (inAccount) setPlace(comeBackTo ?? { tab: 'attention' })
-    else setPlace({ tab: 'sessions' })
-  })
+  useBackItem(
+    BACK_LAYER.place,
+    withWayBack,
+    () => {
+      if (inAccount) setPlace(comeBackTo ?? { tab: 'attention' })
+      else setPlace({ tab: 'sessions' })
+    },
+    shownKey
+  )
 
   const openSettings = useCallback(() => {
     setSettings(true)

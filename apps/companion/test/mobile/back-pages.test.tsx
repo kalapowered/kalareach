@@ -8,6 +8,7 @@
 
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
@@ -164,6 +165,25 @@ describe('the account’s deletion flow', () => {
     for (const [name, spy] of Object.entries(flow.spies)) {
       expect(spy, name).not.toHaveBeenCalled()
     }
+    expect(controls.appLeft.count).toBe(0)
+  })
+
+  it('goes from the organisations back to the code, and the next Back cancels at the code', () => {
+    const { port, controls } = fakeHost()
+    const acknowledging = flowAt({ name: 'acknowledge', organisations: ORGANISATIONS })
+    const atTheCode = flowAt({ name: 'code' })
+    const tree = (flow: DeletionFlow): ReactNode => (
+      <BackStackProvider source={port}>
+        <DeleteAccount flow={flow} surface="android" />
+      </BackStackProvider>
+    )
+    const shown = render(tree(acknowledging))
+    pressBack(controls)
+    expect(acknowledging.spies.back).toHaveBeenCalledTimes(1)
+    // The step has changed in the same surface: the next Back is for the code, not passed on.
+    shown.rerender(tree(atTheCode))
+    pressBack(controls)
+    expect(atTheCode.spies.cancel).toHaveBeenCalledTimes(1)
     expect(controls.appLeft.count).toBe(0)
   })
 
