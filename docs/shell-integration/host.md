@@ -236,8 +236,10 @@ not checked. The member's own text lists what no check covers. The worker reads 
 integration version the bridge declared at its handshake (version 2 or later has the check), so a
 bridge of an earlier version and a session with no managed bridge state nothing, and the member is
 then absent. The host sends a `command` launch to a reader that states no check all the same, since
-the member is advice, and the PowerShell reader reaches the same end by writing the application's own
-path.
+the member is advice. The PowerShell reader resolves the first element as an application: for a
+`command` launch that is an application named `command`, and where there is none it refuses the
+launch and never takes the prefix away. PowerShell needs the program itself as the first element, and
+writes that application's own path where another kind of command shadows it.
 
 How the connection stands to the input is a fact about that connection. A connection that holds an
 attachment with the input lease reads `held_here`, which is the only connection a launch is
