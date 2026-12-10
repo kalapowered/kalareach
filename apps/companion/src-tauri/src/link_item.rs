@@ -108,8 +108,9 @@ impl fmt::Debug for LinkFacts {
 
 /// Why this phone does not offer an item, or does not open it.
 ///
-/// The first group is the address's own: the item is shown as plain text with no control that opens
-/// it. The second group is the item's state on the computer. The third is what an open can come to.
+/// The first group is the address's own: the page says a sentence by kind, offers Dismiss and shows
+/// no address. The second group is the item's state on the computer. The third is what an open can
+/// come to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LinkRefusalKind {
@@ -156,33 +157,19 @@ pub enum LinkRefusalKind {
     NotBuilt,
 }
 
-/// A refusal, with the address as plain text where the address itself is what was refused.
-///
-/// The text is for the page to draw as text. No command takes it back, so it opens nothing.
-#[derive(Clone, PartialEq, Eq, Serialize)]
+/// A refusal. It carries its kind alone: an address that broke a rule never reaches the page, in
+/// any form, so the person never has to judge such a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct LinkRefusal {
     /// Why.
     pub kind: LinkRefusalKind,
-    /// The address as text, for the refusals of the address's own group; absent for the others.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
-impl fmt::Debug for LinkRefusal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("LinkRefusal")
-            .field("kind", &self.kind)
-            .field("text", &self.text.as_ref().map(|_| "<address>"))
-            .finish()
-    }
 }
 
 impl LinkRefusal {
-    /// A refusal that names no text.
+    /// A refusal of this kind.
     #[must_use]
     pub const fn of(kind: LinkRefusalKind) -> Self {
-        Self { kind, text: None }
+        Self { kind }
     }
 }
 
