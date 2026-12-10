@@ -1548,8 +1548,8 @@ mod tests {
     ///
     /// One probe before the first child applies a profile that refuses nothing: a sandbox inside a
     /// sandbox cannot take a profile. Where the system has no `sandbox-exec`, or it cannot apply a
-    /// profile here, or the scratch directory's path cannot be written in the profile, the case says
-    /// so and stands down.
+    /// profile here, or the scratch directory's path cannot be written in the profile, the case
+    /// says so and stands down.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_refused_directory_on_the_way_is_reported_off_a_device_and_so_is_a_refused_last_one() {
