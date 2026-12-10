@@ -2847,8 +2847,8 @@ pub(crate) fn open_host_path(
         byte_len: metadata.len(),
         modified_ms,
     };
-    Ok(OpenedHostFile {
-        file: AuthorisedFile {
+    Ok(OpenedHostFile::new(
+        AuthorisedFile {
             environment_id,
             file,
             identity: facts.identity,
@@ -2856,7 +2856,7 @@ pub(crate) fn open_host_path(
             policy: ObjectPolicy::ReadableFile,
         },
         facts,
-    })
+    ))
 }
 
 /// Splits an absolute host path into the root it starts from and the names beneath it.

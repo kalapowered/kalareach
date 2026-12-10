@@ -114,12 +114,38 @@ pub struct HostFileFacts {
 }
 
 /// A regular file of the host, opened, with the facts that were read from its handle.
+///
+/// The two are made together by the open and cannot be paired by a caller: there is no way to give
+/// one open's handle the facts of another, or to change the facts that came with a handle.
 #[derive(Debug)]
 pub struct OpenedHostFile {
-    /// The open handle, ready to be read.
-    pub file: AuthorisedFile,
-    /// The facts read when it was opened.
-    pub facts: HostFileFacts,
+    file: AuthorisedFile,
+    facts: HostFileFacts,
+}
+
+impl OpenedHostFile {
+    /// Pairs a handle with the facts that were read from that same handle.
+    pub(crate) const fn new(file: AuthorisedFile, facts: HostFileFacts) -> Self {
+        Self { file, facts }
+    }
+
+    /// Returns the facts that were read from the handle when it was opened.
+    #[must_use]
+    pub const fn facts(&self) -> HostFileFacts {
+        self.facts
+    }
+
+    /// Returns the open handle, ready to be read.
+    #[must_use]
+    pub const fn file(&self) -> &AuthorisedFile {
+        &self.file
+    }
+
+    /// Takes the handle and its facts apart, for a caller that reads the file.
+    #[must_use]
+    pub fn into_parts(self) -> (AuthorisedFile, HostFileFacts) {
+        (self.file, self.facts)
+    }
 }
 
 /// Opens a regular file of the host by its absolute path, within a deadline.
@@ -330,31 +356,40 @@ mod tests {
         std::fs::write(&path, b"offered bytes").expect("a file");
         let opened = open(&path).await.expect("a regular file opens");
         let plain = std::fs::metadata(&path).expect("a second reading");
-        assert_eq!(opened.facts.byte_len, plain.len());
-        assert_eq!(opened.facts.byte_len, 13);
+        let facts = opened.facts();
+        assert_eq!(facts.byte_len, plain.len());
+        assert_eq!(facts.byte_len, 13);
         let modified = plain
             .modified()
             .expect("a modification time")
             .duration_since(std::time::UNIX_EPOCH)
             .expect("a time after 1970");
         assert_eq!(
-            opened.facts.modified_ms,
+            facts.modified_ms,
             i64::try_from(modified.as_millis()).expect("milliseconds that fit")
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt as _;
 
-            assert_eq!(opened.facts.identity.device, plain.dev());
-            assert_eq!(opened.facts.identity.file_id, plain.ino());
+            assert_eq!(facts.identity.device, plain.dev());
+            assert_eq!(facts.identity.file_id, plain.ino());
         }
-        assert_eq!(opened.facts.identity, opened.file.identity());
-        assert_eq!(opened.facts.byte_len, opened.file.byte_len());
+        assert_eq!(facts.identity, opened.file().identity());
+        assert_eq!(facts.byte_len, opened.file().byte_len());
+        let (file, parted) = opened.into_parts();
+        assert_eq!(parted, facts);
         // The handle is the file that was read about, and it reads from the start.
+        let mut handle = file.into_handle();
         let mut content = String::new();
-        std::io::Read::read_to_string(&mut opened.file.into_handle(), &mut content)
-            .expect("the handle reads");
+        std::io::Read::read_to_string(&mut handle, &mut content).expect("the handle reads");
         assert_eq!(content, "offered bytes");
+        // The handle was opened for reading alone: a write through it fails.
+        assert!(std::io::Write::write(&mut handle, b"changed").is_err());
+        assert_eq!(
+            std::fs::read(&path).expect("the file reads"),
+            b"offered bytes"
+        );
     }
 
     #[tokio::test]
@@ -365,7 +400,7 @@ mod tests {
         let opened = open_host_file(environment(), text(&path), ANSWERS_WITHIN)
             .await
             .expect("a regular file opens");
-        assert_eq!(opened.facts.byte_len, 1);
+        assert_eq!(opened.facts().byte_len, 1);
     }
 
     #[cfg(unix)]
@@ -493,7 +528,7 @@ mod tests {
                 .await
                 .unwrap_or_else(|refusal| panic!("{name} should open: {refusal}"));
             assert_eq!(
-                opened.facts.byte_len,
+                opened.facts().byte_len,
                 u64::try_from(name.len()).expect("a size")
             );
         }
@@ -504,7 +539,7 @@ mod tests {
         )
         .expect("a file");
         let inner = base.join("a folder: with a colon").join("inner file.txt");
-        assert_eq!(open(&inner).await.expect("opens").facts.byte_len, 2);
+        assert_eq!(open(&inner).await.expect("opens").facts().byte_len, 2);
     }
 
     #[tokio::test]
@@ -714,7 +749,10 @@ mod tests {
         until("the late job's end", || gate.standing() == 0).await;
         // A new open on the same gate answers as before.
         let again = open_with(&gate, &path, ANSWERS_WITHIN, || {}).await;
-        assert_eq!(again.expect("an open after the late one").facts.byte_len, 4);
+        assert_eq!(
+            again.expect("an open after the late one").facts().byte_len,
+            4
+        );
     }
 
     #[tokio::test]
