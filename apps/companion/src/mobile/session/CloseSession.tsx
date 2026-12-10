@@ -11,8 +11,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
-import { failureMessage } from '../../host/port'
-import { answeredState, outcomeMessage, type Answer } from '../../model/receipts'
+import { failureMessage, isHostError } from '../../host/port'
+import { answeredState, leavesOutcomeUnknown, outcomeMessage, type Answer } from '../../model/receipts'
 import './close-session.css'
 
 /** The room a control has, in points, at the least. */
@@ -47,8 +47,6 @@ function notApplied(result: Answer): { readonly reason: string; readonly way: st
       return { reason, way: ' Cancel keeps the session.' }
     case 'not_taken':
       return { reason, way: ' Try again.' }
-    case 'unknown':
-      return { reason, way: ' The list shows it.' }
     default:
       return { reason, way: '' }
   }
@@ -198,14 +196,20 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       setClosing(false)
       return true
     }
+    // One way for a close that left and of which nobody knows what became: the sheet goes, one message
+    // says so, and nothing is sent again without the person. The time limit, an answer that settles
+    // nothing and a failure of the wait after the request left all end here.
+    const leftUnknown = (): void => {
+      if (stillHere()) setOpen(false)
+      say(UNKNOWN_WORDS, 'neutral')
+    }
     attempt.timer = setTimeout(() => {
       if (!end()) return
       if (!attempt.sent) {
         notClosed(NOT_CLOSED_WORDS)
         return
       }
-      if (stillHere()) setOpen(false)
-      say(UNKNOWN_WORDS, 'neutral')
+      leftUnknown()
     }, UNANSWERED_MS)
     pressed.current = true
     setClosing(true)
@@ -231,6 +235,10 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         (answered) => {
           if (answered === undefined || !end()) return
           const { result, number } = answered
+          if (answeredState(result) === 'unknown') {
+            leftUnknown()
+            return
+          }
           if (answeredState(result) !== 'applied') {
             const { reason, way } = notApplied(result)
             notClosed(reason, way)
@@ -245,7 +253,11 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           }
         },
         (failure: unknown) => {
-          if (end()) notClosed(failureMessage(failure))
+          if (!end()) return
+          // A request that left and failed in a way that is not the host's own refusal may have been
+          // taken, so it is no more known than one that got no answer.
+          if (attempt.sent && (!isHostError(failure) || leavesOutcomeUnknown(failure))) leftUnknown()
+          else notClosed(failureMessage(failure))
         }
       )
   }
