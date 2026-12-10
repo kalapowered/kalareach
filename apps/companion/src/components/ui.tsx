@@ -1602,13 +1602,15 @@ export function Sheet({
   readonly returnTo?: RefObject<HTMLElement | null>
   /**
    * Whether the surface may not be dismissed now, as while a request that it started is still out.
-   * Nothing dismisses it for as long as this is set: a drag does not move it, its cross is disabled,
-   * and the scrim and Escape ask nothing of `onClose`.
+   * Nothing of its own dismisses it for as long as this is set: a drag does not move it, its cross is
+   * disabled, and the scrim and Escape ask nothing of `onClose`. The platform's Back (`backEntry`) is
+   * not one of its own controls: it closes the surface, held or not.
    */
   readonly held?: boolean
   /**
    * Whether the surface, while it is open, holds one entry of the history, so that the platform's
-   * Back closes it and nothing else. The phone's sheets set it; the desktop's do not.
+   * Back closes it and nothing else, even while it is `held`. The phone's sheets set it; the
+   * desktop's do not.
    */
   readonly backEntry?: boolean
 }): ReactNode {
@@ -1653,7 +1655,9 @@ export function Sheet({
     onClose()
   }, [onClose, held])
 
-  useSheetBackEntry(open && backEntry, close, held)
+  // The platform's Back is not held: it closes the surface even while `held` is set, and the owner of
+  // what is out says its outcome in passing.
+  useSheetBackEntry(open && backEntry, onClose)
 
   // Back to where it sits from wherever it is on the screen now, with the velocity it has.
   const returnToRest = useCallback(

@@ -794,6 +794,13 @@ export interface FakeHostControls {
   withCreateAnswer(answer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held'): void
   /** Makes the sessions of the held creations and answers them, as a host that was slow would. */
   answerHeldCreates(): void
+  /**
+   * Changes what the host does with a session close: `applied` closes at once; `held` closes it only
+   * when `answerHeldCloses` is called.
+   */
+  withCloseAnswer(answer: 'applied' | 'held'): void
+  /** Closes the sessions of the held closes and answers them, as a host that was slow would. */
+  answerHeldCloses(): void
   /** Every session creation the interface asked for, as it asked. */
   readonly sessionCreates: readonly SessionCreateParams[]
   /**
@@ -1515,6 +1522,8 @@ export function fakeHost(
   const sessionCreates: SessionCreateParams[] = []
   let createAnswer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held' = 'applied'
   const heldCreates: (() => void)[] = []
+  let closeAnswer: 'applied' | 'held' = 'applied'
+  const heldCloses: (() => void)[] = []
   let qualifiedShell = true
   let defaultShell: NonNullable<HostInfoResult['default_shell_mode']> = {
     mode: 'managed',
@@ -2539,16 +2548,28 @@ export function fakeHost(
         exit_status: null,
         reason: 'requested'
       } as unknown as ClosureRecord
-      emit({
-        stream_id: `session_state:${sessionId}`,
-        sequence: '1',
-        body: { kind: 'session_closed', session_id: sessionId }
-      })
-      return Promise.resolve({
-        receipt: receipt(nextActionId(), 'applied', 'session.close'),
-        action_id: null,
-        value: closure
-      })
+      // The close is done, and its event said, when the host answers: at once, or where it was held,
+      // when `answerHeldCloses` is called.
+      const answered = (): { receipt: Receipt; action_id: null; value: ClosureRecord } => {
+        emit({
+          stream_id: `session_state:${sessionId}`,
+          sequence: '1',
+          body: { kind: 'session_closed', session_id: sessionId }
+        })
+        return {
+          receipt: receipt(nextActionId(), 'applied', 'session.close'),
+          action_id: null,
+          value: closure
+        }
+      }
+      if (closeAnswer === 'held') {
+        return new Promise<ReturnType<typeof answered>>((resolve) => {
+          heldCloses.push(() => {
+            resolve(answered())
+          })
+        })
+      }
+      return Promise.resolve(answered())
     },
 
     sessionDescribe: (params) =>
@@ -4404,6 +4425,12 @@ export function fakeHost(
     },
     answerHeldCreates() {
       for (const answer of heldCreates.splice(0)) answer()
+    },
+    withCloseAnswer(answer) {
+      closeAnswer = answer
+    },
+    answerHeldCloses() {
+      for (const answer of heldCloses.splice(0)) answer()
     },
     setInboxHosts(hosts) {
       inboxHosts = hosts

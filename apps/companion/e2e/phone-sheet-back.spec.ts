@@ -4,7 +4,8 @@
  * The sheet that starts a session and a session's sheet of actions each hold one history entry while
  * they are open. A Back closes that sheet and leaves the place or the session where it is; a sheet
  * closed by its own cross takes its entry away, so that the next Back is the place's own; and while
- * the host is being asked about a start the sheet may not close, so a Back leaves it standing.
+ * the host is being asked its own controls are held, but a Back still closes the sheet, and the answer
+ * is said in passing.
  *
  * It runs on the Android surface at 390 by 844 and at 320 by 568. The scripted host stands in for
  * native code.
@@ -118,7 +119,7 @@ for (const size of SIZES) {
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
     })
 
-    test('leaves the sheet that starts a session standing while the host is asked, and the Back after the answer leaves the new session', async ({
+    test('closes the sheet that starts a session on a Back while the host is asked, and the place stays, and the answer is said in passing', async ({
       page
     }) => {
       await openPlace(page, size)
@@ -132,18 +133,42 @@ for (const size of SIZES) {
       await expect(page.getByRole('button', { name: 'Close new session' })).toBeDisabled()
 
       await page.goBack()
-      await expect(page.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
-      await expect.poll(() => entryKind(page), { message: 'the entry is put back' }).toBe('sheet')
+      await expect.poll(() => entryKind(page), { message: 'no entry of the sheet is put back' }).not.toBe('sheet')
 
-      // The answer comes: the sheet goes and the new session opens, and a Back leaves that session.
+      // The answer comes after the person left the sheet: one message says it, the place stays, and
+      // nothing was sent again.
       await page.evaluate(() => {
         window.krTestHost?.answerHeldCreates()
       })
-      await expect(page.locator('.m-session')).toBeVisible()
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
-      await page.goBack()
+      await expect(page.getByText(/^Session \d+ started\.$/).first()).toBeVisible()
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
+      await expect(page.locator('.m-session')).toHaveCount(0)
+      expect(await page.evaluate(() => window.krTestHost?.sessionCreates.length)).toBe(1)
+    })
+
+    test('closes a session’s sheet of actions on a Back while a close is on its way, and the answer is said in passing', async ({
+      page
+    }) => {
+      await openSession(page, size)
+      await page.evaluate(() => {
+        window.krTestHost?.withCloseAnswer('held')
+      })
+      await openActions(page)
+      await page.getByRole('button', { name: 'Close session' }).click()
+      await page.getByTestId('close-session-confirm').click()
+      await expect(page.getByRole('button', { name: 'Dismiss the question' })).toBeDisabled()
+
+      await page.goBack()
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect.poll(() => entryKind(page), { message: 'no entry of the sheet is put back' }).not.toBe('sheet')
+
+      // The answer comes after the person left the sheet: one message says the session closed.
+      await page.evaluate(() => {
+        window.krTestHost?.answerHeldCloses()
+      })
+      await expect(page.getByText(/^Session \d+ closed\.$/).first()).toBeVisible()
     })
   })
 }

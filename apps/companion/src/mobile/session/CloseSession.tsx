@@ -7,7 +7,15 @@
  * list of sessions with a message in passing; a refusal is said in the sheet, which stays.
  */
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode
+} from 'react'
 
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
@@ -101,6 +109,17 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   const controls = useRef<HTMLDivElement | null>(null)
   const [closing, setClosing] = useState(false)
   const pressed = useRef(false)
+  // Which time the sheet has been open: each close of it ends the time, so that an outcome that comes
+  // after the person left the sheet (by the platform's Back, while the close was out) is told from one
+  // that comes while they are in it.
+  const sitting = useRef(0)
+  useLayoutEffect(() => {
+    if (!open) return undefined
+    const counter = sitting
+    return () => {
+      counter.current += 1
+    }
+  }, [open])
   const [refusal, setRefusal] = useState<string | null>(null)
   const opener = useRef<HTMLButtonElement | null>(null)
   const size = Math.max(LEAST_TARGET, target)
@@ -147,10 +166,11 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   // session that goes on the opening, and is not offered until then.
   if (!holdsClose || grantId !== null) return null
 
-  // The sheet is dismissed by its own controls, by a drag and by the escape key. It holds while a
-  // close is on its way: the person has not dismissed what is being asked of the host.
+  // The sheet is dismissed by its own controls, by a drag and by the escape key, which it holds while a
+  // close is on its way: the person has not dismissed what is being asked of the host. The platform's
+  // Back is not held: it closes the sheet, and the outcome of the close is said in passing.
   const shut = (): void => {
-    if (!closing) setOpen(false)
+    setOpen(false)
   }
 
   // Closes the session once: the session is read for its epoch and its number, which the close names.
@@ -167,10 +187,14 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
       return
     }
     const stillHere = (): boolean => openings.isCurrent(sessionId, opening)
+    // Whether the person is still in the sheet they pressed in: on the screen of this opening, and
+    // not gone from the sheet since (by the platform's Back).
+    const mine = sitting.current
+    const inTheSheet = (): boolean => stillHere() && sitting.current === mine
     // What a close that was not done says: in the sheet while the person is in it (with the way on,
     // where the words have one), and as a message in passing where they are not, with the reason alone.
     const notClosed = (inSheet: string, inPassing = inSheet): void => {
-      if (stillHere()) setRefusal(inSheet)
+      if (inTheSheet()) setRefusal(inSheet)
       else say(inPassing, 'danger')
     }
     // The press is one attempt. Its answer or the time it may take ends it, whichever comes first,
