@@ -112,7 +112,9 @@ for (const size of CASES) {
 
       const question = page.getByRole('dialog', { name: 'Close this session?' })
       await expect(question).toBeVisible()
-      await expect(question).toContainText(/Its terminal on .+ ends\. Claude Code stops, and its work ends\./)
+      await expect(question).toContainText(
+        /Its terminal on .+ ends\. (A program that runs in it stops\.|.+ stops, and its work ends\.)/
+      )
       const confirm = question.getByRole('button', { name: 'Close session', exact: true })
       const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
       await expectReached(confirm, TARGET[surface])

@@ -430,6 +430,8 @@ describe('a close that is on its way', () => {
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not closed. The screen was left.')
     })
+    // Every message that was said, not only the last: this one was said once.
+    expect(spoken).toEqual(['Not closed. The screen was left.'])
     expect(closes).toHaveLength(0)
     expect(onClosed).not.toHaveBeenCalled()
   })
@@ -448,6 +450,7 @@ describe('a close that is on its way', () => {
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
     })
+    expect(spoken).toEqual([`Session ${read.session.display_number} closed.`])
     expect(onClosed).not.toHaveBeenCalled()
   })
 
@@ -475,6 +478,7 @@ describe('a close that is on its way', () => {
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
     })
+    expect(spoken).toEqual(['A share holds this session.'])
     expect(onClosed).not.toHaveBeenCalled()
   })
 })
@@ -509,6 +513,7 @@ describe('a close that is never answered', () => {
     expect(screen.getByTestId('said').textContent).toBe(
       'Not known whether the session closed. The list shows it.'
     )
+    expect(spoken).toEqual(['Not known whether the session closed. The list shows it.'])
     expect(onClosed).not.toHaveBeenCalled()
     expect(closes).toHaveLength(1)
   })
