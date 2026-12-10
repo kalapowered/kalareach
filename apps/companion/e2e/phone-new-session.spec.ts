@@ -247,7 +247,7 @@ for (const surface of ['ios', 'android'] as const) {
       window.krTestHost?.withCreateAnswer('window_failed')
     })
     await openSheet(page)
-    await page.getByRole('switch', { name: 'Open a terminal window on the computer' }).click()
+    await page.getByRole('switch', { name: 'Window on the computer' }).click()
     await page.getByRole('button', { name: 'Start' }).click()
 
     await expect(page.locator('.m-session')).toBeVisible()
@@ -357,7 +357,7 @@ for (const surface of ['ios', 'android'] as const) {
   }) => {
     await openPlace(page, surface, SIZES[0])
     await openSheet(page)
-    const toggle = page.getByRole('switch', { name: 'Open a terminal window on the computer' })
+    const toggle = page.getByRole('switch', { name: 'Window on the computer' })
     await expect(toggle).toHaveAttribute('aria-checked', 'false')
     await toggle.click()
     await expect(toggle).toHaveAttribute('aria-checked', 'true')
@@ -369,7 +369,7 @@ for (const surface of ['ios', 'android'] as const) {
     // The choice is this phone's: the application read again finds the switch where it was left.
     await openPlace(page, surface, SIZES[0])
     await openSheet(page)
-    await expect(page.getByRole('switch', { name: 'Open a terminal window on the computer' })).toHaveAttribute(
+    await expect(page.getByRole('switch', { name: 'Window on the computer' })).toHaveAttribute(
       'aria-checked',
       'true'
     )

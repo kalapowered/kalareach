@@ -124,7 +124,7 @@ async function openSheet(): Promise<HTMLElement> {
 }
 
 const START = { name: 'Start' } as const
-const WINDOW = { name: 'Open a terminal window on the computer' } as const
+const WINDOW = { name: 'Window on the computer' } as const
 
 /** Takes the clock in hand: the page's timers, so that the wait for an answer is the case's to pass. */
 function takeTheClock(): void {
