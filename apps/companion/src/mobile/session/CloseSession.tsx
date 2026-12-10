@@ -4,7 +4,9 @@
  * The bar of the session screen carries one control, `Session actions`, that opens a sheet with one
  * action for now: `Close session`. The action asks first, since it ends the session's terminal on the
  * computer and stops a program that runs in it. The host decides: an applied close leads back to the
- * list of sessions with a message in passing; a refusal is said in the sheet, which stays.
+ * list of sessions with a message in passing; a refusal is said in the sheet, which stays. Where the
+ * person left the sheet before the host answered, each outcome is one message in passing: nothing is
+ * written into the sheet, it is not closed again if it was opened anew, and nothing leads anywhere.
  */
 
 import {
@@ -215,9 +217,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     // One way for a close that left and of which nobody knows what became: the sheet goes, one message
     // says so, and nothing is sent again without the person. The time limit, an answer that is not yet
     // an outcome or settles nothing, and a failure after the request left that is not proven to be the
-    // host's own refusal all end here.
+    // host's own refusal all end here. A sheet that the person left, or opened again, is not touched.
     const leftUnknown = (): void => {
-      if (stillHere()) setOpen(false)
+      if (inTheSheet()) setOpen(false)
       say(UNKNOWN_WORDS, 'neutral')
     }
     attempt.timer = setTimeout(() => {
@@ -264,7 +266,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
             leftUnknown()
             return
           }
-          if (stillHere()) {
+          // Where the person left the sheet (by the platform's Back, or by leaving the screen) the close
+          // is said once and nothing moves them: they stay on the screen they chose.
+          if (inTheSheet()) {
             setOpen(false)
             say(`Session ${number} closed.`, 'success')
             onClosed()

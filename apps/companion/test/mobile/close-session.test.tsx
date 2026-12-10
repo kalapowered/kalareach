@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
 import { AppProvider, useApp } from '../../src/app/state'
+import { BackStackProvider } from '../../src/components/back-stack'
 import { FakeHostError, fakeHost } from '../../src/host/fake'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 
@@ -21,37 +22,9 @@ const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 const OPENING = 'opening-one'
 const UNANSWERED_MS = 20_000
 
-/**
- * Lets the pop that a sheet asks for as it leaves arrive, before the next case begins. The history
- * drops a pop that is still on its way when an entry is pushed, and the sheets count the pops they
- * asked for: a case that opened a sheet straight after the one before it left one pop counted that
- * never arrived, and a later Back that the person makes was then taken for it and closed nothing.
- */
-async function historySettled(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => {
-      const listening = new AbortController()
-      // A case that left no sheet standing has no pop on its way: the wait ends by itself.
-      const timer = setTimeout(() => {
-        listening.abort()
-        resolve()
-      }, 50)
-      window.addEventListener(
-        'popstate',
-        () => {
-          clearTimeout(timer)
-          resolve()
-        },
-        { once: true, signal: listening.signal }
-      )
-    })
-  })
-}
-
-afterEach(async () => {
+afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
-  await historySettled()
 })
 
 type Host = ReturnType<typeof fakeHost>
@@ -172,15 +145,17 @@ function draw(
   }
   render(
     <AppProvider port={port}>
-      <Opened host={host} session={session} token={OPENING} grantId={given.grantId ?? null} />
-      <CloseSession
-        sessionId={session}
-        holdsClose={given.holdsClose ?? true}
-        target={44}
-        onClosed={onClosed}
-      />
-      <Moves session={session} />
-      <Said />
+      <BackStackProvider source={port}>
+        <Opened host={host} session={session} token={OPENING} grantId={given.grantId ?? null} />
+        <CloseSession
+          sessionId={session}
+          holdsClose={given.holdsClose ?? true}
+          target={44}
+          onClosed={onClosed}
+        />
+        <Moves session={session} />
+        <Said />
+      </BackStackProvider>
     </AppProvider>
   )
   const hold = (which: 'read' | 'close'): (() => void) => {
@@ -665,25 +640,31 @@ describe('the sheet while a close is on its way', () => {
   })
 })
 
+/** Presses the platform's Back, as the host delivers it to the page. */
+function pressBack(host: Host): void {
+  act(() => {
+    host.controls.pressBack()
+  })
+}
+
 describe('the platform’s back, with the sheet of actions open', () => {
   it('closes the sheet, and the session and its control stay', async () => {
-    const { onClosed } = draw()
+    const { host, onClosed } = draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
     const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-presentation', 'here')
     })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(host)
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull()
     })
     expect(onClosed).not.toHaveBeenCalled()
+    expect(host.controls.appLeft.count).toBe(0)
     expect(screen.getByRole('button', { name: 'Session actions' })).toBeInTheDocument()
   })
 
-  it('closes the sheet on a Back while a close is on its way, and says that it was closed once, in passing', async () => {
+  it('closes the sheet on a Back while a close is on its way, says that it was closed once, and moves nobody', async () => {
     const { host, hold, closes, onClosed } = draw()
     const read = await host.port.sessionRead({ session_id: SESSION })
     await ask()
@@ -696,9 +677,7 @@ describe('the platform’s back, with the sheet of actions open', () => {
     await waitFor(() => {
       expect(closes).toHaveLength(1)
     })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(host)
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
@@ -708,11 +687,12 @@ describe('the platform’s back, with the sheet of actions open', () => {
     })
     expect(spoken).toEqual([`Session ${read.session.display_number} closed.`])
     expect(closes).toHaveLength(1)
-    expect(onClosed).toHaveBeenCalledTimes(1)
+    // The person chose to stay on the session screen: an applied close does not lead them away.
+    expect(onClosed).not.toHaveBeenCalled()
   })
 
   it('says a refusal once, in passing and with the reason alone, where a Back closed the sheet while the close was out', async () => {
-    const { hold, closes, onClosed } = draw({
+    const { host, hold, closes, onClosed } = draw({
       answer: (done) =>
         ({
           ...done,
@@ -733,9 +713,7 @@ describe('the platform’s back, with the sheet of actions open', () => {
     await waitFor(() => {
       expect(closes).toHaveLength(1)
     })
-    act(() => {
-      window.history.back()
-    })
+    pressBack(host)
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
@@ -744,26 +722,136 @@ describe('the platform’s back, with the sheet of actions open', () => {
       expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
     })
     expect(spoken).toEqual(['A share holds this session.'])
+    // Nothing is written into the closed sheet: it shows no refusal where it is opened again.
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
   })
 
-  it('takes its entry away when its cross closes it, so that no stray entry stays', async () => {
-    const before: unknown = window.history.state
-    draw()
+  it('takes no item from the stack once its cross has closed it: the next Back leaves the application', async () => {
+    const { host } = draw()
     fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
     const sheet = await screen.findByRole('dialog', { name: 'Session actions' })
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-presentation', 'here')
     })
-    expect(window.history.state).toEqual({ kr: 'sheet' })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Dismiss the actions' }))
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Session actions' })).toBeNull()
     })
+    pressBack(host)
     await waitFor(() => {
-      expect(window.history.state).toEqual(before)
+      expect(host.controls.appLeft.count).toBe(1)
     })
+  })
+})
+
+/** Opens the sheet of actions again, after a Back closed it, and waits until it is at rest. */
+async function reopen(): Promise<HTMLElement> {
+  fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+  await screen.findByTestId('close-session-action')
+  const sheet = screen.getByTestId('sheet')
+  await waitFor(() => {
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    expect(sheet).toHaveAttribute('data-presentation', 'here')
+  })
+  return sheet
+}
+
+describe('an answer that comes after the sheet was closed by a Back and opened again', () => {
+  /**
+   * Presses Close session, closes the sheet by a Back while the close is out, and opens the sheet again.
+   * `wait`, where a case holds the time limit, is read just before the press, so that the case can
+   * fire the limit that the press armed.
+   */
+  async function backedOutAndBack(
+    given: Parameters<typeof draw>[0] = {},
+    wait?: ReturnType<typeof bounded>
+  ): Promise<
+    ReturnType<typeof draw> & {
+      readonly sheet: HTMLElement
+      readonly release: () => void
+      readonly armedBefore: number
+    }
+  > {
+    const drawn = draw(given)
+    await ask()
+    const first = screen.getByTestId('sheet')
+    await waitFor(() => {
+      expect(first).toHaveAttribute('data-presentation', 'here')
+    })
+    const release = drawn.hold('close')
+    const armedBefore = wait?.armed() ?? 0
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(drawn.closes).toHaveLength(1)
+    })
+    pressBack(drawn.host)
+    await waitFor(() => {
+      expect(first).toHaveAttribute('data-open', 'false')
+    })
+    const sheet = await reopen()
+    return { ...drawn, sheet, release, armedBefore }
+  }
+
+  it('leaves the sheet open and the person where they are where the close was applied, and says so once', async () => {
+    const { host, closes, onClosed, sheet, release } = await backedOutAndBack()
+    const read = await host.port.sessionRead({ session_id: SESSION })
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
+    })
+    expect(spoken).toEqual([`Session ${read.session.display_number} closed.`])
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    expect(onClosed).not.toHaveBeenCalled()
+    expect(closes).toHaveLength(1)
+  })
+
+  it('writes no refusal into the sheet that was opened again, and says it once in passing', async () => {
+    const { release, closes, onClosed } = await backedOutAndBack({
+      answer: (done) =>
+        ({
+          ...done,
+          receipt: {
+            ...done.receipt,
+            state: 'refused',
+            error: { code: 'PERMISSION_DENIED', message: 'a share holds this session' }
+          }
+        }) as unknown as Closed
+    })
+    release()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
+    })
+    expect(spoken).toEqual(['A share holds this session.'])
+    expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+    // The question that the person asks next starts clean: the old answer wrote nothing for it to show.
+    fireEvent.click(screen.getByTestId('close-session-action'))
+    await screen.findByTestId('close-session-words')
+    expect(screen.queryByTestId('close-session-refusal')).toBeNull()
+    expect(closes).toHaveLength(1)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('does not close the sheet that was opened again where the close is of unknown outcome', async () => {
+    const wait = bounded()
+    const { sheet, release, closes, armedBefore } = await backedOutAndBack({}, wait)
+    expect(wait.armed() - armedBefore, 'the press armed one time limit').toBe(1)
+    wait.fire(armedBefore)
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(
+        'Not known whether the session closed. The list shows it.'
+      )
+    })
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    // The answer that comes late changes nothing and is not said again.
+    release()
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    })
+    expect(spoken).toEqual(['Not known whether the session closed. The list shows it.'])
+    expect(sheet).toHaveAttribute('data-open', 'true')
+    expect(closes).toHaveLength(1)
   })
 })
 
