@@ -46,6 +46,13 @@ use support::kr;
 /// How long a wait for something to happen is given. It fails when the thing never happens.
 const LIVENESS_DEADLINE: Duration = Duration::from_secs(120);
 
+/// The steps of `kr setup` that a case skips to leave the pairing alone: the run's one prompt is
+/// then the opening's, and no other step reads or changes anything of the machine.
+const SETUP_STEPS_BUT_THE_PAIRING: [&str; 12] = [
+    "check", "path", "shell", "startup", "network", "start", "login", "boot", "linger", "power",
+    "agents", "account",
+];
+
 /// Returns an executable the workspace builds beside this test, when it has been built.
 fn beside_this_test(name: &str) -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
@@ -217,7 +224,46 @@ impl Host {
 
     /// Runs `kr` on a pseudo-terminal of its own, which is its controlling terminal.
     fn on_terminal(&self, arguments: &[&str], extra: &[(&str, &str)]) -> OnTerminal {
-        self.program_on_terminal(&kr(), arguments, extra)
+        self.program_on_terminal(&kr(), arguments, extra, &[])
+    }
+
+    /// Runs the `kr setup` of a copy of this host's `kr` on a pseudo-terminal of its own, with every
+    /// step skipped but the pairing, so that the run's one prompt is the opening's. `queued` is
+    /// written to the terminal before the program starts, as keys that were pressed before it ran.
+    /// `input_from` is the slave of another terminal that the program gets as its standard input.
+    ///
+    /// The copy stands in a folder of its own with the two programs a host needs beside it, so that
+    /// it runs as the `kr` of an installation, and its home is a folder of this host's.
+    fn setup_on_terminal(&self, queued: &[u8], input_from: Option<&Path>) -> OnTerminal {
+        let bin = self.temp.root().join("setup-bin");
+        std::fs::create_dir_all(&bin).expect("a folder for the copy");
+        let installed = copy_into(&kr(), &bin, "kr");
+        for beside in ["kr-controller", "kr-worker"] {
+            std::fs::write(bin.join(beside), b"").expect("a program that stands beside kr");
+        }
+        let home = self.temp.root().join("home");
+        std::fs::create_dir_all(&home).expect("a home folder");
+        let mut arguments = vec!["setup"];
+        for step in SETUP_STEPS_BUT_THE_PAIRING {
+            arguments.extend(["--skip", step]);
+        }
+        let home = home.to_str().expect("a path");
+        match input_from {
+            None => self.program_on_terminal(&installed, &arguments, &[("HOME", home)], queued),
+            Some(other) => {
+                // The shell opens the other terminal as standard input and runs `kr` in its place:
+                // the first terminal stays the controlling terminal and the program's output.
+                let mut run = vec![
+                    "-c",
+                    "tty=$1; shift; exec \"$@\" < \"$tty\"",
+                    "sh",
+                    other.to_str().expect("a path"),
+                    installed.to_str().expect("a path"),
+                ];
+                run.extend_from_slice(&arguments);
+                self.program_on_terminal(Path::new("/bin/sh"), &run, &[("HOME", home)], queued)
+            }
+        }
     }
 
     /// Runs `kr` on a pseudo-terminal of its own, below `depth` shells that each wait for the one
@@ -238,14 +284,17 @@ impl Host {
             kr.to_str().expect("a path"),
         ];
         nested.extend_from_slice(arguments);
-        self.program_on_terminal(Path::new("/bin/sh"), &nested, &[])
+        self.program_on_terminal(Path::new("/bin/sh"), &nested, &[], &[])
     }
 
+    /// Runs `program` on a pseudo-terminal of its own. `queued` is typed on the terminal before the
+    /// program starts: it stands in the terminal's input queue until something reads or discards it.
     fn program_on_terminal(
         &self,
         program: &Path,
         arguments: &[&str],
         extra: &[(&str, &str)],
+        queued: &[u8],
     ) -> OnTerminal {
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -255,6 +304,11 @@ impl Host {
                 pixel_height: 0,
             })
             .expect("opens a terminal");
+        let mut writer = pty.master.take_writer().expect("a writer");
+        if !queued.is_empty() {
+            writer.write_all(queued).expect("queues the keys");
+            writer.flush().expect("flushes the keys");
+        }
         let mut command = CommandBuilder::new(program);
         command.args(arguments);
         command.env_clear();
@@ -269,7 +323,6 @@ impl Host {
         let child = pty.slave.spawn_command(command).expect("starts kr");
         drop(pty.slave);
         let output = TerminalOutput::collect(pty.master.try_clone_reader().expect("a reader"));
-        let writer = pty.master.take_writer().expect("a writer");
         OnTerminal {
             child,
             output,
@@ -469,6 +522,12 @@ impl Drop for OnTerminal {
 const REAP_WITHIN: Duration = Duration::from_secs(5);
 
 impl OnTerminal {
+    /// Types `keys` on the terminal.
+    fn type_keys(&mut self, keys: &[u8]) {
+        self.writer.write_all(keys).expect("types on the terminal");
+        self.writer.flush().expect("flushes the keys");
+    }
+
     /// Waits for the command to end, and returns whether it succeeded and what it printed.
     fn finish(self) -> (bool, String) {
         let (code, printed) = self.finish_with_code();
@@ -1134,4 +1193,94 @@ async fn answer_the_first_request_late(
     }
     // Every later request is read and none is answered, until the caller lets go of the connection.
     while reader.read_message::<ControlFrame>().await.is_ok() {}
+}
+
+/// The opening's prompt, which `kr setup` shows last before it waits for the person.
+const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
+
+/// What `kr setup` says where the person stops at its opening.
+const NOTHING_CHANGED: &str = "Nothing was changed.";
+
+/// The key that ends the input of a terminal, and the key that interrupts its program.
+const END_OF_INPUT: u8 = 0x04;
+const INTERRUPT: u8 = 0x03;
+
+/// An Enter that was typed before `kr setup` started is not the answer to its opening: the prompt
+/// throws away what stood in the terminal's queue. The end of the input that follows the prompt
+/// ends the run with nothing changed, and the host holds no invitation: the pairing never started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_enter_typed_before_setup_started_is_not_the_answer_to_its_opening() {
+    let host = Host::start().await;
+    let mut terminal = host.setup_on_terminal(b"\n", None);
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    terminal.type_keys(&[END_OF_INPUT]);
+    let (succeeded, printed) = terminal.finish();
+    assert!(succeeded, "setup ended with a failure: {printed}");
+    assert!(printed.contains(NOTHING_CHANGED), "{printed}");
+    host.no_invitation_is_open("a queued Enter does not answer the opening");
+}
+
+/// Another terminal given as standard input cannot supply the Enter that answers the opening: the
+/// program reads its controlling terminal. The Enter typed on the other terminal changes nothing,
+/// and the end of the input typed on the controlling terminal ends the run with nothing changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_terminal_as_standard_input_cannot_answer_the_opening_of_setup() {
+    let host = Host::start().await;
+    let other = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("opens another terminal");
+    let name = other
+        .master
+        .tty_name()
+        .expect("the other terminal has a name");
+    let mut typed_there = other.master.take_writer().expect("a writer");
+    let mut terminal = host.setup_on_terminal(&[], Some(&name));
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    typed_there
+        .write_all(b"\n")
+        .expect("types an Enter on the other terminal");
+    typed_there.flush().expect("flushes the Enter");
+    terminal.type_keys(&[END_OF_INPUT]);
+    let (succeeded, printed) = terminal.finish();
+    assert!(succeeded, "setup ended with a failure: {printed}");
+    assert!(
+        printed.contains(NOTHING_CHANGED),
+        "the Enter on the other terminal answered the opening: {printed}"
+    );
+    host.no_invitation_is_open("another terminal's Enter does not answer the opening");
+    // The other terminal stays open to the end: its slave end is held by this case.
+    drop(other);
+}
+
+/// An interrupt at the opening ends the run, changes nothing and writes no record, and the host
+/// holds no invitation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupt_at_the_opening_of_setup_changes_nothing_and_writes_no_record() {
+    let host = Host::start().await;
+    let mut terminal = host.setup_on_terminal(&[], None);
+    terminal
+        .output
+        .expect(OPENING_PROMPT, "setup asks at its opening");
+    terminal.type_keys(&[INTERRUPT]);
+    let (code, printed) = terminal.finish_with_code();
+    assert_ne!(code, 0, "an interrupt is not an answer: {printed}");
+    assert!(
+        !host
+            .temp
+            .paths()
+            .state_root()
+            .join(kr_cli::setup::plan::Record::FILE)
+            .exists(),
+        "an interrupt at the opening wrote a record"
+    );
+    host.no_invitation_is_open("an interrupt does not answer the opening");
 }

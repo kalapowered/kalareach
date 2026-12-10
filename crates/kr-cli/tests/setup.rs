@@ -104,6 +104,9 @@ fn account_document(name: &str) -> Ran {
     }
 }
 
+/// How many times the stand-in is asked before it counts the run as one that asks without an end.
+const ASKS_WITHOUT_END: usize = 100;
+
 /// The address that the stand-in's sign-in command gives.
 const SIGN_IN_ADDRESS: &str = "https://account.example/sign-in?code=1";
 
@@ -577,9 +580,16 @@ impl Surface for Stand {
         // What stood in the terminal's queue is thrown away before the prompt, and never read.
         let thrown = std::mem::take(&mut *self.queued.borrow_mut()).len();
         self.discarded.set(self.discarded.get() + thrown);
-        self.events
-            .borrow_mut()
-            .push(Event::Asked(prompt.to_string()));
+        let mut events = self.events.borrow_mut();
+        // A run that shows its prompt again and again, with no input left, fails here at a count
+        // that no run reaches, so that a prompt that never ends cannot hold the case.
+        let asked = events
+            .iter()
+            .filter(|event| matches!(event, Event::Asked(_)))
+            .count();
+        assert!(asked < ASKS_WITHOUT_END, "the run asks without an end");
+        events.push(Event::Asked(prompt.to_string()));
+        drop(events);
         self.typed.borrow_mut().pop_front()
     }
 
