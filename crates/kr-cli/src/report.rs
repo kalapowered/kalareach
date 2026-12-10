@@ -555,6 +555,24 @@ pub fn power(state: &SleepInhibitionState) -> Document {
         .with("description", power_line(state))
 }
 
+/// The document `kr host power --json` writes.
+///
+/// The setting reads `off` for the default and for a chosen `off` alike, so `setting_declared` is
+/// what tells them apart: true where the configuration declares a value, false where it is the
+/// default, and `null` where the configuration could not be read and says nothing of the setting.
+#[must_use]
+pub fn power_report(
+    environment_id: Shown,
+    setting_declared: Option<bool>,
+    power: Document,
+) -> Document {
+    Document::new()
+        .with("ok", true)
+        .with("environment_id", environment_id)
+        .with("setting_declared", setting_declared)
+        .with("power", power)
+}
+
 /// The line host status and `kr status` print about sleep, in the words the power state describes
 /// itself with. The assertion's name and what the platform said about holding none are the
 /// platform's text, said as their class and length; why none is held is said in this build's own

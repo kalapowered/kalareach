@@ -12,9 +12,7 @@ use serde::Deserialize;
 
 use super::course::Go;
 use super::plan::Outcome;
-use super::steps::{
-    Call, Environment, Host, Ran, Surface, act, not_in_the_course, run_action, unread,
-};
+use super::steps::{Call, Environment, Host, Ran, Surface, act, not_in_the_course, run_action};
 use crate::linger::End;
 
 /// The `login-item status` answer.
@@ -60,9 +58,10 @@ struct LingerDocument {
 
 /// The `host power` answer: whether the host's configuration declares a setting. The setting
 /// itself reads `off` for the default and for a chosen `off` alike, so it says nothing of a choice.
+/// The member is `null` where the configuration could not be read.
 #[derive(Deserialize)]
 struct PowerDocument {
-    setting_declared: bool,
+    setting_declared: Option<bool>,
 }
 
 /// What `kr host startup --json` says of the boot choice, where it can be read.
@@ -266,13 +265,16 @@ fn enable_end(ran: &Ran) -> Option<End> {
 }
 
 /// Whether the host's configuration declares a power setting, as `host power` says, a declared
-/// `off` included: nothing where no daemon answers or the answer is not the document.
+/// `off` included: nothing where no daemon answers, the answer is not the document, or the
+/// configuration could not be read. An unread configuration is not the default, and setup leaves
+/// the setting as it is.
 fn power_declared(ran: &Ran) -> Option<bool> {
     if !ran.ok {
         return None;
     }
-    let document = serde_json::from_slice::<PowerDocument>(&ran.output).ok()?;
-    Some(document.setting_declared)
+    serde_json::from_slice::<PowerDocument>(&ran.output)
+        .ok()?
+        .setting_declared
 }
 
 /// Whether staying awake has work here: a computer with a battery whose power setting is not chosen
@@ -303,6 +305,83 @@ pub(super) fn keep_awake(host: &Host, surface: &dyn Surface, go: Option<Go>) -> 
             Some(go) => act(surface, &Call::PowerMains, go),
             None => not_in_the_course(),
         },
-        None => unread(&Call::PowerShow),
+        // The configuration could not be read: it may declare a value, so nothing is chosen over it.
+        None => Outcome::Pending(shown!(
+            "could not read the power setting, so it was left as it is; run `{}` when you can",
+            Call::PowerShow.retry()
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::hostinfo::configuration;
+    use kr_protocol::hostinfo::export::Sentence;
+
+    use super::*;
+    use crate::output::Document;
+    use crate::report::power_report;
+
+    /// What `kr host power --json` writes where the configuration is `loaded`, as the command
+    /// writes it, read back as the process runner hands it to setup.
+    fn written(loaded: &configuration::Loaded) -> Ran {
+        let document = power_report(
+            Shown::said("environment"),
+            crate::doctor::configuration::sleep_inhibition_declared(loaded),
+            Document::new().with("setting", "off"),
+        );
+        Ran {
+            ok: true,
+            output: serde_json::to_vec(&document.json()).expect("a document"),
+        }
+    }
+
+    fn document_with(setting: &str) -> configuration::Loaded {
+        let bytes = format!(
+            r#"{{"version":1,"revision":3,"preferences":{{"sleep_inhibition":"{setting}"}}}}"#
+        );
+        configuration::load(Some(bytes.as_bytes()))
+    }
+
+    #[test]
+    fn the_reader_takes_each_state_that_the_writer_prints_for_the_power_setting() {
+        let states: [(&str, configuration::Loaded, Option<bool>); 7] = [
+            ("never chosen", configuration::load(None), Some(false)),
+            (
+                "chosen battery_too",
+                document_with("battery_too"),
+                Some(true),
+            ),
+            ("chosen off", document_with("off"), Some(true)),
+            ("chosen mains_only", document_with("mains_only"), Some(true)),
+            (
+                "unreadable",
+                configuration::unreadable(Sentence::new().stated("no access")),
+                None,
+            ),
+            (
+                "not valid",
+                configuration::load(Some(b"{\"version\":1,\"preferences\":[]}")),
+                None,
+            ),
+            (
+                "a version this build does not know",
+                configuration::load(Some(br#"{"version":9999,"preferences":{}}"#)),
+                None,
+            ),
+        ];
+        for (name, loaded, expected) in states {
+            let ran = written(&loaded);
+            assert_eq!(power_declared(&ran), expected, "{name}: {:?}", ran.output);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_configuration_is_null_and_never_not_declared() {
+        let loaded = configuration::unreadable(Sentence::new().stated("no access"));
+        let ran = written(&loaded);
+        let document: serde_json::Value = serde_json::from_slice(&ran.output).expect("JSON");
+        assert!(document["setting_declared"].is_null(), "{document}");
+        assert_eq!(power_declared(&ran), None);
     }
 }
