@@ -1358,7 +1358,7 @@ for (const screen of SCREENS) {
       await expect(offer).toBeVisible({ timeout: READ })
       await expect(offer.getByText('Claude Code asks for approvals in its terminal. Answer them there.')).toBeVisible()
       await expect(notices.getByText('This conversation could not be read')).toHaveCount(0)
-      // Then the read is refused: both notices stand in the box, and the approval's does not leave it.
+      // Then the read is refused: both notices stand in the notices' area, and the approval's does not leave it.
       await page.evaluate(() => {
         window.krTestHost?.records.refuseHistory('The host cannot be contacted right now.')
       })
@@ -1382,8 +1382,8 @@ for (const screen of SCREENS) {
           pane.scrollTop = where * (pane.scrollHeight - pane.clientHeight)
           const at = block.getBoundingClientRect()
           const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
-          // Each notice and each control in the box: a notice that is drawn in the box is a box of its own that a touch at its
-          // middle reaches, scrolled into the notices' view first, and so is every control (the box scrolls in itself).
+          // Each notice and each control among the notices: a touch at the middle of each reaches it once it is scrolled into
+          // the notices' view, which scrolls in itself.
           const reach = (element: HTMLElement): boolean => {
             element.scrollIntoView({ block: 'center', behavior: 'instant' })
             const box = element.getBoundingClientRect()
