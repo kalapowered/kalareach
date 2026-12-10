@@ -4,7 +4,7 @@
 //! device waits for approval, names the device, and approves it as `kr pair confirm` does. It shows
 //! no verification value: the person types the value that the new device shows. It calls the
 //! functions of those subcommands, so the checks of the ceremony are theirs: the terminal, the
-//! refusal inside a session, and what the person types to issue and to approve. When an
+//! refusal inside a session, and what the person types to approve. When an
 //! invitation ends without a pairing it asks whether to make a new one.
 //!
 //! One guided pairing runs at a time in an environment: a lock beside the note of the invitation
@@ -29,13 +29,13 @@ use kr_ipc::client::LocalClient;
 use kr_ipc::paths::HostPaths;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{BuildId, InvitationId};
-use kr_protocol::invitation::{PairCandidateView, PairInviteResult};
+use kr_protocol::invitation::PairCandidateView;
 use kr_protocol::pairing::{PairStatus, PairingConsumedReason};
 use kr_protocol::preauth::PairStatusResult;
 
 use super::{
-    OWNER_DEVICE_POLL, Terminal, approve, device_name, ended_because, issue, read_status_within,
-    show_guided_invitation, typed_value_was_wrong, withdraw_invitation,
+    IssuedInvitation, OWNER_DEVICE_POLL, Terminal, approve, device_name, ended_because, issue,
+    read_status_within, show_guided_invitation, typed_value_was_wrong, withdraw_invitation,
 };
 use crate::cli::{PairInvitationArguments, PairInviteArguments};
 use crate::error::{CliError, Result};
@@ -672,7 +672,7 @@ struct Live<'a> {
     /// The controlling terminal, which the device and the questions are shown on.
     terminal: Terminal,
     /// The invitation issued last.
-    invited: Option<PairInviteResult>,
+    invited: Option<IssuedInvitation>,
 }
 
 impl Live<'_> {
@@ -724,18 +724,21 @@ fn device_lines(invitation_id: InvitationId, status: &PairStatusResult) -> Vec<L
 
 impl Steps for Live<'_> {
     async fn issue_invitation(&mut self) -> Result<(InvitationId, u64)> {
-        let invited = issue(&self.environment, &self.arguments, &self.build_id)
+        let issued = issue(&self.environment, &self.arguments, &self.build_id)
             .await
             .map_err(after_refused_issue)?;
-        let issued = (invited.invitation_id, invited.expires_at_ms.get());
-        self.invited = Some(invited);
-        Ok(issued)
+        let ends = (
+            issued.invited.invitation_id,
+            issued.invited.expires_at_ms.get(),
+        );
+        self.invited = Some(issued);
+        Ok(ends)
     }
 
     fn show_invitation(&mut self, invitation_id: InvitationId) -> Result<()> {
         match &self.invited {
-            Some(invited) if invited.invitation_id == invitation_id => {
-                show_guided_invitation(invited)
+            Some(issued) if issued.invited.invitation_id == invitation_id => {
+                show_guided_invitation(&issued.invited, issued.first_owner)
             }
             _ => Err(CliError::Other(shown!(
                 "invitation {} was not issued by this run",
