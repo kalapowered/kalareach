@@ -1,0 +1,5 @@
+/* The address of the setup guide is text to select; the system's own long press copies it. */
+.setup-guide-address {
+  -webkit-user-select: text;
+  user-select: text;
+}

@@ -7,7 +7,7 @@
  * these cases hold the root to is when the application shows, not what is in it.
  */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -28,6 +28,7 @@ import {
   actionLabel,
   failureSentence,
   failureWords,
+  SETUP_GUIDE_ADDRESS,
   STOP_LATE_MS,
   STOP_LATE_WORDS,
   STOPPING_WORDS
@@ -87,6 +88,13 @@ function start(change: Partial<PairingView> = {}): { controls: FakeHostControls 
   return { controls }
 }
 
+/** What an element draws for the eye, as one line: the words that are only said aloud are left out. */
+function written(element: Element): string {
+  const copy = element.cloneNode(true) as Element
+  for (const said of Array.from(copy.querySelectorAll('.spoken-form'))) said.remove()
+  return (copy.textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
 function attempt(controls: FakeHostControls, change: Partial<PairingView>): void {
   act(() => {
     controls.setPairing(change)
@@ -106,6 +114,55 @@ describe('a phone with no host paired', () => {
     expect(screen.queryByTestId('pairing-service')).toBeNull()
     expect(screen.queryByTestId('change-service')).toBeNull()
     expect(screen.queryByLabelText('Pairing code')).toBeNull()
+  })
+
+  it('says in three steps how KalaReach gets onto the computer, and that a command is typed in a terminal', async () => {
+    start()
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Pair your computer' })).not.toBeNull()
+    })
+    const lead = screen.getByText('KalaReach runs on your computer. This phone pairs with it.')
+    const list = screen.getByTestId('install-steps')
+    expect(list.tagName).toBe('OL')
+    const steps = within(list).getAllByRole('listitem')
+    expect(steps.map((step) => Array.from(step.children).map(written))).toEqual([
+      ['Open a terminal on your computer', 'On a Mac, open the Terminal app.'],
+      [
+        'Install KalaReach',
+        'On the computer, go to reach.kala.to/tester and paste its install command into the terminal.'
+      ],
+      [
+        'Get a pairing code',
+        'Setup starts by itself. At its step “Pair your phone”, press Enter, and a code appears.'
+      ]
+    ])
+
+    // The address stands once, in the second step, as text to select and read as an address, not as a link.
+    const address = screen.getByTestId('setup-guide-address')
+    expect(address.textContent).toBe(SETUP_GUIDE_ADDRESS)
+    expect(SETUP_GUIDE_ADDRESS).toBe('reach.kala.to/tester')
+    expect(steps[1]).toContainElement(address)
+    expect(within(steps[1]).getByText('reach dot kala dot to slash tester')).toBeInTheDocument()
+    expect(address).toHaveAttribute('aria-hidden', 'true')
+    expect(screen.queryByRole('link')).toBeNull()
+
+    const code = screen.getByText('kr pair')
+    expect(code.tagName).toBe('CODE')
+    const quiet = code.closest('p')
+    expect(quiet).not.toBeNull()
+    expect(written(quiet as HTMLElement)).toBe(
+      'KalaReach is already on your computer? Run kr pair in a terminal to get a code.'
+    )
+
+    // The text comes first, in this order, and the two controls stand after it.
+    const scan = screen.getByRole('button', { name: 'Scan code' })
+    const enter = screen.getByRole('button', { name: 'Enter code' })
+    const follows = (before: Element, after: Element): boolean =>
+      (before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    expect(follows(lead, list)).toBe(true)
+    expect(follows(list, quiet as HTMLElement)).toBe(true)
+    expect(follows(quiet as HTMLElement, scan)).toBe(true)
+    expect(follows(scan, enter)).toBe(true)
   })
 
   it('offers the code field first when this device has no camera', async () => {
