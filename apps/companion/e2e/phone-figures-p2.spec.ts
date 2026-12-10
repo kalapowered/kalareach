@@ -94,7 +94,7 @@ function read(page: Page): Promise<Figures> {
 
 /**
  * The bounds of the figures that do not hold, each with what was read: none where every figure lies inside its
- * bound. A half pixel is allowed where a bound is a size, for the box a layout rounds.
+ * bound. A half pixel is allowed where a bound is a size, for the rounding that a layout does.
  */
 function outOfBounds(figures: Figures, size: { readonly width: number; readonly height: number }): string[] {
   const broken: string[] = []
