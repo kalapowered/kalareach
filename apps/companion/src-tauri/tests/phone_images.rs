@@ -12,7 +12,6 @@ mod net_support;
 mod support;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use kr_protocol::agent::{AgentMutationTarget, AgentPromptParams};
 use kr_protocol::ids::{AgentBindingRevision, ApplicationInstanceId, DraftId, SessionId};
@@ -21,7 +20,7 @@ use kr_protocol::scalars::{Nullable, TimestampMs};
 use net_support::proposal;
 use net_support::worker::{Adopted, Upstream};
 use serde_json::{Value, json};
-use support::{WATCHDOG, hostless_phone, pair_under, unpaired_phone};
+use support::{connected, hostless_phone, pair_under, unpaired_phone};
 
 /// A pairing grant over every session whose history reaches back to the start, that holds the
 /// rights a phone needs to send a picture and to read the list of what a session was sent.
@@ -55,24 +54,6 @@ const PICTURE: [u8; 229] = [
     0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-/// Waits until the phone's main connection is up.
-async fn connected(phone: &support::Phone) {
-    tokio::time::timeout(WATCHDOG, async {
-        loop {
-            let state = phone
-                .companion
-                .call("connection_state", json!({}))
-                .expect("the connection's state");
-            if state["connected"] == true {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the connection comes up");
-}
-
 /// What a case works with: a host with one session whose agent records its prompts, a phone paired
 /// with the host, and the screen the phone has open on the session.
 struct Scene {
@@ -91,7 +72,7 @@ async fn scene() -> Scene {
     let session = worker.session_id;
     let phone = unpaired_phone(&adopted.host);
     pair_under(&phone, &adopted.host, &adopted.owner, pairing()).await;
-    connected(&phone).await;
+    connected(&phone.companion).await;
     phone
         .companion
         .call(

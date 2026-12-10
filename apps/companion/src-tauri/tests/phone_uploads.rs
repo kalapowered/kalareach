@@ -24,7 +24,9 @@ use kr_protocol::scalars::{Nullable, TimestampMs, Uuid};
 use net_support::proposal;
 use net_support::worker::Adopted;
 use serde_json::{Value, json};
-use support::{Companion, LinkControl, Phone, WATCHDOG, pair_under, unpaired_phone_controlled};
+use support::{
+    Companion, LinkControl, Phone, WATCHDOG, connected, pair_under, unpaired_phone_controlled,
+};
 use tauri::Manager as _;
 
 fn pairing_with(rights: &[ActionRight]) -> kr_protocol::pairing::ProposedGrant {
@@ -46,20 +48,7 @@ async fn phone_for(adopted: &Adopted) -> (Phone, Arc<LinkControl>) {
     let control = LinkControl::new();
     let phone = unpaired_phone_controlled(&adopted.host, &control);
     pair_under(&phone, &adopted.host, &adopted.owner, pairing()).await;
-    tokio::time::timeout(WATCHDOG, async {
-        loop {
-            let state = phone
-                .companion
-                .call("connection_state", json!({}))
-                .expect("the connection's state");
-            if state["connected"] == true {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the connection comes up");
+    connected(&phone.companion).await;
     (phone, control)
 }
 
@@ -1456,23 +1445,6 @@ async fn kr_req_13_12_a_connection_to_a_host_with_no_organisation_says_so_to_the
     assert_eq!(state["paired"], true, "{state}");
     assert_eq!(state["organisation"], false, "{state}");
     adopted.stop().await;
-}
-
-/// Waits for the phone to be connected.
-async fn connected(companion: &Companion) {
-    tokio::time::timeout(WATCHDOG, async {
-        loop {
-            if companion
-                .call("connection_state", json!({}))
-                .is_ok_and(|state| state["connected"] == true)
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("the connection comes up");
 }
 
 /// The host on a connection other than `old`, once the phone has made one.

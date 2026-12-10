@@ -110,6 +110,146 @@ fn wait_not_kept(why: &str) -> String {
     format!("this wait's record could not be kept in {WAIT_RECORD}: {why}")
 }
 
+/// What a wait for a phone's main connection reads of the phone.
+pub trait ConnectionRead {
+    /// The page's answer to `connection_state`.
+    fn connection_state(&self) -> serde_json::Value;
+
+    /// What the device's link was asked for a connection to its paired host since `began`, and what
+    /// each ask came to, in the words of [`LinkTrace::takeup_since`].
+    fn takeup_since(&self, began: std::time::Instant) -> String;
+
+    /// Whether a wait that took longer than the ordinary watchdog is kept in the evidence folder. A
+    /// case on a paused clock reads a scripted phone, which keeps nothing.
+    fn keeps_slow_waits(&self) -> bool {
+        true
+    }
+}
+
+impl ConnectionRead for Companion {
+    fn connection_state(&self) -> serde_json::Value {
+        self.call("connection_state", json!({}))
+            .expect("the connection's state")
+    }
+
+    fn takeup_since(&self, began: std::time::Instant) -> String {
+        self.trace.takeup_since(began)
+    }
+}
+
+/// Waits until the phone's main connection is up for the first time. A wait that follows a pairing
+/// begins as the pairing ends. The first try comes with no delay before it, so the wait is the
+/// ordinary watchdog and has no reconnect round in it. A wait that runs out fails with the words of
+/// [`wait_ended`].
+pub async fn connected(companion: &impl ConnectionRead) {
+    connected_within(companion, WATCHDOG).await;
+}
+
+/// Waits until the phone's main connection is up again after tries that did not make it. It waits
+/// through two reconnect rounds: a try that stalls at its bounds and fails, and the next one, which
+/// makes the connection.
+pub async fn reconnected(companion: &impl ConnectionRead) {
+    connected_within(companion, through_rounds(2)).await;
+}
+
+/// Waits until the phone's main connection is up, for at most `wait`.
+pub async fn connected_within(companion: &impl ConnectionRead, wait: Duration) {
+    let began = std::time::Instant::now();
+    let outcome = until_connected(companion, wait).await;
+    wait_ended("the connection comes up", companion, began, wait, outcome);
+}
+
+/// As [`connected_within`] for a wait that is expected to run out: the words it would fail with, or
+/// nothing when the connection came. Nothing is kept in the evidence folder.
+pub async fn unconnected_within(companion: &impl ConnectionRead, wait: Duration) -> Option<String> {
+    let began = std::time::Instant::now();
+    let outcome = until_connected(companion, wait).await;
+    let took = began.elapsed();
+    outcome.err().map(|_| {
+        connection_stood(
+            "the connection comes up",
+            "ran out",
+            companion,
+            took,
+            wait,
+            began,
+        )
+    })
+}
+
+async fn until_connected(
+    companion: &impl ConnectionRead,
+    wait: Duration,
+) -> Result<(), tokio::time::error::Elapsed> {
+    tokio::time::timeout(wait, async {
+        loop {
+            if companion.connection_state()["connected"] == true {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+}
+
+/// What the connection's state says: whether the main connection is up, and why not.
+pub fn connection_reason(companion: &impl ConnectionRead) -> (bool, Option<String>) {
+    let state = companion.connection_state();
+    (
+        state["connected"] == true,
+        state["reason"].as_str().map(str::to_owned),
+    )
+}
+
+/// Where a wait for the main connection stands, in words: how long it ran against its bound, the
+/// last answer of `connection_state` whole, and what the device's link was asked for a connection to
+/// the paired host since `began`, with what each ask came to.
+fn connection_stood(
+    what: &str,
+    how: &str,
+    companion: &impl ConnectionRead,
+    took: Duration,
+    wait: Duration,
+    began: std::time::Instant,
+) -> String {
+    format!(
+        "{what}: {how} after {took:.1?} of {wait:?}; the last answer of connection_state, whole: \
+         {}; {}",
+        companion.connection_state(),
+        companion.takeup_since(began)
+    )
+}
+
+/// What the end of a wait for the main connection leaves behind. A wait that took longer than the
+/// ordinary watchdog, whether it came or ran out, writes one line to the run's evidence folder with
+/// the words of [`connection_stood`]. A wait that ran out fails with the same words.
+pub fn wait_ended<T>(
+    what: &str,
+    companion: &impl ConnectionRead,
+    began: std::time::Instant,
+    wait: Duration,
+    outcome: Result<T, tokio::time::error::Elapsed>,
+) -> T {
+    let took = began.elapsed();
+    match outcome {
+        Ok(value) => {
+            if took > WATCHDOG && companion.keeps_slow_waits() {
+                keep_wait(&connection_stood(
+                    what, "came", companion, took, wait, began,
+                ));
+            }
+            value
+        }
+        Err(_) => {
+            let words = connection_stood(what, "ran out", companion, took, wait, began);
+            if companion.keeps_slow_waits() {
+                keep_wait(&words);
+            }
+            panic!("{words}")
+        }
+    }
+}
+
 pub fn loopback() -> SocketAddr {
     "127.0.0.1:0".parse().expect("loopback")
 }
@@ -1030,15 +1170,6 @@ impl Companion {
             control: None,
             trace,
         }
-    }
-
-    /// What the connection control saw of the tries to a paired host since `since`, in words for a
-    /// wait that ran out or took long: when each was asked for, against the wait's start.
-    pub fn tries_since(&self, since: std::time::Instant) -> String {
-        self.control.as_ref().map_or_else(
-            || "this phone's connections are not governed, so no try was recorded".to_owned(),
-            |control| control.tries_since(since),
-        )
     }
 
     /// The pairing and confirmations events the page was sent, and every answer. An event may be
@@ -3392,6 +3523,11 @@ const TRACE_KEPT: usize = 256;
 const TRACE_PRINTED: usize = 64;
 const TRACE_LINE: usize = 240;
 
+/// The asks of a device's link that are a connection to a paired host, and how many of them a wait
+/// that ran out prints.
+const TAKE_UP: [&str; 2] = ["connect_paired", "connect_paired_transport"];
+const TAKE_UP_PRINTED: usize = 16;
+
 /// What one ask of a device's link came to.
 enum Came {
     /// It has not ended.
@@ -3528,6 +3664,106 @@ impl LinkTrace {
             within.len(),
             record.made,
             within.len().min(TRACE_PRINTED)
+        )
+    }
+
+    /// Says what the device's link was asked for a connection to its paired host since `began`, in
+    /// words that tell the ways a phone with no connection can stand apart:
+    ///
+    /// - no ask since the pairing ended: the take-up never started;
+    /// - one ask that has not ended, with its age: a stalled try, at the dial and the handshake,
+    ///   which are the one step of a try's three that the link records;
+    /// - several asks, each with its end and the gap before the next: tries that came again after
+    ///   delays, or tries that each ran into the bound.
+    ///
+    /// The asks that ended before `began` are left out, but the last of them is named when no ask
+    /// has come since. Each ask is shown with the milliseconds since `began` at which it began, how
+    /// long it took and what it came to.
+    pub fn takeup_since(&self, began: std::time::Instant) -> String {
+        let now = std::time::Instant::now();
+        let record = self.lock();
+        let (before, within): (Vec<&Asked>, Vec<&Asked>) = record
+            .kept
+            .iter()
+            .filter(|asked| TAKE_UP.contains(&asked.what))
+            .partition(|asked| asked.took.is_some_and(|took| asked.at + took < began));
+        let age = |asked: &Asked| now.saturating_duration_since(asked.at).as_millis();
+        let count =
+            |wanted: fn(&Came) -> bool| within.iter().filter(|asked| wanted(&asked.came)).count();
+        let reading = match (within.as_slice(), before.last()) {
+            ([], None) => format!(
+                "NO ask: the take-up never started, for none of the {} asks of the device's link \
+                 since it started was a connection to a paired host",
+                record.made
+            ),
+            ([], Some(last)) => format!(
+                "NO ask since the wait began, which is {} ms ago; the last one before it ended: {}; \
+                 the take-up has not tried again",
+                now.saturating_duration_since(began).as_millis(),
+                last.line(began)
+            ),
+            ([only], _) if matches!(only.came, Came::Running) => format!(
+                "ONE ask that has not ended, age {} ms: a stalled try, which stands at the dial and \
+                 the handshake, the one step of a try's three that the link records (the product \
+                 ends that step at {CONNECT_WITHIN:?})",
+                age(only)
+            ),
+            ([.., last], _) if matches!(last.came, Came::Running) => format!(
+                "{} asks, the last one has not ended, age {} ms: a stalled try after {} that ended",
+                within.len(),
+                age(last),
+                within.len() - 1
+            ),
+            ([.., last], _) if matches!(last.came, Came::Answered(_)) => format!(
+                "{} ask(s), the last one answered: the dial and the handshake came, so the try \
+                 stands at the host's facts or the opening, which the link does not record (the \
+                 product ends each at {CONNECT_WITHIN:?})",
+                within.len()
+            ),
+            ([only], _) => format!(
+                "ONE ask, which has ended, and none since in {} ms: the take-up is in the delay \
+                 before its next try, or has stopped; {}",
+                age(only).saturating_sub(only.took.map_or(0, |took| took.as_millis())),
+                only.line(began)
+            ),
+            _ => format!(
+                "{} asks, each with its end and the gap before the next: tries that came again \
+                 after delays",
+                within.len()
+            ),
+        };
+        let counts = format!(
+            "{} failed, {} given up on by the device at its bound, {} answered, {} not ended",
+            count(|came| matches!(came, Came::Failed(_))),
+            count(|came| matches!(came, Came::Dropped)),
+            count(|came| matches!(came, Came::Answered(_))),
+            count(|came| matches!(came, Came::Running))
+        );
+        let first = within.len().saturating_sub(TAKE_UP_PRINTED);
+        let lines = within[first..]
+            .iter()
+            .enumerate()
+            .map(|(place, asked)| {
+                let gap = within.get(first + place + 1).zip(asked.took).map_or_else(
+                    String::new,
+                    |(next, took)| {
+                        format!(
+                            "; {} ms before the next ask",
+                            next.at
+                                .saturating_duration_since(asked.at + took)
+                                .as_millis()
+                        )
+                    },
+                );
+                format!("\n  {}{gap}", asked.line(began))
+            })
+            .collect::<String>();
+        format!(
+            "{reading}. The asks for a connection to the paired host in the time of the wait \
+             ({counts}; {} asks of the link since it started), each with the milliseconds since the \
+             wait began at which it began, how long it took, what it came to and the gap before the \
+             next:{lines}",
+            record.made
         )
     }
 }

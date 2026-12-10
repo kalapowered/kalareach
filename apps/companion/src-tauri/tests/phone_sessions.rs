@@ -37,8 +37,9 @@ use net_support::worker::{Adopted, Upstream, offer, revoke};
 use net_support::{Host, proposal};
 use serde_json::{Value, json};
 use support::{
-    Companion, LinkControl, Phone, RECONNECT_ROUND, WATCHDOG, hostless_phone, pair_under,
-    through_rounds, unpaired_phone, unpaired_phone_controlled,
+    Companion, ConnectionRead, LinkControl, Phone, RECONNECT_ROUND, WATCHDOG, connected,
+    connection_reason, hostless_phone, pair_under, reconnected, through_rounds, unpaired_phone,
+    unpaired_phone_controlled, wait_ended,
 };
 
 /// A pairing grant over every session whose history reaches back to the start, holding `rights`.
@@ -54,62 +55,6 @@ async fn phone_under(adopted: &Adopted, grant: kr_protocol::pairing::ProposedGra
     pair_under(&phone, &adopted.host, &adopted.owner, grant).await;
     connected(&phone.companion).await;
     phone
-}
-
-/// What the waits for the main connection read of a phone: the state of its main connection, and
-/// when the tries to the host were asked for. A case on a paused clock reads a scripted phone, so
-/// the waits' own bounds are held with no stall to wait for.
-trait ConnectionRead {
-    /// The page's answer to `connection_state`.
-    fn connection_state(&self) -> Value;
-
-    /// When the tries to the host were asked for, against `since`.
-    fn tries_since(&self, since: Instant) -> String;
-
-    /// Whether a wait that took longer than the ordinary watchdog is kept in the evidence folder.
-    fn keeps_slow_waits(&self) -> bool {
-        true
-    }
-}
-
-impl ConnectionRead for Companion {
-    fn connection_state(&self) -> Value {
-        self.call("connection_state", json!({}))
-            .expect("the connection's state")
-    }
-
-    fn tries_since(&self, since: Instant) -> String {
-        Self::tries_since(self, since)
-    }
-}
-
-/// Waits until the phone's main connection is up for the first time: the first try comes with no
-/// delay before it, so the wait is the ordinary watchdog and has no reconnect round in it.
-async fn connected(companion: &impl ConnectionRead) {
-    connected_within(companion, WATCHDOG).await;
-}
-
-/// Waits until the phone's main connection is up again after tries that did not make it. It waits
-/// through two reconnect rounds: a try that stalls at its bounds and fails, and the next one, which
-/// makes the connection.
-async fn reconnected(companion: &impl ConnectionRead) {
-    connected_within(companion, through_rounds(2)).await;
-}
-
-/// Waits until the phone's main connection is up, for at most `wait`.
-async fn connected_within(companion: &impl ConnectionRead, wait: Duration) {
-    let began = Instant::now();
-    let outcome = tokio::time::timeout(wait, async {
-        loop {
-            let state = companion.connection_state();
-            if state["connected"] == true {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await;
-    wait_ended("the connection comes up", companion, began, wait, outcome);
 }
 
 /// Calls a command that opens, leaves or reads about a session, as the page does.
@@ -3880,53 +3825,6 @@ async fn kr_req_19_08_a_view_whose_connection_the_host_refuses_at_admission_is_l
     }
 }
 
-/// What the connection's state says: whether the main connection is up, and why not.
-fn connection_reason(companion: &impl ConnectionRead) -> (bool, Option<String>) {
-    let state = companion.connection_state();
-    (
-        state["connected"] == true,
-        state["reason"].as_str().map(str::to_owned),
-    )
-}
-
-/// What the end of a wait for the main connection leaves behind. A wait that took longer than the
-/// ordinary watchdog, whether it came or ran out, writes one line to the run's evidence folder: how
-/// long it took, what the connection says of itself, and when the tries to the host were asked for.
-/// A wait that ran out fails with the same words.
-fn wait_ended<T>(
-    what: &str,
-    companion: &impl ConnectionRead,
-    began: Instant,
-    wait: Duration,
-    outcome: Result<T, tokio::time::error::Elapsed>,
-) -> T {
-    let took = began.elapsed();
-    let stood = |how: &str| {
-        let (up, reason) = connection_reason(companion);
-        format!(
-            "{what}: {how} after {took:.1?} of {wait:?}; the connection is {}{}; {}",
-            if up { "up" } else { "down" },
-            reason.map_or_else(String::new, |reason| format!(" and says: {reason}")),
-            companion.tries_since(began)
-        )
-    };
-    match outcome {
-        Ok(value) => {
-            if took > WATCHDOG && companion.keeps_slow_waits() {
-                support::keep_wait(&stood("came"));
-            }
-            value
-        }
-        Err(_) => {
-            let words = stood("ran out");
-            if companion.keeps_slow_waits() {
-                support::keep_wait(&words);
-            }
-            panic!("{words}")
-        }
-    }
-}
-
 /// Waits until the main connection is down with a reason that `holds`. It waits through two
 /// reconnect rounds: a try that stalls at its bounds, and the next one, which tells the reason.
 async fn connection_down_where(
@@ -4058,8 +3956,8 @@ impl ConnectionRead for Scripted {
         json!({ "connected": up, "reason": reason })
     }
 
-    fn tries_since(&self, _since: Instant) -> String {
-        "no try was asked for".to_owned()
+    fn takeup_since(&self, _began: Instant) -> String {
+        "no ask of a link was recorded".to_owned()
     }
 
     fn keeps_slow_waits(&self) -> bool {
@@ -4134,6 +4032,80 @@ async fn kr_req_19_08_the_connection_waits_give_up_at_their_own_bound() {
         "a reason that is told after two rounds ({two_rounds:?}) was given up on at {took:?}"
     );
     assert!(ended.is_ok(), "the reason that was told was read");
+}
+
+/// A wait for the main connection that runs out tells the three ways a phone can stand without one
+/// apart, in its own words. A phone whose link was asked for no connection to a host has no take-up:
+/// the report says that no ask was made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wait_for_a_connection_that_was_never_asked_for_says_no_ask_was_made() {
+    let phone = hostless_phone();
+    let words = support::unconnected_within(&phone.companion, Duration::from_millis(500))
+        .await
+        .expect("a phone with no host has no connection");
+    assert!(
+        words.contains("NO ask: the take-up never started"),
+        "{words}"
+    );
+    assert!(
+        words.contains(r#""connected":false"#),
+        "the whole state is told: {words}"
+    );
+}
+
+/// As above, for a phone whose one ask for a connection is held: the report says that one ask has
+/// not ended, which one it is, and how long it has run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wait_for_a_connection_that_is_held_says_one_ask_has_not_ended() {
+    let adopted = Adopted::start(1).await;
+    let control = LinkControl::new();
+    control.hold();
+    let phone = unpaired_phone_controlled(&adopted.host, &control);
+    pair_under(
+        &phone,
+        &adopted.host,
+        &adopted.owner,
+        pairing(&[ActionRight::SessionView]),
+    )
+    .await;
+    let words = support::unconnected_within(&phone.companion, Duration::from_secs(3))
+        .await
+        .expect("a phone whose ask is held has no connection");
+    assert!(words.contains("ONE ask that has not ended"), "{words}");
+    assert!(words.contains("connect_paired"), "{words}");
+    assert!(words.contains("was still running"), "{words}");
+    control.release_all();
+    adopted.stop().await;
+}
+
+/// As above, for a phone whose asks for a connection each fail: the report lists each ask with how
+/// it ended and the gap before the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_wait_for_a_connection_that_is_refused_says_each_ask_and_the_gap_before_the_next() {
+    let adopted = Adopted::start(1).await;
+    let control = LinkControl::new();
+    control.unreachable(true);
+    let phone = unpaired_phone_controlled(&adopted.host, &control);
+    pair_under(
+        &phone,
+        &adopted.host,
+        &adopted.owner,
+        pairing(&[ActionRight::SessionView]),
+    )
+    .await;
+    let words = support::unconnected_within(&phone.companion, Duration::from_secs(5))
+        .await
+        .expect("a phone whose asks fail has no connection");
+    assert!(
+        words.contains("asks, each with its end and the gap before the next"),
+        "{words}"
+    );
+    assert!(
+        words.contains("failed: lost: the host could not be reached"),
+        "{words}"
+    );
+    assert!(words.contains("ms before the next ask"), "{words}");
+    adopted.stop().await;
 }
 
 /// KR-REQ-19.08: the keeper waits between two tries for no longer than the client library's
