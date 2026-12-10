@@ -19,7 +19,6 @@ import { newKeys } from '../model/waiting-keys'
 export const SESSION_FACTS = {
   'control-taken': 'You have control of the terminal.',
   'control-ended': 'Control of the terminal ended.',
-  'input-held': 'Your input was not sent.',
   'waiting-new': 'Something new needs you.',
   'reply-new': 'New message from the agent.',
   'send-refused': 'Your message was not sent.',

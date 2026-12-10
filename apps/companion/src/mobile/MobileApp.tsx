@@ -385,6 +385,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           backName={backName(backTarget(place), waiting)}
           waiting={waiting}
           surface={resolved}
+          connected={connection?.connected ?? null}
           onBack={leaveSession}
           onSettings={openSettings}
         />

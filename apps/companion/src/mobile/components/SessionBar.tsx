@@ -56,6 +56,7 @@ export function SessionBar({
   backName,
   waiting,
   surface,
+  connected,
   onBack,
   onSettings
 }: {
@@ -67,13 +68,18 @@ export function SessionBar({
   /** How many things wait for the person, which the mark on the way back shows above zero. */
   readonly waiting: number
   readonly surface: Surface
+  /**
+   * Whether a host is being reached now, or null before anything has said. The bar does not show it:
+   * a read of the session's state that the host refused is asked again when it changes.
+   */
+  readonly connected: boolean | null
   readonly onBack: () => void
   readonly onSettings: () => void
 }): ReactNode {
   const target = minimumTarget(surface)
   const bar = useRef<HTMLElement | null>(null)
   usePublishedHeight(bar, '--topbar-room')
-  const status = useSessionStatus(sessionId)
+  const status = useSessionStatus(sessionId, connected)
   return (
     <header className="m-topbar m-sessionbar" ref={bar}>
       <span className="m-topbar-side">

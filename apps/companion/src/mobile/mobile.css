@@ -1062,9 +1062,9 @@
 /* ---- The composer and the accessory row ------------------------------------------------------ */
 
 /*
- * Above a software keyboard the composer is lifted by what the keyboard covers beyond the padding
- * and the tab bar under the session, which the session measures, and by nothing when it covers no
- * more. The tab bar keeps clear of the home indicator for both. Where the session is taller than
+ * Above a software keyboard the composer is lifted by what the keyboard covers beyond what lies under
+ * the session, which the session measures (a session has no tab bar: what stands there is the place's
+ * own padding at its foot), and by nothing when it covers no more. Where the session is taller than
  * the room above the keyboard and scrolls, the session adds what scrolling could not bring the field
  * up by, so the field rests on the keyboard's top edge.
  */

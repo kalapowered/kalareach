@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
+import { failureCode } from '../../host/port'
 import { ATTENTION_READ_CADENCE_MS } from '../../model/attention'
 import type { SessionAnswer } from '../../model/session-answers'
 import { sessionStatus, type Status } from '../places/model'
@@ -26,8 +27,14 @@ function newer(a: SessionAnswer | undefined, b: SessionAnswer | undefined): Sess
   return a.askedAt >= b.askedAt ? a : b
 }
 
-/** The status of `sessionId` as the list would draw it, or null where there is no fresh answer. */
-export function useSessionStatus(sessionId: string): Status | null {
+/**
+ * The status of `sessionId` as the list would draw it, or null where there is no fresh answer.
+ *
+ * The bar's read carries no opening, so a share may be refused it: the same answer comes at every read,
+ * and the cadence stops at the first. A new opening, another session or a change of contact (`connected`)
+ * starts it again.
+ */
+export function useSessionStatus(sessionId: string, connected: boolean | null): Status | null {
   const { port, openings, sessionAnswers } = useApp()
   const subscribeOpenings = useCallback((listener: () => void) => openings.subscribe(listener), [openings])
   const opening = useSyncExternalStore(subscribeOpenings, () => openings.get(sessionId))
@@ -54,7 +61,9 @@ export function useSessionStatus(sessionId: string): Status | null {
         (read) => {
           if (live) setOwn({ sessionId, answer: { read, askedAt } })
         },
-        () => undefined
+        (failure: unknown) => {
+          if (failureCode(failure) === 'PERMISSION_DENIED') cadence.stop()
+        }
       )
     }, ATTENTION_READ_CADENCE_MS)
     cadence.now()
@@ -62,8 +71,8 @@ export function useSessionStatus(sessionId: string): Status | null {
       live = false
       cadence.stop()
     }
-    // A new opening of the session starts its reads afresh.
-  }, [open, token, port, sessionId, sessionAnswers])
+    // A new opening of the session, or a change of contact, starts its reads afresh.
+  }, [open, token, port, sessionId, sessionAnswers, connected])
 
   const answer = newer(own?.sessionId === sessionId ? own.answer : undefined, posted)
   const fresh = useFresh(answer?.askedAt ?? null)
