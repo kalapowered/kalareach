@@ -1134,6 +1134,10 @@ export interface FakeHostControls {
   readonly intakes: IntakeSource[]
   /** How many times the page asked to open this application's page in the system's settings. */
   readonly settingsOpened: { count: number }
+  /** Delivers the platform's Back to the page, as the framework does on Android. */
+  pressBack(): void
+  /** How many times the page asked the application to move to the background. */
+  readonly appLeft: { count: number }
   /** What the system says of the camera from now on, which the page reads when it asks. */
   setCameraAccess(access: CameraAccess): void
   /** How many times the page asked what the system says of the camera. */
@@ -1463,6 +1467,8 @@ export function fakeHost(
   }
   const intakes: IntakeSource[] = []
   const settingsOpened = { count: 0 }
+  const appLeft = { count: 0 }
+  const backListeners = new Set<() => void>()
   const stops = { count: 0 }
   /** While set, a stop waits here for `holdStop`'s answer or refusal. */
   let heldStops: { resolve: () => void; reject: (failure: unknown) => void }[] | null = null
@@ -3287,6 +3293,16 @@ export function fakeHost(
       settingsOpened.count += 1
       return Promise.resolve()
     },
+    onBack: (listener) => {
+      backListeners.add(listener)
+      return () => {
+        backListeners.delete(listener)
+      }
+    },
+    leaveApp: () => {
+      appLeft.count += 1
+      return Promise.resolve()
+    },
     pairingStartRead: () => {
       if (pairing.invitation === null) refuse('PERMISSION_DENIED', 'No invitation is waiting.')
       publishPairing({ invitation: null, state: { state: 'working', stage: 'reaching_host' } })
@@ -4842,6 +4858,10 @@ export function fakeHost(
     },
     cameraAsked,
     settingsOpened,
+    appLeft,
+    pressBack() {
+      for (const listener of [...backListeners]) listener()
+    },
     keptAwake,
     startedCodes,
     setConfirmations(view) {

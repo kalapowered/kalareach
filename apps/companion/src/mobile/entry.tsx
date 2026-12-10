@@ -9,6 +9,8 @@
 import type { ReactNode } from 'react'
 
 import { App } from '../App'
+import { useApp } from '../app/state'
+import { BackStackProvider } from '../components/back-stack'
 import { PhoneBoundary } from './components/PhoneBoundary'
 import { FirstRun } from './first-run/FirstRun'
 import { PHONE_SHOWS } from './hidden-features'
@@ -24,6 +26,12 @@ export function surfaceOf(search?: string): Surface {
     typeof navigator === 'undefined' ? '' : navigator.userAgent,
     typeof navigator === 'undefined' ? 0 : navigator.maxTouchPoints
   )
+}
+
+/** The phone's stack of open surfaces, fed by the platform's Back through the host port. */
+function PhoneBack({ children }: { readonly children: ReactNode }): ReactNode {
+  const { port } = useApp()
+  return <BackStackProvider source={port}>{children}</BackStackProvider>
 }
 
 /** The shell for a surface. */
@@ -51,5 +59,11 @@ export function Shell({
   // the first launch like the application: with no host paired there is nothing to talk to.
   const app = PHONE_SHOWS.voice && isVoice ? <VoiceRoute surface={surface} /> : <MobileApp surface={surface} build={build} />
   // Last, around all of it: what the bars themselves throw is caught here and not by the screen's own.
-  return <PhoneBoundary form="app">{firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app}</PhoneBoundary>
+  // The stack of open surfaces that the platform's Back closes stands above the first launch too, so
+  // that its pages and the application's surfaces answer one Back.
+  return (
+    <PhoneBoundary form="app">
+      <PhoneBack>{firstRun ? <FirstRun surface={surface}>{app}</FirstRun> : app}</PhoneBack>
+    </PhoneBoundary>
+  )
 }
