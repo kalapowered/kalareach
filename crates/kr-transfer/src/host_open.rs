@@ -559,6 +559,32 @@ mod tests {
         );
     }
 
+    // A device that is named directly is refused by the look at its name, before any open of it.
+    // The case needs a device node that this account may not read: an open of it would fail for
+    // permission, so the answer 'device' can only come from the look. It finds one by asking the
+    // system about access, which opens nothing, and stands down when /dev holds none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_device_that_is_named_directly_is_refused_before_it_is_opened() {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        let unreadable = std::fs::read_dir("/dev")
+            .expect("the device folder")
+            .take(5_000)
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_char_device() || kind.is_block_device())
+                    && rustix::fs::access(entry.path(), rustix::fs::Access::READ_OK).is_err()
+            });
+        let Some(node) = unreadable else {
+            eprintln!("skipped: /dev holds no device node that this account may not read");
+            return;
+        };
+        assert_eq!(refused(&node.path()).await, Some(OpenRefusal::Device));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_name_the_portable_rules_refuse_opens_as_it_stands() {
