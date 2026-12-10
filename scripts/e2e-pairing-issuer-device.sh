@@ -10,10 +10,10 @@
 # interface for an iOS run, every interface for an Android run, see below) and runs the real `kr` below a
 # pseudo-terminal, as a person at the host runs it:
 #
-#   kr pair invite --direct --owner   the host has no owner, so the command asks for the word `pair`, issues
-#                                     the invitation and draws its QR code; the drawing is put where the
-#                                     phone finds it (the simulator's photo library, or the wall of the
-#                                     emulator's virtual camera scene)
+#   kr pair invite --direct --owner   the host has no owner, so the command issues the invitation at once,
+#                                     asking for nothing, and draws its QR code; the drawing is put where
+#                                     the phone finds it (the simulator's photo library, or the wall of
+#                                     the emulator's virtual camera scene)
 #   kr pair status <id>               read before the phone scans (no device, no value), and again once the
 #                                     phone shows its value (the device and the value), in its text form and
 #                                     in its JSON form, which also names the permissions proposed
@@ -314,12 +314,13 @@ judge() { # <driver output>
     local bad=0 phone_value="" shown="" json_detail json_ok
     [ -s "$harness/phone-value.txt" ] && phone_value="$(plain_value <"$harness/phone-value.txt" | tr -d '\n')"
 
-    if screen_has invite "This host has no owner yet" "Type pair to issue the invitation:" \
-        "Scan this QR code with the new device" "kr pair confirm $invitation" \
+    if screen_has invite "This computer has no owner yet" "kr pair confirm $invitation" \
+        && ! screen_has invite "Type pair" \
+        && [ -s "$transcripts/invite-qr.png" ] \
         && [ "$(cat "$transcripts/invite.exit" 2>/dev/null)" = 0 ]; then
-        say "check=the command asked for the word that issues the host's first invitation, drew the invitation's QR code and named the command that approves it ok=1 detail=invitation $invitation"
+        say "check=the command issued the host's first invitation at once, asked for no word, drew the invitation's QR code and named the command that approves it ok=1 detail=invitation $invitation"
     else
-        say "check=the command asked for the word that issues the host's first invitation, drew the invitation's QR code and named the command that approves it ok=0 detail=see $transcripts/invite.txt"
+        say "check=the command issued the host's first invitation at once, asked for no word, drew the invitation's QR code and named the command that approves it ok=0 detail=see $transcripts/invite.txt"
         bad=1
     fi
 
