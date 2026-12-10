@@ -877,6 +877,12 @@ impl Device {
             .find(|host| PairingId::of(host) == id))
     }
 
+    /// The pairing this application remembers as in use, without a read of the records.
+    #[must_use]
+    pub fn remembered_in_use(&self) -> Option<PairingId> {
+        *lock(&self.in_use)
+    }
+
     /// What the file that keeps the host in use holds now: absent, a state, a bare identity of an
     /// earlier build, unreadable or invalid.
     #[must_use]

@@ -397,6 +397,14 @@ fn stands_for(attempt: Option<&PendingAttempt>, id: &PairingId) -> bool {
     })
 }
 
+/// The newest listed pairing of the host that `was` names, with its endpoint: where the list holds
+/// the pairings oldest first, the last of them.
+fn newest_of_host(ids: &[PairingId], was: &PairingId) -> Option<usize> {
+    ids.iter().rposition(|id| {
+        id.host_device_id == was.host_device_id && id.host_endpoint_id == was.host_endpoint_id
+    })
+}
+
 /// The choice of a host that a take-up makes ready: its keeper starts when the choice has its number.
 fn started<R: Runtime>(app: &AppHandle<R>, host: PairedHost) -> (Started, String) {
     let handle = app.clone();
@@ -478,9 +486,24 @@ fn read_and_decide<R: Runtime>(
     // else this decision does: a host that gives the same identities again is a new pairing.
     let seen: BTreeSet<Mark> = file.seen.intersection(&marks).copied().collect();
     let cut = seen.len() != file.seen.len();
-    let in_use = file
+    let mut in_use = file
         .in_use
         .and_then(|mark| ids.iter().position(|id| Mark::of(id) == mark));
+    // A person who pairs again with the host in use gives the list a new pairing of that host in
+    // place of the old one, so the saved choice names no listed pairing. The host stays in use:
+    // its newest pairing takes the choice's place, and the same write sees it.
+    let mut kept = file.in_use;
+    let mut moved = false;
+    if in_use.is_none()
+        && file.in_use.is_some()
+        && let Some(at) = device
+            .remembered_in_use()
+            .and_then(|was| newest_of_host(&ids, &was))
+    {
+        in_use = Some(at);
+        kept = Some(Mark::of(&ids[at]));
+        moved = true;
+    }
     let owed: Vec<usize> = (0..ids.len())
         .filter(|&at| {
             !seen.contains(&Mark::of(&ids[at])) && !stands_for(attempt.as_ref(), &ids[at])
@@ -497,9 +520,9 @@ fn read_and_decide<R: Runtime>(
         let id = ids[at];
         device.remember_in_use(Some(id));
         let needs_keeper = !reaches_own_host && !contact.keeps_pairing(&id);
-        if cut || !owed.is_empty() {
+        if cut || moved || !owed.is_empty() {
             let next = UseState {
-                in_use: file.in_use,
+                in_use: kept,
                 seen: seen_with_owed,
             };
             let told = Told::ChoiceNotKept {

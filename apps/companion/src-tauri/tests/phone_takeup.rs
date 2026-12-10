@@ -1648,6 +1648,83 @@ async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new
     host.stop().await;
 }
 
+/// A host that is paired with again while its connection stands stays in use: the new pairing
+/// replaces the old in the saved choice, and the next start takes it up. The first pairing is made
+/// by the pairing flow and the connection is up when the second record replaces it; the host keeps
+/// its side of the first pairing, so the second is made with the records' own functions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_paired_with_again_while_connected_stays_in_use_and_is_taken_up_at_the_next_start() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the first pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection is up"
+    );
+
+    let mut again = listed_by(companion)
+        .pop()
+        .expect("the first pairing is listed");
+    again.device_id = DeviceId::new(kr_ipc::new_uuid());
+    let new = PairingId::of(&again);
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(again.clone())
+        .expect("the host is paired with again");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+
+    let held = companion
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("the host is still in use");
+    assert_eq!(
+        PairingId::of(&held),
+        new,
+        "the new pairing is the one in use"
+    );
+    match companion.device().use_read() {
+        UseRead::State(state) => {
+            assert_eq!(
+                state.in_use,
+                Some(Mark::of(&new)),
+                "the saved choice names the new pairing"
+            );
+            assert!(
+                state.seen.contains(&Mark::of(&new)),
+                "the new pairing is seen"
+            );
+        }
+        _ => panic!("the file holds a state"),
+    }
+
+    let restarted = started_again(&phone);
+    companion_tauri::hosts::take_up_now(restarted.app.handle()).await;
+    assert_eq!(
+        until_in_use(&restarted, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the next start takes the host up"
+    );
+    let taken = restarted
+        .device()
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host is in use");
+    assert_eq!(PairingId::of(&taken), new, "it is the new pairing");
+    host.stop().await;
+}
+
 /// A computer that reaches its own host takes no pairing that arrives: the pairing is seen, so a
 /// computer whose own host goes down later never takes one that it refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
