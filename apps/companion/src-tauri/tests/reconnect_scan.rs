@@ -39,9 +39,10 @@ fn builders(constructor: &str) -> Vec<(String, String)> {
     lines
 }
 
-/// The keeper of a host and the watch of an opened session are the loops a fleet of devices runs
-/// at one moment after the same outage, and each spreads its first retry. The one other loop reads
-/// only the ceiling of the ladder, which spreading leaves as it is.
+/// The keeper of a host, the watch of an opened session and the retries of the decision that takes
+/// a pairing up are the loops a fleet of devices runs at one moment after the same outage, and each
+/// spreads its first retry. The decision builds its ladder once and starts it over by the loop's own
+/// method. The one other loop reads only the ceiling of the ladder, which spreading leaves as it is.
 #[test]
 fn the_keeper_and_the_session_watch_spread_their_first_retry() {
     let spreading = builders("ReconnectLoop::spreading_first_wait(");
@@ -49,7 +50,7 @@ fn the_keeper_and_the_session_watch_spread_their_first_retry() {
     places.sort_unstable();
     assert_eq!(
         places,
-        ["connection.rs", "standing.rs"],
+        ["connection.rs", "standing.rs", "takeup.rs"],
         "each loop is built once, by the spreading constructor: {spreading:?}"
     );
 

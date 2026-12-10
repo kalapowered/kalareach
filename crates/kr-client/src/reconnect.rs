@@ -58,6 +58,14 @@ impl ReconnectLoop {
         }
     }
 
+    /// Starts the ladder over, as a connection that lasted long enough does, for a loop that has
+    /// no connection to count: the next delay is the first again, spread as the loop was made to
+    /// spread it, and a connection that was recorded and not ended is forgotten.
+    pub fn reset(&mut self) {
+        self.backoff.reset();
+        self.connected_at = None;
+    }
+
     /// Records that a connection was established.
     pub fn connected(&mut self) {
         self.connected_at = Some(Instant::now());
@@ -164,6 +172,43 @@ mod tests {
             assert_eq!(spread.ceiling(), plain.ceiling());
         }
         assert_eq!(spread.ceiling(), BACKOFF_MAX);
+    }
+
+    /// A reset starts the ladder over without a link: the next delay is the first again, spread as
+    /// the loop was made to spread it, or exactly the shortest for a loop made plainly.
+    #[test]
+    fn a_reset_starts_the_ladder_over_and_keeps_its_spread() {
+        let mut spread = ReconnectLoop::spreading_first_wait();
+        let mut plain = ReconnectLoop::new();
+        for _ in 0..3 {
+            spread.disconnected_with(|| Some(0));
+            plain.disconnected_with(|| Some(0));
+        }
+        assert_eq!(spread.ceiling(), BACKOFF_MIN * 8);
+        spread.reset();
+        plain.reset();
+        assert_eq!(spread.ceiling(), BACKOFF_MIN);
+        assert_eq!(plain.ceiling(), BACKOFF_MIN);
+        assert_eq!(
+            millis(spread.disconnected_with(|| Some(u64::MAX))),
+            250 + u64::MAX % 751
+        );
+        assert_eq!(millis(spread.disconnected_with(|| None)), 500);
+        assert_eq!(millis(plain.disconnected_with(|| Some(u64::MAX))), 250);
+    }
+
+    /// A reset forgets a link that was recorded and not ended, so that its life is not counted at
+    /// the next end: the fourth delay after the reset is the fourth, up to 2 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_reset_forgets_a_link_that_has_not_ended() {
+        let mut loop_ = ReconnectLoop::spreading_first_wait();
+        loop_.connected();
+        loop_.reset();
+        for expected in [1_000, 500, 1_000] {
+            assert_eq!(millis(loop_.disconnected_with(|| None)), expected);
+        }
+        tokio::time::advance(STABLE_CONNECTION).await;
+        assert_eq!(millis(loop_.disconnected_with(|| None)), 2_000);
     }
 
     /// A link that lasted long enough starts the ladder over, the spread with it, and a link that

@@ -198,7 +198,7 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
             match answer {
                 Answer::Done => {
                     failing.recovered();
-                    ladder = ReconnectLoop::spreading_first_wait();
+                    ladder.reset();
                     break;
                 }
                 Answer::Started => {
@@ -210,7 +210,7 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
                     if soon {
                         slot.pace(ladder.disconnected()).await;
                     } else {
-                        ladder = ReconnectLoop::spreading_first_wait();
+                        ladder.reset();
                     }
                     break;
                 }
