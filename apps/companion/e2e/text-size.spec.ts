@@ -1257,7 +1257,21 @@ test.describe('a passing message', () => {
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
-      await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      // The notice is measured as the case above measures its card: with no file on the draft, once the
+      // composer has come to rest. The picked file's row and its path come into the composer a moment after
+      // the message, and with them on the draft the card is drawn past the screen, so the case takes the
+      // file off the draft and does not race the row. The card is held as a pointer holds it, and the real
+      // pointer is kept off it.
+      await page.mouse.move(1, 1)
+      const hold = () => toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      await hold()
+      const rows = page.getByTestId('draft-attachments')
+      await expect(rows, 'the picked file stands on the draft').toBeVisible()
+      await rows.getByRole('button', { name: /^Remove /u }).click()
+      await expect(rows, 'the file is taken off the draft').toHaveCount(0)
+      await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
+      await composerAtRest(page)
+      await hold()
       const layout = await settledToast(page)
       const reading = `words ${layout?.wordsWidth} wide, ${layout?.wordsHeight} high of ${layout?.wordsLimit}, text ${layout?.wordsScroll} high in lines of ${layout?.wordsLine}, toast ${layout?.height} high`
       expect(layout?.scrolls, `the shortened notice needs no scrolling (${reading})`).toBe(false)
