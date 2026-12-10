@@ -1397,16 +1397,17 @@ describe("the phone's composition guard at a send", () => {
   })
 })
 
-describe("the phone's composition guard after the field is drawn again", () => {
-  it('guards the new field that conversation, terminal view and conversation draw', async () => {
+describe("the phone's composition guard after a trip through the terminal view", () => {
+  it('guards the field that stands through the conversation, the terminal view and the conversation', async () => {
     const { person } = await open()
     const before = screen.getByLabelText<HTMLTextAreaElement>('Message this session')
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await person.click(screen.getByRole('tab', { name: 'Chat' }))
     const field = await screen.findByLabelText<HTMLTextAreaElement>('Message this session')
-    expect(field).not.toBe(before)
+    // The terminal view keeps the composer's short form, so one field stands through the trip, with its draft.
+    expect(field).toBe(before)
 
-    // A composition in the new field, and a press that takes the focus from it.
+    // A composition in the field, and a press that takes the focus from it.
     field.focus()
     fireEvent.compositionStart(field, { data: '' })
     fireEvent.change(field, { target: { value: 'good mornin' } })
