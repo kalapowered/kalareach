@@ -2115,6 +2115,207 @@ async fn a_whole_result_that_began_before_a_partial_one_is_carried_by_no_frame_a
         .expect("the limit's change ends");
 }
 
+/// A whole result whose computation ended, and was recorded, before an index became unreadable can
+/// still be carried by a frame taken after a partial one: the computation's end checks that no
+/// partial result was recorded since it began, and the frame is taken later. That frame is sent,
+/// and it does not end what the worker is owed: the next pass asks again, and once the index reads
+/// again one whole frame of a later computation ends the need. The computation of a pass is held
+/// after it was recorded, the index is damaged, a computation for another set of live releases
+/// takes the recorded result out of the cache, and a list refresh sends its partial frame; the
+/// first computation is then let go. Every wait has its own bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_whole_result_recorded_before_a_partial_one_does_not_end_what_the_worker_is_owed() {
+    use kr_controller::catalogue::TestingPoint;
+    use kr_protocol::hostinfo::configuration::{Change, ConfiguredEnrolmentBudgets};
+    let hosted = Hosted::start().await;
+    let member = hosted.session().await.session.session_id;
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let frames = || controller.frames_sent();
+    let whole_frames = || controller.whole_frames_sent();
+    let ended = || !controller.admission_round_out(member);
+    passes(&hosted, 2).await;
+
+    // The first computation to be recorded, which is the pass that the limit's new revision asks
+    // for, holds there until the test lets it go: its result is whole and is in the cache.
+    let (entered, entering) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let first = std::sync::atomic::AtomicBool::new(true);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::Recorded && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            let _ = entered.lock().expect("the channel").send(());
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+    let passes_before = controller.passes_done();
+    let limit = {
+        let controller = Arc::clone(&controller);
+        tokio::spawn(async move {
+            controller
+                .apply_configuration(&Change::Enrolment(ConfiguredEnrolmentBudgets {
+                    package_bytes: Nullable::some(1),
+                    ..ConfiguredEnrolmentBudgets::default()
+                }))
+                .await
+                .map(|_| ())
+        })
+    };
+    tokio::task::spawn_blocking(move || entering.recv_timeout(PATIENCE))
+        .await
+        .expect("the wait ends")
+        .expect("the pass's computation was recorded");
+    let held_since = std::time::Instant::now();
+
+    // The index is damaged. A computation for another set of live releases holds a release back
+    // and takes the recorded whole result out of the cache; a list refresh then meets the index as
+    // it is and sends its partial frame.
+    let documents = index_documents(&hosted.tree.environment());
+    damage(&documents);
+    let other = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
+        ..hosted.example.clone()
+    };
+    let partial = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&other),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("computed");
+    assert!(partial.is_partial(), "{partial:?}");
+    let (whole_before, frames_before) = (whole_frames(), frames());
+    let listed = hosted.summary().await;
+    let (reason, _) = left_out(&listed);
+    assert_eq!(
+        reason,
+        wire::PluginLeftOutReason::Incomplete,
+        "the refresh met the index as it is"
+    );
+    assert!(frames() > frames_before, "the refresh sent its frame");
+    assert_eq!(
+        whole_frames(),
+        whole_before,
+        "the refresh's frame is partial"
+    );
+
+    // The first computation is let go: its whole result was recorded before the damage, and the
+    // frame it makes is taken after the partial one. The frame is sent; the worker is still owed.
+    assert!(
+        held_since.elapsed() < HOLD_WITHIN_PASS_BOUND,
+        "the pass was held for {:?}, so its own bound may have ended its computation before it \
+         was let go and the case did not run the sequence it names",
+        held_since.elapsed()
+    );
+    drop(release);
+    until("the pass runs to its end", || {
+        controller.passes_done() > passes_before
+    })
+    .await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before + 1,
+        "the held computation's whole result was carried by a frame taken after the partial one"
+    );
+    let before = frames();
+    passes(&hosted, 1).await;
+    assert!(
+        frames() > before,
+        "the worker is still owed the whole set: the next pass asks it again"
+    );
+    until("no round is out", ended).await;
+
+    // The index reads again, with no new revision: one whole frame of a later computation is sent,
+    // and then nothing is owed.
+    repair(&documents);
+    passes(&hosted, 3).await;
+    until("no round is out", ended).await;
+    assert_eq!(
+        whole_frames(),
+        whole_before + 2,
+        "one more whole frame is sent once the index reads again"
+    );
+    let settled = frames();
+    passes(&hosted, 2).await;
+    assert_eq!(frames(), settled, "the whole frame cleared what was owed");
+    let _ = tokio::time::timeout(PATIENCE, limit)
+        .await
+        .expect("the limit's change ends");
+}
+
+/// A refresh whose one computation of the admissions fails starts no round from it: a round that
+/// finds no snapshot given computes one of its own, so each worker would cost a computation after
+/// the shared attempt. The first computation is held past the bound of the read, two workers are
+/// recorded, and the computations that reach their package checks are counted: one, the shared
+/// attempt, and none after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refresh_whose_shared_computation_fails_computes_nothing_for_each_worker() {
+    use kr_controller::catalogue::TestingPoint;
+    let hosted = Hosted::start().await;
+    let members = [
+        hosted.session().await.session.session_id,
+        hosted.session().await.session.session_id,
+    ];
+    assert!(hosted.counted_once_known().await.is_present());
+    let controller = Arc::clone(hosted.controller());
+    let ended = || {
+        members
+            .iter()
+            .all(|member| !controller.admission_round_out(*member))
+    };
+    passes(&hosted, 2).await;
+    until("no round is out", ended).await;
+
+    // A computation for another set of live releases takes the whole result out of the cache,
+    // which holds one result for one set, so the refresh below has to compute its own.
+    let other = LiveRelease {
+        package_digest: kr_protocol::scalars::Digest256::from_bytes([9; 32]),
+        ..hosted.example.clone()
+    };
+    let elsewhere = controller
+        .catalogue()
+        .snapshot_within(
+            std::slice::from_ref(&other),
+            tokio::time::Instant::now() + PATIENCE,
+        )
+        .await
+        .expect("computed");
+    assert!(!elsewhere.is_partial(), "{elsewhere:?}");
+
+    // Each computation that reaches its package checks from now on is counted; the first is held
+    // there until the test lets it go, which is past the bound of the read that asked for it.
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let counted = Arc::clone(&reached);
+    controller.catalogue().at_testing_point(move |point| {
+        if point == TestingPoint::PackageChecks
+            && counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+        {
+            let _ = released.lock().expect("the channel").recv_timeout(PATIENCE);
+        }
+    });
+
+    let _ = hosted.summary().await;
+    assert!(
+        reached.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "the control: the refresh's computation reached its package checks and was held there"
+    );
+    // The rounds that a refresh leaves to finish on their own begin at once, and a computation
+    // for each would reach its package checks within a moment.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "one computation for the refresh and none for each worker after it"
+    );
+    drop(release);
+    until("no round is out", ended).await;
+}
+
 /// Waits until the file `running` holds the process identifier of a stand-in program that has
 /// started, and returns it.
 async fn started_as(running: &Path) -> u32 {
