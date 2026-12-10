@@ -1063,11 +1063,12 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             "skill install --agent claude-code --scope user",
             "skill status --agent codex --scope user --json",
             "skill install --agent codex --scope user",
-            // The sign-in reads where it stands and starts the sign-in; one read after the pairing
-            // says how it stands.
+            // The sign-in reads where it stands, starts the sign-in, and reads until it stands.
             "account show --json",
             "account sign-in",
             "account show --json",
+            // The pairing reads whether a device is paired, then starts.
+            "device list --json",
         ]
     );
 }
@@ -1245,9 +1246,8 @@ fn no_step_says_what_it_does_before_it_acts_and_no_step_reads_the_input() {
     let host = world.with_everything();
     let stand = Stand::new();
     execute(&host, &asking(), &stand, &mut Record::default());
-    // After the opening no step waits for the person: the one wait left is the pairing's, which
-    // the next change removes.
-    assert!(stand.asks() <= 1, "{:?}", stand.events.borrow());
+    // After the opening no step waits for the person: the steps ask nothing.
+    assert_eq!(stand.asks(), 0, "{:?}", stand.events.borrow());
     let said = stand.said().join("\n");
     for old in [
         "[Y/n]",
@@ -2400,8 +2400,8 @@ fn the_sign_in_starts_only_after_a_yes_from_a_person_who_can_answer() {
             .iter()
             .any(|line| line.contains("outside every session"))
     );
-    // A run at the keyboard starts the sign-in with no question, and the one read after the
-    // pairing says done.
+    // A run at the keyboard starts the sign-in with no question, and the read that follows it
+    // says done.
     let stand = Stand::new();
     let results = execute(
         &world.with_everything(),
@@ -2529,8 +2529,8 @@ fn stands_in_order(words: &str, order: &[&str]) -> bool {
 }
 
 /// The two reads that can find a computer signed in without the relay's right, each as the
-/// answers the stand-in gives: the first read finds it (a sign-in of an earlier run), and the one
-/// read after the pairing finds it (the sign-in of this run).
+/// answers the stand-in gives: the first read finds it (a sign-in of an earlier run), and the read
+/// that follows the sign-in finds it (the sign-in of this run).
 fn without_the_right_at(first: bool) -> Vec<Ran> {
     if first {
         vec![account_document("signed_in_without_the_right")]
@@ -2777,9 +2777,9 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
         );
         assert!(!stand.sign_in_started());
         assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
-        // After the sign-in started: the one read after the pairing cannot read it, and it is
-        // never done. A command that failed has no daemon behind it, which the host comes first
-        // for; any other answer that is not the document is pending.
+        // After the sign-in started: the read that follows it cannot read it, and it is never
+        // done. A command that failed has no daemon behind it, which the host comes first for;
+        // any other answer that is not the document is pending.
         let stand = Stand::new().account_says(vec![account_document("signed_out"), answer.clone()]);
         let results = execute(
             &world.with_everything(),
@@ -2797,7 +2797,8 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
     }
 }
 
-/// The calls and pauses of a run that the order of the account step is read from, by short name.
+/// The calls of a run that the order of the account step and the pairing is read from, by short
+/// name. A pause is a place where the run asks the person for a line.
 fn account_order(stand: &Stand) -> Vec<&'static str> {
     stand
         .events
@@ -2814,7 +2815,7 @@ fn account_order(stand: &Stand) -> Vec<&'static str> {
 }
 
 #[test]
-fn a_yes_reads_the_account_signs_in_pauses_for_the_pairing_pairs_and_reads_the_account_once() {
+fn a_run_at_the_keyboard_reads_the_account_signs_in_reads_until_it_stands_and_then_pairs() {
     let world = World::new();
     let stand = Stand::new().account_says(vec![
         account_document("signed_out"),
@@ -2826,19 +2827,17 @@ fn a_yes_reads_the_account_signs_in_pauses_for_the_pairing_pairs_and_reads_the_a
         &stand,
         &mut Record::default(),
     );
-    assert_eq!(
-        account_order(&stand),
-        ["read", "sign-in", "pause", "pair", "read"]
-    );
+    // No read follows the pairing, and nothing pauses for it.
+    assert_eq!(account_order(&stand), ["read", "sign-in", "read", "pair"]);
     // The sign-in command runs with its input closed, and only the pairing is attached.
     assert_eq!(stand.attached(), [Call::Pair]);
-    // The outcome is what the one read after the pairing said.
+    // The outcome is what the read that followed the sign-in said.
     assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
     assert!(matches!(outcome(&results, Step::Pair), Outcome::Done));
 }
 
 #[test]
-fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() {
+fn the_sign_in_is_read_again_where_a_sign_in_started_and_nowhere_else() {
     let world = World::new();
     let ending = || account_document("ended");
     let started = |stand: Stand, plan: Plan, name: &str| {
@@ -2854,9 +2853,10 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
             2,
             "{name}: one read before, one after"
         );
-        assert!(
-            matches!(account_order(&stand).last(), Some(&"read")),
-            "{name}: the read is the last call: {:?}",
+        assert_eq!(
+            account_order(&stand)[..3],
+            ["read", "sign-in", "read"],
+            "{name}: the second read follows the sign-in at once: {:?}",
             account_order(&stand)
         );
         assert!(
@@ -2866,21 +2866,13 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
         );
     };
     let says = |last: Ran| vec![account_document("signed_out"), last];
-    // A skipped pairing: the read stands after the account step.
+    // A skipped pairing: the run ends after the account step.
     started(
         Stand::new().account_says(says(ending())),
         skipping(&["pair"]),
         "pairing skipped",
     );
-    // A pairing that stopped at its pause.
-    started(
-        Stand::new()
-            .account_says(says(ending()))
-            .at_the_end_of_input(),
-        asking(),
-        "pairing stopped",
-    );
-    // A pairing that failed.
+    // A pairing that failed: it comes after the reads, and adds none.
     started(
         Stand::new().account_says(says(ending())).failing("kr pair"),
         asking(),
@@ -2944,7 +2936,7 @@ fn the_one_read_after_the_steps_runs_where_a_sign_in_started_and_nowhere_else() 
 }
 
 #[test]
-fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
+fn the_wait_sentence_stands_after_the_sign_in_lines_and_before_the_pairing_in_every_combination() {
     let world = World::new();
     for (desktop, remote) in [(true, false), (false, false), (true, true), (false, true)] {
         // What the command writes: the address to open, and where there is no display or the shell
@@ -2963,32 +2955,11 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
             host.machine.remote = remote;
             execute(&host, &plan, &stand, &mut Record::default());
             let events = stand.events.borrow();
-            let line = events
-                .iter()
-                .position(|event| matches!(event, Event::Said(line) if line.contains("The sign-in finishes in the browser")))
-                .unwrap_or_else(|| panic!("no come-back line (desktop {desktop}, remote {remote})"));
             let started = events
                 .iter()
                 .position(|event| *event == Event::Ran(Call::AccountSignIn))
                 .expect("the sign-in ran");
-            assert!(line < started, "desktop {desktop}, remote {remote}");
-            let Event::Said(words) = &events[line] else {
-                unreachable!("the line is a said line");
-            };
-            assert_eq!(
-                words.contains("Come back to this terminal for your phone"),
-                pairing,
-                "{words}"
-            );
-            assert_eq!(words.contains("after the pairing"), pairing, "{words}");
-            assert_eq!(words.contains("when this run ends"), !pairing, "{words}");
-            let said = events
-                .iter()
-                .filter(|event| matches!(event, Event::Said(line) if line.contains("The sign-in finishes in the browser")))
-                .count();
-            assert_eq!(said, 1, "one line");
-            // Every line that the command writes stands on the terminal, whole and in order, and
-            // before the pairing's pause where there is one.
+            // Every line that the command writes stands on the terminal, whole and in order.
             let shown: Vec<&str> = events
                 .iter()
                 .filter_map(|event| match event {
@@ -2997,19 +2968,45 @@ fn the_come_back_line_stands_before_the_sign_in_starts_in_every_combination() {
                 })
                 .collect();
             assert_eq!(shown, printed, "desktop {desktop}, remote {remote}");
-            if pairing {
-                let last_printed = events
-                    .iter()
-                    .rposition(|event| matches!(event, Event::Printed(_)))
-                    .expect("a printed line");
-                let paused = events
-                    .iter()
-                    .position(|event| matches!(event, Event::Asked(_)))
-                    .expect("the pairing's pause");
-                assert!(
-                    started < last_printed && last_printed < paused,
-                    "desktop {desktop}, remote {remote}"
-                );
+            let last_printed = events
+                .iter()
+                .rposition(|event| matches!(event, Event::Printed(_)))
+                .expect("a printed line");
+            // The wait sentence is said once, after the command's own lines, and no come-back
+            // line is said before the sign-in starts.
+            let sentences: Vec<usize> = events
+                .iter()
+                .enumerate()
+                .filter(|(_, event)| matches!(event, Event::Said(line) if line == SIGN_IN_SENTENCE))
+                .map(|(place, _)| place)
+                .collect();
+            assert_eq!(sentences.len(), 1, "desktop {desktop}, remote {remote}");
+            assert!(
+                started < last_printed && last_printed < sentences[0],
+                "desktop {desktop}, remote {remote}"
+            );
+            assert!(
+                !events.iter().any(|event| matches!(
+                    event,
+                    Event::Said(line) if line.contains("The sign-in finishes in the browser")
+                )),
+                "desktop {desktop}, remote {remote}"
+            );
+            // Nothing pauses for the person after the sentence, and the pairing starts after it.
+            assert!(
+                !events.iter().any(|event| matches!(event, Event::Asked(_))),
+                "desktop {desktop}, remote {remote}"
+            );
+            let paired = events
+                .iter()
+                .position(|event| *event == Event::Attached(Call::Pair));
+            assert_eq!(
+                paired.is_some(),
+                pairing,
+                "desktop {desktop}, remote {remote}"
+            );
+            if let Some(paired) = paired {
+                assert!(sentences[0] < paired, "desktop {desktop}, remote {remote}");
             }
         }
     }
@@ -3105,8 +3102,9 @@ fn account_runs() -> Vec<AccountRun> {
             Stand::new().account_says(vec![said("not a document")]),
             as_it_is,
         ),
-        // The states of the one read after the pairing, each after a sign-in that started. The
-        // sign-in sentence closes the run only where the sign-in is the next act.
+        // The states of the read that follows a sign-in that started, each as the wait ends on it
+        // (a sign-in that stays open ends at its bound). The sign-in sentence closes the run only
+        // where the sign-in is the next act.
         (
             "last-ended",
             Closes::SignInSentence,
@@ -3198,6 +3196,30 @@ fn account_runs() -> Vec<AccountRun> {
                 ]),
             as_it_is,
         ),
+        // A sign-in that is waited for and then stands, and one that is waited for and then ends
+        // with no account.
+        (
+            "waited-then-signed-in",
+            Closes::Nothing,
+            asking(),
+            Stand::new().account_says(vec![
+                account_document("signed_out"),
+                account_document("waiting_for_browser"),
+                account_document("signed_in"),
+            ]),
+            as_it_is,
+        ),
+        (
+            "waited-then-ended",
+            Closes::SignInSentence,
+            asking(),
+            Stand::new().account_says(vec![
+                account_document("signed_out"),
+                account_document("waiting_for_browser"),
+                account_document("ended"),
+            ]),
+            as_it_is,
+        ),
         // The sign-in fails until the host runs, the configuration is right, or the relay's right
         // is there: the closing words name that first.
         (
@@ -3228,9 +3250,9 @@ fn account_runs() -> Vec<AccountRun> {
             Stand::new().account_says(vec![account_document("signed_in_without_the_right")]),
             as_it_is,
         ),
-        // Three of these ends, found at the read after the pairing: the sign-in began, and then the
-        // host is signed in without the relay's right, presents no account, or its configuration
-        // lets it sign in nowhere.
+        // Three of these ends, found at the read that follows the sign-in: the sign-in began, and
+        // then the host is signed in without the relay's right, presents no account, or its
+        // configuration lets it sign in nowhere.
         (
             "withheld-at-the-last-read",
             Closes::FirstFix,
@@ -3464,7 +3486,12 @@ const WITHOUT_AN_ACCOUNT: &str = "Without an account your phone reaches this com
 fn the_sentence_on_the_phone_without_an_account_stands_only_where_the_sign_in_ended_with_no_account()
  {
     let world = World::new();
-    let ended = ["last-ended", "last-signed-out", "failed-command-then-ended"];
+    let ended = [
+        "last-ended",
+        "last-signed-out",
+        "failed-command-then-ended",
+        "waited-then-ended",
+    ];
     for (name, _, plan, stand, edit) in account_runs() {
         let mut host = world.with_everything();
         edit(&mut host);
@@ -4490,13 +4517,19 @@ fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on(
         &stand,
         &mut Record::default(),
     );
+    // The step is not done yet and is no failure: the sign-in still waits for the browser, and the
+    // closing line says that once.
     let account = outcome(&results, Step::Account);
     assert!(
-        matches!(account, Outcome::Pending(_)) && !account.fails(),
+        matches!(account, Outcome::Blocked(_)) && !account.fails(),
         "{account:?}"
     );
     assert_eq!(stand.waited(), Duration::from_secs(600));
     assert!(stand.attached().contains(&Call::Pair), "the run goes on");
+    let closing = account_later(&results)
+        .expect("the closing line")
+        .to_string();
+    assert!(closing.contains("still waits for the browser"), "{closing}");
 }
 
 #[test]
