@@ -128,6 +128,18 @@ test('cuts a long message at twelve lines, opens it in place and holds all of it
   await expect(clip).not.toHaveAttribute('data-more', '')
 })
 
+/** The identity of each row that the pane draws, in the order drawn. */
+function drawnIds(page: Page): Promise<string[]> {
+  return page
+    .locator('.m-pane')
+    .evaluate((pane) => Array.from(pane.querySelectorAll<HTMLElement>('[data-row][data-id]')).map((row) => row.getAttribute('data-id') ?? ''))
+}
+
+/** The number that the host gave the entry of a row: the identity of a row of the host's ends with it. */
+function nodeNumber(id: string): number {
+  return Number(id.slice(id.lastIndexOf(':') + 1))
+}
+
 /**
  * Has the host revise one entry that the page has already read. The host's log only gains entries, so the page's next
  * read of the log is answered with that entry once more, carrying `now` where it carried `was`: the page takes it as a
@@ -241,7 +253,23 @@ test('keeps the first row in view in place when earlier rows load, and when a ro
   await expect(earlier).toBeVisible()
   await frames(page)
   const before = await reading(page)
+  const drawnBefore = await drawnIds(page)
+  expect(drawnBefore[0], 'the row that is first in view is the first that is drawn').toBe(before.first)
   await earlier.click()
+  // Which rows came and how many, before any place is compared: a press that loaded nothing leaves the first row where it was.
+  const earlierRows = 80
+  await expect
+    .poll(async () => (await drawnIds(page)).length, { message: 'the press brought in a page of earlier rows' })
+    .toBe(drawnBefore.length + earlierRows)
+  const drawnAfter = await drawnIds(page)
+  const came = drawnAfter.filter((id) => !drawnBefore.includes(id))
+  expect(came, 'eighty rows came and none of them was drawn before').toHaveLength(earlierRows)
+  expect(drawnAfter.slice(0, earlierRows), 'they stand in front of the rows that were drawn').toEqual(came)
+  expect(drawnAfter.slice(earlierRows), 'and the rows that were drawn follow them in their order').toEqual(drawnBefore)
+  expect(
+    came.map(nodeNumber),
+    'the rows that came are the eighty entries that stood just before the first row'
+  ).toEqual(Array.from({ length: earlierRows }, (_, index) => nodeNumber(before.first) - earlierRows + index))
   // The rows that load stand above the row that was first, in the room that the head of the list held: the row itself lies where it did.
   await expect
     .poll(
@@ -258,9 +286,16 @@ test('keeps the first row in view in place when earlier rows load, and when a ro
     pane.scrollTop = pane.scrollHeight / 2
   })
   const reader = await reading(page)
+  const drawnHeld = await drawnIds(page)
   await sayMany(page, 1, 201)
   const control = page.getByRole('button', { name: 'New messages' })
   await expect(control).toBeVisible({ timeout: READ })
+  // The one row that came is the entry after the last that was drawn, and it says what the host said.
+  const drawnNow = await drawnIds(page)
+  const arrived = drawnNow.filter((id) => !drawnHeld.includes(id))
+  expect(arrived, 'one row came and it was not drawn before').toHaveLength(1)
+  expect(nodeNumber(arrived[0] ?? ''), 'it is the entry after the last that was drawn').toBe(nodeNumber(drawnHeld.at(-1) ?? '') + 1)
+  await expect(page.locator(`[data-row][data-id="${arrived[0] ?? ''}"]`)).toContainText('Entry 201 said.')
   const kept = await reading(page)
   expect(kept.first, 'the same row is first in view').toBe(reader.first)
   expect(Math.abs(kept.offset - reader.offset), 'and lies where it did').toBeLessThanOrEqual(1)
