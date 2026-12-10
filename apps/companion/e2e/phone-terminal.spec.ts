@@ -8,6 +8,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
+import { expectGivingWay, roomSums } from './layout'
 import { LARGEST, SCREENS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -824,6 +825,11 @@ test.describe('the status row', () => {
     ]
     await compose(page, 'a composition of many words that runs well past the edge of a small phone and wraps if it is let to', async () => {
       await expect(page.getByTestId('terminal-composing')).toBeVisible()
+      // At 320 by 568 with the largest text and a keyboard of 260 the room above the keyboard is about 195 px, against
+      // floors of about 279 px before the air was trimmed (measured at that size for the program's field): the branch
+      // is the one the measured sum names. The key row and the status line lie whole above the keyboard with no
+      // scroll in either; the body keeps its floor where the sum fits and is given less where it cannot.
+      await expectGivingWay(page, await roomSums(page), 'a long composition and a long refusal at 320 by 568 at the largest text')
       for (const control of controls) {
         const seen = await bringAboveKeyboard(control, 260)
         expect(seen.lacking, 'the part of the control that no finger reaches').toBeLessThanOrEqual(1)
