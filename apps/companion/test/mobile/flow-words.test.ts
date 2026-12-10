@@ -15,6 +15,8 @@ const squeeze = (source: string): string => source.replace(/\s+/g, ' ')
 
 describe('the flow that pairs another computer and the first launch', () => {
   it.each([
+    '<code>kr pair</code> in a terminal',
+    '<SetupGuideAddress />',
     'Paste code',
     'Type this value on your computer',
     'Reaching your computer',

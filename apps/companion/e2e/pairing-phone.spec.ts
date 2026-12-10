@@ -68,7 +68,9 @@ for (const surface of ['ios', 'android'] as const) {
           const box = await button.boundingBox()
           expect(box?.height ?? 0, `${name} is a finger tall`).toBeGreaterThanOrEqual(TARGET[surface] - 1)
         }
-        await expect(page.getByText('On your computer, run kr pair.')).toBeVisible()
+        await expect(page.getByText('On that computer, run kr pair in a terminal.')).toBeVisible()
+        await expect(page.getByText('KalaReach is not on it yet? Its setup guide is at')).toBeVisible()
+        await expect(page.getByTestId('setup-guide-address')).toHaveText('reach.kala.to/tester')
         await expect(page.getByTestId('device-name')).toContainText('This phone appears as')
         await page.locator('.pairing-column').screenshot({ path: shot(`entry-${label}`) })
         expect(await overrunning(page, '.pairing-column'), 'nothing runs past the screen').toEqual([])

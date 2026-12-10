@@ -45,6 +45,7 @@ import {
   type PairingView
 } from '../host/port'
 import type { Notifications } from '../mobile/model/push'
+import { SetupGuideAddress } from './SetupGuideAddress'
 import { VerificationValue } from './VerificationValue'
 import {
   actionLabel,
@@ -687,7 +688,10 @@ export function PairingFlow({
             Pair another computer
           </h1>
           <p className="muted">
-            On your computer, run <code>kr pair</code>.
+            On that computer, run <code>kr pair</code> in a terminal.
+          </p>
+          <p className="small muted">
+            KalaReach is not on it yet? Its setup guide is at <SetupGuideAddress />.
           </p>
           {view.sources.camera ? (
             <div className="pairing-scan" aria-busy={taking}>
