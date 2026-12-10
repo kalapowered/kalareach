@@ -165,9 +165,10 @@ function draw(
 
 /**
  * Takes the timer that bounds a close's wait, so that a case runs it when it chooses and no other
- * timer is held back.
+ * timer is held back. Another part of the screen may arm a timer of the same length, so a case notes
+ * `armed()` before the press and fires the timer at that place, which the press armed.
  */
-function bounded(): { readonly fire: () => void; readonly armed: () => number } {
+function bounded(): { readonly fire: (index?: number) => void; readonly armed: () => number } {
   const real = globalThis.setTimeout
   const waiting: (() => void)[] = []
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
@@ -182,9 +183,9 @@ function bounded(): { readonly fire: () => void; readonly armed: () => number } 
     return real.call(globalThis, callback, delay, ...rest)
   }) as unknown as typeof setTimeout)
   return {
-    fire: () => {
+    fire: (index = 0) => {
       act(() => {
-        waiting.shift()?.()
+        waiting.splice(index, 1)[0]?.()
       })
     },
     armed: () => waiting.length
@@ -228,7 +229,8 @@ describe('the control for a session’s actions', () => {
 
 describe('the question closing asks', () => {
   it('asks first, naming the computer and the agent that stops, and calls nothing until it is told to', async () => {
-    const { host, closes } = draw()
+    // A phone is paired with a computer, and the computer in use is the one the question names.
+    const { host, closes } = draw({ phone: true })
     const view = await host.port.pairingView()
     const computer = view.hosts.find((each) => each.in_use)?.name
     expect(computer).toBeTruthy()
@@ -242,9 +244,10 @@ describe('the question closing asks', () => {
   })
 
   it('says a program stops where no agent is bound to the session', async () => {
-    const { host } = draw({ session: SESSION_WITHOUT_AGENT })
+    const { host } = draw({ session: SESSION_WITHOUT_AGENT, phone: true })
     const view = await host.port.pairingView()
     const computer = view.hosts.find((each) => each.in_use)?.name
+    expect(computer).toBeTruthy()
     await ask()
     await waitFor(() => {
       expect(WORDS()).toBe(`Its terminal on ${computer ?? ''} ends. A program that runs in it stops.`)
@@ -489,12 +492,13 @@ describe('a close that is never answered', () => {
     const { hold, closes, onClosed } = draw()
     await ask()
     const release = hold('close')
+    const before = wait.armed()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
+    expect(wait.armed() - before, 'the press arms one time limit').toBe(1)
     await waitFor(() => {
       expect(closes).toHaveLength(1)
     })
-    expect(wait.armed()).toBe(1)
-    wait.fire()
+    wait.fire(before)
     await waitFor(
       () => {
         expect(screen.queryByText('Close this session?')).toBeNull()
@@ -523,9 +527,10 @@ describe('a close that is never answered', () => {
     const { hold, closes, onClosed } = draw()
     await ask()
     const release = hold('read')
+    const before = wait.armed()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
-    expect(wait.armed()).toBe(1)
-    wait.fire()
+    expect(wait.armed() - before, 'the press arms one time limit').toBe(1)
+    wait.fire(before)
     const reason = await screen.findByTestId('close-session-refusal')
     expect(reason.textContent).toBe('Not closed. Try again.')
     // The read answers late: nothing is sent, and the sheet is open to a press again.
@@ -542,13 +547,14 @@ describe('a close that is never answered', () => {
     const wait = bounded()
     const { onClosed } = draw()
     await ask()
+    const before = wait.armed()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     await waitFor(() => {
       expect(onClosed).toHaveBeenCalledTimes(1)
     })
-    // The oldest of the timers held is the press's own (a message in passing may hold one too).
-    expect(wait.armed()).toBeGreaterThan(0)
-    wait.fire()
+    // The first timer held after the press is the press's own (a message in passing may hold one too).
+    expect(wait.armed()).toBeGreaterThan(before)
+    wait.fire(before)
     expect(screen.getByTestId('said').textContent).toMatch(/^Session \d+ closed\.$/)
     expect(onClosed).toHaveBeenCalledTimes(1)
   })
