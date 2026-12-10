@@ -1147,7 +1147,14 @@ const REDUCED_MOTION_FADE_MS = 120
  */
 export type SheetPresentation = 'arriving' | 'here' | 'leaving'
 
-/** The close of each sheet that is open, so that the application can ask them all to go. */
+/**
+ * The close of each sheet that is open, so that the application can ask them all to go.
+ *
+ * This list and the phone's stack of open surfaces (`back-stack.tsx`) both stand, for two different
+ * jobs: the application-wide close of `closeSheets` closes every open sheet at once, and the Back
+ * closes one surface, the one on top. The Back never goes through this list, and this list is not a
+ * second way to take a Back.
+ */
 const openSheets = new Set<() => void>()
 
 /**
