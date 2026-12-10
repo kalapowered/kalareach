@@ -15,6 +15,7 @@ import { expect, test, type Locator, type Page } from './page-errors'
 import { RECORD_VERSION, SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 import { screenshotPath } from './evidence'
+import { bringAboveKeyboard, keyboard } from './keyboard'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -342,6 +343,52 @@ test('at the largest text on 320 by 568 the stack keeps to half of the pane, scr
   await restartNotice(page).getByRole('button', { name: 'Dismiss' }).click()
   await expect(restartNotice(page)).toHaveCount(0)
 })
+
+// With the keyboard up at the largest text and the stack open, the stack takes nothing of the session's own
+// controls: the control that shows the conversation lies clear of the stack's box, is what a hit test at
+// its centre finds once the page is scrolled to it above the keyboard, and takes a tap.
+for (const surface of ['ios', 'android'] as const) {
+  test(`the open stack leaves the control that shows the conversation to a finger, with the keyboard up at the largest text on ${surface}`, async ({
+    page
+  }) => {
+    await seedNotices(page, '312%')
+    await page.setViewportSize({ width: 320, height: 720 })
+    await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await expect(restartNotice(page)).toHaveCount(1)
+    await page.locator('.ms-banners-toggle').click()
+    await expect(page.locator('.ms-banners')).toHaveAttribute('data-open', '')
+    await expect(restartNotice(page)).toBeVisible()
+
+    // A keyboard stands only for a text field: here the program's own, once the person has taken control.
+    await page.getByRole('switch', { name: 'Take control' }).click()
+    await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+    await expect
+      .poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state))
+      .toBe('controlling')
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 260)
+
+    const control = page.getByRole('button', { name: 'Show the conversation' })
+    const seen = await bringAboveKeyboard(control, 260)
+    expect(seen.centre, 'the control lies above the keyboard').toBeLessThan(720 - 260)
+    expect(seen.lacking, `what of the control a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
+    expect(seen.found, `what a hit test at its centre finds: ${JSON.stringify(seen)}`).toBe(true)
+    const apart = await page.evaluate(() => {
+      const stack = document.querySelector('.ms-banners')?.getBoundingClientRect()
+      const back = document.querySelector('[data-testid="show-conversation"]')?.getBoundingClientRect()
+      if (stack === undefined || back === undefined) return null
+      // How far the control's box reaches into the stack's box: nothing, where the stack stands over none of it.
+      const down = Math.min(stack.bottom, back.bottom) - Math.max(stack.top, back.top)
+      const across = Math.min(stack.right, back.right) - Math.max(stack.left, back.left)
+      return Math.max(0, Math.min(down, across))
+    })
+    expect(apart, "how far the control's box reaches into the stack's box").toBeLessThanOrEqual(0.5)
+    await control.click()
+    await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+  })
+}
 
 // At the ordinary text size on the larger phone the notices are shorter than the bound: the open form
 // is as tall as its words, and the stack neither scrolls nor takes the focus.
