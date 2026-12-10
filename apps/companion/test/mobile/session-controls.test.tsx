@@ -161,8 +161,11 @@ describe("the phone's Send", () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
     })
-    // At the close the focus goes to the control that opened the sheet, never to the field.
-    expect(more).toHaveFocus()
+    // At the close the focus goes to the control that opened the sheet, never to the field. The page puts it
+    // there as the sheet's close takes effect, which a loaded machine may do after the sheet's words are gone.
+    await waitFor(() => {
+      expect(more).toHaveFocus()
+    })
   })
 })
 
