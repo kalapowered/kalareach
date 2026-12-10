@@ -1893,7 +1893,15 @@ pub async fn question_read(
     opening: Option<String>,
 ) -> Result<Value> {
     let typed: kr_protocol::question::QuestionReadParams = decode(params)?;
-    encode(&crate::questions::read(&state, &links, opening.as_deref(), typed).await?)
+    let mut read = crate::questions::read(&state, &links, opening.as_deref(), typed).await?;
+    // The page never holds the address of a quiet item: this application keeps it, and the page
+    // draws the facts that `link_item_view` gives.
+    read.questions = read
+        .questions
+        .into_iter()
+        .map(kr_protocol::question::Question::without_address)
+        .collect();
+    encode(&read)
 }
 
 /// Answers a question, or keeps the answer on this device when the host did not confirm that it took it.

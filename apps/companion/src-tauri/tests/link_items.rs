@@ -539,3 +539,34 @@ async fn a_dismissal_that_the_worker_refuses_is_not_told_as_ended() {
     let told = answered(asked).await.expect("the dismissal's answer");
     assert_eq!(told["outcome"], "refused", "{told}");
 }
+
+/// A read of the session's questions gives the page no address for an item, though a view of the item
+/// still gives its facts: the address stays with this application.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_the_sessions_questions_gives_the_page_no_address() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    assert_eq!(told["outcome"], "facts", "{told}");
+    let asked = page.call(
+        "question_read",
+        json!({ "params": {
+            "session_id": worker.session_id.to_string(),
+            "question_id": null,
+            "include_resolved": false
+        } }),
+    );
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed)).await;
+    let read = answered(asked).await.expect("the questions");
+    assert_eq!(read["questions"][0]["item"]["form"], "link", "{read}");
+    assert!(
+        read["questions"][0]["item"]["address"].is_null(),
+        "the page is given no address: {read}"
+    );
+    assert!(
+        !read.to_string().contains("example.com"),
+        "no part of the address reaches the page: {read}"
+    );
+}
