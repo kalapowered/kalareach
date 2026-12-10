@@ -1305,10 +1305,12 @@ impl ContactOwner {
 
     /// A host this device no longer holds a record of. The fence moves whether or not a record
     /// exists. When the host was in use its connection and choice end, and none is in use. The
-    /// answer is whether it was.
+    /// answer is whether it was. The take-up's sentence goes too: it may name the host, and the
+    /// next decision says again what is still true.
     pub fn forget(&self, host: DeviceId, reason: &str) -> Applied<bool> {
         self.commit(|state, disposal| {
             state.fence += 1;
+            state.takeup = None;
             let key = HostKey::Paired(host);
             if let Some(record) = state.hosts.remove(&key) {
                 disposal.record(record);
@@ -2786,6 +2788,31 @@ pub mod tests {
             owner.snapshot().reason.as_deref(),
             Some("no answer"),
             "a keeper that ended keeps its own words"
+        );
+    }
+
+    /// A forget that succeeds takes the words of a decision away: they may name the host that is
+    /// gone, and the next decision says again what is still true.
+    #[tokio::test]
+    async fn a_forget_takes_the_words_of_a_decision_away() {
+        const SAID: &str =
+            "this phone is paired with host 1 but could not save its choice of computer";
+        let owner = ContactOwner::new();
+        let standing = owner.snapshot().reason.clone();
+        owner.say_takeup(Some(SAID));
+        assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
+
+        drop(owner.forget(host(1), "forgotten"));
+        assert_eq!(
+            owner.snapshot().reason,
+            standing,
+            "the words that named the forgotten host are gone"
+        );
+        let said = owner.revision();
+        owner.say_takeup(Some(SAID));
+        assert!(
+            owner.revision() > said,
+            "the next decision can say its words again"
         );
     }
 

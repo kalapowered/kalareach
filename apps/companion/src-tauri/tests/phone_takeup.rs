@@ -1,5 +1,6 @@
 //! A paired phone always takes up its connection: one decision from the device's records, at the
-//! pairing's end, at the application's start and at a return, and never a host that the person left.
+//! pairing's end and at the application's start, when a return asks for it, and never a host that
+//! the person left.
 //!
 //! The daemon is kr-controller's in-process host, with its test support included by path, and the
 //! device is this crate's own backend on the mock runtime. A case that needs the state of a process
@@ -769,7 +770,8 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
     assert!(
         refused["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not keep its choice of host")),
+            .is_some_and(|words| words.contains("could not forget the host")
+                && !words.contains("could not keep its choice of host")),
         "the refusal says why: {refused}"
     );
     assert_eq!(
@@ -1210,9 +1212,9 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
         .call("pairing_stop", json!({}))
         .expect_err("the stop is refused");
     assert!(
-        refused["message"]
-            .as_str()
-            .is_some_and(|words| words.contains("could not keep its choice of host")),
+        refused["message"].as_str().is_some_and(|words| words
+            .contains("could not save that the pairing was stopped")
+            && !words.contains("could not keep its choice of host")),
         "the refusal says why: {refused}"
     );
     assert!(
@@ -1305,9 +1307,9 @@ async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_
         .expect_err("the stop is refused");
     drop(fault);
     assert!(
-        refused["message"]
-            .as_str()
-            .is_some_and(|words| words.contains("could not keep its choice of host")),
+        refused["message"].as_str().is_some_and(|words| words
+            .contains("could not save that the pairing was stopped")
+            && !words.contains("could not keep its choice of host")),
         "the refusal says why: {refused}"
     );
     assert!(
@@ -1690,6 +1692,52 @@ async fn settings_that_could_not_be_saved_are_told_and_the_words_go_once_they_ar
 
     std::fs::remove_dir(&blocked).expect("the place is free");
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(reason_of(companion), NOT_REACHED_YET);
+    host.stop().await;
+}
+
+/// A file of the earlier form that cannot be brought up to date because the list cannot be read is
+/// told as that: the list, not the settings, could not be read. The words go once the list can be
+/// read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_migration_that_cannot_read_the_list_says_so_and_the_words_go_once_it_can() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let aside = spoil_the_list(&list);
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::Absent,
+        "the file was not written: the list could not be read"
+    );
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let words = until_told(companion, "could not read its list of computers", QUIET)
+        .await
+        .expect("the connection's state says that the list cannot be read");
+    assert!(
+        !words.contains("could not save its settings"),
+        "the settings were not the cause: {words}"
+    );
+    assert!(
+        words.ends_with(" and will try again by itself."),
+        "a retry is named: {words}"
+    );
+
+    mend_the_list(&list, &aside);
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        companion.device().use_read(),
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed_by(companion)),
+        }),
+        "the file is written once the list can be read"
+    );
     assert_eq!(reason_of(companion), NOT_REACHED_YET);
     host.stop().await;
 }

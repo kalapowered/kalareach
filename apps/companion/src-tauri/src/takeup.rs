@@ -21,6 +21,8 @@
 //! in use and nothing is reached, and otherwise marks what is owed as seen, so a computer whose own
 //! host goes down later never takes a pairing that it refused. A phone's start and a return run the
 //! decision; the pairing's end and the end of a keeper wake it, on a phone and on a computer alike.
+//! A decision runs at a pairing's end and at the application's start. [`Slot::take_up_now`] asks
+//! for one at a return, and nothing calls it for a return yet.
 //!
 //! Two desktop instances on one data folder are not covered: the gate and the records' lock that
 //! order the writes are the ones of one process.
@@ -38,8 +40,8 @@ use tauri::{AppHandle, Manager as _, Runtime};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
-use crate::device::Device;
 use crate::device::usefile::{Mark, UseRead, UseState};
+use crate::device::{Device, NotMigrated, UseWrite};
 use crate::error::{CommandError, Result};
 use crate::state::{AppState, Started};
 
@@ -211,8 +213,11 @@ enum Told {
     ChoiceDamaged,
     /// The attempt that may still wait could not be read.
     LastPairingUnread,
-    /// A pairing stands, and the file that keeps the choice could not be written.
+    /// A pairing is to be chosen, and the file that keeps the choice could not be written.
     ChoiceNotKept { name: String },
+    /// The choice stands as the file holds it, and the file could not be written with the pairings
+    /// that were seen.
+    SeenNotKept { name: String },
 }
 
 impl Told {
@@ -238,6 +243,9 @@ impl Told {
             }
             Self::ChoiceNotKept { name } => format!(
                 "{subject} is paired with {name} but could not save its choice of computer, and will try again by itself."
+            ),
+            Self::SeenNotKept { name } => format!(
+                "{subject} keeps using {name} but could not save which pairings it has seen, and will try again by itself."
             ),
         }
     }
@@ -457,10 +465,11 @@ fn write(
     listed: &[PairedHost],
     next: &UseState,
     in_use: Option<PairingId>,
+    for_what: UseWrite,
     step: &mut Step,
     told: Told,
 ) -> bool {
-    match device.write_use_if(listed, next, in_use) {
+    match device.write_use_if(listed, next, in_use, for_what) {
         Ok(true) => true,
         Ok(false) => {
             *step = Step::Changed;
@@ -485,7 +494,11 @@ fn read_and_decide<R: Runtime>(
     step: &mut Step,
 ) -> Result<(Started, String)> {
     if let Err(error) = device.migrate() {
-        return Err(failed(step, error.message, Told::NotSaved));
+        let told = match error {
+            NotMigrated::ListUnread(_) => Told::ListUnread,
+            NotMigrated::NotWritten(_) => Told::NotSaved,
+        };
+        return Err(failed(step, error.words().to_owned(), told));
     }
     let listed = match device.pairing().hosts.list() {
         Ok(listed) => listed,
@@ -556,10 +569,16 @@ fn read_and_decide<R: Runtime>(
                 in_use: kept,
                 seen: seen_with_owed,
             };
-            let told = Told::ChoiceNotKept {
-                name: name_of(listed[at].name.as_deref()),
+            // The choice is kept as the file holds it, unless the pairing moved to the newest of
+            // its host: then the choice is what is written.
+            let name = name_of(listed[at].name.as_deref());
+            let (for_what, told) = if moved {
+                (UseWrite::Choice, Told::ChoiceNotKept { name })
+            } else {
+                (UseWrite::Seen, Told::SeenNotKept { name })
             };
-            if !write(device, &listed, &next, Some(id), step, told) && matches!(step, Step::Changed)
+            if !write(device, &listed, &next, Some(id), for_what, step, told)
+                && matches!(step, Step::Changed)
             {
                 return Err(nothing_to_start());
             }
@@ -579,7 +598,15 @@ fn read_and_decide<R: Runtime>(
                 in_use: None,
                 seen: seen_with_owed,
             };
-            write(device, &listed, &next, None, step, Told::NotSaved);
+            write(
+                device,
+                &listed,
+                &next,
+                None,
+                UseWrite::Seen,
+                step,
+                Told::NotSaved,
+            );
         }
         return Err(nothing_to_start());
     }
@@ -592,7 +619,15 @@ fn read_and_decide<R: Runtime>(
         let told = Told::ChoiceNotKept {
             name: name_of(listed[at].name.as_deref()),
         };
-        return if write(device, &listed, &next, Some(ids[at]), step, told) {
+        return if write(
+            device,
+            &listed,
+            &next,
+            Some(ids[at]),
+            UseWrite::Choice,
+            step,
+            told,
+        ) {
             Ok(started(app, listed[at].clone()))
         } else {
             Err(nothing_to_start())
@@ -600,7 +635,15 @@ fn read_and_decide<R: Runtime>(
     }
     if cut {
         let next = UseState { in_use: None, seen };
-        write(device, &listed, &next, None, step, Told::NotSaved);
+        write(
+            device,
+            &listed,
+            &next,
+            None,
+            UseWrite::Seen,
+            step,
+            Told::NotSaved,
+        );
     }
     Err(nothing_to_start())
 }
@@ -755,6 +798,12 @@ mod tests {
             (
                 named,
                 "This phone is paired with Studio but could not save its choice of computer, and will try again by itself.",
+            ),
+            (
+                Told::SeenNotKept {
+                    name: "Studio".to_owned(),
+                },
+                "This phone keeps using Studio but could not save which pairings it has seen, and will try again by itself.",
             ),
         ];
         for (told, words) in sentences {

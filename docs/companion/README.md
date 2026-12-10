@@ -400,8 +400,8 @@ module:
   until it can.
 - Which computer a paired phone talks to is decided in one place, from these records: the list of
   paired computers, `command-host` and the attempt that may still wait. The decision runs when a
-  pairing ends, when the application starts and when it returns to the front, and it never takes
-  a pairing that the person left, that is still being made or that the person stopped. When a read
+  pairing ends and when the application starts, and it never takes a pairing that the person
+  left, that is still being made or that the person stopped. When a read
   or a write fails, the connection's state says why in one plain sentence, with no path and no
   system number (those go to the log), and the decision tries again by itself at the pace of the
   keeper's own retries. A sentence is shown only while no connection is held and no choice or

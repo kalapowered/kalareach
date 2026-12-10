@@ -338,7 +338,7 @@ pub struct Device {
     /// Why the file that keeps the host in use could not be brought to the shape this build reads,
     /// while it could not. An attempt is refused until it is on disk: a pairing that an attempt
     /// recorded before then would be read as old data at the next start.
-    unmigrated: Mutex<Option<String>>,
+    unmigrated: Mutex<Option<NotMigrated>>,
     /// Runs work under the application's choice gate, the one lock against another writer of the
     /// file that keeps the host in use. The application gives it once the device is stored.
     gate: OnceLock<Gate>,
@@ -435,7 +435,7 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
 ///
 /// Returns the words of the failure when the list of hosts could not be read or the file could not
 /// be written, and then the file is as it was.
-fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, String> {
+fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, NotMigrated> {
     let old = match usefile::read(file) {
         UseRead::State(state) => {
             let Some(mark) = state.in_use else {
@@ -458,14 +458,76 @@ fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, String
     let listed = pairing
         .hosts
         .list()
-        .map_err(|failure| failure.to_string())?;
+        .map_err(|failure| NotMigrated::ListUnread(failure.to_string()))?;
     let in_use = old.and_then(|host| only_declaring(&listed, host));
     let state = usefile::UseState {
         in_use: in_use.as_ref().map(usefile::Mark::of),
         seen: marks_of(&listed),
     };
-    usefile::write(file, &state).map_err(|error| error.to_string())?;
+    usefile::write(file, &state).map_err(|error| NotMigrated::NotWritten(error.to_string()))?;
     Ok(InUse::of(in_use))
+}
+
+/// Why the file that keeps the host in use could not be brought to the shape this build reads: each
+/// cause has its own sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotMigrated {
+    /// The list of paired hosts could not be read, so what the file is to hold is not known.
+    ListUnread(String),
+    /// The file could not be written.
+    NotWritten(String),
+}
+
+impl NotMigrated {
+    /// The words of the failure, which go to the log.
+    #[must_use]
+    pub fn words(&self) -> &str {
+        match self {
+            Self::ListUnread(words) | Self::NotWritten(words) => words,
+        }
+    }
+
+    /// What an attempt is refused with while the file is not on disk.
+    fn refusal(&self) -> CommandError {
+        match self {
+            Self::ListUnread(words) => CommandError::local_failure(format!(
+                "this computer could not read its list of computers: {words}"
+            )),
+            Self::NotWritten(words) => unsaved(words),
+        }
+    }
+}
+
+/// What a write of the file that keeps the host in use is for. A write that fails says which in its
+/// sentence: only a choice is kept, and a stop or a forget makes none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UseWrite {
+    /// A host is chosen.
+    Choice,
+    /// The pairings seen are brought up to date, and the choice stays as it is.
+    Seen,
+    /// The pairing of an attempt that the person stopped is marked as seen.
+    Stop,
+    /// A host is forgotten.
+    Forget,
+}
+
+impl UseWrite {
+    /// The refusal for a write that failed with `error`.
+    fn failed(self, error: &impl std::fmt::Display) -> CommandError {
+        CommandError::local_failure(match self {
+            Self::Choice => format!("this computer could not keep its choice of host: {error}"),
+            Self::Seen => {
+                format!("this computer could not save which pairings it has seen: {error}")
+            }
+            Self::Stop => {
+                format!("this computer could not save that the pairing was stopped: {error}")
+            }
+            Self::Forget => format!(
+                "this computer could not forget the host, as its saved choice of host could not be changed: {error}"
+            ),
+        })
+    }
 }
 
 /// Runs the work it is given once, under a lock that the application holds.
@@ -733,9 +795,9 @@ impl Device {
         // later try puts the file on disk.
         let (in_use, unmigrated) = match migrated(&pairing, &use_file) {
             Ok(in_use) => (in_use, None),
-            Err(words) => {
-                tracing::error!(%words, "the file that keeps the host in use could not be brought up to date");
-                (InUse::Unknown(unsaved(&words).message), Some(words))
+            Err(error) => {
+                tracing::error!(words = %error.words(), "the file that keeps the host in use could not be brought up to date");
+                (InUse::Unknown(error.refusal().message), Some(error))
             }
         };
         let origin = std::fs::read_to_string(&origin_file)
@@ -982,6 +1044,7 @@ impl Device {
         listed: &[PairedHost],
         state: &usefile::UseState,
         in_use: Option<PairingId>,
+        for_what: UseWrite,
     ) -> Result<bool> {
         let same = |hosts: &[PairedHost]| {
             hosts.len() == listed.len()
@@ -1000,9 +1063,7 @@ impl Device {
         );
         match written {
             None => Ok(false),
-            Some(Err(error)) => Err(CommandError::local_failure(format!(
-                "this computer could not keep its choice of host: {error}"
-            ))),
+            Some(Err(error)) => Err(for_what.failed(&error)),
             Some(Ok(())) => {
                 self.remember_in_use(in_use);
                 Ok(true)
@@ -1073,7 +1134,7 @@ impl Device {
             // choice it holds stays and every listed pairing is seen; the stop is applied to that.
             let mut read = usefile::read(&self.use_file);
             if matches!(read, UseRead::Old(_)) {
-                self.migrate_now()?;
+                self.migrate_now().map_err(|error| error.refusal())?;
                 read = usefile::read(&self.use_file);
             }
             // A damaged file is replaced as an absent one is made: nothing in use and every listed
@@ -1115,7 +1176,7 @@ impl Device {
             } else {
                 self.pairing_in_use(&state, &listed)
             };
-            if self.write_use_if(&listed, &state, cached)? {
+            if self.write_use_if(&listed, &state, cached, UseWrite::Stop)? {
                 Ok(())
             } else {
                 Err(CommandError::refused(
@@ -1130,9 +1191,9 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure with the words of the failure while the file is not on disk, and
-    /// then an attempt stays refused.
-    pub fn migrate(&self) -> Result<()> {
+    /// Returns why the file is not on disk, the list of hosts that could not be read or the file that
+    /// could not be written, and then an attempt stays refused.
+    pub fn migrate(&self) -> std::result::Result<(), NotMigrated> {
         if lock(&self.unmigrated).is_none() {
             return Ok(());
         }
@@ -1144,8 +1205,8 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure with the words of the failure while the file is not on disk.
-    fn migrate_now(&self) -> Result<()> {
+    /// Returns why the file is not on disk, as [`Self::migrate`] does.
+    fn migrate_now(&self) -> std::result::Result<(), NotMigrated> {
         let mut unmigrated = lock(&self.unmigrated);
         match migrated(&self.pairing, &self.use_file) {
             Ok(in_use) => {
@@ -1155,10 +1216,9 @@ impl Device {
                 (self.changed)();
                 Ok(())
             }
-            Err(words) => {
-                let refusal = unsaved(&words);
-                *unmigrated = Some(words);
-                Err(refusal)
+            Err(error) => {
+                *unmigrated = Some(error.clone());
+                Err(error)
             }
         }
     }
@@ -1294,7 +1354,7 @@ impl Device {
         }
         let kept_in_use = if was_in_use { None } else { cached };
         let written = !(readable && first == before);
-        if written && !self.write_use_if(&listed, &first, kept_in_use)? {
+        if written && !self.write_use_if(&listed, &first, kept_in_use, UseWrite::Forget)? {
             return Err(CommandError::refused(
                 "the list of computers changed while this one was forgotten: try again",
             ));
@@ -1311,7 +1371,7 @@ impl Device {
         if let Some(refusal) = refusal {
             // Nothing is removed, so the file goes back to what it held and the host stays in use.
             if written && readable {
-                let _ = self.write_use_if(&listed, &before, cached);
+                let _ = self.write_use_if(&listed, &before, cached, UseWrite::Forget);
             }
             self.remember_in_use(cached);
             return Err(refusal);
@@ -1323,7 +1383,7 @@ impl Device {
                 seen: first.seen.intersection(&marks_of(&left)).copied().collect(),
             };
             if second != first
-                && let Err(error) = self.write_use_if(&left, &second, kept_in_use)
+                && let Err(error) = self.write_use_if(&left, &second, kept_in_use, UseWrite::Forget)
             {
                 tracing::warn!(%error, "the pairings seen could not be cut after a host was forgotten");
             }
@@ -1673,7 +1733,7 @@ impl Device {
 
     /// Why an attempt is refused while the file that keeps the host in use is not on disk.
     fn unsaved_refusal(&self) -> Option<CommandError> {
-        lock(&self.unmigrated).as_deref().map(unsaved)
+        lock(&self.unmigrated).as_ref().map(NotMigrated::refusal)
     }
 
     /// What a person is shown of the held invitation, dropping it once it is too old.
