@@ -41,8 +41,11 @@ import { useSettling } from './settle'
 import { useForegroundReturns, useMotionEnds, useRoomChanges, useTextSize } from './stand'
 import { useAnswerWatch } from './watch'
 
-/** What the sheet says of the line that asks. */
-const ASKS = 'The computer asks to open this address on this phone.'
+/**
+ * The sheet's one line. It never says that the computer asks, nor who: any program of the session can
+ * run the helper that raises the item. It says nothing of what Open does on this platform.
+ */
+const ASKS = 'A program in this session asks to open this address on this phone.'
 
 /** One pending item of the session, as the last read listed it. */
 interface Listed {
@@ -72,7 +75,6 @@ export function LinkRequest({
   open,
   opens,
   sessionId,
-  answers,
   pair,
   lineSlot,
   onClose,
@@ -83,9 +85,7 @@ export function LinkRequest({
   /** How many times the sheet has been opened. */
   readonly opens: number
   readonly sessionId: string
-  /** Where the quiet answer, Dismiss, is drawn, in the sheet's foot. */
-  readonly answers: HTMLElement | null
-  /** Where the answer that commits, Open, is drawn, in the sheet's foot. */
+  /** Where Open and, under it, Dismiss are drawn, in the sheet's foot. */
   readonly pair: HTMLElement | null
   /** Where the line of a refused press is drawn, at the end of the foot. */
   readonly lineSlot: HTMLElement | null
@@ -369,6 +369,9 @@ export function LinkRequest({
       ) : null}
       {showsHost && parts !== null && link !== null ? (
         <div className="nu-link-item" data-testid="link-item">
+          {/* The line comes first, so that nothing but the address and the path stands between the line
+              of the host, which a press on Open needs whole in view, and the foot. */}
+          <p className="nu-link-asks muted">{ASKS}</p>
           {/* Plain text, never a link: nothing here opens by a tap on the address, and a long press has
               no link to offer. The domain is marked by the facts' span; the page marks it and never
               works out a domain. */}
@@ -385,7 +388,6 @@ export function LinkRequest({
               {link.path}
             </p>
           )}
-          <p className="nu-link-asks muted">{ASKS}</p>
         </div>
       ) : null}
       {ended || sentence === null ? null : (
@@ -393,38 +395,40 @@ export function LinkRequest({
           {sentence}
         </p>
       )}
-      {inFoot(
-        answers,
-        heldItem === null || ended ? null : (
-          <div className="nu-link-quiet">
-            <Button
-              tone="quiet"
-              data-testid="link-dismiss"
-              disabled={running || dismissing}
-              onClick={dismissIt}
-            >
-              Dismiss
-            </Button>
-          </div>
-        )
-      )}
+      {/* The foot: Open, the one answer that commits, with Dismiss under it. Both stand in the block's one
+          place for the answer that commits, so that nothing but Open lies between the address and the
+          press that it guards. */}
       {inFoot(
         pair,
-        openable && link !== null ? (
-          <div className="question-send">
-            <CommitButton
-              tone="primary"
-              data-testid="link-open"
-              guard={guard}
-              disabled={running}
-              onCommit={() => {
-                openIt(link)
-              }}
-            >
-              Open
-            </CommitButton>
+        heldItem === null || ended ? null : (
+          <div className="nu-link-foot">
+            {openable && link !== null ? (
+              <div className="question-send">
+                <CommitButton
+                  tone="primary"
+                  data-testid="link-open"
+                  guard={guard}
+                  disabled={running}
+                  onCommit={() => {
+                    openIt(link)
+                  }}
+                >
+                  Open
+                </CommitButton>
+              </div>
+            ) : null}
+            <div className="nu-link-quiet">
+              <Button
+                tone="quiet"
+                data-testid="link-dismiss"
+                disabled={running || dismissing}
+                onClick={dismissIt}
+              >
+                Dismiss
+              </Button>
+            </div>
           </div>
-        ) : null
+        )
       )}
     </div>
   )

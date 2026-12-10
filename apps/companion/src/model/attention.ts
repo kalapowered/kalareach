@@ -234,7 +234,7 @@ export function detailOf(item: AttentionItem, nowMs: number): string {
     sentences.push(`${RULE_WORDS[item.rule]}.`)
   } else if (item.rule === 'attention.quiet_item') {
     // A phone that is shown the item draws it from its own facts, so the host's text is not missing.
-    sentences.push('The computer asks to open a link on this phone.')
+    sentences.push('A program in this session asks to open a link on this phone.')
   } else {
     sentences.push('The host did not share this item’s text with this device.')
   }

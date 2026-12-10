@@ -364,7 +364,6 @@ export function AnswerSheet({
               open={facts !== null}
               opens={opens}
               sessionId={sessionId}
-              answers={answers}
               pair={pair}
               lineSlot={lineSlot}
               onClose={onClose}
