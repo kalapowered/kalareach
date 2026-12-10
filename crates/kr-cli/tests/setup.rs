@@ -5621,11 +5621,16 @@ fn the_course_takes_no_power_step_for_a_setting_that_it_could_not_read() {
     // A setting that the host could not read is no work that the run takes: the opening has no line
     // for it. Where the daemon did not answer, the read says nothing of the setting, and the daemon
     // may start in this run: the line stands then, as it does where the setting is read as not chosen.
-    let world = World::new();
-    let host = linux(&world, true, true);
+    // Each run has a computer of its own: a run keeps a record of what it did, and a later run on the
+    // same computer would find the power step turned off.
+    let opening = |stand: &Stand| {
+        let world = World::new();
+        let host = linux(&world, true, true);
+        said_before_the_first_prompt(&host, &asking(), stand)
+    };
     let awake = |line: &String| line.contains("keep this computer awake");
     let unread = Stand::new().holding("daemon").holding("power-unread");
-    let said = said_before_the_first_prompt(&host, &asking(), &unread);
+    let said = opening(&unread);
     assert!(!said.iter().any(awake), "{said:?}");
     assert!(
         !unread.calls().contains(&Call::PowerMains),
@@ -5633,7 +5638,7 @@ fn the_course_takes_no_power_step_for_a_setting_that_it_could_not_read() {
         unread.calls()
     );
     for stand in [Stand::new().holding("daemon"), Stand::new()] {
-        let said = said_before_the_first_prompt(&host, &asking(), &stand);
+        let said = opening(&stand);
         assert!(said.iter().any(awake), "{said:?}");
     }
 }
