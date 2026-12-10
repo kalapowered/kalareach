@@ -6,12 +6,13 @@
  * screen lets the person type to the program. A press starts one agent, once.
  */
 
+import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ShellLaunchResult } from '@kalareach/protocol'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing } from '../../src/mobile/session/launch-chips'
@@ -30,6 +31,22 @@ function reading(name: keyof typeof recorded, count?: number): LaunchSurfaceRead
 }
 
 const READY = (): LaunchSurfaceReading => reading('verified_held_here', 2)
+
+/** The ready reading of a later prompt: another generation, and a buffer another revision on. */
+function later(promptGeneration: string, bufferRevision: string): LaunchSurfaceReading {
+  const next = READY() as unknown as {
+    surface: { editor: { prompt_generation: string; buffer_revision: string } }
+  }
+  next.surface.editor.prompt_generation = promptGeneration
+  next.surface.editor.buffer_revision = bufferRevision
+  return next as unknown as LaunchSurfaceReading
+}
+
+/** The message in passing, as the application holds it. */
+function Said(): ReactNode {
+  const { toast } = useApp()
+  return <p data-testid="said">{toast?.text ?? ''}</p>
+}
 
 const LAUNCHED: ShellLaunchResult = {
   fence_id: '00000000-0000-4000-8000-0000000000ff',
@@ -98,7 +115,12 @@ function draw(
   const host = fakeHost()
   const tree = (next: Partial<LaunchChipsInput>) => (
     <AppProvider port={host.port}>
-      <LaunchChips {...HELD} launch={link} target={44} {...given} {...next} />
+      {/* The session screen: the row stands in it, and so does the terminal's own keyboard. */}
+      <div className="m-session">
+        <textarea data-program-keyboard="" aria-label="Type to the program" />
+        <LaunchChips {...HELD} launch={link} target={44} {...given} {...next} />
+      </div>
+      <Said />
     </AppProvider>
   )
   const view = render(tree({}))
@@ -190,6 +212,30 @@ describe('the row of agent controls', () => {
     ])
   })
 
+  it('quotes the prompt of the newest reading at the press, and not the first it read', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    await screen.findByRole('group', { name: 'Start an agent' })
+    const before = host.reads.count
+    // The prompt has moved on since: a second generation, and the buffer another revision on.
+    host.now.reading = later('2', '7')
+    view.redraw({ stamp: 1 })
+    await waitFor(() => {
+      expect(host.reads.count).toBeGreaterThan(before)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Start Codex CLI' }))
+    expect(host.pressed).toEqual([
+      {
+        command: { arguments: ['codex'] },
+        expected_prompt_generation: '2',
+        expected_buffer_revision: '7'
+      }
+    ])
+  })
+
   it('goes after the launch and comes back when the prompt is ready again', async () => {
     const host = scripted()
     const view = draw(host.link)
@@ -210,20 +256,77 @@ describe('the row of agent controls', () => {
     expect(await screen.findByRole('group', { name: 'Start an agent' })).toBeTruthy()
   })
 
-  it('says the host’s reason in one line under the row when it refuses a launch', async () => {
+  it('says the host’s reason in a message in passing when it refuses a launch, with the row away', async () => {
     const host = scripted()
     draw(host.link)
     fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    // The launch took the row, and the line the reason would stand under, with it.
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    expect(screen.getByTestId('said').textContent).toBe('')
     await act(async () => {
       host.refuse({ code: 'DRAFT_CONFLICT', message: 'The prompt moved.' })
       await Promise.resolve()
     })
-    const line = await screen.findByTestId('launch-chips-line')
-    expect(line.textContent).toBe('The prompt changed before the launch was installed. Nothing was typed.')
-    // The line stands under the row, and goes with the next press.
-    expect(line.previousElementSibling).toBe(row())
-    fireEvent.click(screen.getByRole('button', { name: 'Start Codex CLI' }))
-    expect(screen.queryByTestId('launch-chips-line')).toBeNull()
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe(
+        'The prompt changed before the launch was installed. Nothing was typed.'
+      )
+    })
+  })
+
+  it('says why the read of the agents failed, once, where no row stands to say it', async () => {
+    const host = scripted()
+    const failing: LaunchLink = {
+      ...host.link,
+      read: () =>
+        Promise.reject({ code: 'UPSTREAM_UNAVAILABLE', message: 'The host did not answer.' })
+    }
+    draw(failing)
+    await waitFor(() => {
+      expect(screen.getByTestId('said').textContent).toBe('The host did not answer.')
+    })
+    expect(row()).toBeNull()
+  })
+
+  it('says nothing of a failed read where the person could not have started an agent anyway', async () => {
+    const host = scripted()
+    const failing: LaunchLink = {
+      ...host.link,
+      read: () => {
+        host.reads.count += 1
+        return Promise.reject({ code: 'UPSTREAM_UNAVAILABLE', message: 'The host did not answer.' })
+      }
+    }
+    draw(failing, { holdsRight: false })
+    await surfaceRead(host)
+    expect(screen.getByTestId('said').textContent).toBe('')
+  })
+
+  it('gives the focus to the terminal’s keyboard when the pressed control goes with the row', async () => {
+    const host = scripted()
+    draw(host.link)
+    const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
+    chip.focus()
+    expect(document.activeElement).toBe(chip)
+    fireEvent.click(chip)
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
+  })
+
+  it('leaves the focus alone where the pressed control did not hold it', async () => {
+    const host = scripted()
+    draw(host.link)
+    const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
+    expect(document.activeElement).toBe(document.body)
+    fireEvent.click(chip)
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    expect(document.activeElement).toBe(document.body)
   })
 })
 
