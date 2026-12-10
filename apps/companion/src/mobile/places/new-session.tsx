@@ -485,6 +485,7 @@ export function NewSessionSheet({
       returnTo={opener}
       // While the host is being asked, nothing leaves the sheet: the answer says where the person goes.
       held={starting}
+      backEntry
       onClose={onClose}
       footer={
         <div className="ns-footer">
