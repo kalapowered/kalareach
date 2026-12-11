@@ -12,7 +12,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use kr_client::pairing::paired::PairedHost;
-use kr_client::services::account::{MachineRemoval, ManagedAccountService, SignedInAccount};
+use kr_client::services::account::{
+    AccountStatus, MachineRemoval, ManagedAccountService, SignedInAccount,
+};
 use kr_client::services::machines::{
     ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, ManagedMachineService,
     OfferedScopes,
@@ -21,7 +23,6 @@ use kr_client::services::{ManagedRelayLeaseService, ServiceFuture, ServiceHttp};
 use kr_crypto::kdf::hmac_sha256;
 use kr_crypto::keys::AuthorisationKeyPair;
 use kr_crypto::secret::SymmetricKey;
-use kr_protocol::error::ErrorCode;
 use kr_protocol::scalars::{AuthorisationKey, EndpointKey};
 use kr_protocol::service::GatewayOrigin;
 use serde::Serialize;
@@ -515,9 +516,9 @@ impl Machines {
                 self.listed.clear(read);
                 MachinesView::NotOffered
             }
-            Err(error) => {
+            Err(_) => {
                 self.listed.clear(read);
-                if error.code() == ErrorCode::HostNotConfigured {
+                if no_sign_in_stands(account) {
                     MachinesView::SignedOut
                 } else {
                     MachinesView::CouldNotRead
@@ -545,10 +546,23 @@ impl Machines {
                 RemovalView::Removed
             }
             Ok(MachineRemoval::AccountChanged) => RemovalView::AccountChanged,
-            Err(error) if error.code() == ErrorCode::HostNotConfigured => RemovalView::SignedOut,
+            Err(_) if no_sign_in_stands(account) => RemovalView::SignedOut,
             Err(_) => RemovalView::Failed,
         }
     }
+}
+
+/// Whether the account's own state says that no sign-in stands.
+///
+/// An error's code never says it. The library gives the code `HostNotConfigured` for an account that
+/// is signed out, and also for answers of the service itself (its own refusal of that name, and a
+/// 4xx answer with no envelope on a remove), which leave a standing sign-in standing. A state that
+/// cannot be read says nothing either.
+fn no_sign_in_stands(account: &SignedInAccount) -> bool {
+    matches!(
+        account.status(),
+        Ok(AccountStatus::SignedOut | AccountStatus::Ended)
+    )
 }
 
 #[cfg(test)]
@@ -579,7 +593,8 @@ mod tests {
     /// sent: the method and the address of each request, and the body.
     #[derive(Debug, Default)]
     struct Standin {
-        answers: Mutex<VecDeque<String>>,
+        /// The status and the body of each answer still to give.
+        answers: Mutex<VecDeque<(u16, String)>>,
         sent: Mutex<Vec<(&'static str, String, String)>>,
         /// The names of the headers of each request, in the order the requests came.
         headers: Mutex<Vec<Vec<String>>>,
@@ -595,10 +610,15 @@ mod tests {
         }
 
         fn push(&self, body: &str) {
+            self.push_status(200, body);
+        }
+
+        /// An answer with the status `status`.
+        fn push_status(&self, status: u16, body: &str) {
             self.answers
                 .lock()
                 .expect("the answers")
-                .push_back(body.to_owned());
+                .push_back((status, body.to_owned()));
         }
 
         fn answer(
@@ -619,14 +639,14 @@ mod tests {
                     .map(|header| header.name.to_owned())
                     .collect(),
             );
-            let body = self
+            let (status, body) = self
                 .answers
                 .lock()
                 .expect("the answers")
                 .pop_front()
                 .expect("the stand-in has an answer for every request");
             ServiceHttpAnswer {
-                status: 200,
+                status,
                 body: body.into_bytes(),
             }
         }
@@ -1219,6 +1239,65 @@ mod tests {
             assert_eq!(machines.read(account, &[]).await, expected, "{name}");
         }
         assert_eq!(standin.requests(), 0, "no request went for any of them");
+    }
+
+    /// A description of the service that cannot be read, with the error code `code`.
+    struct Refuses(kr_protocol::error::ErrorCode);
+
+    impl Offering for Refuses {
+        fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+            let code = self.0;
+            Box::pin(async move {
+                Err(kr_client::error::ClientError::refusal(
+                    code,
+                    kr_client::shown::Shown::said("the service's description was not found"),
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_is_signed_out_only_where_the_account_says_no_sign_in_stands() {
+        let with = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let nobody = SignedInAccount::new(
+            Arc::new(NullService) as Arc<dyn AccountService>,
+            Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+            Client::Desktop,
+        );
+        // The library gives this code for an account that is signed out, and also for a service
+        // whose description cannot be found: the first is signed out, the second is not.
+        let standin = Standin::answering(&[]);
+        let machines = machines_with(
+            &standin,
+            Arc::new(Refuses(kr_protocol::error::ErrorCode::HostNotConfigured)),
+        );
+        assert_eq!(machines.read(&with, &[]).await, MachinesView::CouldNotRead);
+        assert_eq!(machines.read(&nobody, &[]).await, MachinesView::SignedOut);
+        assert_eq!(standin.requests(), 0, "no request went for either");
+    }
+
+    #[tokio::test]
+    async fn a_remove_the_service_refuses_is_failed_and_only_a_signed_out_account_says_otherwise() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[list_answer(&[row(1, 11, "macos")])]);
+        // A 4xx answer with no envelope: the library gives the code of a signed-out account for it.
+        standin.push_status(404, "not found");
+        let machines = machines_over(&standin);
+        let rows = rows_of(&machines, &account).await;
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::Failed
+        );
+        assert_eq!(standin.requests(), 2, "the read and the one remove");
+        account
+            .sign_out(|| Ok::<(), ()>(()))
+            .await
+            .expect("the store is changed")
+            .expect("the sign-out stands");
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::SignedOut
+        );
     }
 
     #[tokio::test]
