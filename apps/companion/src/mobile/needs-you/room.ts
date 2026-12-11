@@ -130,6 +130,19 @@ export function isWhole(rect: Frame, room: Frame): boolean {
   )
 }
 
+/**
+ * The room in which `part` is seen, given the room of the sheet and the block that commits. The block sticks
+ * over the lower part of the sheet's scroll where it fits, and what goes by under it is out of sight though
+ * the sheet's own rectangle holds it. So a part of the block has the room whole, and every other part has the
+ * room less what the block covers: the lines of a host, its registrable domain among them, are seen only
+ * above the block. This is the one area of such a part: a press judges it at its start and at its release,
+ * the scroll that brings the part into view aims at it, and the fit of the block reserves the same height.
+ */
+export function roomOfPart(part: Element, room: Frame, block: Element | null): Frame {
+  if (block === null || block.contains(part)) return room
+  return { ...room, bottom: Math.min(room.bottom, block.getBoundingClientRect().top) }
+}
+
 /** Whether the document has a layout to measure: a page with none (a test page) has no room to read. */
 export function hasLayout(): boolean {
   return window.innerWidth > 0 && document.documentElement.getBoundingClientRect().width > 0

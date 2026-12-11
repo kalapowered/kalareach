@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
+import { LINK_HOST } from './press'
 import { fitRoom, hasLayout, TOLERANCE } from './room'
 
 /**
@@ -42,34 +43,39 @@ function floorOf(sheet: HTMLElement): number {
 }
 
 /**
- * Where the lower edge of the request's first line lies, from the top of the sheet's scroll: the grip, the
- * head, the body's padding and whatever the body holds above that line (the count line of a request among
- * several, with its gap), all as drawn when the sheet takes its form, so it follows the text size and the
- * size of the head. For the first line to stand whole above the block when the sheet opens, the room must
- * hold this and the block. Null where the body draws no request (it has ended, or nothing is held):
- * `floorOf` is the least it keeps then.
+ * Where the lower edge of what the request must show above the block lies, from the top of the sheet's
+ * scroll: the grip, the head, the body's padding and whatever the body holds above it (the count line of a
+ * request among several, with its gap), all as drawn when the sheet takes its form, so it follows the text
+ * size and the size of the head. For an approval or a question that is the request's first line. For a link
+ * it is the last line of the host, where its registrable domain stands: the lines of the host are seen only
+ * above the block (`roomOfPart`), so the form that leaves the block over them is not chosen. For that to
+ * stand whole above the block when the sheet opens, the room must hold this and the block. Null where the
+ * body draws no request (it has ended, or nothing is held): `floorOf` is the least it keeps then.
  */
-function firstLineEnd(sheet: HTMLElement): number | null {
+function shownEnd(sheet: HTMLElement): number | null {
   const heading = sheet.querySelector<HTMLElement>(
-    '[data-testid="approval"] h3, [data-testid="question-text"], [data-testid="link-host"]'
+    `[data-testid="approval"] h3, [data-testid="question-text"], ${LINK_HOST}`
   )
   if (heading === null) return null
   const range = document.createRange()
   range.selectNodeContents(heading)
-  const line = range.getClientRects()[0]
-  if (line === undefined) return null
-  return line.bottom - (sheet.getBoundingClientRect().top - sheet.scrollTop)
+  const lines = Array.from(range.getClientRects())
+  const first = lines[0]
+  if (first === undefined) return null
+  const end = heading.matches(LINK_HOST) ? Math.max(...lines.map((each) => each.bottom)) : first.bottom
+  return end - (sheet.getBoundingClientRect().top - sheet.scrollTop)
 }
 
 /**
  * The block's own height at its real width (its padding and the safe area in it) against the room, less
- * what must stand above it: the request's first line, whole, as the sheet opens. The block has the same
- * rectangle in both states, so this measure does not change with the state that it chooses.
+ * what must stand above it: the request's first line, or a link's whole host, whole, as the sheet opens.
+ * The block has the same rectangle in both states, so this measure does not change with the state that it
+ * chooses.
  */
 function decide(sheet: HTMLElement): Fit {
   const block = blockOf(sheet)
   if (block === null || !hasLayout()) return 'fits'
-  return formFor(block.offsetHeight, firstLineEnd(sheet) ?? floorOf(sheet), fitRoom(sheet))
+  return formFor(block.offsetHeight, shownEnd(sheet) ?? floorOf(sheet), fitRoom(sheet))
 }
 
 /**

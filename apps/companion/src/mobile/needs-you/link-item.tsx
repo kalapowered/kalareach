@@ -11,8 +11,8 @@
  *
  * "Open" is the one guarded answer, and the guard is the sheet's own (`press.ts`, `settle.ts`): its
  * clock starts again when the sheet comes to rest, when the facts arrive and when the application
- * returns to the foreground; a press needs the line of the host whole in view with it, at its start and
- * at its release; and the control is locked while an open runs. "Dismiss" ends the item. Nothing here
+ * returns to the foreground; a press needs the line of the host whole in view with it, above the block
+ * that holds Open, at its start and at its release; and the control is locked while an open runs. "Dismiss" ends the item. Nothing here
  * ever draws the address as a link.
  */
 

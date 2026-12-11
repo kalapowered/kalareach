@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 
 import { frameOfElement, type Frame } from '../../components/resting'
 import type { PressGuard } from '../../components/ui'
-import { hasLayout, isWhole, keyboardTakesRoom, samePlace, seenRoom } from './room'
+import { hasLayout, isWhole, keyboardTakesRoom, roomOfPart, samePlace, seenRoom } from './room'
 
 /** What a refused press says, for the settle time and for a rectangle that moved under the press. */
 export const MOVED_LINE = 'Nothing was sent: the sheet had just moved. Press again.'
@@ -40,8 +40,11 @@ export type RequestKind = 'approval' | 'question' | 'link'
 /** The control that opens a link: the one answer of a link's sheet that a press guards. */
 export const LINK_OPEN = '[data-testid="link-open"]'
 
-/** The line of the address and its domain, which a press on Open needs whole in view. */
-const LINK_HOST = '[data-testid="link-host"]'
+/** The line of the address and its domain, which a press on Open needs whole in view, above the block that commits. */
+export const LINK_HOST = '[data-testid="link-host"]'
+
+/** The block that commits, in the sheet's foot. */
+const BLOCK = '.dialog-footer'
 
 /** The answers of the block that commits: every control that sends something. */
 export const ANSWER = `[data-option], [data-testid="question-send"], ${LINK_OPEN}`
@@ -172,8 +175,9 @@ export function placeOf(needs: readonly HTMLElement[]): Frame[] {
 
 /**
  * Whether what a press on `control` needs is whole in the room that a person sees, the sheet is at rest,
- * and the answer's centre is not covered by anything that is not the answer. A page with no layout has
- * nothing to read, and passes.
+ * and the answer's centre is not covered by anything that is not the answer. A part outside the block that
+ * commits, the lines of a host among them, is whole only above the block (`roomOfPart`). A page with no
+ * layout has nothing to read, and passes.
  */
 function shownWhole(control: HTMLElement): boolean {
   if (!hasLayout()) return true
@@ -182,7 +186,10 @@ function shownWhole(control: HTMLElement): boolean {
   const room = pressRoom(control)
   const sentence = stuckSentence(control)
   const clear = clearOfTheSentence(room, sentence)
-  if (!neededBy(control).every((each) => isWhole(frameOfElement(each), each === sentence ? room : clear))) return false
+  const block = control.closest(BLOCK)
+  const whole = (each: HTMLElement): boolean =>
+    isWhole(frameOfElement(each), each === sentence ? room : roomOfPart(each, clear, block))
+  if (!neededBy(control).every(whole)) return false
   const at = control.getBoundingClientRect()
   const found = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
   return found !== null && control.contains(found)
@@ -193,6 +200,8 @@ function shownWhole(control: HTMLElement): boolean {
  * scroll can: a set that is taller than the room is aligned with the room's top below the sentence's
  * height. The room is the one that `shownWhole` judges in, and its top does not depend on the scroll (the
  * sentence sticks at the room's top whenever its block is in view), so one scroll is all there is to make.
+ * A part outside the block that commits must end above the block, where the block sticks at the sheet's lower
+ * edge: its room ends at the block's top, which no scroll changes.
  */
 function bringIntoView(control: HTMLElement): void {
   const sheet = control.closest<HTMLElement>('.sheet')
@@ -200,13 +209,13 @@ function bringIntoView(control: HTMLElement): void {
   const sentence = stuckSentence(control)
   const room = pressRoom(control)
   const clear = clearOfTheSentence(room, sentence)
-  const frames = neededBy(control)
-    .filter((each) => each !== sentence)
-    .map(frameOfElement)
-  const top = Math.min(...frames.map((each) => each.top))
-  const bottom = Math.max(...frames.map((each) => each.bottom))
+  const block = control.closest(BLOCK)
+  const parts = neededBy(control).filter((each) => each !== sentence)
+  const top = Math.min(...parts.map((each) => frameOfElement(each).top))
+  // How far the lowest of the parts lies below the room that it is seen in.
+  const under = Math.max(...parts.map((each) => frameOfElement(each).bottom - roomOfPart(each, room, block).bottom))
   let by = 0
-  if (bottom > room.bottom) by = bottom - room.bottom
+  if (under > 0) by = under
   if (top - by < clear.top) by = top - clear.top
   // Under a pixel is what the tolerance allows, and a scroll in whole pixels would only step over it.
   if (Math.abs(by) < 1) return

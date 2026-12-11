@@ -2,8 +2,9 @@
  * The sheet of a quiet item that asks the phone to open a link, through the real sheet in a page, with the
  * scripted host's stand-in for the commands: it opens no address and records the lines the page drew.
  * Open is guarded by the sheet's own guard. A press before the settle time opens nothing; a press with the
- * line of the host out of the room opens nothing; one good press opens once; a second press while an open
- * runs opens nothing. At 320 points wide and the largest text, the foot's controls are whole and reached.
+ * line of the host out of the room, or under the block that commits, opens nothing; one good press opens
+ * once; a second press while an open runs opens nothing. At 320 points wide and the largest text, the
+ * foot's controls are whole and reached.
  */
 
 import { expect, test, type Page } from './page-errors'
@@ -191,6 +192,96 @@ test('a press with the line of the host out of view opens nothing', async ({ pag
   await expect(refusedLine(page), 'the press says why nothing opened').toBeVisible()
   await expect(refusedLine(page)).toContainText(/Nothing opened|no room to open|Turn the phone/)
   expect(await opened(page), 'a press with the host out of view opened nothing').toBe(0)
+})
+
+test('a press with the domain of the host under the block that commits opens nothing', async ({ page }) => {
+  // A path so long that the sheet scrolls, so that the block that commits sticks over what goes by under it.
+  const path = `/${'x'.repeat(600)}`
+  await openLinkSheet(page, { width: 390, height: 560 }, { path, drawn: `shop.example.com${path}` })
+  const open = page.getByTestId('link-open')
+  const host = page.getByTestId('link-host')
+  await page.waitForTimeout(AFTER)
+  // The host is moved down by padding above it until its line, with the domain, stands under the block's top
+  // and above the sheet's lower edge: the sheet's own rectangle holds it, the block covers it.
+  await page.evaluate(() => {
+    const block = document.querySelector('.dialog-footer')
+    const item = document.querySelector<HTMLElement>('[data-testid="link-item"]')
+    const line = document.querySelector('[data-testid="link-host"]')
+    if (block === null || item === null || line === null) throw new Error('the sheet is not drawn')
+    const by = block.getBoundingClientRect().top + 4 - line.getBoundingClientRect().top
+    const was = Number.parseFloat(getComputedStyle(item).paddingTop) || 0
+    item.style.paddingTop = `${String(was + by)}px`
+  })
+  await page.waitForTimeout(AFTER)
+  await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
+  const standing = await page.evaluate(() => {
+    const block = document.querySelector('.dialog-footer')
+    const sheet = document.querySelector('.sheet')
+    const domain = document.querySelector('[data-testid="link-domain"]')
+    if (block === null || sheet === null || domain === null) throw new Error('the sheet is not drawn')
+    const at = domain.getBoundingClientRect()
+    const box = sheet.getBoundingClientRect()
+    return {
+      sticky: getComputedStyle(block).position === 'sticky',
+      underTheBlock: at.top >= block.getBoundingClientRect().top - 1,
+      inTheSheet: at.top >= box.top && at.bottom <= box.top + sheet.clientTop + sheet.clientHeight + 1
+    }
+  })
+  expect(standing, 'the domain stands inside the sheet’s rectangle and under the block that sticks over it').toEqual({
+    sticky: true,
+    underTheBlock: true,
+    inTheSheet: true
+  })
+  const whole = (item: ReturnType<Page['getByTestId']>) =>
+    item.evaluate((node) => (window as unknown as { seen: SeenRoom }).seen.whole(node))
+  expect(await whole(host), 'the host is not whole above the block').toBe(false)
+  expect(await whole(open), 'Open is whole in the block').toBe(true)
+  expect(await press(page, open), 'a pointer made the press').toBe(true)
+  await expect(refusedLine(page), 'the press says why nothing opened').toBeVisible()
+  expect(await opened(page), 'a press with the domain under the block opened nothing').toBe(0)
+  // The refusal brought the lines of the host above the block, and the press after the time opens the line.
+  await expect.poll(() => whole(host), { message: 'the lines of the host are above the block now' }).toBe(true)
+  await page.waitForTimeout(AFTER)
+  expect(await press(page, open)).toBe(true)
+  await expect.poll(() => opened(page), { message: 'a press with the host above the block opens it once' }).toBe(1)
+})
+
+test('the block that commits is never left over the lines of a host that the sheet takes its form for', async ({ page }) => {
+  // A host of many lines, its domain at the end of the last. The heights run through the sizes at which the
+  // block fits with the first line of the host above it and not with the whole host above it.
+  const label = (letter: string) => letter.repeat(60)
+  const host = `${label('a')}.${label('b')}.${label('c')}.example.com`
+  await openLinkSheet(
+    page,
+    { width: 390, height: 700 },
+    { host, domain_start: host.length - 'example.com'.length, domain_end: host.length, drawn: `${host}/inbox` }
+  )
+  const forms = new Set<string>()
+  for (let height = 700; height >= 400; height -= 20) {
+    await page.setViewportSize({ width: 390, height })
+    await page.waitForTimeout(250)
+    const state = await page.evaluate(() => {
+      const sheet = document.querySelector('.sheet')
+      const body = document.querySelector('[data-testid="needs-you-sheet"]')
+      const block = document.querySelector('.dialog-footer')
+      const line = document.querySelector('[data-testid="link-host"]')
+      if (sheet === null || body === null || block === null || line === null) throw new Error('the sheet is not drawn')
+      sheet.scrollTop = 0
+      return {
+        fit: body.getAttribute('data-fit') ?? '',
+        hostBottom: line.getBoundingClientRect().bottom,
+        blockTop: block.getBoundingClientRect().top
+      }
+    })
+    forms.add(state.fit)
+    if (state.fit === 'fits') {
+      expect(
+        state.hostBottom <= state.blockTop + 1,
+        `at ${String(height)} points high the sheet keeps the block at its lower edge, and the whole host is above it`
+      ).toBe(true)
+    }
+  }
+  expect([...forms].sort(), 'the heights run through both forms').toEqual(['fits', 'scrolls'])
 })
 
 test('a second press while an open runs opens nothing', async ({ page }) => {
