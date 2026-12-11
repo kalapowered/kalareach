@@ -1316,6 +1316,23 @@ describe("the phone's press that is judged at its begin", () => {
       expect(committed(log, name)).toHaveLength(1)
     }
   )
+
+  // A named limit: a press whose role changed says its words at its release, and says them again at its click. The
+  // refusal of a changed version speaks at the click only, so no third place says them.
+  it('says the words of a press whose role changed twice, once at its release and once at its click', () => {
+    const { log, view } = stood(false)
+    fireEvent(screen.getByRole('button', { name: 'Send' }), fingerAt('pointerdown', performance.now()))
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent(stop, fingerAt('pointerup', performance.now()))
+    expect(said(log)).toEqual(['send'])
+    fireEvent(stop, clickAt(1, performance.now()))
+    expect(said(log)).toEqual(['send', 'send'])
+    expect(log.stopped).toEqual([])
+  })
 })
 
 describe("the phone's long press on Send", () => {
