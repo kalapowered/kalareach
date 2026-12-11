@@ -498,7 +498,13 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     expect(screen.getByLabelText('Message this session')).toHaveValue('Keep the timer')
 
     await person.click(screen.getByTestId('composer-retarget'))
-    await person.click(screen.getByRole('button', { name: 'Send' }))
+    // A person cannot press a control that is off: Send comes on once the offer for the new conversation has come.
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    const sendBefore = send.hasAttribute('disabled') ? 'off' : 'on'
+    await person.click(send)
     await waitFor(() => {
       // What the page says of the send and the stand-in store's record of it, so that a failure names its own cause.
       const lines = [
@@ -515,7 +521,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
         .join('; ')
       expect(
         sent,
-        `status lines: ${JSON.stringify(lines)}; the store's calls: [${calls}]; the store holds: [${stored}]`
+        `Send before the press: ${sendBefore}; status lines: ${JSON.stringify(lines)}; the store's calls: [${calls}]; the store holds: [${stored}]`
       ).toEqual(['5'])
     })
   })
