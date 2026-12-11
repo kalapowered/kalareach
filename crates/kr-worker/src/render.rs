@@ -210,6 +210,10 @@ pub enum Keyboard {
 /// is that exception is served [`Scope::LiveScreen`], and the rows of the other buffer are counted
 /// among what the restoration did not carry rather than painted into it.
 ///
+/// A caller acting under a pairing grant that reaches every moment of the session is served the
+/// visible screen and the rows above it ([`Scope::LiveScreenAndRowsAbove`]), and still never the
+/// buffer that is not showing.
+///
 /// A caller acting under a share is served less: the screen as the share's issuer previewed it,
 /// which is the text and how it is drawn ([`Scope::PreviewedScreen`]). The window title, the title
 /// stack and the target of every link are behind that text and are not in the preview, so they are
@@ -221,6 +225,9 @@ pub enum Scope {
     WholeScreen,
     /// The currently visible screen only.
     LiveScreen,
+    /// The currently visible screen and the retained rows above it, and never the buffer that is
+    /// not showing.
+    LiveScreenAndRowsAbove,
     /// The currently visible screen as a share's issuer previewed it: its text and how it is
     /// drawn, and no title and no link target.
     PreviewedScreen,
@@ -231,6 +238,13 @@ impl Scope {
     #[must_use]
     pub const fn shows_the_other_buffer(self) -> bool {
         matches!(self, Self::WholeScreen)
+    }
+
+    /// Whether a caller served this scope may place its window in the retained rows above the live
+    /// screen of the buffer that is showing.
+    #[must_use]
+    pub const fn shows_the_rows_above(self) -> bool {
+        matches!(self, Self::WholeScreen | Self::LiveScreenAndRowsAbove)
     }
 
     /// Whether a caller served this scope is told the titles and the link targets behind the
@@ -2616,6 +2630,48 @@ mod tests {
             live.carried.inactive_rows, 1,
             "what it did not carry is counted rather than forgotten"
         );
+    }
+
+    #[test]
+    fn only_the_whole_screen_shows_the_other_buffer_and_two_scopes_show_the_rows_above() {
+        for (scope, other_buffer, rows_above, titles) in [
+            (Scope::WholeScreen, true, true, true),
+            (Scope::LiveScreenAndRowsAbove, false, true, true),
+            (Scope::LiveScreen, false, false, true),
+            (Scope::PreviewedScreen, false, false, false),
+        ] {
+            assert_eq!(scope.shows_the_other_buffer(), other_buffer, "{scope:?}");
+            assert_eq!(scope.shows_the_rows_above(), rows_above, "{scope:?}");
+            assert_eq!(scope.names_titles_and_links(), titles, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn the_rows_above_scope_is_not_drawn_the_buffer_that_is_not_showing() {
+        let operations = [
+            RestoreOp::SelectBuffer {
+                buffer: ActiveBuffer::Alternate,
+            },
+            RestoreOp::PaintInactiveRow {
+                row: row(0, 0, "secret"),
+            },
+            RestoreOp::PaintRow {
+                row: row(0, 0, "shown"),
+            },
+        ];
+        let rendered = render(
+            &operations,
+            viewport(24, 80),
+            Keyboard::Install,
+            Scope::LiveScreenAndRowsAbove,
+        );
+        let text = String::from_utf8_lossy(&rendered.bytes).into_owned();
+        assert!(
+            !text.contains("secret"),
+            "the rows above are not the buffer behind the screen: {text:?}"
+        );
+        assert!(text.contains("shown"), "and the screen is still drawn");
+        assert_eq!(rendered.carried.inactive_rows, 1);
     }
 
     #[test]

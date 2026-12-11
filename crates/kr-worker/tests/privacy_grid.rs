@@ -600,6 +600,144 @@ fn a_window_above_the_live_page_when_privacy_mode_goes_on_is_installed_again() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// A paired device that is drawn the rows above the live screen.
+//
+// Its window may be above the live page, so privacy mode reaches it as it reaches the host's own
+// terminal: the rows the grid held are given up, none is kept while the mode is on, and each row
+// that was on the screen when the mode started is given up as it leaves the screen.
+// ---------------------------------------------------------------------------------------------
+
+/// A second paired device beside the rig's two, drawn the rows above the live screen, at the bottom
+/// of the live screen.
+fn a_device_drawn_the_rows_above(rig: &mut Rig) -> (AttachmentId, OutputStream) {
+    let (device, mut stream) = attach(&mut rig.session, rig.session_id);
+    rig.session
+        .narrow_content(device, kr_worker::render::Scope::LiveScreenAndRowsAbove);
+    rig.session
+        .viewport(device, window(), bottom(), 0)
+        .expect("the bottom of the live screen");
+    drain(&mut stream);
+    (device, stream)
+}
+
+/// What a device drawn the rows above the live screen is installed when its window is put `rows`
+/// above the live page.
+fn scrolled_by_a_device(
+    rig: &mut Rig,
+    device: AttachmentId,
+    stream: &mut OutputStream,
+    rows: u64,
+) -> Vec<String> {
+    drain(stream);
+    rig.session
+        .viewport(
+            device,
+            window(),
+            Some(ViewportPosition::Above(U64::new(rows))),
+            0,
+        )
+        .expect("a device drawn the rows above may look above the live page");
+    let installed = installed_rows(drain(stream));
+    rig.session
+        .viewport(device, window(), bottom(), 0)
+        .expect("and may come back");
+    drain(stream);
+    installed
+}
+
+/// KR-REQ-24.27: a device drawn the rows above the live screen is served the retained rows when
+/// privacy mode is off, and none of them when it is on.
+#[test]
+fn a_device_drawn_the_rows_above_is_served_none_of_them_while_privacy_mode_is_on() {
+    let mut rig = Rig::open();
+    let (device, mut stream) = a_device_drawn_the_rows_above(&mut rig);
+    rig.print(&run("before"));
+    let scrolled = scrolled_by_a_device(&mut rig, device, &mut stream, 1000);
+    assert!(
+        reaches_the_first_row(&scrolled, "before"),
+        "without privacy mode its scroll reaches the oldest row: {scrolled:?}"
+    );
+
+    rig.enable();
+    rig.print(&run("while"));
+    let scrolled = scrolled_by_a_device(&mut rig, device, &mut stream, 1000);
+    assert!(
+        numbers(&scrolled, "before").is_empty(),
+        "what was above the screen is given up: {scrolled:?}"
+    );
+    assert!(
+        shows_only_the_screen(&scrolled, "while"),
+        "and nothing printed while the mode is on is kept: {scrolled:?}"
+    );
+}
+
+/// KR-REQ-24.27: a device drawn the rows above the live screen whose window is above the live page
+/// when privacy mode goes on is installed again with the live screen and nothing above it.
+#[test]
+fn a_device_above_the_live_page_when_privacy_mode_goes_on_is_installed_again() {
+    let mut rig = Rig::open();
+    let (device, mut stream) = a_device_drawn_the_rows_above(&mut rig);
+    rig.print(&run("before"));
+    rig.session
+        .viewport(
+            device,
+            window(),
+            Some(ViewportPosition::Above(U64::new(30))),
+            0,
+        )
+        .expect("the device looks above the live page");
+    let held = installed_rows(drain(&mut stream));
+    assert!(
+        numbers(&held, "before")
+            .iter()
+            .any(|number| *number < ON_SCREEN),
+        "the window is above the live page: {held:?}"
+    );
+
+    rig.enable();
+    rig.print("next\r\n");
+
+    let events = drain(&mut stream);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ProjectionEvent::Snapshot(_))),
+        "the window is installed again"
+    );
+    let installed = installed_rows(events);
+    assert!(
+        shows_only_the_screen(&installed, "before"),
+        "and what it holds is the live screen: {installed:?}"
+    );
+}
+
+/// KR-REQ-24.28: no row that was on the screen while privacy mode was on is among the rows above
+/// the live screen of a device drawn them, once the mode is off and the screen has scrolled.
+#[test]
+fn the_rows_on_the_screen_during_privacy_mode_never_become_rows_above_for_a_device() {
+    let mut rig = Rig::open();
+    let (device, mut stream) = a_device_drawn_the_rows_above(&mut rig);
+    rig.print(&run("before"));
+    rig.enable();
+    rig.print(&run("while"));
+    rig.disable();
+    rig.print(&run("after"));
+
+    let scrolled = scrolled_by_a_device(&mut rig, device, &mut stream, 1000);
+    assert!(
+        numbers(&scrolled, "before").is_empty() && numbers(&scrolled, "while").is_empty(),
+        "no row from before the mode or from the interval it was on is above the screen: \
+         {scrolled:?}"
+    );
+    assert!(
+        numbers(&scrolled, "after")
+            .iter()
+            .any(|number| *number < ON_SCREEN),
+        "the rows printed afterwards are kept and reached: {scrolled:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // A resize while a full-screen program shows the alternate buffer.
 //
 // After `Session::resize` the host's own terminal is told what it needs to draw the screen from the

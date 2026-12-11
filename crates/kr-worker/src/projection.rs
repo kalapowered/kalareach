@@ -1394,6 +1394,7 @@ mod projection_tests {
         for (scope, expected) in [
             (crate::render::Scope::WholeScreen, 2),
             (crate::render::Scope::LiveScreen, 1),
+            (crate::render::Scope::LiveScreenAndRowsAbove, 1),
         ] {
             let (update, _) = engine
                 .projection_install(
@@ -1440,7 +1441,7 @@ mod projection_tests {
                     .iter()
                     .map(|cursor| cursor.buffer)
                     .collect();
-            if scope == crate::render::Scope::LiveScreen {
+            if !scope.shows_the_other_buffer() {
                 assert!(
                     !buffers.contains(&kr_protocol::projection::ProjectedBuffer::Primary),
                     "and what the shell left behind is not: {buffers:?}"
@@ -1605,6 +1606,70 @@ mod projection_tests {
             "while the buffer it is looking at keeps both: {:?}",
             keyboard.alternate
         );
+    }
+
+    /// An update names the oldest row that its client may reach: the engine's own for a client that
+    /// may look above the screen, and the live top for one that may not, so that no client is
+    /// offered a move that the host refuses and none is told how many rows the session holds.
+    #[test]
+    fn an_update_names_the_live_top_as_the_oldest_row_unless_the_client_may_look_above_it() {
+        let engine = engine();
+        let delta = kr_term::snapshot::Delta {
+            base_cursor: 0,
+            next_cursor: 1,
+            projection_generation: 1,
+            rows: Vec::new(),
+            cursor: kr_term::snapshot::CursorState {
+                col: 1,
+                row: 0,
+                visible: true,
+                style: 1,
+                pending_wrap: false,
+            },
+            modes: Vec::new(),
+            hyperlinks: Vec::new(),
+            margins: None,
+            rendition: None,
+            tab_stops: None,
+            charsets: None,
+            title: None,
+            title_stack: None,
+            keyboard: None,
+            palette: None,
+            dimensions: None,
+            saved_cursors: None,
+            hyperlink: None,
+        };
+        let window = engine.anchored_viewport(Window::live(dimensions(80, 24)));
+        for (scope, expected) in [
+            (crate::render::Scope::WholeScreen, 40),
+            (crate::render::Scope::LiveScreenAndRowsAbove, 40),
+            (crate::render::Scope::LiveScreen, 700),
+            (crate::render::Scope::PreviewedScreen, 700),
+        ] {
+            let Ok(crate::snapshot::Owed::Update(update)) = crate::snapshot::advance(
+                &delta,
+                kr_term::snapshot::ActiveBuffer::Primary,
+                window,
+                700,
+                40,
+                true,
+                false,
+                scope,
+                None,
+            ) else {
+                panic!("a moved cursor is an update: {scope:?}");
+            };
+            let carried = update
+                .events
+                .iter()
+                .find_map(|outgoing| match &outgoing.event {
+                    kr_protocol::projection::ProjectionEvent::Delta(delta) => Some(delta),
+                    _ => None,
+                })
+                .expect("the update carries a delta");
+            assert_eq!(carried.oldest_retained_row.get(), expected, "{scope:?}");
+        }
     }
 
     /// KR-REQ-08.79: a screen that fits arrives whole, however unevenly its content is spread.

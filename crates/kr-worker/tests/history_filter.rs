@@ -309,15 +309,27 @@ fn the_live_screen_exception_never_reaches_the_buffer_that_is_not_showing() {
     );
 
     // Not even a grant with retained history gets the other buffer through a projection: the
-    // exception is the screen, and a grant is never drawn the unrestricted state.
+    // exception is the screen, and a grant is never drawn the unrestricted state. A grant that
+    // reaches every moment is drawn the rows above the screen, and the buffer behind it is still
+    // not among them.
     let deep = HistoryFilter::new(ViewerScope::from_grant(&grant(
         scope(Some(0), true, &[], &[]),
         &[ActionRight::SessionView],
     )));
-    assert_eq!(deep.screen_scope(), Scope::LiveScreen);
+    assert_eq!(deep.screen_scope(), Scope::LiveScreenAndRowsAbove);
     assert_eq!(
         installed_buffers(&mut engine, deep.screen_scope()),
         vec![ProjectedBuffer::Alternate]
+    );
+    let later = HistoryFilter::new(ViewerScope::from_grant(&grant(
+        scope(Some(1), true, &[], &[]),
+        &[ActionRight::SessionView],
+    )));
+    assert_eq!(later.screen_scope(), Scope::LiveScreen);
+    assert_eq!(
+        restored_as(&mut engine, Scope::LiveScreenAndRowsAbove),
+        restored_as(&mut engine, Scope::LiveScreen),
+        "the bytes that put a terminal into the screen are the same for the two scopes"
     );
 
     // A share's recipient is drawn the active buffer alone as well.
@@ -348,6 +360,161 @@ fn the_live_screen_exception_never_reaches_the_buffer_that_is_not_showing() {
             Err(WithheldReason::OutsideTheVisibleScreen),
             "{surface} served a live-only invitation"
         );
+    }
+}
+
+/// A shell that printed a hundred lines, an application that took the alternate buffer and left it
+/// again: the shell's buffer has rows above its screen and the other buffer holds the application's.
+fn engine_with_rows_above_and_a_visited_alternate_buffer() -> TerminalEngine {
+    let mut engine = TerminalEngine::new(
+        dimensions(80, 24),
+        std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+    )
+    .expect("a canonical grid");
+    let mut stream = Vec::new();
+    for line in 0..100 {
+        stream.extend_from_slice(format!("shell line {line}\r\n").as_bytes());
+    }
+    stream.extend_from_slice(b"\x1b[?1049h");
+    stream.extend_from_slice(b"the application's screen\r\n");
+    stream.extend_from_slice(b"\x1b[?1049l");
+    engine.feed(0, &stream, LaneGate::default());
+    engine
+}
+
+/// The events of one installation of `window` for a caller drawn `scope`.
+fn installed_events(
+    engine: &mut TerminalEngine,
+    window: Window,
+    scope: Scope,
+) -> Vec<ProjectionEvent> {
+    let (update, _) = engine
+        .projection_install(
+            window,
+            ProjectionResetReason::Attached,
+            LaneGate::default(),
+            kr_worker::output::DEFAULT_SEND_QUEUE_BYTES,
+            scope,
+        )
+        .expect("a snapshot");
+    update
+        .events
+        .into_iter()
+        .map(|outgoing| outgoing.event)
+        .collect()
+}
+
+/// The text of every row in the pages of `events`, and the buffers the pages belong to.
+fn paged(events: &[ProjectionEvent]) -> (Vec<ProjectedBuffer>, String) {
+    let mut buffers = Vec::new();
+    let mut text = String::new();
+    for event in events {
+        if let ProjectionEvent::Rows(page) = event {
+            buffers.push(page.buffer);
+            for row in &page.rows {
+                for run in &row.runs {
+                    text.push_str(&run.text);
+                }
+                text.push('\n');
+            }
+        }
+    }
+    buffers.sort_unstable();
+    buffers.dedup();
+    (buffers, text)
+}
+
+/// The header of an installation: where its window starts, where the live screen starts and the
+/// oldest row that it says may be reached.
+fn header_of(events: &[ProjectionEvent]) -> (u64, u64, u64) {
+    events
+        .iter()
+        .find_map(|event| match event {
+            ProjectionEvent::Snapshot(header) => Some((
+                header.viewport.top_row.get(),
+                header.viewport.screen_top_row.get(),
+                header.oldest_retained_row.get(),
+            )),
+            _ => None,
+        })
+        .expect("a header")
+}
+
+/// A caller drawn the rows above the live screen is installed a window above it, and what it is
+/// sent of the session is the shell's rows: the application's buffer is not among them.
+#[test]
+fn the_rows_above_scope_is_installed_the_rows_above_and_never_the_buffer_behind_the_screen() {
+    let mut engine = engine_with_rows_above_and_a_visited_alternate_buffer();
+    let size = dimensions(80, 24);
+    let above = engine.resolve_position(
+        Some(kr_protocol::attachment::ViewportPosition::Above(U64::new(
+            60,
+        ))),
+        size,
+    );
+    assert!(above.is_history(), "the rows above the screen exist");
+    let window = Window {
+        anchor: above,
+        ..Window::live(size)
+    };
+
+    let events = installed_events(&mut engine, window, Scope::LiveScreenAndRowsAbove);
+    let (top, live, oldest) = header_of(&events);
+    assert!(
+        top < live,
+        "the window is above the live screen: {top} {live}"
+    );
+    assert_eq!(
+        oldest, 0,
+        "the oldest row is the engine's own, not the live top"
+    );
+    let (buffers, text) = paged(&events);
+    assert_eq!(
+        buffers,
+        vec![ProjectedBuffer::Primary],
+        "the rows above are the shell's and nothing of the other buffer is paged"
+    );
+    assert!(
+        text.contains("shell line 30"),
+        "a row above the screen: {text:?}"
+    );
+    assert!(
+        !text.contains("the application's screen"),
+        "the other buffer's text is not sent: {text:?}"
+    );
+    let restored = restored_as(&mut engine, Scope::LiveScreenAndRowsAbove);
+    assert!(
+        !restored.contains("the application's screen"),
+        "and it is not painted either: {restored:?}"
+    );
+}
+
+/// What a header and a page say is the oldest row depends on how far this caller may look: the
+/// engine's value for a caller that may look above the screen, the live top for one that may not.
+#[test]
+fn the_oldest_row_a_caller_is_told_is_the_live_top_unless_it_may_look_above_the_screen() {
+    let mut engine = engine_with_rows_above_and_a_visited_alternate_buffer();
+    let live_window = Window::live(dimensions(80, 24));
+    for (scope, may_look_above) in [
+        (Scope::WholeScreen, true),
+        (Scope::LiveScreenAndRowsAbove, true),
+        (Scope::LiveScreen, false),
+        (Scope::PreviewedScreen, false),
+    ] {
+        let events = installed_events(&mut engine, live_window, scope);
+        let (_, live, oldest) = header_of(&events);
+        assert!(live > 0, "the screen has scrolled: {scope:?}");
+        let expected = if may_look_above { 0 } else { live };
+        assert_eq!(oldest, expected, "the header of {scope:?}");
+        for event in &events {
+            if let ProjectionEvent::Rows(page) = event {
+                assert_eq!(
+                    page.oldest_retained_row.get(),
+                    expected,
+                    "every page of {scope:?} says the same"
+                );
+            }
+        }
     }
 }
 
