@@ -125,7 +125,8 @@ export function LaunchChips({
     drawing,
     offers
   })
-  // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
+  // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content, the pane's
+  // height (the notices above the body change it with no change of the session's box or of the row's).
   // While a keyboard stands it gives way. With none, only a short window weighs the room: the answer
   // comes from the heights in pixels of the terminal's pane, the row's take and one terminal row, and
   // is the same whether the row is drawn or not.
@@ -157,7 +158,11 @@ export function LaunchChips({
     }
     weigh()
     const watching = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(weigh)
-    if (screen.current !== null) watching?.observe(screen.current)
+    if (screen.current !== null) {
+      watching?.observe(screen.current)
+      const pane = screen.current.querySelector('.m-pane')
+      if (pane !== null) watching?.observe(pane)
+    }
     if (row.current !== null) watching?.observe(row.current)
     const media = typeof window.matchMedia === 'function' ? window.matchMedia(SHORT_WINDOW) : null
     media?.addEventListener('change', weigh)
