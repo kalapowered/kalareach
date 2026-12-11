@@ -412,11 +412,16 @@ export function RetainedOutput({
               : 'The host keeps nothing this session wrote.'}
           </p>
         ) : null}
-        {output.pages.map((each, index) => (
-          <pre className="output-page" key={each.from} data-from={each.from}>
-            {texts[index]}
+        {output.pages.length > 0 ? (
+          // One run of text, so the edge of a page breaks no line where the bytes hold no line feed.
+          <pre className="output-text">
+            {output.pages.map((each, index) => (
+              <span key={each.from} data-from={each.from}>
+                {texts[index]}
+              </span>
+            ))}
           </pre>
-        ))}
+        ) : null}
       </div>
     </div>
   )

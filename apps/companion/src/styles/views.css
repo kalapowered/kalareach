@@ -664,7 +664,7 @@
   outline-offset: 2px;
 }
 
-.output-page {
+.output-text {
   margin: 0;
   font: 0.75rem/1.55 var(--font-mono);
   white-space: pre-wrap;
