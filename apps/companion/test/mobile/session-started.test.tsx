@@ -265,6 +265,34 @@ describe('a start pressed in a session that carries no mark', () => {
     expect(paneShown()).toBe('terminal')
   })
 
+  it('leaves_the_focus_on_the_terminal_tab_where_the_switchs_own_show_leaves_it', async () => {
+    const person = userEvent.setup()
+    const focused = (): string => {
+      const node = document.activeElement
+      return node === null ? 'nothing' : `${node.getAttribute('role') ?? node.tagName.toLowerCase()} ${node.textContent}`
+    }
+    // The switch's own show, by the keyboard: an arrow key from Chat shows the terminal and the focus follows to its tab.
+    const viaSwitch = fakeHost()
+    show(viaSwitch.port, <OnSession />)
+    const chat = await screen.findByRole('tab', { name: 'Chat' }, WAIT)
+    chat.focus()
+    await person.keyboard('{ArrowRight}')
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    const left = focused()
+    expect(left).toBe('tab Terminal')
+    cleanup()
+    // An armed start's show leaves the focus on the same element, not on a button that went with the conversation.
+    const viaStart = fakeHost()
+    show(viaStart.port, <OnSession />)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    expect(focused()).toBe(left)
+  })
+
   it('does_not_take_the_input_of_a_holder_and_names_the_holder_with_the_act_that_shows_the_terminal', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()

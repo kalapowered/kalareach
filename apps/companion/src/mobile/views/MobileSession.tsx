@@ -149,7 +149,7 @@ import { keepEnd } from '../session/keep-end'
 import { useTellTerminalGrid, useTerminalGrid } from '../session/useTerminalGrid'
 import { useServed } from '../session/use-served'
 import { useSessionView, type View } from '../session/view'
-import { ViewSwitch } from '../session/ViewSwitch'
+import { focusViewTab, ViewSwitch } from '../session/ViewSwitch'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch, type PressOrigin } from '../model/accessory'
@@ -1046,6 +1046,15 @@ export function MobileSession({
     change('terminal')
   }
 
+  // The switch's slot, where the focus of an armed start's show is put.
+  const switchRef = useRef<HTMLDivElement | null>(null)
+  // An armed start shows the terminal by the switch's own path and the focus goes where the switch's act leaves
+  // it: on its Terminal tab. The start's own button goes with the conversation, and the focus would be lost.
+  const showTerminalForStart = () => {
+    showTerminal()
+    focusViewTab(switchRef.current, 'terminal')
+  }
+
   // The row of agent starts in the terminal's foot, read on the terminal view's own link.
   const chips = useLaunchChips({
     launch,
@@ -1074,7 +1083,7 @@ export function MobileSession({
     inputsSubmitted: inputs.rendered.submitted,
     chips,
     takeControl,
-    showTerminal,
+    showTerminal: showTerminalForStart,
     startedHere,
     onStartSpent,
     say
@@ -2096,7 +2105,7 @@ export function MobileSession({
         </BannerStack>
       </div>
       <div className="ms-body" ref={bodyRef}>
-      <div className="ms-switch">
+      <div className="ms-switch" ref={switchRef}>
         <ViewSwitch
           view={view}
           onChange={(next) => {

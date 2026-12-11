@@ -3,6 +3,12 @@ import type { ReactNode } from 'react'
 import { Segmented } from '../../components/ui'
 import type { View } from './view'
 
+/** The switch's two choices, in the order they are drawn. */
+const OPTIONS: readonly { readonly value: View; readonly label: string }[] = [
+  { value: 'semantic', label: 'Chat' },
+  { value: 'terminal', label: 'Terminal' }
+]
+
 /**
  * The switch between a session's two views, for the slot at the top of its body. The row is the
  * same in both views and is not drawn again at a change: the view that is shown is only its value,
@@ -15,15 +21,15 @@ export function ViewSwitch({
   readonly view: View
   readonly onChange: (next: View) => void
 }): ReactNode {
-  return (
-    <Segmented
-      label="Session view"
-      value={view}
-      onChange={onChange}
-      options={[
-        { value: 'semantic', label: 'Chat' },
-        { value: 'terminal', label: 'Terminal' }
-      ]}
-    />
-  )
+  return <Segmented label="Session view" value={view} onChange={onChange} options={OPTIONS} />
+}
+
+/**
+ * Puts the focus on the tab of `view` in the switch's slot `row`, where an arrow key's change of view leaves
+ * it: a view that is shown by another act than the switch's own takes the focus there too, since the control
+ * that held it goes with the view that it was in.
+ */
+export function focusViewTab(row: HTMLElement | null, view: View): void {
+  const tabs = row?.querySelectorAll<HTMLElement>('[role="tab"]')
+  tabs?.[OPTIONS.findIndex((option) => option.value === view)]?.focus({ preventScroll: true })
 }
