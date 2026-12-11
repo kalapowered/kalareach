@@ -427,14 +427,14 @@ pub fn install(
     let cursor = snapshot.output_cursor;
     // The oldest row a client is told it may reach is the engine's only for a client that may look
     // above the screen. For any other it is the live top, so that none is offered a move that the
-    // host refuses, and none is told how many rows the session holds.
+    // host refuses: the oldest row is what is withheld from it here.
     let oldest = wire::row_id(if scope.shows_the_rows_above() {
         snapshot.oldest_retained_row
     } else {
         screen_top_row
     })?;
     // Whether the session has given rows up is told on the same terms: a client that may not look
-    // above the screen is told that none were, so it learns nothing of the rows above it.
+    // above the screen is told that none were. That mark is withheld from it here.
     let evicted = scope.shows_the_rows_above() && snapshot.evicted;
     let inactive_oldest = wire::row_id(snapshot.inactive_oldest_retained_row)?;
     let mut events = vec![

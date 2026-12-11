@@ -743,7 +743,9 @@ that changed with them, and the presentation state a repaint needs: margins, the
 the tab stops, the character sets and the hyperlink ranges of the rows it carries.
 
 A history page carries at most 1,000 rows and at most 1 MiB, whichever binds first, and states its
-oldest retained row and whether anything below it has been evicted. The size counts everything the
+oldest retained row and whether anything below it has been evicted. For a client that is not drawn
+the rows above the live screen, the oldest retained row is the live screen's top row and the
+eviction mark is always false. The size counts everything the
 page carries, including hyperlink targets and per-run bookkeeping, because a page of short heavily
 linked rows would otherwise pass the bound several times over. Rows are built a batch at a time
 rather than all at once: the rows that do not fit are rows nobody asked to have built, and rows
@@ -759,7 +761,7 @@ in four kinds of event and always in this order:
 | --- | --- |
 | `session.projection.reset` | Discard what is on the screen; a snapshot follows. It names the generation, why, and the revision of the attachment's window the next screen is drawn for |
 | `session.projection.snapshot` | Everything a screen is apart from its rows, at one output cursor, with the revision of the window it is drawn for |
-| `session.projection.rows` | One page of rows, for a named buffer, with *that buffer's own* oldest retained row and eviction marker. The last page clears `more` |
+| `session.projection.rows` | One page of rows, for a named buffer, with *that buffer's own* oldest retained row and eviction marker. For a client that is not drawn the rows above the live screen, the oldest row is the live screen's top row and the marker is always false. The last page clears `more` |
 | `session.projection.delta` | The rows that changed since a named base, and the state that changed with them |
 
 The reset reasons are the facts a client would otherwise have to guess: the attachment has just
@@ -849,7 +851,8 @@ screen and reaches back to the first moment, it is drawn the rows above the live
 and can place its window among them. These rows are kept in memory by the terminal engine rendering
 the session, and are limited to a maximum of 3500 rows of the primary buffer laid out for the
 current width of the session. These rows are not the stored output. A row may exist without any
-corresponding stored bytes. No rows are available while privacy mode is on.
+corresponding stored bytes. No rows are available while privacy mode is on. These rows also share a
+row cache of 8 MiB, which gives the oldest rows up first.
 
 ### Further down the live screen, and across it
 

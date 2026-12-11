@@ -3381,9 +3381,10 @@ async fn host_with_rows_above() -> Host {
 
 /// A paired device is drawn the rows above the live screen only when the attach was decided under
 /// a pairing and the grant has the live screen, `session.view` and a history that begins at
-/// exactly the first moment. A later bound, no bound, a share, an attach that names no basis (as a
-/// daemon of an earlier build makes) and a share made from such a pairing are each drawn the live
-/// screen alone and refused a window above it, for `Above` and for `Row` alike.
+/// exactly the first moment. The table holds five callers: a later bound, no bound, a share, an
+/// attach that names no basis (as a daemon of an earlier build makes) and a share made from such a
+/// pairing. Each is drawn a screen with no rows above it (the live screen alone, or a share's
+/// preview) and refused a window above it, for `Above` and for `Row` alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_is_drawn_the_rows_above_only_by_a_pairing_that_reaches_every_moment() {
     use kr_protocol::attachment::ViewportPosition;

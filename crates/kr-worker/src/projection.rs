@@ -1610,7 +1610,7 @@ mod projection_tests {
 
     /// An update names the oldest row that its client may reach: the engine's own for a client that
     /// may look above the screen, and the live top for one that may not, so that no client is
-    /// offered a move that the host refuses and none is told how many rows the session holds.
+    /// offered a move that the host refuses. The oldest row is what is withheld from the second.
     #[test]
     fn an_update_names_the_live_top_as_the_oldest_row_unless_the_client_may_look_above_it() {
         let engine = engine();
@@ -1673,8 +1673,8 @@ mod projection_tests {
     }
 
     /// An update says that the session gave rows up only to a client that may look above the screen.
-    /// Any other is told that none were, as it is told the live top for the oldest row, so that it
-    /// learns nothing of the rows above the screen.
+    /// Any other is told that none were, as it is told the live top for the oldest row: the mark
+    /// is what is withheld from it here.
     #[test]
     fn an_update_says_rows_were_given_up_only_to_a_client_that_may_look_above_the_screen() {
         let engine = engine();

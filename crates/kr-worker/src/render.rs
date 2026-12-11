@@ -210,9 +210,10 @@ pub enum Keyboard {
 /// is that exception is served [`Scope::LiveScreen`], and the rows of the other buffer are counted
 /// among what the restoration did not carry rather than painted into it.
 ///
-/// A caller acting under a pairing grant that reaches every moment of the session is served the
-/// visible screen and the rows above it ([`Scope::LiveScreenAndRowsAbove`]), and still never the
-/// buffer that is not showing.
+/// A caller acting under a pairing grant that holds `session.view`, includes the live screen and
+/// has a history bound of exactly zero is served the visible screen and the rows above it
+/// ([`Scope::LiveScreenAndRowsAbove`]), and still never the buffer that is not showing. The history
+/// filter's `screen_scope` is the one place that chooses it.
 ///
 /// A caller acting under a share is served less: the screen as the share's issuer previewed it,
 /// which is the text and how it is drawn ([`Scope::PreviewedScreen`]). The window title, the title

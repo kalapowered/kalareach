@@ -585,7 +585,7 @@ fn a_caller_that_may_look_above_the_screen_is_told_that_rows_were_given_up() {
 }
 
 /// A caller shown the live screen alone is told that no rows were given up, as it is told the live
-/// top for the oldest row: it learns nothing of the rows above the screen.
+/// top for the oldest row: the mark is what is withheld from it here.
 #[test]
 fn a_caller_shown_the_live_screen_alone_is_not_told_that_rows_were_given_up() {
     let (header, pages) = told_whether_rows_were_given_up(Scope::LiveScreen);
@@ -598,7 +598,7 @@ fn a_caller_shown_the_live_screen_alone_is_not_told_that_rows_were_given_up() {
 }
 
 /// A caller shown a previewed screen is told that no rows were given up, as it is told the live top
-/// for the oldest row: it learns nothing of the rows above the screen.
+/// for the oldest row: the mark is what is withheld from it here.
 #[test]
 fn a_caller_shown_a_previewed_screen_is_not_told_that_rows_were_given_up() {
     let (header, pages) = told_whether_rows_were_given_up(Scope::PreviewedScreen);
