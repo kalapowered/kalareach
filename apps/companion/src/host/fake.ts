@@ -1743,7 +1743,22 @@ export function fakeHost(
   let servicesFail = false
   let usageHeld = false
   const heldUsage: ((usage: UsageView) => void)[] = []
-  let accountMachines: MachinesView = { state: 'signed_out' }
+  // What a read of the account's computers answers once a test has set it; until then the answer
+  // follows the account: an empty list for a signed-in view, and signed out for any other.
+  let setMachinesView: MachinesView | null = null
+  const accountMachines = (): MachinesView =>
+    setMachinesView ??
+    (accountView.state === 'signed_in'
+      ? { state: 'listed', generation: accountView.generation, rows: [] }
+      : { state: 'signed_out' })
+  /** A remove that was answered `removed` takes the row out of what the next read gives. */
+  const forgetRemoved = (reference: string, removal: RemovalView): RemovalView => {
+    const current = accountMachines()
+    if (removal.state === 'removed' && current.state === 'listed') {
+      setMachinesView = { ...current, rows: current.rows.filter((row) => row.reference !== reference) }
+    }
+    return removal
+  }
   let machineReads = 0
   let machinesFail = false
   let machinesHeld = false
@@ -3769,7 +3784,7 @@ export function fakeHost(
         return Promise.resolve(accountView)
       }
       accountUsage = { state: 'signed_out' }
-      accountMachines = { state: 'signed_out' }
+      setMachinesView = null
       setAccount({ state: 'signed_out', outcome: 'signed_out' })
       return Promise.resolve(accountView)
     },
@@ -3786,16 +3801,22 @@ export function fakeHost(
         ? new Promise<MachinesView>((resolve) => {
             heldMachines.push(resolve)
           })
-        : Promise.resolve(accountMachines)
+        : Promise.resolve(accountMachines())
     },
     accountMachineRemove: (reference) => {
       machineRemovals.push(reference)
       if (removalFails) return Promise.reject(new Error('the application could not remove'))
+      // A reference that the answer does not list is not a row: nothing is removed.
+      const current = accountMachines()
+      const held = current.state === 'listed' && current.rows.some((row) => row.reference === reference)
+      if (!held) return Promise.resolve<RemovalView>({ state: 'not_listed' })
       return removalHeld
         ? new Promise<RemovalView>((resolve) => {
-            heldRemovals.push(resolve)
+            heldRemovals.push((removal) => {
+              resolve(forgetRemoved(reference, removal))
+            })
           })
-        : Promise.resolve(accountRemoval)
+        : Promise.resolve(forgetRemoved(reference, accountRemoval))
     },
     accountServices: () =>
       servicesFail
@@ -3820,7 +3841,7 @@ export function fakeHost(
         // The backend signs the device out before it answers.
         if (next?.state === 'closed') {
           accountUsage = { state: 'signed_out' }
-          accountMachines = { state: 'signed_out' }
+          setMachinesView = null
           setAccount({ state: 'signed_out', outcome: null })
         }
         return next ?? ({ state: 'unsettled' } as const)
@@ -4290,7 +4311,7 @@ export function fakeHost(
         return machineRemovals
       },
       setMachines(machines) {
-        accountMachines = machines
+        setMachinesView = machines
       },
       failMachines() {
         machinesFail = true
