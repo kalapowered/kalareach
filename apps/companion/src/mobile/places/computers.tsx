@@ -271,6 +271,10 @@ export function MobileHosts({
     const forget = forgets.get(host.reference)
     const listing = listedRowOf(inAccount, host, paired)
     const listingDay = listing === null ? null : listedOn(listing.listed_at_ms, now)
+    // Only the account's entry dims while its remove is out: the card, its name, its state, Use and
+    // Forget stay as they are, because the remove leaves the pairing and its sessions alone.
+    const entryRemoving =
+      listing !== null && inAccount.removals.get(listing.reference) === 'removing' ? 'true' : undefined
     const body = (
       <>
         <span className="pl-tile" aria-hidden="true">
@@ -306,11 +310,6 @@ export function MobileHosts({
         className="pl-card"
         data-status={status?.kind ?? 'unknown'}
         data-in-use={host.in_use ? 'true' : undefined}
-        data-removing={
-          listing !== null && inAccount.removals.get(listing.reference) === 'removing'
-            ? 'true'
-            : undefined
-        }
       >
         <div className="pl-card-top">
           {host.in_use ? (
@@ -413,22 +412,24 @@ export function MobileHosts({
                 </div>
               )}
               {listingDay === null ? null : (
-                <div className="pl-facts-row" data-testid="host-listed">
+                <div className="pl-facts-row" data-testid="host-listed" data-removing={entryRemoving}>
                   <dt>{LISTED_IN_ACCOUNT}</dt>
                   <dd>{listingDay}</dd>
                 </div>
               )}
             </dl>
             {listing === null ? null : (
-              <RemoveListed
-                computer={listing}
-                listed={inAccount}
-                device="phone"
-                target={target}
-                onGone={() => {
-                  if (document.activeElement === document.body) place.current?.focus()
-                }}
-              />
+              <div className="pl-listed-remove" data-testid="host-listed-remove" data-removing={entryRemoving}>
+                <RemoveListed
+                  computer={listing}
+                  listed={inAccount}
+                  device="phone"
+                  target={target}
+                  onGone={() => {
+                    if (document.activeElement === document.body) place.current?.focus()
+                  }}
+                />
+              </div>
             )}
             {host.refusal === undefined ? null : (
               <p className="pl-fact" data-testid="host-refusal">

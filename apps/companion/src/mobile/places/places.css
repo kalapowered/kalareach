@@ -459,12 +459,23 @@
   display: none;
 }
 
-/* A row whose remove is out dims where it stands, and stays until the answer. */
-.pl-card {
+/* A row whose remove is out dims where it stands, and stays until the answer. A listed card is the
+   row; on a paired card only the account's entry and its remove dim, because the remove leaves the
+   pairing and its sessions alone. */
+.pl-card,
+.pl-facts-row,
+.pl-listed-remove {
   transition: opacity var(--state) var(--ease-out);
 }
 
-.pl-card[data-removing='true'] {
+.pl-listed-remove {
+  display: grid;
+  gap: var(--gap-2);
+}
+
+.pl-card[data-removing='true'],
+.pl-facts-row[data-removing='true'],
+.pl-listed-remove[data-removing='true'] {
   opacity: 0.55;
 }
 
