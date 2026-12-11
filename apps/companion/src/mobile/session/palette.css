@@ -10,16 +10,6 @@
   padding-block: var(--gap-2, 8px);
 }
 
-/*
- * The row's snap padding (`launch-chips.css`) keeps a control that is part way across off the row's edge. A start can be
- * as wide as the row itself, and the browser then puts it at the padded edge, which leaves its far side past the row by
- * that padding, cut by the row's own edge. The palette's row has no such padding: a start that is brought into view
- * stands whole in the row.
- */
-.m-palette .launch-chips-row {
-  scroll-padding-inline: 0;
-}
-
 /* The act that shows the terminal stands under the line it belongs to, as the captions do, centred. */
 .m-palette > .btn {
   justify-self: center;

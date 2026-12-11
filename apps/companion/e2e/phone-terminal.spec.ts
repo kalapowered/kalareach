@@ -998,6 +998,52 @@ test.describe('the foot under a thumb', () => {
     }
   })
 
+  test('keeps each start of the row whole inside the row after a scroll to its edge, at 320 by 568 at the largest text', async ({
+    page
+  }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openTerminal(page, 320, 568)
+    const starts = page.getByTestId('launch-chips').getByRole('button')
+    const count = await starts.count()
+    expect(count, 'the foot draws its starts').toBeGreaterThan(0)
+    for (let each = 0; each < count; each += 1) {
+      const start = starts.nth(each)
+      // One scroll, as a snap leaves the row: the start's edge at the row's edge. A start as wide as the row has no room
+      // to spare there, so any space that the row keeps at its edge pushes the start's far side out of the row.
+      await start.evaluate((node) => {
+        node.scrollIntoView({ block: 'nearest', inline: 'start', behavior: 'instant' })
+      })
+      const stood = await start.evaluate(async (node, bound) => {
+        const place = (): string => {
+          const box = node.getBoundingClientRect()
+          return `${box.left.toFixed(2)},${box.right.toFixed(2)},${String(node.parentElement?.scrollLeft ?? 0)}`
+        }
+        let last = place()
+        let still = 0
+        for (let frame = 0; frame < bound; frame += 1) {
+          await new Promise((resolve) => requestAnimationFrame(resolve))
+          const now = place()
+          still = now === last ? still + 1 : 0
+          last = now
+          if (still >= 3) return true
+        }
+        return false
+      }, 120)
+      expect(stood, `the place of start ${String(each)} stood still within 120 frames of its scroll`).toBe(true)
+      const seen = await start.evaluate((node) => {
+        const row = node.parentElement
+        if (row === null) return null
+        const frame = row.getBoundingClientRect()
+        const box = node.getBoundingClientRect()
+        const left = frame.left + row.clientLeft
+        return { before: left - box.left, past: box.right - (left + row.clientWidth) }
+      })
+      expect(seen, `start ${String(each)} has a row`).not.toBeNull()
+      expect(seen?.before ?? Number.NaN, `how far start ${String(each)} reaches before the row's left edge`).toBeLessThanOrEqual(0.5)
+      expect(seen?.past ?? Number.NaN, `how far start ${String(each)} reaches past the row's right edge`).toBeLessThanOrEqual(0.5)
+    }
+  })
+
   test('keeps the control under a held pointer where it is while a focus change asks for the other row', async ({ page }) => {
     await openTerminal(page, 390, 844)
     await takeControl(page)

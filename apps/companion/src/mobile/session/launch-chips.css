@@ -25,9 +25,12 @@
   overflow-x: auto;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  /* The row's edge crops a control that is part way across, where the finger's push left off. */
+  /*
+   * The row's edge crops a control that is part way across, where the finger's push left off. A snap padding would put a
+   * control as wide as the row at the padded edge, with its far side past the row by that padding, so the row has none.
+   */
   scroll-snap-type: x proximity;
-  scroll-padding-inline: var(--gap-2, 8px);
+  scroll-padding-inline: 0;
 }
 
 .launch-chips-row::-webkit-scrollbar {
