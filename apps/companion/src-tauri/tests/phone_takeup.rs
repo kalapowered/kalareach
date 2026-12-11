@@ -251,12 +251,15 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &host, "Studio");
+    // A file that is no list stands where the list is kept before the application starts, so every
+    // decision reads it and fails. The decisions that the start's own changes wake come at no
+    // moment that the application promises, and one that read the list before it was spoiled would
+    // take the pairing up.
+    let file = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let aside = spoil_the_list(&file);
     let phone = phone_on(data, &host);
     let companion = &phone.companion;
 
-    // A file that is no list stands where the list is kept, so reading it fails.
-    let file = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
-    let aside = spoil_the_list(&file);
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     // The helper reads a list that cannot be read as none, so the case asks the file and the memory
     // of the device themselves: nothing was written and nothing is remembered as in use.
