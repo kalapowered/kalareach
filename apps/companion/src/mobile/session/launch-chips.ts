@@ -74,22 +74,33 @@ export interface PlaceConditions {
 
 /**
  * The agents of the row whose place is kept while the row is not drawn because control is not taken
- * yet, or is given back; nothing where no row follows control. The row follows control where the host
- * offers agents, this device holds the right and the reading says that this device holds the input or
- * that nobody does (no fence stands before control, and control makes the prompt one a launch can be
- * installed at). The place has the row's own height, so the foot keeps its height through the take.
+ * yet, is given back, or is held and its fence is not proved yet; nothing where no row follows control.
+ * The row follows control wherever this phone can take it by its rights: where the host offers agents,
+ * this device holds the right, and the reading says that nobody holds the input (no fence stands before
+ * control, and control makes the prompt one a launch can be installed at), that the computer's window or
+ * another device holds it and this phone may take it, that this phone holds it, or that this phone holds
+ * it and the reader has not proved the fence yet. It has no place where control cannot come to this phone
+ * (no right, the input withheld, the session ended, a launch in flight, or no terminal view). The place has
+ * the row's own height, so the foot keeps its height through a take, a takeover and the fence's exchange.
  */
 export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceConditions): LaunchOffers | null {
   if (!terminal || !holdsRight || inFlight || reading === null) return null
+  if (reading.state !== 'served') return null
+  const { surface } = reading
   const drawn = drawing(reading, holdsRight)
-  if (drawn.kind === 'live') return drawn.offers.length === 0 ? null : drawn.offers
-  if (drawn.kind === 'not_held_here') {
-    return drawn.input === 'free' && drawn.offers.length > 0 ? drawn.offers : null
-  }
-  if (drawn.kind === 'take_control' && reading.state === 'served') {
-    return reading.surface.offers.length === 0 ? null : reading.surface.offers
-  }
-  return null
+  // Where this phone can take control by its rights, or holds it and the fence is not verified yet, a row follows.
+  const follows =
+    drawn.kind === 'live' ||
+    // Nobody holds the input and no fence stands: the take brings the fence.
+    drawn.kind === 'take_control' ||
+    // The input is free, or the computer's window or another device holds it and this phone may take it. The host
+    // does not let it be taken where it withholds it.
+    (drawn.kind === 'not_held_here' && drawn.input !== 'withheld') ||
+    // This phone holds the input and the reader has not proved the fence yet: the take is made and the row is on its way.
+    (drawn.kind === 'unverified' &&
+      surface.input === 'held_here' &&
+      (drawn.reason === 'no_fence' || drawn.reason === 'reader_pending'))
+  return follows && surface.offers.length > 0 ? surface.offers : null
 }
 
 /** The name of the control that starts one offer, as the host gives the offer's label. */

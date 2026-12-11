@@ -203,7 +203,7 @@ export function LaunchChips({
             disabled={!chips.lit || needsControl}
             guard={guard}
             // The words of the switch that gives the control: a dimmed start says what it waits for.
-            aria-description={needsControl ? 'Take control' : undefined}
+            aria-description={needsControl && !input.typing ? 'Take control' : undefined}
             style={{ minBlockSize: size }}
             onCommit={() => {
               const held = row.current?.contains(document.activeElement) === true

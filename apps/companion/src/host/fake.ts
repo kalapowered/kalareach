@@ -677,6 +677,17 @@ export interface FakeHostControls {
    */
   launchScenario(scenario: LaunchScenario): void
   /**
+   * Has the computer's own window hold the session's input until a view of the phone takes it: a link that does not
+   * control the program reads the input as held elsewhere, and the view that takes control reads it as held here.
+   * False has nobody hold it, which is the default.
+   */
+  computerHoldsInput(on: boolean): void
+  /**
+   * Has a view that holds the input read no verified prompt (the recorded answer for no fence, with the input held
+   * here) until it is set false, as the reader answers for a moment after a take.
+   */
+  holdFence(on: boolean): void
+  /**
    * Has the host refuse every launch a view holding the input presses, as the reader does when it
    * could not hold the launch (`EDITOR_BUSY`) or could not say what became of it
    * (`OUTCOME_UNKNOWN`); null has it take them again.
@@ -4497,6 +4508,12 @@ export function fakeHost(
     },
     launchScenario(scenario) {
       launching.scenario = scenario
+    },
+    computerHoldsInput(on) {
+      launching.computerHolds = on
+    },
+    holdFence(on) {
+      launching.fenceHeld = on
     },
     refuseLaunches(code, message) {
       launching.refusal = code === null ? null : { code, message }

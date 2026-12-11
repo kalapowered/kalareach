@@ -313,7 +313,7 @@ describe('the row of agent controls', () => {
     for (const control of within(group).getAllByRole('button')) expect(control).toBeDisabled()
   })
 
-  it('has no place where control cannot come: no right, no terminal view, or the input held elsewhere', async () => {
+  it('has no place where control cannot come: no right, no terminal view, or the input withheld', async () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     const view = draw(host.link, { typing: false, holdsRight: false })
@@ -321,11 +321,56 @@ describe('the row of agent controls', () => {
     expect(row()).toBeNull()
     view.redraw({ holdsRight: true, terminal: false })
     expect(row()).toBeNull()
-    host.now.reading = reading('verified_held_elsewhere', 2)
+    const withheld = reading('verified_held_elsewhere', 2) as unknown as { surface: { input: string } }
+    withheld.surface.input = 'withheld'
+    host.now.reading = withheld as unknown as LaunchSurfaceReading
     view.redraw({ holdsRight: true, terminal: true, stamp: 1 })
     await waitFor(() => {
       expect(row()).toBeNull()
     })
+  })
+
+  it('keeps its place, dimmed, through a takeover: the computer holds the input, this phone takes it, the row goes live where it stands', async () => {
+    const host = scripted()
+    host.now.reading = reading('verified_held_elsewhere', 2)
+    const view = draw(host.link, { typing: false, controlState: 'viewing' })
+    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const controls = within(group).getAllByRole('button')
+    for (const control of controls) expect(control).toBeDisabled()
+    host.now.reading = READY()
+    view.redraw({ typing: true, controlState: 'controlling' })
+    await waitFor(() => {
+      expect(controls[0]).toBeEnabled()
+    })
+    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+  })
+
+  it('keeps its place, dimmed, while the fence is exchanged after a take, and says no words of control then', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    const view = draw(host.link, { typing: false, controlState: 'viewing' })
+    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const controls = within(group).getAllByRole('button')
+    // The take is made, and the reader has proved no fence for this phone yet.
+    const unproved = reading('free_no_fence', 2) as unknown as { surface: { input: string } }
+    unproved.surface.input = 'held_here'
+    host.now.reading = unproved as unknown as LaunchSurfaceReading
+    view.redraw({ typing: true, controlState: 'controlling' })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    for (const control of controls) {
+      expect(control).toBeDisabled()
+      // Control is held here, so the words of the switch that gives it would be false.
+      expect(control.hasAttribute('aria-description')).toBe(false)
+    }
+    host.now.reading = READY()
+    view.redraw({ typing: true, controlState: 'controlling', stamp: 1 })
+    await waitFor(() => {
+      expect(controls[0]).toBeEnabled()
+    })
+    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
   })
 
   it('goes while a launch of the screen is in flight', async () => {
@@ -727,11 +772,11 @@ describe('where the row keeps its place', () => {
       ...over
     })
 
-  /** A verified prompt whose input nobody holds. */
-  function verifiedFree(): LaunchSurfaceReading {
-    const free = reading('verified_held_elsewhere', 2) as unknown as { surface: { input: string } }
-    free.surface.input = 'free'
-    return free as unknown as LaunchSurfaceReading
+  /** A recorded reading with its input changed: who holds the input is what a take, a takeover and a give-back change. */
+  function withInput(name: keyof typeof recorded, input: string): LaunchSurfaceReading {
+    const changed = reading(name, 2) as unknown as { surface: { input: string } }
+    changed.surface.input = input
+    return changed as unknown as LaunchSurfaceReading
   }
 
   it('keeps the agents of the row before control, where nobody holds the input and no fence stands', () => {
@@ -739,17 +784,36 @@ describe('where the row keeps its place', () => {
   })
 
   it('keeps them where the prompt is verified and nobody holds the input, and where this device holds it', () => {
-    expect(kept({ reading: verifiedFree() })?.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
+    expect(kept({ reading: withInput('verified_held_elsewhere', 'free') })?.map((offer) => offer.label)).toEqual([
+      'Claude Code',
+      'Codex CLI'
+    ])
     expect(kept({ reading: READY() })?.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
   })
 
-  it('keeps nothing where control cannot bring the row', () => {
+  it('keeps them where the computer or another device holds the input and this phone may take it (a takeover)', () => {
+    expect(kept({ reading: reading('verified_held_elsewhere', 2) })?.map((offer) => offer.label)).toEqual([
+      'Claude Code',
+      'Codex CLI'
+    ])
+  })
+
+  it('keeps them where this phone holds the input and the reader has not proved the fence yet', () => {
+    // The take is made and the row is on its way: the recorded answer for no fence, with the input held here.
+    expect(kept({ reading: withInput('free_no_fence', 'held_here') })?.map((offer) => offer.label)).toEqual([
+      'Claude Code',
+      'Codex CLI'
+    ])
+  })
+
+  it('keeps nothing where control cannot come to this phone, or the prompt is not one a row is drawn at', () => {
     expect(kept({ holdsRight: false })).toBeNull()
     expect(kept({ terminal: false })).toBeNull()
     expect(kept({ inFlight: true })).toBeNull()
     expect(kept({ reading: null })).toBeNull()
     expect(kept({ reading: { state: 'not_served' } })).toBeNull()
-    expect(kept({ reading: reading('verified_held_elsewhere', 2) })).toBeNull()
+    expect(kept({ reading: withInput('verified_held_elsewhere', 'withheld') })).toBeNull()
+    expect(kept({ reading: reading('changed_since_fence', 2) })).toBeNull()
     expect(kept({ reading: reading('not_at_prompt', 2) })).toBeNull()
     expect(kept({ reading: reading('stock_shell', 2) })).toBeNull()
     expect(kept({ reading: reading('free_no_fence', 0) })).toBeNull()

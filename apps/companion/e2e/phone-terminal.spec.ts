@@ -14,9 +14,17 @@ import { LARGEST, SCREENS, withSystemTextScale } from './phone-sizes'
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
 /** Opens the session on its terminal and waits for the program's first line. */
-async function openTerminal(page: Page, width: number, height: number): Promise<void> {
+async function openTerminal(
+  page: Page,
+  width: number,
+  height: number,
+  /** What the stand-in host is told after the page has loaded and before the terminal's view opens. */
+  beforeTerminal?: () => Promise<void>
+): Promise<void> {
   await page.setViewportSize({ width, height })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  await page.waitForFunction(() => window.krTestHost !== undefined)
+  await beforeTerminal?.()
   // The host serves the session's conversation, so the session opens on Chat: the terminal is one tap away.
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
@@ -848,8 +856,47 @@ test.describe('the status row', () => {
 // A press that begins on a control of the foot ends on that control at the same place: the foot's top edge is read on
 // every frame, because two readings miss a foot that moves and comes back.
 test.describe('the foot under a thumb', () => {
-  test('keeps its top edge on every frame while control is taken, with its place for the program’s field', async ({ page }) => {
-    await openTerminal(page, 390, 844)
+  // The row of agent starts follows control wherever this phone can take it: three sequences of what the host reads
+  // before the row's controls go live. Each is a take of control, and the foot's top edge holds through all of it.
+  interface Take {
+    readonly name: string
+    /** What the stand-in host is told before the terminal's view opens. */
+    readonly before?: (page: Page) => Promise<void>
+    /** What it is told after the take, to let the reader prove its fence. */
+    readonly after?: (page: Page) => Promise<void>
+  }
+  const TAKES: readonly Take[] = [
+    { name: 'control is free and the take brings the prompt' },
+    {
+      name: 'the computer’s window holds the input and the phone takes it over',
+      before: async (page) => {
+        await page.evaluate(() => {
+          window.krTestHost?.computerHoldsInput(true)
+        })
+      }
+    },
+    {
+      name: 'the phone holds the input and the fence is exchanged after the take',
+      before: async (page) => {
+        await page.evaluate(() => {
+          window.krTestHost?.holdFence(true)
+        })
+      },
+      after: async (page) => {
+        await page.evaluate(() => {
+          window.krTestHost?.holdFence(false)
+        })
+      }
+    }
+  ]
+  for (const take of TAKES) {
+    test(`keeps its top edge on every frame while control is taken, with its place for the program’s field: ${take.name}`, async ({ page }) => {
+      await foot(page, take)
+    })
+  }
+
+  async function foot(page: Page, take: Take): Promise<void> {
+    await openTerminal(page, 390, 844, () => take.before?.(page) ?? Promise.resolve())
     // The row of agent starts follows control: it stands in its place before control, dimmed, once the host has said so.
     // That reading is the start of the watch, not what it watches: the take is.
     const start = page.getByRole('button', { name: 'Start Claude Code' })
@@ -869,6 +916,8 @@ test.describe('the foot under a thumb', () => {
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is there before control').toBeLessThanOrEqual(1.5)
     await takeControl(page)
     await expect(page.getByLabel('Type to the program')).toHaveCount(1)
+    // Where the reader proves its fence only after the take, the controls stay dimmed until it has.
+    await take.after?.(page)
     // The host's answer to the take makes the row's controls live: they go live where they stand.
     await expect(start).toBeEnabled()
     // Two frames after the program's field is there, so that a foot that moved late would show.
@@ -890,7 +939,7 @@ test.describe('the foot under a thumb', () => {
     expect(tops.length, 'frames read').toBeGreaterThan(2)
     expect(Array.from(new Set(tops)), 'the foot’s top edge on each frame').toHaveLength(1)
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is as high with the field').toBeLessThanOrEqual(1.5)
-  })
+  }
 
   test('draws the row of agent starts dimmed before control, in the box it has once control is held, and a press on it takes no control', async ({
     page

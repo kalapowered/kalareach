@@ -58,6 +58,10 @@ export class ScriptedLaunching {
   refusal: { readonly code: string; readonly message: string } | null = null
   /** How many of the agents the host has a package for it offers; null offers all of them. */
   offered: number | null = null
+  /** Whether the computer's own window holds the session's input until a view of the phone takes it. */
+  computerHolds = false
+  /** Whether a view that holds the input has no verified prompt yet: the reader has proved no fence for it. */
+  fenceHeld = false
   /** The generation of the prompt the reader is at. */
   generation = 7
   /** The revision of its buffer. */
@@ -92,9 +96,18 @@ export class ScriptedLaunching {
           : !this.atPrompt
             ? 'not_at_prompt'
             : controls
-              ? 'verified_held_here'
-              : 'free_no_fence'
+              ? this.fenceHeld
+                ? 'free_no_fence'
+                : 'verified_held_here'
+              : this.computerHolds
+                ? 'verified_held_elsewhere'
+                : 'free_no_fence'
     const surface = structuredClone(recorded[state]) as unknown as ShellLaunchSurfaceResult
+    // A view that holds the input while the reader has proved no fence yet: the recorded answer for no fence, with the
+    // input held by this view.
+    if (this.scenario === 'follow' && controls && this.fenceHeld && state === 'free_no_fence') {
+      surface.input = 'held_here'
+    }
     const moved: ShellLaunchSurfaceResult = {
       ...surface,
       session_id: sessionId,
