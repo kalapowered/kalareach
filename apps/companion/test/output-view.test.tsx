@@ -6,16 +6,18 @@
  * keeps up with new output only at the live end, and says what the host no longer keeps.
  */
 
-import { describe, expect, it } from 'vitest'
+import { useEffect } from 'react'
+import { afterEach, describe, expect, it } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import type { HistoryPageParams } from '@kalareach/protocol'
+import type { HistoryPageParams, HistoryPageResult } from '@kalareach/protocol'
 
 import { App } from '../src/App'
-import { AppProvider } from '../src/app/state'
+import { AppProvider, useApp } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
+import type { Openings } from '../src/model/openings'
 import { PAST_THE_END } from '../src/model/output'
 import { RetainedOutput } from '../src/views/Output'
 
@@ -39,10 +41,10 @@ function recording(): { port: HostPort; asked: HistoryPageParams[]; controls: Re
   }
 }
 
-function openOutput(port: HostPort, pageBytes = 4096, windowBytes = 12_288): void {
+function openOutput(port: HostPort, pageBytes = 4096, windowBytes = 12_288, sessionId = SESSION_MAIN): void {
   render(
     <AppProvider port={port}>
-      <RetainedOutput sessionId={SESSION_MAIN} pageBytes={pageBytes} windowBytes={windowBytes} />
+      <RetainedOutput sessionId={sessionId} pageBytes={pageBytes} windowBytes={windowBytes} />
     </AppProvider>
   )
 }
@@ -403,5 +405,435 @@ describe('the retained output (KR-REQ-13.15)', () => {
     await waitFor(() => {
       expect(screen.getByTestId('output-scroll').textContent).toContain('finished 900 tests')
     })
+  })
+
+  it('lays the pages out as one run of text, so the edge of a page breaks no line', async () => {
+    const { port, controls } = scripted()
+    // No line feed anywhere: three pages of one line.
+    controls.records.appendOutput(SESSION_BUILD, 'x'.repeat(10_000))
+    openOutput(port, 4096, 12_288, SESSION_BUILD)
+    await waitFor(() => {
+      expect(held()).toHaveLength(1)
+    })
+    for (const count of [2, 3]) {
+      act(() => {
+        scrollTo(10)
+      })
+      await waitFor(() => {
+        expect(held()).toHaveLength(count)
+      })
+    }
+    const scroller = screen.getByTestId('output-scroll')
+    const run = scroller.querySelectorAll('pre')
+    expect(run).toHaveLength(1)
+    for (const each of scroller.querySelectorAll('[data-from]')) {
+      expect(each.tagName).toBe('SPAN')
+      expect(each.parentElement).toBe(run[0])
+    }
+    expect(scroller.textContent).toBe('x'.repeat(10_000))
+  })
+})
+
+/** What a session wrote when it repainted one line: a return and an erase, with no text between. */
+const REPAINT = '\r\u001b[K'
+
+/** `count` repaints, which are four bytes each and read as no text and one line end. */
+const repaints = (count: number) => REPAINT.repeat(count)
+
+let unlay: (() => void) | null = null
+
+afterEach(() => {
+  unlay?.()
+  unlay = null
+})
+
+/**
+ * Gives the scroller a layout, as a browser would: a view `view` pixels high and `row` pixels for
+ * each line of its text. jsdom lays nothing out, so a scroller has no height unless a case gives it
+ * one; the reads that fill a view start only where the view has a height.
+ */
+function laidOut(view = 200, row = 20): void {
+  const scroller = (element: Element) => element.getAttribute('data-testid') === 'output-scroll'
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement): number {
+      return scroller(this) ? view : 0
+    }
+  })
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get(this: HTMLElement): number {
+      return scroller(this) ? (this.textContent ?? '').split('\n').length * row + 24 : 0
+    }
+  })
+  unlay = () => {
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+  }
+}
+
+/** The scripted host, with each read it is asked for recorded, and a way to answer one differently. */
+function scripted(
+  answer: (
+    call: number,
+    params: HistoryPageParams,
+    real: () => Promise<HistoryPageResult>,
+    controls: ReturnType<typeof fakeHost>['controls']
+  ) => Promise<HistoryPageResult> = (_call, _params, real) => real()
+): { port: HostPort; asked: HistoryPageParams[]; controls: ReturnType<typeof fakeHost>['controls'] } {
+  const { port, controls } = fakeHost()
+  const asked: HistoryPageParams[] = []
+  return {
+    controls,
+    asked,
+    port: {
+      ...port,
+      historyPage: (params) => {
+        asked.push(params)
+        return answer(asked.length, params, () => port.historyPage(params), controls)
+      }
+    }
+  }
+}
+
+/** A host that holds the read that is `call`th asked for until `release` is called. */
+function holding(call: number): ReturnType<typeof scripted> & { release: () => void } {
+  let release: () => void = () => undefined
+  const host = scripted((index, _params, real) => {
+    if (index !== call) return real()
+    return new Promise<HistoryPageResult>((resolve, reject) => {
+      release = () => {
+        void real().then(resolve, reject)
+      }
+    })
+  })
+  return {
+    ...host,
+    release: () => {
+      release()
+    }
+  }
+}
+
+/** Opens the build session's output with the live end's own reads far off, so that only the view's reads are counted. */
+function openFilling(port: HostPort, windowBytes = 40_960, pageBytes = 4096) {
+  return render(
+    <AppProvider port={port}>
+      <RetainedOutput sessionId={SESSION_BUILD} pageBytes={pageBytes} windowBytes={windowBytes} cadenceMs={600_000} />
+    </AppProvider>
+  )
+}
+
+/** Lets what is on its way finish, and shows that nothing more is asked. */
+const pause = (ms = 150) =>
+  act(async () => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, ms)
+    })
+  })
+
+/** The output that a session wrote when it repainted one line over and over: 20,503 bytes, five pages and a bit. */
+const REPAINTED = `first line\r\n${repaints(5120)}last line\r\n`
+
+let captured: Openings | undefined
+
+/** Takes the store of openings out of the app, for a case that replaces one. */
+function Capture(): null {
+  const { openings } = useApp()
+  useEffect(() => {
+    captured = openings
+  }, [openings])
+  return null
+}
+
+describe('the view reading older pages by itself while its text does not fill it (KR-REQ-13.15)', () => {
+  it('reads each older page in turn to the start of the output, and shows the text it printed', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    await pause()
+    expect(held()).toEqual(['0', '23', '4119', '8215', '12311', '16407'])
+    // The probe, the page at the end, and one read for each page older than that.
+    expect(asked).toHaveLength(7)
+    expect(screen.getByTestId('output-scroll').textContent).toBe('first line\n\nlast line\n')
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+  })
+
+  it('stops when the text fills the view', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    const rows = Array.from({ length: 10 }, (_, index) => `row ${String(index).padStart(2, '0')}\r\n`).join('')
+    controls.records.appendOutput(SESSION_BUILD, `${repaints(1024)}${rows}${repaints(3072)}end\r\n`)
+    openFilling(port)
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('85')
+      },
+      { timeout: 4000 }
+    )
+    await pause()
+    // The probe, the page at the end and three older pages; the page before those is not read.
+    expect(held()).toEqual(['85', '4181', '8277', '12373'])
+    expect(asked).toHaveLength(5)
+    expect(screen.getByTestId('output-scroll').textContent).toContain('row 09')
+  })
+
+  it('stops where the host says it no longer keeps output', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    controls.records.forgetOutput(SESSION_BUILD, 6000n)
+    openFilling(port)
+    expect(await screen.findByTestId('output-gap', {}, { timeout: 4000 })).toHaveTextContent(
+      'Output before this is not kept: it was older than the host keeps output for.'
+    )
+    await pause()
+    expect(held()).toEqual(['6000', '8215', '12311', '16407'])
+    // The probe, the page at the end, two pages, and the read that was answered from where the host's output begins.
+    expect(asked).toHaveLength(5)
+  })
+
+  it('stops where the grant of a paired device begins', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.reachAsPairedDevice()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    controls.records.reachOutputFrom(SESSION_BUILD, 8215n)
+    openFilling(port)
+    expect(await screen.findByTestId('output-gap', {}, { timeout: 4000 })).toHaveTextContent(
+      'Output before this is not available to this device.'
+    )
+    await pause()
+    expect(held()).toEqual(['8215', '12311', '16407'])
+    expect(asked).toHaveLength(5)
+  })
+
+  it('stops when an answer is empty, with no start in sight', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted(async (call, params, real) => {
+      const result = await real()
+      if (call !== 3) return result
+      const upTo = String(BigInt(params.from_cursor) + BigInt(params.max_bytes))
+      return { ...result, from_cursor: upTo, next_cursor: upTo, bytes: '' }
+    })
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    await pause()
+    expect(held()).toEqual(['16407'])
+    expect(asked).toHaveLength(3)
+  })
+
+  it('stops when the first cursor does not move back', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted(async (call, params, real) => {
+      const result = await real()
+      if (call !== 3) return result
+      // An answer from where the window already begins, with bytes that are not older than it.
+      const upTo = BigInt(params.from_cursor) + BigInt(params.max_bytes)
+      return { ...result, from_cursor: String(upTo), next_cursor: String(upTo + 4096n) }
+    })
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    await pause()
+    expect(held()).toEqual(['16407'])
+    expect(asked).toHaveLength(3)
+  })
+
+  it('stops when an answer does not join the window', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted(async (call, params, real) => {
+      const result = await real()
+      // The first older read is answered as far as 100 bytes in; the read on from there is answered from elsewhere.
+      if (call === 3) return { ...result, next_cursor: String(BigInt(params.from_cursor) + 100n) }
+      if (call === 4) return { ...result, from_cursor: String(BigInt(params.from_cursor) + 7n) }
+      return result
+    })
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(4)
+    })
+    await pause()
+    expect(held()).toEqual(['16407'])
+    expect(asked).toHaveLength(4)
+  })
+
+  it('stops after eight requests of its own, however short the text stays', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    // Fourteen pages of repaints and a line: more than eight reads reach.
+    controls.records.appendOutput(SESSION_BUILD, `${repaints(14 * 1024)}x\r\n`)
+    openFilling(port, 81_920)
+    await waitFor(
+      () => {
+        expect(held()).toHaveLength(9)
+      },
+      { timeout: 6000 }
+    )
+    await pause()
+    expect(held()).toHaveLength(9)
+    // The probe and the page at the end, then eight reads.
+    expect(asked).toHaveLength(10)
+    expect(screen.queryByTestId('output-gap')).toBeNull()
+  })
+
+  it('stops after 512 KiB fetched, counting what was fetched and not what the window still holds', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    // Ten pages of 64 KiB and a line.
+    controls.records.appendOutput(SESSION_BUILD, `${repaints(160 * 1024)}x\r\n`)
+    openFilling(port, 1_048_576, 65_536)
+    await waitFor(
+      () => {
+        expect(held()).toHaveLength(9)
+      },
+      { timeout: 15_000 }
+    )
+    await pause(300)
+    expect(held()).toHaveLength(9)
+    // The probe, the page at the end in two answers where the host's memory begins, then eight reads of 64 KiB.
+    expect(asked).toHaveLength(11)
+  }, 30_000)
+
+  it('never lets a page go from the live end to make room for an older one', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted()
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port, 12_288)
+    await waitFor(
+      () => {
+        expect(held()).toHaveLength(3)
+      },
+      { timeout: 4000 }
+    )
+    await pause()
+    // The window holds three pages, so a fourth is not read: the page at the end stays, and stays followed.
+    expect(held()).toEqual(['8215', '12311', '16407'])
+    expect(asked).toHaveLength(4)
+    expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'true')
+  })
+
+  it('reads one page at a time', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    // The read that is out is the only one, however long it takes.
+    await pause()
+    expect(asked).toHaveLength(3)
+    act(() => {
+      release()
+    })
+    await waitFor(
+      () => {
+        expect(held()[0]).toBe('0')
+      },
+      { timeout: 4000 }
+    )
+    expect(asked).toHaveLength(7)
+  })
+
+  it('stops when the person scrolls', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    act(() => {
+      fireEvent.scroll(screen.getByTestId('output-scroll'))
+    })
+    act(() => {
+      release()
+    })
+    await waitFor(() => {
+      expect(held()).toEqual(['12311', '16407'])
+    })
+    await pause()
+    // The read that was out ended, and the text is still short, and nothing more is asked.
+    expect(held()).toEqual(['12311', '16407'])
+    expect(asked).toHaveLength(3)
+  })
+
+  it('stops when the view closes', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    const view = openFilling(port)
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    view.unmount()
+    act(() => {
+      release()
+    })
+    await pause()
+    expect(asked).toHaveLength(3)
+  })
+
+  it('stops when the opening changes', async () => {
+    laidOut()
+    const { port, asked, controls, release } = holding(3)
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    const view = (token: string) => (
+      <AppProvider port={port}>
+        <Capture />
+        <RetainedOutput
+          sessionId={SESSION_BUILD}
+          pageBytes={4096}
+          windowBytes={40_960}
+          cadenceMs={600_000}
+          gate={{ token, running: true }}
+        />
+      </AppProvider>
+    )
+    const { rerender } = render(view('one'))
+    act(() => {
+      captured?.begin(SESSION_BUILD, 'one', null, 0)
+    })
+    await waitFor(() => {
+      expect(asked).toHaveLength(3)
+    })
+    act(() => {
+      captured?.begin(SESSION_BUILD, 'two', null, 0)
+    })
+    rerender(view('two'))
+    act(() => {
+      release()
+    })
+    await pause()
+    // One read of an older page was made, under the first opening; the second has made none.
+    expect(asked.filter((each) => BigInt(each.from_cursor) < 16_407n)).toHaveLength(1)
+  })
+
+  it('stops when a request fails, and says so', async () => {
+    laidOut()
+    const { port, asked, controls } = scripted((call, _params, real, host) => {
+      if (call === 3) host.setConnected(false)
+      return real()
+    })
+    controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    openFilling(port)
+    expect(await screen.findByText("This session's output could not be read", {}, { timeout: 4000 })).toBeInTheDocument()
+    await pause()
+    expect(held()).toEqual(['16407'])
+    expect(asked).toHaveLength(3)
   })
 })

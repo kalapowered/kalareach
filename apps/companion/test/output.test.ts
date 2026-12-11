@@ -65,6 +65,65 @@ describe('reading retained output as the text it printed (KR-REQ-13.15)', () => 
   })
 })
 
+describe('a carriage return that follows a carriage return starts no line (KR-REQ-13.15)', () => {
+  const read = (text: string) => new OutputReader().read(bytes(text))
+
+  it('reads a run of returns that ends in a line feed as one line end', () => {
+    expect(read('a\r\r\nb')).toBe('a\nb')
+    expect(read('a\r\r\r\r\nb')).toBe('a\nb')
+    expect(read('a\r\nb')).toBe('a\nb')
+  })
+
+  it('reads a run of returns that ends in text as one line end', () => {
+    expect(read('a\r\rb')).toBe('a\nb')
+    expect(read('a\rb')).toBe('a\nb')
+  })
+
+  it('does not let an escape sequence between two returns start a line', () => {
+    expect(read('a\r\u001b[K\r\nb')).toBe('a\nb')
+    expect(read('a\r\u001b[K\r\u001b]0;title\u0007\r\u001b(B\rb')).toBe('a\nb')
+  })
+
+  it('does not let a control that prints nothing between two returns start a line', () => {
+    // The host puts a NUL in place of each byte of a string it withholds from a device.
+    expect(read('a\r\u0000\u0000\u0000\r\nb')).toBe('a\nb')
+    expect(read('a\r\u0007\r\nb')).toBe('a\nb')
+    expect(read('a\r\u0008\u007f\u0085\u000b\r\nb')).toBe('a\nb')
+    // Nor one between a return and a line feed.
+    expect(read('a\r\u0000\nb')).toBe('a\nb')
+  })
+
+  it('keeps each version of a line written over itself, and a pending return at the end', () => {
+    expect(read('10%\r20%\r')).toBe('10%\n20%')
+    expect(read('10%\r\u001b[K20%\r\u001b[K')).toBe('10%\n20%')
+    expect(read('a\rb\rc')).toBe('a\nb\nc')
+  })
+
+  it('keeps repeated line feeds, and what is printed between returns', () => {
+    expect(read('a\n\n\nb')).toBe('a\n\n\nb')
+    expect(read('a\r\n\r\n\r\nb')).toBe('a\n\n\nb')
+    expect(read('a\r\t\rb')).toBe('a\n\t\nb')
+    expect(read('a\r \rb')).toBe('a\n \nb')
+  })
+
+  it('keeps a pending return across the edge of a page', () => {
+    const texts = textOfPages([page(0, 'a\r'), page(2, '\r\nb'), page(5, '\rc\r'), page(8, '\u0000\r\nd')])
+    expect(texts).toEqual(['a', '\nb', '\nc', '\nd'])
+    expect(texts.join('')).toBe('a\nb\nc\nd')
+  })
+
+  it('keeps a pending return across a sequence that a page edge cuts in two', () => {
+    const texts = textOfPages([page(0, 'a\r\u001b['), page(3, 'K\r\u001b]0;ti'), page(12, 'tle\u0007\r\nb')])
+    expect(texts.join('')).toBe('a\nb')
+  })
+
+  it('breaks no line at the edge of a page where the bytes hold no line feed', () => {
+    const texts = textOfPages([page(0, 'abc'), page(3, 'def'), page(6, 'ghi\n')])
+    expect(texts).toEqual(['abc', 'def', 'ghi\n'])
+    expect(texts.join('')).toBe('abcdefghi\n')
+  })
+})
+
 describe('the window over retained output (KR-REQ-13.15)', () => {
   const answer = { oldest: '100', end: '400', gap: null }
 
