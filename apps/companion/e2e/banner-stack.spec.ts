@@ -233,7 +233,7 @@ async function capOf(page: Page): Promise<number> {
     const gaps = Math.max(0, flow.length - 1) * px(getComputedStyle(session).rowGap)
     let reserve = 0
     if (body !== null) {
-      const row = Array.from(body.querySelectorAll<HTMLElement>(':scope > .ms-switch, :scope > .ms-switch-room')).find(
+      const row = Array.from(body.querySelectorAll<HTMLElement>(':scope > .ms-switch')).find(
         (each) => each.offsetHeight > 0
       )
       const rowSize = row === undefined ? 0 : row.offsetHeight + px(getComputedStyle(row).marginBottom)

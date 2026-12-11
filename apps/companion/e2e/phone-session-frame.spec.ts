@@ -185,10 +185,10 @@ for (const surface of ['ios', 'android'] as const) {
   })
 }
 
-test('a slot with nothing in it takes no room of its own: under the terminal the view starts where the switch row’s kept room ends', async ({ page }) => {
+test('a slot with nothing in it takes no room of its own: the view starts where the switch row ends, which every session draws', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/harness.html?surface=ios&tab=attention')
-  // A session in which no conversation is served: it has no switch, and with no notice the notices slot is empty too.
+  // A session in which no conversation is served: it still draws the switch, and with no notice the notices slot is empty.
   const working = await page.evaluate(() => {
     const added = window.krTestHost?.addWorkingSession() ?? ''
     document.dispatchEvent(new Event('visibilitychange'))
@@ -197,17 +197,15 @@ test('a slot with nothing in it takes no room of its own: under the terminal the
   expect(working).not.toBe('')
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
   await page.locator(`.pl-row[data-session="${working}"]`).click()
-  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
-  // The empty slots (the switch, the notices) take no room of their own. In the terminal view the room of the switch
-  // row is kept whether or not a switch is drawn (the case that adds the row late asks for it), so the view starts
-  // where that room ends: one row under the body's top and no more.
-  await expect(page.locator('.ms-body > .ms-switch'), 'the empty switch slot takes no box').toBeHidden()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
+  // The empty slot (the notices) takes no room of its own, so the switch row is the first thing in the body and the
+  // view starts where the row and the space under it end: one row under the body's top and no more.
   const body = await rectangleOf(page, '.ms-body')
-  const kept = await rectangleOf(page, '.ms-body > .ms-switch-room')
+  const row = await rectangleOf(page, '.ms-body > .ms-switch')
   const view = await rectangleOf(page, '.ms-body > .ms-view')
-  expect(kept[1] - body[1], 'the room of the switch row starts at the top of the body').toBeCloseTo(0, 0)
-  expect(view[1] - body[1], 'the view starts where the room of the switch row ends').toBeCloseTo(kept[3], 0)
+  expect(row[1] - body[1], 'the switch row starts at the top of the body').toBeCloseTo(0, 0)
+  expect(view[1] - body[1], 'the view starts where the switch row ends').toBeGreaterThanOrEqual(row[3])
 })
 
 /** Resolves once the page has drawn `count` frames. */

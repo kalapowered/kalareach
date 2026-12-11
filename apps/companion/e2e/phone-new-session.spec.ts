@@ -105,8 +105,8 @@ async function openSheet(page: Page): Promise<void> {
 
 /**
  * Starts a session from the sheet, as a person does, where the host serves the new session no conversation: the
- * terminal shows and the phone holds control, with nothing pressed after Start. The host offers `agents` agents, or
- * all of them with null.
+ * session opens on its conversation, which holds the palette of the host's agents, and nothing is taken. The host
+ * offers `agents` agents, or all of them with null.
  */
 async function startSession(page: Page, surface: Surface, size: Size, agents: number | null): Promise<void> {
   await openPlace(page, surface, size)
@@ -116,7 +116,16 @@ async function startSession(page: Page, surface: Surface, size: Size, agents: nu
   }, agents)
   await openSheet(page)
   await page.getByRole('button', { name: 'Start' }).click()
-  await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'semantic')
+  await expect(page.getByRole('group', { name: 'Start an agent' })).toBeVisible()
+}
+
+/** After a start, the person chooses the terminal and takes control: the row of agents stands at the ready prompt. */
+async function reachTheRow(page: Page): Promise<void> {
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  const take = page.getByRole('switch', { name: 'Take control' })
+  await expect(take).toBeEnabled()
+  await take.click()
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
 }
 
@@ -319,12 +328,29 @@ for (const surface of ['ios', 'android'] as const) {
   })
 
   for (const size of SIZES) {
-    test(`opens a started session on its terminal with control taken and both agents reached, ${size.name}, ${surface}`, async ({
+    test(`opens a started session on its conversation with the palette and both agents reached, ${size.name}, ${surface}`, async ({
       page
     }) => {
-      // Nothing is pressed after Start: the terminal shows, the switch says the phone has control,
-      // and the row of agents stands at the ready prompt.
+      // Nothing is pressed after Start: the conversation shows, with the palette of the host's agents, and nothing is taken.
       await startSession(page, surface, size, 2)
+      const palette = page.getByRole('group', { name: 'Start an agent' })
+      await expect(palette.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+        const control = palette.getByRole('button', { name })
+        await control.scrollIntoViewIfNeeded()
+        await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
+      }
+      const takes = await page.evaluate(
+        () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length ?? 0
+      )
+      expect(takes, 'opening on the conversation takes no control').toBe(0)
+    })
+
+    test(`reaches the row of agents in the terminal once the person takes control, ${size.name}, ${surface}`, async ({
+      page
+    }) => {
+      await startSession(page, surface, size, 2)
+      await reachTheRow(page)
       // A session started here has no composer field (the host serves it no conversation), so it has nothing to
       // count the lines of and is not in the low-room state at any size: the row, which gives way first in low
       // room, stands at the largest text as at the default.
@@ -340,39 +366,39 @@ for (const surface of ['ios', 'android'] as const) {
         await control.scrollIntoViewIfNeeded()
         await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
       }
-      const takes = await page.evaluate(
-        () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
-      )
-      expect(takes, 'control was taken once, by the screen').toBe(1)
     })
 
-    // The launch cases where the row IS drawn at the largest text: a started session has no composer field, so it is
-    // never in the low-room state and the row stands. A row that comes where nothing of it stood takes no press for
-    // its settle time, so each case waits that time out once the controls are live.
-    test(`launches once from a press on the row and the row goes, ${size.name}, ${surface}`, async ({ page }) => {
+    // The launch cases: a press on a start of the palette ends in the terminal with the agent started. A palette that
+    // comes where nothing of it stood takes no press for its settle time, so each case waits that time out once the
+    // starts are live.
+    test(`launches once from a press on the palette and ends in the terminal, ${size.name}, ${surface}`, async ({ page }) => {
       await startSession(page, surface, size, 2)
-      const row = page.getByRole('group', { name: 'Start an agent' })
-      const chip = row.getByRole('button', { name: 'Start Claude Code' })
-      await expect(chip).toBeEnabled()
+      const palette = page.getByRole('group', { name: 'Start an agent' })
+      const start = palette.getByRole('button', { name: 'Start Claude Code' })
+      await expect(start).toBeEnabled()
       await page.waitForTimeout(SETTLE_MS + 100)
-      await chip.click()
-      await expect(row).toHaveCount(0)
+      await start.click()
+      await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length ?? 0)).toBe(1)
+      await page.waitForTimeout(500)
       const launches = await page.evaluate(() => window.krTestHost?.launches.map((launch) => launch.command) ?? [])
       expect(launches).toEqual([{ arguments: ['claude'] }])
+      const takes = await page.evaluate(
+        () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length ?? 0
+      )
+      expect(takes, 'control was taken once, by the press').toBe(1)
+      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
     })
 
-    test(`leaves the focus on the terminal's own keyboard after a launch pressed from the keyboard, ${size.name}, ${surface}`, async ({
-      page
-    }) => {
+    test(`launches once from a start pressed from the keyboard, ${size.name}, ${surface}`, async ({ page }) => {
       await startSession(page, surface, size, 2)
-      const row = page.getByRole('group', { name: 'Start an agent' })
-      const chip = row.getByRole('button', { name: 'Start Claude Code' })
-      await expect(chip).toBeEnabled()
+      const start = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
+      await expect(start).toBeEnabled()
       await page.waitForTimeout(SETTLE_MS + 100)
-      await chip.focus()
+      await start.focus()
       await page.keyboard.press('Enter')
-      await expect(row).toHaveCount(0)
-      await expect(page.getByRole('textbox', { name: 'Type to the program' })).toBeFocused()
+      await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length ?? 0)).toBe(1)
     })
   }
 
@@ -383,6 +409,7 @@ for (const surface of ['ios', 'android'] as const) {
     page
   }) => {
     await startSession(page, surface, TWICE, null)
+    await reachTheRow(page)
     await expect(page.locator('.m-session')).not.toHaveAttribute('data-low-room')
     const row = page.getByRole('group', { name: 'Start an agent' })
     await expect(row).toBeVisible()

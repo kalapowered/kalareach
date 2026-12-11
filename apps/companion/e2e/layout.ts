@@ -396,13 +396,8 @@ export function roomSums(page: Page): Promise<RoomSums> {
 
           // The body: the switch row, and under the terminal one row of it.
           const slot = body.querySelector<HTMLElement>(':scope > .ms-switch')
-          const reserve = body.querySelector<HTMLElement>(':scope > .ms-switch-room')
           const switchDrawn = drawn(slot) && slot.childElementCount > 0
-          const switchRow = drawn(slot)
-            ? slot.getBoundingClientRect().height + px(getComputedStyle(slot).marginBottom)
-            : drawn(reserve)
-              ? reserve.getBoundingClientRect().height
-              : 0
+          const switchRow = drawn(slot) ? slot.getBoundingClientRect().height + px(getComputedStyle(slot).marginBottom) : 0
           const terminalRow = probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)')
           const target = probe(session, 'inline-size:1px;block-size:var(--target, 0px)')
           // The notices stand first, above the body that scrolls, as a row of their own in the session's flow. The gap
