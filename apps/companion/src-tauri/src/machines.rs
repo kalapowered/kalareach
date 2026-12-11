@@ -452,6 +452,7 @@ impl Machines {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use kr_client::error::Result;
     use kr_client::services::NullService;
@@ -545,22 +546,41 @@ mod tests {
         }
     }
 
-    /// A host's key, held the way a host holds it: no list request is signed with it.
+    /// A host's key, held the way a host holds it: no list request is signed with it. It counts
+    /// each call it is given.
     #[derive(Debug)]
     struct Signer {
         pair: AuthorisationKeyPair,
+        calls: AtomicUsize,
+    }
+
+    impl Signer {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                pair: AuthorisationKeyPair::generate().expect("a key pair"),
+                calls: AtomicUsize::new(0),
+            })
+        }
+
+        /// How many calls the signer was given.
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
     }
 
     impl ServiceSigner for Signer {
         fn signer(&self) -> ServiceRequestSigner {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             ServiceRequestSigner::Host
         }
 
         fn public_key(&self) -> AuthorisationKey {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             *self.pair.public()
         }
 
         fn sign(&self, message: &[u8]) -> Result<Signature64> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
             let transcript = SigningTranscript::from_canonical_bytes(
                 ServiceRequestSigner::Host.domain(),
                 message.to_vec(),
@@ -602,17 +622,19 @@ mod tests {
         r#"{"ok":true,"data":{}}"#.to_owned()
     }
 
-    /// The client library's routes over `standin`.
-    fn service_over(standin: &Arc<Standin>) -> Arc<ManagedMachineService> {
-        let signer = Arc::new(Signer {
-            pair: AuthorisationKeyPair::generate().expect("a key pair"),
-        });
+    /// The client library's routes over `standin`, with `signer` as the key that signs.
+    fn service_signing(standin: &Arc<Standin>, signer: &Arc<Signer>) -> Arc<ManagedMachineService> {
         let relay = ManagedRelayLeaseService::new(
             GatewayOrigin::new("https://reach.kala.to").expect("an origin"),
             Arc::clone(standin) as Arc<dyn ServiceHttp>,
-            signer as Arc<dyn ServiceSigner>,
+            Arc::clone(signer) as Arc<dyn ServiceSigner>,
         );
         Arc::new(ManagedMachineService::new(Arc::new(relay)))
+    }
+
+    /// The client library's routes over `standin`.
+    fn service_over(standin: &Arc<Standin>) -> Arc<ManagedMachineService> {
+        service_signing(standin, &Signer::new())
     }
 
     /// The list that the client library reads from an answer made of `rows`: the guard is given
@@ -1086,6 +1108,32 @@ mod tests {
             RemovalView::NotListed
         );
         assert_eq!(standin.requests(), 5, "the five reads alone");
+    }
+
+    #[tokio::test]
+    async fn the_list_and_the_remove_make_their_requests_and_never_call_the_signer() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[list_answer(&[row(1, 11, "macos")]), removed_answer()]);
+        let signer = Signer::new();
+        let machines = Machines::new(
+            service_signing(&standin, &signer),
+            Arc::new(Offers(vec![MACHINE_LIST_SCOPE])),
+            "https://reach.kala.to",
+        )
+        .expect("a key");
+        let rows = rows_of(&machines, &account).await;
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::Removed
+        );
+        let sent = standin.sent();
+        assert_eq!(sent.len(), 2, "the read and the one remove");
+        assert!(sent[0].1.ends_with("/api/machines"), "{}", sent[0].1);
+        assert!(sent[1].1.ends_with("/api/machines/remove"), "{}", sent[1].1);
+        assert_eq!(signer.calls(), 0, "no call reached the signer");
+        // The count is not blind: a call that is made is counted.
+        let _ = ServiceSigner::public_key(&*signer);
+        assert_eq!(signer.calls(), 1);
     }
 
     #[tokio::test]
