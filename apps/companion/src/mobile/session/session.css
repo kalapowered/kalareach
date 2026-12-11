@@ -405,7 +405,7 @@
  * The short form. The field takes the room of the lines it shows; the first reason stands above the
  * row, with its control beside it where both fit and under it where they do not (the words wrap and are
  * never cut); every other hint stays in the page for a screen reader and is not drawn; the state of the
- * newest send stands above the row; the row, with the controls, is nearest the keyboard.
+ * newest send stands on the composer's top edge (see `.ms-state` below); the row, with the controls, is nearest the keyboard.
  */
 .m-session[data-composer='line'] .ms-guidance {
   position: absolute !important;
@@ -423,10 +423,6 @@
 .m-session[data-pane='terminal'][data-composer='line'] .ms-compose .m-composer-line {
   order: 2;
   gap: var(--gap-1);
-}
-
-.m-session[data-pane='semantic'][data-composer='line'] .ms-state {
-  order: 1;
 }
 
 /*
@@ -866,6 +862,27 @@
 }
 
 /*
+ * In the conversation the line stands out of the flow on the composer's top edge, as the line of a dropped press does
+ * (below), so that the field, Send, Stop and the conversation keep their rectangles when it comes and goes. One line stands
+ * there at a time, and where no room stands above the composer none is drawn: while a dropped press's line or a message
+ * stands this line is put away (`data-yields`), and where it is not whole in view it is put away by the same fit as the
+ * dropped line's (`data-unseen`); its words stay in the page in both.
+ */
+.m-session[data-pane='semantic'] .ms-state {
+  position: absolute;
+  z-index: 3;
+  inset-inline: 0;
+  inset-block-end: 100%;
+  margin: 0 0 var(--gap-1);
+  padding: var(--gap-1) var(--gap-3);
+  border: 1px solid var(--control-line);
+  border-radius: 9px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+
+/*
  * The words of a press that the change of the button dropped. They stand on the composer's top edge, out of the
  * composer's flow and out of the reach of a finger, so that no control moves under a finger and none is covered
  * or kept from a tap: the controls that lie under the words take the tap as they do without them. The element is
@@ -898,7 +915,8 @@
  * Where the words do not fit between the top of what a person sees and the composer, no box is drawn over the screen:
  * the line shrinks to a clipped point that a screen reader still says, as the empty status lines of this screen do.
  */
-.ms-dropped[data-unseen] {
+.ms-dropped[data-unseen],
+.m-session[data-pane='semantic'] .ms-state:is([data-unseen], [data-yields]) {
   inset-inline: auto;
   inset-inline-start: 0;
   inline-size: 1px;

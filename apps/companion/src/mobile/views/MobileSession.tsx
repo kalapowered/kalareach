@@ -33,7 +33,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode
+  type ReactNode,
+  type RefObject
 } from 'react'
 
 import { promptTextProblem } from '@kalareach/protocol'
@@ -229,6 +230,41 @@ function keepRoom(): void {
   return undefined
 }
 
+/**
+ * Puts a line that stands out of the flow on the composer's top edge away where it is not whole in view: between the top of
+ * what a person sees and the composer, and inside the window. The words stay in the page for a screen reader. A line that
+ * stands in the flow (the state line under the terminal) is not put away: `apart` says whether the line stands out of it.
+ */
+function fitLine(words: HTMLElement | null, apart: boolean): void {
+  if (words === null) return
+  words.removeAttribute('data-unseen')
+  if (!apart || words.textContent === '') return
+  const box = words.getBoundingClientRect()
+  const top = Math.max(0, words.closest('.m-main')?.getBoundingClientRect().top ?? 0)
+  const bottom = window.visualViewport?.height ?? window.innerHeight
+  const whole = box.top >= top - 0.5 && box.bottom <= bottom + 0.5 && box.left >= -0.5 && box.right <= window.innerWidth + 0.5
+  if (!whole) words.setAttribute('data-unseen', '')
+}
+
+/** While `active` the room can change under the words that `fit` puts away: a keyboard, the window, the page's scroll, the text's size. */
+function useRefitWhile(active: boolean, fit: () => void, within: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    if (!active) return undefined
+    const element = within.current
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit)
+    if (element !== null) observer?.observe(element)
+    window.addEventListener('resize', fit)
+    window.visualViewport?.addEventListener('resize', fit)
+    document.addEventListener('scroll', fit, { capture: true, passive: true })
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', fit)
+      window.visualViewport?.removeEventListener('resize', fit)
+      document.removeEventListener('scroll', fit, { capture: true })
+    }
+  }, [active, fit, within])
+}
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -277,7 +313,7 @@ export function MobileSession({
   /** When this phone first saw the host out of contact, on its own clock; null where the shell has not recorded it. */
   readonly lostSince?: number | null
 }): ReactNode {
-  const { port, account, say, drafts: book, paths, uploads, openings, receiptReads } = useApp()
+  const { port, account, say, toast, drafts: book, paths, uploads, openings, receiptReads } = useApp()
   const camera = useCameraControl(port, say)
   const shown = useBook()
   const { drafts: composers, status: draftsStatus, problem: draftsProblem } = shown
@@ -441,36 +477,12 @@ export function MobileSession({
   // task, before anything is painted.
   const droppedRef = useRef<HTMLParagraphElement | null>(null)
   const fitDropped = useCallback(() => {
-    const words = droppedRef.current
-    if (words === null) return
-    words.removeAttribute('data-unseen')
-    if (words.textContent === '') return
-    const box = words.getBoundingClientRect()
-    const top = Math.max(0, words.closest('.m-main')?.getBoundingClientRect().top ?? 0)
-    const bottom = window.visualViewport?.height ?? window.innerHeight
-    const whole =
-      box.top >= top - 0.5 && box.bottom <= bottom + 0.5 && box.left >= -0.5 && box.right <= window.innerWidth + 0.5
-    if (!whole) words.setAttribute('data-unseen', '')
+    fitLine(droppedRef.current, true)
   }, [])
   useLayoutEffect(() => {
     fitDropped()
   }, [dropped, fitDropped])
-  // While the words stand the room can change under them: a keyboard, the window, the page's scroll, the text's size.
-  useEffect(() => {
-    if (dropped === 0) return undefined
-    const element = sessionRef.current
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitDropped)
-    if (element !== null) observer?.observe(element)
-    window.addEventListener('resize', fitDropped)
-    window.visualViewport?.addEventListener('resize', fitDropped)
-    document.addEventListener('scroll', fitDropped, { capture: true, passive: true })
-    return () => {
-      observer?.disconnect()
-      window.removeEventListener('resize', fitDropped)
-      window.visualViewport?.removeEventListener('resize', fitDropped)
-      document.removeEventListener('scroll', fitDropped, { capture: true })
-    }
-  }, [dropped, fitDropped])
+  useRefitWhile(dropped !== 0, fitDropped, sessionRef)
   // Where the focus goes as one of the composer's sheets closes when the control that opened it has
   // gone: the line of the newest send's state, or the composer's line while nothing has been sent. Never
   // the field, whose focus raises the keyboard.
@@ -1684,8 +1696,12 @@ export function MobileSession({
       </ul>
     )
   // What became of the newest action, in one small line: the words of its state, and the earlier opening that it
-  // was sent under, if it was. It stands over the field, in the group under the terminal and in the composer's rows
-  // under the conversation.
+  // was sent under, if it was. It stands over the field in the group under the terminal; in the conversation it stands out
+  // of the flow on the composer's top edge, as the line of a dropped press does, so that no control moves when it comes or
+  // goes. One line stands there at a time: while a dropped press's line or a message stands, this one is not drawn (its
+  // words stay in the page), and where no room stands above the composer it is put away by the same fit.
+  const stateApart = pane === 'semantic'
+  const stateYields = stateApart && (dropped !== 0 || toast !== null)
   const lastState = mine.slice(-1).map((submission) => (
     <p
       key={submission.localId}
@@ -1694,6 +1710,7 @@ export function MobileSession({
       className="ms-state"
       data-testid="send-state"
       data-state={submission.state}
+      data-yields={stateYields ? '' : undefined}
     >
       <span>{describeState(submission.state)}</span>
       {underEarlier(submission) ? (
@@ -1703,6 +1720,17 @@ export function MobileSession({
       ) : null}
     </p>
   ))
+  const newest = mine.at(-1)
+  const stateStands = stateApart && newest !== undefined
+  // What the line says and whether it stands out of the way of another: each change of either measures it again.
+  const stateKey = `${newest?.localId ?? ''}|${newest?.state ?? ''}|${String(stateYields)}`
+  const fitState = useCallback(() => {
+    fitLine(stateRef.current, stateApart)
+  }, [stateApart])
+  useLayoutEffect(() => {
+    fitState()
+  }, [stateKey, fitState])
+  useRefitWhile(stateStands, fitState, sessionRef)
 
   // Whether the field holds nothing to send: then Stop, where the host offers it, takes Send's place.
   const fieldEmpty = draft.text.trim().length === 0 && draft.attachments.length === 0 && pairedFiles.found.length === 0
