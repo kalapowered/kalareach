@@ -304,6 +304,54 @@ describe('Open on a link item', () => {
     expect(world.controls.linkItems.opened).toHaveLength(1)
   })
 
+  it('draws_the_consumed_words_with_dismiss_alone_for_a_sheet_whose_view_says_the_open_was_consumed', async () => {
+    const world = linkWorld()
+    world.controls.linkItems.script(world.questionId, { outcome: 'consumed' })
+    start(world.port)
+    await userEvent.click(await screen.findByRole('button', { name: CARD }))
+    await screen.findByTestId('link-said')
+    expect(screen.getByTestId('link-said')).toHaveTextContent(OPENED_NOT_ENDED)
+    expect(inFoot().queryByRole('button', { name: 'Open' }), 'nothing opens again').toBeNull()
+    expect(inFoot().getByRole('button', { name: 'Dismiss' })).toBeEnabled()
+    expect(screen.queryByTestId('link-host'), 'the view gave no address, so none is drawn').toBeNull()
+    expect(world.controls.linkItems.opened).toEqual([])
+    await userEvent.click(inFoot().getByRole('button', { name: 'Dismiss' }))
+    await screen.findByTestId('needs-you-ended')
+    expect(screen.getByTestId('needs-you-ended')).toHaveTextContent(DISMISSED)
+    expect(world.controls.linkItems.dismissed).toHaveLength(1)
+  })
+
+  it('keeps_dismiss_alone_where_the_end_was_not_confirmed_through_a_close_and_a_new_opening_of_the_sheet', async () => {
+    const world = linkWorld()
+    world.controls.linkItems.answerNextOpen({ outcome: 'opened', ended: false })
+    start(world.port)
+    await openSheet()
+    await stoodStill()
+    await userEvent.click(inFoot().getByRole('button', { name: 'Open' }))
+    await screen.findByTestId('link-said')
+    expect(screen.getByTestId('link-said')).toHaveTextContent(OPENED_NOT_ENDED)
+    // The sheet is closed and, once it has gone, opened anew: nothing of the first sheet's state is left.
+    await userEvent.click(screen.getByRole('button', { name: 'Close item' }))
+    await waitFor(
+      () => {
+        expect(screen.queryByTestId('needs-you-sheet'), 'the sheet has gone').toBeNull()
+      },
+      { timeout: 3000 }
+    )
+    await userEvent.click(await screen.findByRole('button', { name: CARD }))
+    await screen.findByTestId('link-said')
+    expect(screen.getByTestId('link-said'), 'the new sheet says what the first one said').toHaveTextContent(OPENED_NOT_ENDED)
+    expect(inFoot().queryByRole('button', { name: 'Open' }), 'a new sheet offers no Open for it').toBeNull()
+    expect(inFoot().getByRole('button', { name: 'Dismiss' })).toBeEnabled()
+    expect(world.controls.linkItems.opened, 'the address was handed over once').toHaveLength(1)
+    await userEvent.click(inFoot().getByRole('button', { name: 'Dismiss' }))
+    await screen.findByTestId('needs-you-ended')
+    expect(world.controls.linkItems.dismissed).toEqual([
+      { session_id: SESSION_MAIN, question_id: world.questionId, expected_revision: '2' }
+    ])
+    expect(world.controls.linkItems.opened).toHaveLength(1)
+  })
+
   it.each<[LinkRefusalKind, string]>([
     ['ended', NO_LONGER_WAITING],
     ['unreachable', 'The computer cannot be reached.'],

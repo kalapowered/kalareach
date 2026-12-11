@@ -27,7 +27,8 @@ export interface FakeLinkItems {
   /**
    * Makes the next open answer `answer`, whatever the item, and then answers as before. A refusal,
    * `no_browser` and `hand_off_failed` among them, opens and ends nothing: the item stays for
-   * another press.
+   * another press. An open answered `opened` with `ended` false consumes the item: a later view
+   * answers `consumed`, and a later open is refused as busy.
    */
   answerNextOpen(answer: LinkItemOpened): void
   /** The lines the page asked to open, in order, for the items the stand-in opened. */
@@ -46,6 +47,8 @@ function refused(kind: LinkRefusalKind): {
 /** The quiet items of the scripted host. */
 export class ScriptedLinkItems implements FakeLinkItems {
   readonly #views = new Map<string, LinkItemView>()
+  /** The items whose address was handed over and whose end on the computer was not confirmed. */
+  readonly #consumed = new Set<string>()
   #next: LinkItemOpened | null = null
   readonly opened: LinkItemOpenParams[] = []
   readonly dismissed: LinkItemParams[] = []
@@ -59,17 +62,22 @@ export class ScriptedLinkItems implements FakeLinkItems {
   }
 
   view(params: LinkItemParams): LinkItemView {
+    if (this.#consumed.has(params.question_id)) return { outcome: 'consumed' }
     return this.#views.get(params.question_id) ?? refused('not_an_item')
   }
 
   open(params: LinkItemOpenParams): LinkItemOpened {
     const view = this.view(params)
     if (view.outcome === 'refused') return view
+    if (view.outcome === 'consumed') return refused('busy')
     if (view.facts.revision !== params.expected_revision) return refused('changed')
     if (view.facts.drawn !== params.drawn) return refused('mismatch')
     const answer = this.#next ?? { outcome: 'opened', ended: true }
     this.#next = null
-    if (answer.outcome === 'opened') this.opened.push(params)
+    if (answer.outcome === 'opened') {
+      this.opened.push(params)
+      if (!answer.ended) this.#consumed.add(params.question_id)
+    }
     return answer
   }
 

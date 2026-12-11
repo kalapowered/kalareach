@@ -53,9 +53,10 @@ interface Listed {
   readonly revision: string
 }
 
-/** What the view of the held item came to. */
+/** What the view of the held item came to: facts, the word that its address was handed over once already, a refusal, or a failure. */
 type Seen =
   | { readonly kind: 'facts'; readonly facts: LinkFacts }
+  | { readonly kind: 'consumed' }
   | { readonly kind: 'refused'; readonly refusal: LinkRefusal }
   | { readonly kind: 'failed'; readonly words: string }
 
@@ -158,7 +159,11 @@ export function LinkRequest({
     let alive = true
     const params = { session_id: sessionId, question_id: held, expected_revision: revision }
     void ask(() => port.linkItemView(params))
-      .then((answer): Seen => (answer.outcome === 'facts' ? { kind: 'facts', facts: answer.facts } : { kind: 'refused', refusal: answer.refusal }))
+      .then((answer): Seen => {
+        if (answer.outcome === 'facts') return { kind: 'facts', facts: answer.facts }
+        if (answer.outcome === 'consumed') return { kind: 'consumed' }
+        return { kind: 'refused', refusal: answer.refusal }
+      })
       .catch((failure: unknown): Seen => ({ kind: 'failed', words: failureMessage(failure) }))
       .then((what) => {
         if (!alive) return
@@ -300,17 +305,20 @@ export function LinkRequest({
   const others = listed === null ? 0 : listed.filter((each) => each.id !== held).length
   const nothingHeld = held === null && listed !== null
 
-  // The sentence under what is drawn: the item's own refusal, a failed read, or what a press came to.
+  // The sentence under what is drawn: what a press came to, the item's own refusal, a failed read, or, for an
+  // item whose address was handed over already, the words of an open that the computer did not confirm.
   const sentence =
     heldSaid !== null && heldSaid.kind !== 'left'
       ? heldSaid.words
-      : view?.kind === 'refused'
-        ? refusalWords(view.refusal.kind)
-        : view?.kind === 'failed'
-          ? view.words
-          : view?.kind === 'facts' && parts === null
-            ? CANNOT_OPEN
-            : null
+      : view?.kind === 'consumed'
+        ? OPENED_NOT_ENDED
+        : view?.kind === 'refused'
+          ? refusalWords(view.refusal.kind)
+          : view?.kind === 'failed'
+            ? view.words
+            : view?.kind === 'facts' && parts === null
+              ? CANNOT_OPEN
+              : null
   const endedWords = heldSaid?.kind === 'left' ? heldSaid.words : NO_LONGER_WAITING
   const spoken = ended ? endedWords : (refusedLine?.words ?? sentence ?? '')
 

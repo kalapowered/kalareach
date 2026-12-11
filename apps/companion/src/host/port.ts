@@ -1843,9 +1843,15 @@ export interface LinkRefusal {
   readonly kind: LinkRefusalKind
 }
 
-/** What `linkItemView` answers. */
+/**
+ * What `linkItemView` answers. `consumed` says that the address was handed over once already and that
+ * the end of the item on the computer was not confirmed: it gives no facts, so no address, the page
+ * offers no Open for it, and the card stays with Dismiss. A page that shows the item anew, after the
+ * sheet was closed, learns it from this answer.
+ */
 export type LinkItemView =
   | { readonly outcome: 'facts'; readonly facts: LinkFacts }
+  | { readonly outcome: 'consumed' }
   | { readonly outcome: 'refused'; readonly refusal: LinkRefusal }
 
 /**
