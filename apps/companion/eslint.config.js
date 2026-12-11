@@ -30,32 +30,64 @@ const noMarkup = [
 // The phone's Back is one stack of open surfaces that the host port's Back event closes from the top.
 // A surface that held a history entry, or a listener of the browser's own moves, would be a second
 // owner of the Back, so none of the interface's sources may.
+//
+// These rules are a FENCE against the ordinary forms, not a proof. They read syntax, so an alias
+// (`const h = window.history; h.back()`), a name that is computed (`history[name]()`), an event name
+// held in a variable, or a call made through `Reflect` is not seen. The plants in
+// `test/lint-plants/back-owner.ts` hold the forms that are read: each stands under a disable comment,
+// and an unused disable comment is an error, so a selector that stops reading its form fails the lint.
 const HISTORY_CALLS = '/^(pushState|replaceState|go|back|forward)$/'
+const BROWSER_MOVES = '/^(popstate|hashchange)$/'
+const MOVE_HANDLERS = '/^on(popstate|hashchange)$/'
+const LISTENER_CALLS = '/^(addEventListener|removeEventListener)$/'
+
+// A name in a syntax tree is an identifier after a dot or a literal in a bracket; both are read.
+const named = (path, pattern) => `:matches([${path}.name=${pattern}], [${path}.value=${pattern}])`
+// The thing a call or a write is made on: the global of that name, or a member of any object by it.
+const heldBy = (path, thing) =>
+  `:matches([${path}.name="${thing}"], [${path}.property.name="${thing}"], [${path}.property.value="${thing}"])`
+
+const NO_ENTRY = 'No surface holds a history entry: the phone closes a surface from its stack of open surfaces.'
+const NO_MOVES = 'Nothing listens for the browser moving through its history: the Back arrives as a host port event.'
 const noHistory = [
+  { selector: `CallExpression${named('callee.property', HISTORY_CALLS)}${heldBy('callee.object', 'history')}`, message: NO_ENTRY },
+  { selector: `AssignmentExpression${named('left.property', '"hash"')}${heldBy('left.object', 'location')}`, message: NO_ENTRY },
+  { selector: `CallExpression${named('callee.property', '"assign"')}${heldBy('callee.object', 'location')}`, message: NO_ENTRY },
+  { selector: `CallExpression${heldBy('callee.object', 'navigation')}`, message: NO_ENTRY },
   {
-    selector: `CallExpression[callee.object.name="history"][callee.property.name=${HISTORY_CALLS}]`,
-    message: 'No surface holds a history entry: the phone closes a surface from its stack of open surfaces.'
-  },
-  {
-    selector: `CallExpression[callee.object.property.name="history"][callee.property.name=${HISTORY_CALLS}]`,
-    message: 'No surface holds a history entry: the phone closes a surface from its stack of open surfaces.'
+    selector:
+      `CallExpression:matches([callee.name=${LISTENER_CALLS}], [callee.property.name=${LISTENER_CALLS}], ` +
+      `[callee.property.value=${LISTENER_CALLS}]):matches([arguments.0.value=${BROWSER_MOVES}], ` +
+      `[arguments.0.quasis.0.value.cooked=${BROWSER_MOVES}])`,
+    message: NO_MOVES
   },
   {
     selector:
-      'CallExpression[callee.property.name=/^(addEventListener|removeEventListener)$/][arguments.0.value=/^(popstate|hashchange)$/]',
-    message: 'Nothing listens for the browser moving through its history: the Back arrives as a host port event.'
-  },
-  {
-    selector: 'AssignmentExpression[left.property.name=/^on(popstate|hashchange)$/]',
-    message: 'Nothing listens for the browser moving through its history: the Back arrives as a host port event.'
+      `AssignmentExpression:matches([left.name=${MOVE_HANDLERS}], [left.property.name=${MOVE_HANDLERS}], ` +
+      `[left.property.value=${MOVE_HANDLERS}])`,
+    message: NO_MOVES
   }
 ]
 
-// One file asks the framework for the Back event, once for each page load.
+// One call, in the host port's module, asks the framework for the Back event, once for each page load.
 const noBackEventRequest = [
+  { selector: 'Identifier[name="onBackButtonPress"]', message: 'Only src/host/tauri.ts asks the framework for the Back event.' },
+  { selector: 'Literal[value="onBackButtonPress"]', message: 'Only src/host/tauri.ts asks the framework for the Back event.' },
+  { selector: 'TemplateElement[value.cooked="onBackButtonPress"]', message: 'Only src/host/tauri.ts asks the framework for the Back event.' },
   {
-    selector: 'Identifier[name="onBackButtonPress"]',
+    selector:
+      'CallExpression:matches([callee.name="addPluginListener"], [callee.property.name="addPluginListener"], ' +
+      '[callee.property.value="addPluginListener"]):matches([arguments.0.value="back-button"], ' +
+      '[arguments.1.value="back-button"], [arguments.1.quasis.0.value.cooked="back-button"])',
     message: 'Only src/host/tauri.ts asks the framework for the Back event.'
+  }
+]
+
+// One caller subscribes to the host port's Back: the stack of open surfaces.
+const noBackSubscription = [
+  {
+    selector: `CallExpression${named('callee.property', '"onBack"')}`,
+    message: 'Only src/components/back-stack.tsx subscribes to the host port’s Back: every surface joins its stack.'
   }
 ]
 
@@ -103,17 +135,33 @@ export default tseslint.config(
     }
   },
   {
-    // The interface's sources: no history entry and no listener of the browser's moves, and one file
-    // for the framework's Back event. A test may move the browser to set a case up.
+    // The interface's sources: no history entry and no listener of the browser's moves, one module for
+    // the framework's Back event and one caller of the host port's Back. A test may move the browser to
+    // set a case up.
     files: ['src/**/*.ts', 'src/**/*.tsx'],
     rules: {
-      'no-restricted-syntax': ['error', ...noMarkup, ...noHistory, ...noBackEventRequest]
+      'no-restricted-syntax': ['error', ...noMarkup, ...noHistory, ...noBackEventRequest, ...noBackSubscription]
     }
   },
   {
     files: ['src/host/tauri.ts'],
     rules: {
-      'no-restricted-syntax': ['error', ...noMarkup, ...noHistory]
+      'no-restricted-syntax': ['error', ...noMarkup, ...noHistory, ...noBackSubscription]
+    }
+  },
+  {
+    files: ['src/components/back-stack.tsx'],
+    rules: {
+      'no-restricted-syntax': ['error', ...noMarkup, ...noHistory, ...noBackEventRequest]
+    }
+  },
+  {
+    // The plants of the rules above: each refused form, under a disable comment. A comment that
+    // disables nothing is an error, so a rule that stops reading its form fails the lint.
+    files: ['test/lint-plants/*.ts'],
+    linterOptions: { reportUnusedDisableDirectives: 'error' },
+    rules: {
+      'no-restricted-syntax': ['error', ...noMarkup, ...noHistory, ...noBackEventRequest, ...noBackSubscription]
     }
   },
   {

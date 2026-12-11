@@ -1,10 +1,20 @@
 /**
  * The phone's Back has one owner: its stack of open surfaces, closed from the top by the host port's
  * Back event. Nothing in the interface's sources holds a history entry or listens for the browser's own
- * moves, and one file asks the framework for the Back event.
+ * moves, one module asks the framework for the Back event with one call, and one caller subscribes to
+ * the host port's Back.
  *
- * This reads the sources, not a page. The cases below the real reads draw each refused form and each
- * form that is not refused, so the reads cannot pass for nothing.
+ * This is a FENCE against the ordinary forms, not a proof. It reads syntax, so an alias
+ * (`const h = window.history; h.back()`), a computed name (`history[name]()`), an event name held in a
+ * variable, a destructured port or a call made through `Reflect` is not seen; that is the known limit,
+ * and the cases at the end of this file hold it. The forms that ARE read: a dot or a bracket with a
+ * literal name, the bare global call, a template literal as the event's name, every assignment operator
+ * on a handler property, a write of the location's hash and its assign call, any call on the navigation
+ * interface, and the plugin listener call with the Back event's name.
+ *
+ * This reads the sources, not a page. The cases below the real reads draw each refused form and a form
+ * that is not refused beside it, so the reads cannot pass for nothing. The lint rules of
+ * `eslint.config.js` read the same forms, each with a plant in `test/lint-plants/back-owner.ts`.
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
@@ -13,52 +23,128 @@ import { cwd } from 'node:process'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 
-/** The one file that asks the framework for the Back event, by its path under `src`. */
+/** The one module that asks the framework for the Back event, by its path under `src`. */
 const BACK_EVENT_FILE = 'host/tauri.ts'
+/** The one module that subscribes to the host port's Back (the stack of open surfaces), by its path under `src`. */
+const SUBSCRIBER_FILE = 'components/back-stack.tsx'
 
+const BACK_EVENT_NAME = 'onBackButtonPress'
 const HISTORY_CALLS = new Set(['pushState', 'replaceState', 'go', 'back', 'forward'])
 const BROWSER_MOVES = new Set(['popstate', 'hashchange'])
+const MOVE_HANDLERS = new Set(['onpopstate', 'onhashchange'])
+const LISTENER_CALLS = new Set(['addEventListener', 'removeEventListener'])
+
+type Kind =
+  /** A call that holds a history entry or moves the page: the history's calls, the location, the navigation. */
+  | 'history'
+  /** A listener or a handler of the browser's own moves. */
+  | 'listener'
+  /** The Back event's name, written anywhere. */
+  | 'back-event'
+  /** A call that asks the framework for the Back event. */
+  | 'back-request'
+  /** A call of the host port's `onBack`. */
+  | 'subscription'
 
 interface Found {
-  readonly kind: 'history' | 'listener' | 'back-event'
+  readonly kind: Kind
   readonly what: string
 }
 
-/** What a source does with the browser's history, its moves and the framework's Back event. */
+/** What a member is read by: the identifier after a dot, or the string literal in a bracket. */
+function memberName(node: ts.Node): string | undefined {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
+    return node.argumentExpression.text
+  }
+  return undefined
+}
+
+/** The name of a global or of a member of any object. */
+function nameOf(node: ts.Node): string | undefined {
+  return ts.isIdentifier(node) ? node.text : memberName(node)
+}
+
+/** What a call or a write is made on, when it is made on a member (by a dot or by any bracket). */
+function holderOf(node: ts.Node): ts.Node | undefined {
+  return ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? node.expression : undefined
+}
+
+/** The text of an event's name where it is written out: a string, or a template literal. */
+function textOf(node: ts.Node | undefined): string | undefined {
+  if (node === undefined) return undefined
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
+  if (ts.isTemplateExpression(node)) return node.head.text
+  return undefined
+}
+
+/** What a call does with the history, the location, the navigation, the browser's moves and the Back. */
+function readCall(call: ts.CallExpression): Found[] {
+  const callee = call.expression
+  const name = nameOf(callee)
+  const holder = holderOf(callee)
+  const holderName = holder === undefined ? undefined : nameOf(holder)
+  const found: Found[] = []
+  if (name !== undefined && HISTORY_CALLS.has(name) && holderName === 'history') {
+    found.push({ kind: 'history', what: `history.${name}` })
+  }
+  if (name === 'assign' && holderName === 'location') {
+    found.push({ kind: 'history', what: 'location.assign' })
+  }
+  if (holderName === 'navigation') {
+    found.push({ kind: 'history', what: `navigation.${name ?? '[]'}` })
+  }
+  const event = textOf(call.arguments.at(0))
+  if (name !== undefined && LISTENER_CALLS.has(name) && event !== undefined && BROWSER_MOVES.has(event)) {
+    found.push({ kind: 'listener', what: `${name}('${event}')` })
+  }
+  const namesBackButton = call.arguments.slice(0, 2).some((argument) => textOf(argument) === 'back-button')
+  if (name === BACK_EVENT_NAME || (name === 'addPluginListener' && namesBackButton)) {
+    found.push({ kind: 'back-request', what: name ?? BACK_EVENT_NAME })
+  }
+  if (holder !== undefined && name === 'onBack') {
+    found.push({ kind: 'subscription', what: 'onBack' })
+  }
+  return found
+}
+
+/** What a write does: set a handler of the browser's moves, or the location's hash, by any assignment operator. */
+function readWrite(write: ts.BinaryExpression): Found[] {
+  const target = write.left
+  const name = nameOf(target)
+  const holder = holderOf(target)
+  const found: Found[] = []
+  if (name !== undefined && MOVE_HANDLERS.has(name)) {
+    found.push({ kind: 'listener', what: name })
+  }
+  if (name === 'hash' && holder !== undefined && nameOf(holder) === 'location') {
+    found.push({ kind: 'history', what: 'location.hash' })
+  }
+  return found
+}
+
+/** Whether a node writes the Back event's name: an identifier, a string or a piece of a template. */
+function writesBackEvent(node: ts.Node): boolean {
+  if (ts.isIdentifier(node)) return node.text === BACK_EVENT_NAME
+  if (ts.isStringLiteral(node) || ts.isTemplateLiteralToken(node)) return node.text === BACK_EVENT_NAME
+  return false
+}
+
+/** What a source does with the browser's history, its moves, the framework's Back event and the host port's Back. */
 function readUses(file: string, text: string): Found[] {
   const kind = file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind)
   const found: Found[] = []
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
-      const call = node.expression
-      const name = call.name.text
-      const holder = call.expression
-      const onHistory =
-        (ts.isIdentifier(holder) && holder.text === 'history') ||
-        (ts.isPropertyAccessExpression(holder) && holder.name.text === 'history')
-      if (onHistory && HISTORY_CALLS.has(name)) found.push({ kind: 'history', what: `history.${name}` })
-      const first = node.arguments.at(0)
-      if (
-        (name === 'addEventListener' || name === 'removeEventListener') &&
-        first !== undefined &&
-        ts.isStringLiteralLike(first) &&
-        BROWSER_MOVES.has(first.text)
-      ) {
-        found.push({ kind: 'listener', what: `${name}('${first.text}')` })
-      }
-    }
+    if (ts.isCallExpression(node)) found.push(...readCall(node))
     if (
       ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isPropertyAccessExpression(node.left) &&
-      /^on(popstate|hashchange)$/.test(node.left.name.text)
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
     ) {
-      found.push({ kind: 'listener', what: node.left.name.text })
+      found.push(...readWrite(node))
     }
-    if (ts.isIdentifier(node) && node.text === 'onBackButtonPress') {
-      found.push({ kind: 'back-event', what: 'onBackButtonPress' })
-    }
+    if (writesBackEvent(node)) found.push({ kind: 'back-event', what: BACK_EVENT_NAME })
     ts.forEachChild(node, visit)
   }
   visit(source)
@@ -85,28 +171,44 @@ function sources(): { readonly file: string; readonly text: string }[] {
     .map((file) => ({ file: file.slice(root.length + 1), text: readFileSync(file, 'utf8') }))
 }
 
+/** The path under `src` of every source that has a use of this kind, once for each use. */
+function filesWith(...kinds: Kind[]): string[] {
+  return sources().flatMap(({ file, text }) =>
+    readUses(file, text)
+      .filter((use) => kinds.includes(use.kind))
+      .map(() => file)
+  )
+}
+
 describe('the interface’s sources', () => {
+  it('are read whole', () => {
+    expect(sources().length, 'the read found the sources').toBeGreaterThan(100)
+  })
+
   it('hold no history entry and listen for no move of the browser', () => {
-    const files = sources()
-    expect(files.length, 'the read found the sources').toBeGreaterThan(100)
-    const offending = files.flatMap(({ file, text }) =>
+    const offending = sources().flatMap(({ file, text }) =>
       readUses(file, text)
-        .filter((use) => use.kind !== 'back-event')
+        .filter((use) => use.kind === 'history' || use.kind === 'listener')
         .map((use) => `${file}: ${use.what}`)
     )
     expect(offending).toEqual([])
   })
 
-  it('ask the framework for the Back event in one file', () => {
-    const asking = sources()
-      .filter(({ file, text }) => readUses(file, text).some((use) => use.kind === 'back-event'))
-      .map(({ file }) => file)
-    expect(asking).toEqual([BACK_EVENT_FILE])
+  it('name the framework’s Back event in one module alone', () => {
+    expect([...new Set(filesWith('back-event', 'back-request'))]).toEqual([BACK_EVENT_FILE])
+  })
+
+  it('ask the framework for the Back event with exactly one call, in that module', () => {
+    expect(filesWith('back-request')).toEqual([BACK_EVENT_FILE])
+  })
+
+  it('subscribe to the host port’s Back from exactly one caller, the stack’s own file', () => {
+    expect(filesWith('subscription')).toEqual([SUBSCRIBER_FILE])
   })
 })
 
 describe('the read of the sources', () => {
-  const kinds = (text: string): string[] => readUses('probe.ts', text).map((use) => use.kind)
+  const kinds = (text: string): Kind[] => readUses('probe.ts', text).map((use) => use.kind).sort()
 
   it.each([
     ['history.pushState({}, "", "/")', ['history']],
@@ -114,11 +216,35 @@ describe('the read of the sources', () => {
     ['window.history.back()', ['history']],
     ['history.go(-1)', ['history']],
     ['globalThis.history.forward()', ['history']],
+    ['history["go"](-1)', ['history']],
+    ['window["history"]["back"]()', ['history']],
+    ['location.hash = "#open"', ['history']],
+    ['window.location["hash"] = "#open"', ['history']],
+    ['location.hash += "&open"', ['history']],
+    ['location.assign("#open")', ['history']],
+    ['window.location.assign("#open")', ['history']],
+    ['navigation.navigate("#open")', ['history']],
+    ['window.navigation.back()', ['history']],
+    ['navigation["traverseTo"](key)', ['history']],
+    ['navigation[name]()', ['history']],
     ['window.addEventListener("popstate", () => undefined)', ['listener']],
     ['window.removeEventListener("hashchange", handler)', ['listener']],
+    ['addEventListener("popstate", handler)', ['listener']],
+    ['window.addEventListener(`hashchange`, handler)', ['listener']],
+    ['window["removeEventListener"]("popstate", handler)', ['listener']],
     ['window.onpopstate = null', ['listener']],
-    ['void onBackButtonPress(() => undefined)', ['back-event']],
-    ['app.onBackButtonPress(() => undefined)', ['back-event']]
+    ['window.onhashchange ??= handler', ['listener']],
+    ['window.onpopstate ||= handler', ['listener']],
+    ['window["onhashchange"] = handler', ['listener']],
+    ['onpopstate = handler', ['listener']],
+    ['void onBackButtonPress(() => undefined)', ['back-event', 'back-request']],
+    ['app.onBackButtonPress(() => undefined)', ['back-event', 'back-request']],
+    ['app["onBackButtonPress"](() => undefined)', ['back-event', 'back-request']],
+    ['import { onBackButtonPress } from "x"', ['back-event']],
+    ['void addPluginListener("app", "back-button", handler)', ['back-request']],
+    ['plugins.addPluginListener("app", `back-button`, handler)', ['back-request']],
+    ['port.onBack(handler)', ['subscription']],
+    ['host["onBack"](handler)', ['subscription']]
   ] as const)('refuses %s', (text, expected) => {
     expect(kinds(text)).toEqual(expected)
   })
@@ -126,12 +252,33 @@ describe('the read of the sources', () => {
   it.each([
     'const rows = session.history.length',
     'const last = session.history.at(-1)',
+    'history["length"]',
     'window.addEventListener("keydown", () => undefined)',
+    'window.addEventListener(`keydown`, handler)',
+    'window.onclick = handler',
     'router.back()',
     'const words = "history.back() and popstate"',
     '// history.pushState is not used here',
-    'window.history.length'
+    'window.history.length',
+    'const here = location.hash',
+    'location.search = "?q=1"',
+    'location.reload()',
+    'const entry = navigation.currentEntry',
+    'void addPluginListener("app", "resume", handler)',
+    'onBack(handler)',
+    'const props = { onBack: handler }'
   ])('lets %s be', (text) => {
+    expect(kinds(text)).toEqual([])
+  })
+
+  // The known limit of the fence: forms that only a type-aware or a running check would see.
+  it.each([
+    'const h = window.history; h.back()',
+    'history[name]()',
+    'window.addEventListener(kind, handler)',
+    'const { onBack } = port; onBack(handler)',
+    'Reflect.apply(history.back, history, [])'
+  ])('does not read %s (the known limit)', (text) => {
     expect(kinds(text)).toEqual([])
   })
 })
