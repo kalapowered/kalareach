@@ -1128,13 +1128,12 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
         .expect("the decision reaches its start");
     let next = state.hold_the_choice_at(ChoicePoint::BeforeStart);
     at_start.release();
-    tokio::time::timeout(TAKEN_WITHIN, asked)
-        .await
-        .expect("the decision ends")
-        .expect("the ask ends");
-
+    // The write is read by what stands, not by the end of the ask: the ask is answered by the
+    // decision that begins after it, and where the start's own decision was still under way when
+    // the ask was made that is the decision after this one, which waits at its start until `next`
+    // is let go. The ask is joined after that.
     assert_eq!(
-        in_use(companion),
+        until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&a)),
         "the last pairing owed is taken"
     );
@@ -1147,6 +1146,10 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
         "the other pairing is seen by the same write"
     );
     next.release();
+    tokio::time::timeout(TAKEN_WITHIN, asked)
+        .await
+        .expect("the decision ends")
+        .expect("the ask ends");
     a.stop().await;
     b.stop().await;
 }
