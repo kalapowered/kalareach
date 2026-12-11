@@ -131,7 +131,7 @@ async function scene(place: Place) {
   }
   calls.order.length = 0
   calls.gate.holding = true
-  return { person, ...calls }
+  return { person, controls: host.controls, ...calls }
 }
 
 /** Lets what a press started, and what its answers set off, run in real time. */
@@ -282,6 +282,23 @@ describe("what the phone's composer and Stop send from a window above the live s
     })
     await quiet()
     expect(order).toEqual(['move', 'answered', 'interrupt'])
+  })
+
+  it("sends the composer's text with no move from a view that has ended, where its window was left above", async () => {
+    // A view that has ended has no live screen to return to, in any position of its window: the composer's
+    // command goes from it as it goes from a view at the live screen. This is meant, not an omission.
+    const { person, order, held, controls } = await scene('above, tray shut')
+    act(() => {
+      controls.terminalViews[0]?.end('The session ended.')
+    })
+    await quiet()
+    await written(person, 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(order.length).toBeGreaterThan(0)
+    })
+    expect(order).toEqual(['submit'])
+    expect(held).toEqual([])
   })
 
   it("sends the composer's text at once, with no move, while the window is at the live screen", async () => {
