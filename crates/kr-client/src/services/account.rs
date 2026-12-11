@@ -68,7 +68,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -2202,6 +2202,10 @@ pub struct SignedInAccount {
     /// can queue them or the service acknowledges them: a sign-in token whose grant the store holds
     /// is the sign-in and is let go of, and any other is ended at the service.
     unsettled: Mutex<Vec<(String, RefreshToken, Client)>>,
+    /// How many sign-outs have asked for the lock and not yet let go of it. While it is above zero
+    /// a caller that would start a token refresh is refused instead. It is a count because two
+    /// sign-outs can overlap, and the first to finish must not clear the signal of the second.
+    leaving: AtomicUsize,
     status: tokio::sync::watch::Sender<AccountStatus>,
 }
 
@@ -2227,6 +2231,26 @@ impl Drop for Held<'_> {
             let _ = kr_flush::lock::release(&file);
         }
     }
+}
+
+/// A sign-out's place in the count of sign-outs that have not finished with the lock: counted when
+/// it is made, let go of when it is dropped.
+struct Leaving<'a>(&'a AtomicUsize);
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The error a caller gets when a sign-out is waiting for the lock and the caller would have
+/// started a token refresh. The refresh is not started, so the sign-out ends the sign-in and the
+/// token it holds, not one that a refresh began to replace and could not finish.
+fn leaving_refusal() -> ClientError {
+    ClientError::refusal(
+        ErrorCode::ResourceUnavailable,
+        crate::shown::Shown::said("a sign-out is under way, so the token is not refreshed now"),
+    )
 }
 
 /// The error a caller gets when no account is signed in.
@@ -2285,6 +2309,7 @@ impl SignedInAccount {
             ended: AtomicBool::new(false),
             ended_subject: Mutex::new(None),
             unsettled: Mutex::new(Vec::new()),
+            leaving: AtomicUsize::new(0),
             status,
         }
     }
@@ -2393,6 +2418,12 @@ impl SignedInAccount {
         if let Ok(status) = self.status() {
             self.status.send_replace(status);
         }
+    }
+
+    /// Counts a sign-out as leaving until the returned value is dropped.
+    fn leaving(&self) -> Leaving<'_> {
+        self.leaving.fetch_add(1, Ordering::SeqCst);
+        Leaving(&self.leaving)
     }
 
     async fn hold(&self) -> Result<Held<'_>> {
@@ -3006,12 +3037,20 @@ impl SignedInAccount {
     /// Removes the grant, or only the grant `only` names while it is still the one here, queues
     /// its revocation, then sends every queued revocation. `stands` is asked under the hold, after
     /// the grant and the queue are read and immediately before anything is written.
+    ///
+    /// The removal is counted as leaving before it asks for the lock and until it has let go of it
+    /// (on a refusal and on an error too), so a caller that is waiting for the lock and would start
+    /// a token refresh when it gets it is refused instead ([`Self::token_for`]). A refresh that has
+    /// already started is not cut: the removal waits for it. The count falls just after the lock is
+    /// let go of, so a caller that takes the lock at that moment, after a removal that `stands`
+    /// refused, can still be refused once and asks again.
     async fn remove_grant<E>(
         &self,
         only: Option<&str>,
         stands: impl FnOnce() -> std::result::Result<(), E>,
     ) -> Result<std::result::Result<SignOut, E>> {
         let was_signed_in = {
+            let _leaving = self.leaving();
             let _held = self.hold().await?;
             let removed = self
                 .read_grant()?
@@ -3473,6 +3512,19 @@ impl SignedInAccount {
 
     /// Reads the grant once, refreshes it when the token is near its end or `renew` asks, and
     /// shapes the answer from the grant the token belongs to.
+    ///
+    /// This is the one function that takes the lock for a token. When a sign-out has asked for the
+    /// lock and has not finished with it, a refresh is not started: the call is refused with
+    /// `ResourceUnavailable` after it has the lock and immediately before the refresh would begin.
+    /// A token that is still fresh is handed out as before. A refresh that has begun runs on until
+    /// its new token is stored, because one cut after the service rotated the token would leave
+    /// this device holding a spent token, and the next refresh would be read as a replay and end
+    /// the grant.
+    ///
+    /// Every caller meets the refusal alike. The relay lease keeper takes it as a failed ask. The
+    /// computer-listing keeper takes it as a cancelled try, which is no result, and asks again
+    /// after its minimum gap. A usage read and a list read return it as their error. Once the
+    /// sign-out has removed the grant, callers meet the signed-out or ended answer as before.
     async fn token_for<T>(
         &self,
         scope: &str,
@@ -3494,6 +3546,9 @@ impl SignedInAccount {
             let now = (self.clock_ms)();
             if !renew && stored.access_expires_at_ms > now.saturating_add(ACCESS_MARGIN_MS) {
                 return Ok(shape(&stored, stored.access_token.clone()));
+            }
+            if self.leaving.load(Ordering::SeqCst) > 0 {
+                return Err(leaving_refusal());
             }
             match self.service.refresh(&stored).await? {
                 Refreshed::Rotated(issued) => {

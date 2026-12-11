@@ -973,6 +973,10 @@ struct Stub {
     /// When set, the service ends a grant only for a revocation made as this client, and answers
     /// one made as another client as taken, ending nothing, as the real service does.
     ends_only_as: Mutex<Option<Client>>,
+    /// When set, a revocation the service is able to take waits for a permit before it answers.
+    revoke_held: Option<tokio::sync::Semaphore>,
+    /// How many revocations the service has begun to take, answered or not.
+    revokes_started: AtomicUsize,
 }
 
 /// What the stub's next refresh answers, given how many refreshes it has seen.
@@ -1118,6 +1122,19 @@ impl Stub {
         }
     }
 
+    fn holding_revocations() -> Self {
+        Self {
+            revoke_held: Some(tokio::sync::Semaphore::new(0)),
+            ..Self::new()
+        }
+    }
+
+    fn release_revocations(&self, permits: usize) {
+        if let Some(held) = &self.revoke_held {
+            held.add_permits(permits);
+        }
+    }
+
     fn holding_identity() -> Self {
         Self {
             identity_held: Some(tokio::sync::Semaphore::new(0)),
@@ -1168,6 +1185,10 @@ impl AccountService for Stub {
                     ErrorCode::UpstreamUnavailable,
                     "the service cannot be reached".to_owned(),
                 )));
+            }
+            self.revokes_started.fetch_add(1, Ordering::SeqCst);
+            if let Some(held) = &self.revoke_held {
+                held.acquire().await.expect("a permit").forget();
             }
             let only = *self.ends_only_as.lock().expect("the plan");
             if only.is_some_and(|only| only != client) {
@@ -2101,6 +2122,297 @@ async fn a_sign_out_during_a_refresh_waits_and_revokes_the_rotated_token() {
         "the rotated token is the one revoked"
     );
     assert!(signed_in.token("voice").await.is_err());
+    assert_eq!(stored_refresh(&store), None);
+    rewind();
+}
+
+/// Lets the tasks of a case that can run reach the lock, one after another.
+async fn settle() {
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// An account signed in whose token has run out, and a caller whose refresh has begun at the stub
+/// and waits there for `stub.release()`: the lock is held across that refresh.
+async fn with_a_refresh_under_way(
+    stub: &Arc<Stub>,
+    store: &Arc<MemoryStore>,
+) -> (
+    Arc<SignedInAccount>,
+    tokio::task::JoinHandle<Result<AccountToken>>,
+) {
+    let signed_in = account(stub, store);
+    signed_in
+        .commit(
+            issued_for("account-1", "first", &["openid", "voice"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("a sign-in");
+    expire();
+    let refreshing = {
+        let signed_in = Arc::clone(&signed_in);
+        tokio::spawn(async move { signed_in.token("voice").await })
+    };
+    while stub.refreshes.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    (signed_in, refreshing)
+}
+
+/// A caller that asks for a token and is made to renew it, behind the lock's holder.
+fn renewing(signed_in: &Arc<SignedInAccount>) -> tokio::task::JoinHandle<Result<()>> {
+    let signed_in = Arc::clone(signed_in);
+    tokio::spawn(async move { signed_in.token_of_account("voice", true).await.map(|_| ()) })
+}
+
+/// A sign-out that `stands` answers, behind the lock's holder.
+fn signing_out_unless(
+    signed_in: &Arc<SignedInAccount>,
+    refusal: Option<&'static str>,
+) -> tokio::task::JoinHandle<
+    Result<std::result::Result<kr_client::services::account::SignOut, &'static str>>,
+> {
+    let signed_in = Arc::clone(signed_in);
+    tokio::spawn(async move {
+        signed_in
+            .sign_out(|| match refusal {
+                Some(refusal) => Err(refusal),
+                None => Ok(()),
+            })
+            .await
+    })
+}
+
+/// A caller that is waiting for the lock and would start a refresh when it has it is refused while
+/// a sign-out waits behind it. The refresh that had begun is not cut: its token is stored, and the
+/// sign-out ends that token.
+#[tokio::test]
+async fn a_caller_queued_for_a_refresh_is_refused_while_a_sign_out_waits() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    let store = Arc::new(MemoryStore::new());
+    let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
+    let asking = renewing(&signed_in);
+    settle().await;
+    let signing_out = signing_out_unless(&signed_in, None);
+    settle().await;
+    assert!(!asking.is_finished(), "the caller waits for the lock");
+    assert!(
+        !signing_out.is_finished(),
+        "the sign-out waits for the refresh"
+    );
+    stub.release();
+    let token = refreshing
+        .await
+        .expect("a task")
+        .expect("the refresh that began runs on");
+    assert_eq!(token.expose(), "rotated-1-access");
+    let Err(refused) = asking.await.expect("a task") else {
+        panic!("a refresh began under a sign-out");
+    };
+    assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
+    assert_eq!(
+        stub.refreshes.load(Ordering::SeqCst),
+        1,
+        "no second refresh began"
+    );
+    let signed_out = signing_out
+        .await
+        .expect("a task")
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert!(signed_out.was_signed_in);
+    assert_eq!(
+        stub.revoked(),
+        ["rotated-1"],
+        "the token the refresh stored is the one that is ended"
+    );
+    rewind();
+}
+
+/// A token that is still fresh is handed out as before while a sign-out waits: only a refresh is
+/// held back.
+#[tokio::test]
+async fn a_fresh_token_is_handed_out_while_a_sign_out_waits() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    let store = Arc::new(MemoryStore::new());
+    let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
+    let asking = {
+        let signed_in = Arc::clone(&signed_in);
+        tokio::spawn(async move { signed_in.token("voice").await })
+    };
+    settle().await;
+    let signing_out = signing_out_unless(&signed_in, None);
+    settle().await;
+    assert!(!asking.is_finished(), "the caller waits for the lock");
+    stub.release();
+    refreshing
+        .await
+        .expect("a task")
+        .expect("the refresh finished first");
+    let token = asking
+        .await
+        .expect("a task")
+        .expect("a token that needs no refresh is handed out");
+    assert_eq!(token.expose(), "rotated-1-access");
+    assert_eq!(
+        stub.refreshes.load(Ordering::SeqCst),
+        1,
+        "no second refresh began"
+    );
+    signing_out
+        .await
+        .expect("a task")
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    rewind();
+}
+
+/// A sign-out that is refused takes its signal back: the caller behind it is refused once, and the
+/// next caller refreshes as before.
+#[tokio::test]
+async fn the_signal_of_a_sign_out_that_is_refused_is_cleared() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    let store = Arc::new(MemoryStore::new());
+    let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
+    let asking = renewing(&signed_in);
+    settle().await;
+    let signing_out = signing_out_unless(&signed_in, Some("not now"));
+    settle().await;
+    stub.release();
+    refreshing
+        .await
+        .expect("a task")
+        .expect("the refresh finished first");
+    let Err(refused) = asking.await.expect("a task") else {
+        panic!("a refresh began under a sign-out");
+    };
+    assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
+    let answer = signing_out.await.expect("a task").expect("the store works");
+    assert!(
+        matches!(answer, Err("not now")),
+        "the sign-out is refused and removes nothing"
+    );
+    assert!(stored_refresh(&store).is_some(), "the sign-in stays");
+    // The sign-out is over: the next caller that must renew does, and its refresh runs.
+    stub.release();
+    renewing(&signed_in)
+        .await
+        .expect("a task")
+        .expect("a refresh the sign-out no longer holds back");
+    assert_eq!(stub.refreshes.load(Ordering::SeqCst), 2);
+    assert_eq!(stored_refresh(&store).as_deref(), Some("rotated-2"));
+    rewind();
+}
+
+/// Two sign-outs that overlap: the first to finish does not clear the signal of the second.
+#[tokio::test]
+async fn a_sign_out_that_finishes_leaves_the_signal_of_another_that_waits() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding());
+    let store = Arc::new(MemoryStore::new());
+    let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
+    let first = signing_out_unless(&signed_in, Some("not now"));
+    settle().await;
+    let asking = renewing(&signed_in);
+    settle().await;
+    let second = signing_out_unless(&signed_in, Some("not now"));
+    settle().await;
+    stub.release();
+    refreshing
+        .await
+        .expect("a task")
+        .expect("the refresh finished first");
+    for refused in [first, second] {
+        let answer = refused.await.expect("a task").expect("the store works");
+        assert!(matches!(answer, Err("not now")));
+    }
+    let Err(refused) = asking.await.expect("a task") else {
+        panic!("a refresh began while a sign-out waited");
+    };
+    assert_eq!(refused.code(), ErrorCode::ResourceUnavailable);
+    assert_eq!(
+        stub.refreshes.load(Ordering::SeqCst),
+        1,
+        "the second sign-out's signal stood when the first one ended"
+    );
+    rewind();
+}
+
+/// A sign-out that begins while recovery is sending an earlier revocation does not wait for it: it
+/// removes the sign-in at once, and the caller that comes after the recovery finds no sign-in and
+/// starts no refresh.
+#[tokio::test]
+async fn a_sign_out_during_recovery_leaves_no_refresh_to_start_after_it() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding_revocations());
+    let store = Arc::new(MemoryStore::new());
+    let signed_in = account(&stub, &store);
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-a", &["openid", "voice"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("A");
+    stub.revoke_works.store(false, Ordering::SeqCst);
+    signed_in
+        .sign_out(|| Ok::<(), ()>(()))
+        .await
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-b", &["openid", "voice"]),
+            "b-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("B");
+    stub.revoke_works.store(true, Ordering::SeqCst);
+    let restarted = account(&stub, &store);
+    let recovering = {
+        let restarted = Arc::clone(&restarted);
+        tokio::spawn(async move {
+            restarted.recover().await.expect("a recovery");
+            restarted.token_of_account("voice", true).await.map(|_| ())
+        })
+    };
+    while stub.revokes_started.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    let signing_out = signing_out_unless(&restarted, None);
+    settle().await;
+    stub.release_revocations(8);
+    let Err(refused) = recovering.await.expect("a task") else {
+        panic!("a token was handed out after the sign-out");
+    };
+    assert_eq!(refused.code(), ErrorCode::HostNotConfigured);
+    let signed_out = signing_out
+        .await
+        .expect("a task")
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert!(signed_out.was_signed_in);
+    assert_eq!(
+        stub.refreshes.load(Ordering::SeqCst),
+        0,
+        "no refresh began after the sign-out"
+    );
+    let revoked = stub.revoked();
+    assert!(revoked.iter().any(|token| token == "grant-a"));
+    assert!(revoked.iter().any(|token| token == "grant-b"));
     assert_eq!(stored_refresh(&store), None);
     rewind();
 }
