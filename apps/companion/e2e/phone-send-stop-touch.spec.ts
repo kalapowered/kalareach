@@ -49,10 +49,13 @@ for (const phone of PHONES) {
     const send = page.getByRole('button', { name: 'Send', exact: true })
     await expect(send).toBeEnabled()
     await tap(page, send)
-    // The words left the field, and one send was applied: a turn is running, so Stop takes Send's place.
+    // The words left the field and the host received one send: a turn is running, so Stop takes Send's place. The
+    // composer shows only the newest send's state, so the count is the host's own, read again after a moment.
     await expect(field).toHaveValue('')
-    await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(1)
     await expect(page.getByTestId('composer-interrupt')).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(1)
+    await page.waitForTimeout(SETTLE_MS)
+    expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(1)
   })
 
   test(`one tap of a finger on Stop stops once, on ${phone.label}`, async ({ page }) => {
@@ -63,8 +66,11 @@ for (const phone of PHONES) {
     // The control has stood where it is for longer than the settle time: a press that begins now is taken.
     await page.waitForTimeout(SETTLE_MS + 150)
     await tap(page, stop)
-    await expect(page.locator('.m-composer').getByText('Applied')).toHaveCount(1)
     await expect(stop).toBeHidden()
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+    // The host received one stop, and no more come after it.
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.interrupts ?? -1)).toBe(1)
+    await page.waitForTimeout(SETTLE_MS)
+    expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(1)
   })
 }

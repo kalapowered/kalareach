@@ -925,6 +925,8 @@ export interface FakeHostControls {
   leaveNextApprovalUnconfirmed(): void
   /** How many composer sends the host has received, answered or held. */
   readonly submissions: number
+  /** How many composer stops the host has received. */
+  readonly interrupts: number
   /** Hands the window a set of dropped files. */
   dropFiles(files: readonly DroppedFile[]): void
   /** What the interface asked the platform to save, in order. */
@@ -2148,6 +2150,7 @@ export function fakeHost(
   const holds = new Map<HeldRead, (() => void)[]>()
   /** The composer sends the host has received, and the ones whose answer a test is holding. */
   let submissions = 0
+  let interrupts = 0
   let heldSends: (() => void)[] | null = null
   let nextSendUnconfirmed = false
   let nextApprovalUnconfirmed = false
@@ -2882,6 +2885,7 @@ export function fakeHost(
     composerInterrupt: (params, opening) => {
       requireConnection()
       checkOpening('composerInterrupt', params.target.subject.session_id, opening)
+      interrupts += 1
       const answer = records.cancel(params)
       if (nextSendUnconfirmed) {
         nextSendUnconfirmed = false
@@ -3291,8 +3295,8 @@ export function fakeHost(
       const refusal = sizeRefusal(args.columns, args.rows)
       if (refusal !== null) return refused('INVALID_ARGUMENT', refusal)
       const size = { columns: args.columns, rows: args.rows }
-      // What this view's own link has read: the host follows it from one read to the next, to say when the view took the input.
-      const link: LinkState = { held: false }
+      // What this view's own link keeps for the host: whether the view took the input and no reading has answered the take.
+      const link: LinkState = { unproved: false }
       const view = fakeTerminalView(
         sessionId,
         size,
@@ -3310,6 +3314,10 @@ export function fakeHost(
               requireConnection()
               return launching.read(sessionId, controls, stockShellOf(sessionId), link)
             }),
+          // The view's lease was granted: the host takes the input from the computer and answers the take once.
+          took: () => {
+            launching.took(link)
+          },
           // The host acts on a launch when it arrives; a held one is answered later.
           press: (controls, press) =>
             new Promise<ShellLaunchResult>((resolve) => {
@@ -4876,6 +4884,9 @@ export function fakeHost(
     get submissions() {
       return submissions
     },
+    get interrupts() {
+      return interrupts
+    },
     dropFiles(files) {
       for (const listener of dropListeners) listener(files)
     },
@@ -5636,9 +5647,12 @@ function fakeTerminalView(
   launch: {
     readonly read: (controls: boolean) => Promise<LaunchSurfaceReading>
     readonly press: (controls: boolean, press: LaunchPress) => Promise<ShellLaunchResult>
+    /** The view's lease on the session's input was granted. */
+    readonly took: () => void
   } = {
     read: () => Promise.resolve({ state: 'not_served' }),
-    press: () => refused('LEASE_LOST', 'This view does not control the program.')
+    press: () => refused('LEASE_LOST', 'This view does not control the program.'),
+    took: () => undefined
   },
   anchor: TerminalAnchor | null = null
 ): HeldTerminalView {
@@ -5758,6 +5772,7 @@ function fakeTerminalView(
     if (!wanted) return
     if (granted) {
       leased = true
+      launch.took()
     } else {
       wanted = false
       endedWhy = `This view cannot take control: ${reason}`

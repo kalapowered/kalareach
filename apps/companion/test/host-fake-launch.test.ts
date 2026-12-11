@@ -22,16 +22,20 @@ function said(reading: LaunchSurfaceReading): string {
   return `${input}, ${editor.state === 'verified' ? 'verified' : editor.reason}`
 }
 
-/** One view's own link on a host: a read of it that holds the input, and one that does not. */
+/** One view's own link on a host: its take, a read of it that holds the input, and one that does not. */
 function view(): {
   readonly host: ScriptedLaunching
+  readonly take: () => void
   readonly here: () => string
   readonly away: () => string
 } {
   const host = new ScriptedLaunching(refuse)
-  const link: LinkState = { held: false }
+  const link: LinkState = { unproved: false }
   return {
     host,
+    take: () => {
+      host.took(link)
+    },
     here: () => said(host.read(SESSION, true, null, link)),
     away: () => said(host.read(SESSION, false, null, link))
   }
@@ -39,41 +43,55 @@ function view(): {
 
 describe('the readings the test host gives a view that takes the input', () => {
   it('says at every take that the view holds the input with no fence, and the verified reading follows', () => {
-    const { host, here, away } = view()
-    expect([away(), here(), here(), here()]).toEqual([
-      'free, no_fence',
-      'held_here, no_fence',
-      'held_here, verified',
-      'held_here, verified'
-    ])
+    const { host, take, here, away } = view()
+    expect(away()).toBe('free, no_fence')
+    take()
+    expect([here(), here(), here()]).toEqual(['held_here, no_fence', 'held_here, verified', 'held_here, verified'])
     // Control is given back and taken again: the exchange is the same at the second take.
-    expect([away(), here(), here()]).toEqual(['free, no_fence', 'held_here, no_fence', 'held_here, verified'])
+    expect(away()).toBe('free, no_fence')
+    take()
+    expect([here(), here()]).toEqual(['held_here, no_fence', 'held_here, verified'])
     expect(host.unprovedReads).toBe(2)
   })
 
-  it('ends the computer’s hold at the take, and does not name the computer as the holder again by itself', () => {
-    const { host, here, away } = view()
+  it('says it again at a take that follows a give-back with no reading between them', () => {
+    const { host, take, here } = view()
+    take()
+    expect([here(), here()]).toEqual(['held_here, no_fence', 'held_here, verified'])
+    // Control is given back and taken again before the page reads: the next reading is the answer to the new take.
+    take()
+    expect([here(), here()]).toEqual(['held_here, no_fence', 'held_here, verified'])
+    expect(host.unprovedReads).toBe(2)
+  })
+
+  it('ends the computer’s hold at the take, with no reading between, and does not name it again by itself', () => {
+    const { host, take, here, away } = view()
     host.computerHolds = true
     expect([away(), away()]).toEqual(['held_elsewhere, verified', 'held_elsewhere, verified'])
+    // The take and the give-back come before any reading of this phone: the computer does not hold the input any more.
+    take()
+    expect(away()).toBe('free, no_fence')
+    take()
     expect([here(), here()]).toEqual(['held_here, no_fence', 'held_here, verified'])
-    // This phone gives control back: nobody holds the input until a test says the computer does.
     expect(away()).toBe('free, no_fence')
     host.computerHolds = true
     expect(away()).toBe('held_elsewhere, verified')
   })
 
   it('reads a computer whose prompt is not verified as the holder with no fence, and the take brings the fence', () => {
-    const { host, here, away } = view()
+    const { host, take, here, away } = view()
     host.computerHolds = true
     host.computerUnverified = true
     expect(away()).toBe('held_elsewhere, no_fence')
+    take()
     expect([here(), here()]).toEqual(['held_here, no_fence', 'held_here, verified'])
     expect(away()).toBe('free, no_fence')
   })
 
   it('keeps the view without a verified prompt for as long as a test holds the fence', () => {
-    const { host, here } = view()
+    const { host, take, here } = view()
     host.fenceHeld = true
+    take()
     expect([here(), here(), here()]).toEqual(['held_here, no_fence', 'held_here, no_fence', 'held_here, no_fence'])
     host.fenceHeld = false
     expect(here()).toBe('held_here, verified')

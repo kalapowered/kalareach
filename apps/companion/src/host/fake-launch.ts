@@ -48,9 +48,9 @@ export interface InstalledLaunch {
 /** Refuses as the host does: with a protocol code and words. */
 type Refuse = (code: string, message: string) => never
 
-/** What a view's own link keeps between its reads: whether its newest read held the session's input. */
+/** What a view's own link keeps: whether the view took the session's input and no reading has answered the take yet. */
 export interface LinkState {
-  held: boolean
+  unproved: boolean
 }
 
 /** The test host's launch surface. */
@@ -93,15 +93,26 @@ export class ScriptedLaunching {
   }
 
   /**
+   * A view took the session's input, by the lease that native code grants it. The computer's hold ends there,
+   * whether or not anything was read since, and the first reading of the view after it says that it has no
+   * verified prompt.
+   */
+  took(link: LinkState): void {
+    link.unproved = true
+    this.computerHolds = false
+    this.computerUnverified = false
+  }
+
+  /**
    * What a link reads of `sessionId`'s launch surface. `controls` is whether the link is a view
    * that holds the session's input, which only such a link reads as held here. `stockShell` is the
-   * shell a stock shell session runs, or null for a managed session. `link` is the view's own link, which
-   * the host follows from one read to the next; a read with none is made by no view.
+   * shell a stock shell session runs, or null for a managed session. `link` is the view's own link;
+   * a read with none is made by no view.
    *
-   * The host answers in the order of native code. At every take the first reading of the view that took the
-   * input says it holds the input and has no verified prompt (the reader proves the fence a moment later),
-   * and the readings after it are verified; a take also ends the computer's hold, which the host does not
-   * name again by itself. A computer's hold has a verified prompt, or an unverified one (`computerUnverified`).
+   * The host answers in the order of native code. At every take (`took`) the first reading of the view that
+   * took the input says it holds the input and has no verified prompt (the reader proves the fence a moment
+   * later), and the readings after it are verified. A computer's hold has a verified prompt, or an unverified
+   * one (`computerUnverified`), and is not named again by itself once a view has taken the input from it.
    */
   read(
     sessionId: string,
@@ -110,13 +121,9 @@ export class ScriptedLaunching {
     link?: LinkState
   ): LaunchSurfaceReading {
     if (this.scenario === 'not_served') return { state: 'not_served' }
-    const taken = controls && link !== undefined && !link.held
-    if (link !== undefined) link.held = controls
-    if (taken && this.scenario === 'follow') {
-      this.computerHolds = false
-      this.computerUnverified = false
-    }
-    const unproved = controls && (taken || this.fenceHeld)
+    const unproved = controls && (this.fenceHeld || link?.unproved === true)
+    // The first reading that a view holding the input makes answers its take.
+    if (controls && link !== undefined) link.unproved = false
     const state: RecordedLaunchState =
       this.scenario !== 'follow'
         ? this.scenario
