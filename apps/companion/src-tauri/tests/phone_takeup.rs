@@ -4364,3 +4364,197 @@ async fn a_device_with_no_application_state_does_not_know_its_choice_until_the_s
     );
     host.stop().await;
 }
+
+/// Whether `words` are the sentence of a decision that could not read its last pairing: the one that
+/// the cases below leave hidden under a keeper that tries.
+fn tells_a_failed_decision(words: &str) -> bool {
+    words.contains("last pairing") || words.contains("choose a computer")
+}
+
+/// The one function that ends a choice takes the words that belong to it. A decision that failed
+/// while a keeper tried leaves its sentence hidden; once the step ends that choice and no host is in
+/// use, the sentence does not come out of hiding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decision_with_it() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let dead = Host::start(&owner).await;
+    let live = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &dead, "Studio");
+    let id = PairingId::of(&record);
+    let named = UseState {
+        in_use: Some(Mark::of(&id)),
+        seen: marks_of(std::slice::from_ref(&record)),
+    };
+    std::fs::write(data.path().join("command-host"), named.to_bytes()).expect("the file is made");
+    dead.stop().await;
+    let phone = phone_on(data, &live).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        state.contact_owner().keeps_pairing(&id),
+        "a keeper tries the host in use"
+    );
+    let attempt = phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json");
+    std::fs::write(&attempt, "not an attempt").expect("the attempt file is damaged");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        !tells_a_failed_decision(&reason_of(companion)),
+        "the sentence of the decision is hidden while a keeper tries: {}",
+        reason_of(companion)
+    );
+
+    // The earlier file that names none is back, and a refused choice runs the step that ends the
+    // keeper; the decision that the end wakes waits at the gate while the views are read.
+    let none = UseState {
+        in_use: None,
+        seen: marks_of(std::slice::from_ref(&record)),
+    };
+    std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
+        .expect("the earlier file is back");
+    let mut stale = record;
+    stale.device_id = DeviceId::new(kr_ipc::new_uuid());
+    let (refused, after, decision) = refused_choice(companion, stale).await;
+    assert!(refused, "the choice is refused");
+    assert!(
+        !after.keeper && after.remembered.is_none(),
+        "the step ended the keeper that the file does not name: {after:?}"
+    );
+    assert!(
+        !tells_a_failed_decision(&after.words),
+        "the sentence of the ended choice is gone with it: {after:?}"
+    );
+    decision.release();
+    until_no_choice_is_under_way(companion).await;
+    live.stop().await;
+}
+
+/// A choice that is not known is not none for the inbox: the visit says that it cannot tell, and no
+/// empty list passes for the inboxes of hosts that were not visited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_inbox_visit_over_a_choice_that_is_not_known_is_refused_and_not_empty() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    list_without_an_application(data.path(), &host, "Studio");
+    std::fs::write(data.path().join("command-host"), "not a host").expect("the file is damaged");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "the choice is not known while the file is damaged"
+    );
+
+    let visited = companion.call("inbox_hosts", json!({}));
+    assert!(
+        visited.is_err(),
+        "a visit over a choice that is not known is refused, not answered with no hosts: {visited:?}"
+    );
+    host.stop().await;
+}
+
+/// A stop whose first mark is refused names the attempt that it read. The task that ends clears its
+/// own file, so the second read finds none; the pairing of the attempt that the first read named is
+/// seen all the same, before the stop answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_whose_first_mark_is_refused_sees_the_pairing_though_the_second_read_finds_no_file()
+{
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt waits for its owner");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    records.fail_next_attempt_mark();
+    let marked = records.hold_after_stop_mark();
+
+    let stopping = companion.start_call("pairing_stop", json!({}));
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(TAKEN_WITHIN)),
+        "the stop made its first read of the attempt"
+    );
+    records
+        .clear_attempt()
+        .expect("the task of the attempt cleared its own file");
+    marked.release();
+    let _ = tokio::time::timeout(TAKEN_WITHIN, stopping)
+        .await
+        .expect("the stop ends")
+        .expect("the call ends");
+
+    assert!(
+        is_seen(companion, &record),
+        "the pairing of the attempt that the first read named is seen"
+    );
+    host.stop().await;
+}
+
+/// A stop whose first mark is durable keeps that attempt's host in what it sees, and reads the file
+/// again after the task has ended: a newer attempt that took the marked file in between is marked,
+/// and its pairing is seen too, before the stop clears the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_sees_the_pairing_it_marked_and_the_pairing_of_the_attempt_that_replaced_it() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let first = Host::start(&owner).await;
+    let second = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &first).await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let earlier = paired_with(&first, "Studio");
+    let later = paired_with(&second, "Office");
+    records
+        .keep_attempt(&attempt_for(&earlier))
+        .expect("the attempt waits for its owner");
+    records
+        .record(earlier.clone())
+        .expect("the first pairing is recorded");
+    records
+        .record(later.clone())
+        .expect("the second pairing is recorded");
+    let marked = records.hold_after_stop_mark();
+
+    let stopping = companion.start_call("pairing_stop", json!({}));
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(TAKEN_WITHIN)),
+        "the stop marked the first attempt"
+    );
+    records
+        .keep_attempt(&attempt_for(&later))
+        .expect("a newer attempt takes the marked file");
+    marked.release();
+    let _ = tokio::time::timeout(TAKEN_WITHIN, stopping)
+        .await
+        .expect("the stop ends")
+        .expect("the call ends");
+
+    assert!(
+        is_seen(companion, &earlier),
+        "the pairing of the attempt that the first mark named is seen"
+    );
+    assert!(
+        is_seen(companion, &later),
+        "the pairing of the attempt that stood at the second read is seen"
+    );
+    assert!(
+        !matches!(records.resumable_attempt(), Resumable::Attempt(_)),
+        "no attempt stands that a launch would take up"
+    );
+    first.stop().await;
+    second.stop().await;
+}

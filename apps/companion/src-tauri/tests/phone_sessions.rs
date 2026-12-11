@@ -5749,6 +5749,71 @@ async fn a_refused_choice_lets_go_of_the_open_sessions_of_a_host_that_the_file_d
     adopted.stop().await;
 }
 
+/// KR-REQ-19.08: the session links follow the pairing that the memory names. Where the keeper's choice
+/// has ended and the memory still names the pairing, no choice ends in the step that reads a file
+/// that names none, and the links of the open sessions go with the pairing all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_memory_that_leaves_a_pairing_lets_go_of_its_links_though_no_choice_ends_in_the_step() {
+    use companion_tauri::device::UseRead;
+    use companion_tauri::device::usefile::UseState;
+    use companion_tauri::state::testing::ChoicePoint;
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start(1).await;
+    let session = adopted.workers[0].session_id;
+    let (phone, _control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let opened = opening_call(companion, session, None, "before-the-memory-moves")
+        .await
+        .expect("the call ran")
+        .expect("the host opens the session");
+    assert_eq!(opened["state"], "open", "{opened}");
+    assert_eq!(state.paired_links().opened(), 1, "the session is open");
+
+    // The keeper's choice ends and the file still names the pairing. The decision that the end wakes
+    // waits at the gate, so nothing but the step below changes a link.
+    let decision = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    drop(state.contact_owner().end_choice_unless(None));
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(Some(_))),
+        "the memory still names the pairing"
+    );
+    assert_eq!(
+        state.paired_links().opened(),
+        1,
+        "ending the keeper alone lets no link go"
+    );
+    let links = state.paired_links().generation();
+
+    let UseRead::State(held) = companion.device().use_read() else {
+        panic!("the file reads");
+    };
+    let none = UseState {
+        in_use: None,
+        seen: held.seen,
+    };
+    std::fs::write(phone.data.path().join("command-host"), none.to_bytes())
+        .expect("the earlier file is back");
+    state.settle();
+
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(None)),
+        "the memory follows the file"
+    );
+    assert_eq!(
+        state.paired_links().opened(),
+        0,
+        "the step let go of the link of the open session: the memory left its pairing"
+    );
+    assert!(
+        state.paired_links().generation() > links,
+        "the links' generation moved with the memory"
+    );
+    decision.release();
+    adopted.stop().await;
+}
+
 /// KR-REQ-19.08: a session opened while a choice of host is still letting go of the sessions of the
 /// host before keeps its link. The owner has accepted the choice and told the page, and only then is
 /// the choice's cleanup let through: the opening waits for the choice to finish, and is admitted for
