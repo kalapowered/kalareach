@@ -1,0 +1,269 @@
+/**
+ * What the phone's composer and its Stop button send while the terminal's window stands above the
+ * live screen (KR-REQ-13.12, 13.18).
+ *
+ * The composer's send, a steer and Stop each bring the window back to the live screen first, and the
+ * host gets the command once native code has answered that move. Where the move is refused the host
+ * gets nothing. The order is read from the answers of the calls: the stand-in view's moves are held
+ * until the case answers or refuses them, and the host's commands are written down as they arrive.
+ */
+
+import { type ReactNode } from 'react'
+import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import type { HostPort, TerminalMove } from '../../src/host/port'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
+import { MobileSession } from '../../src/mobile/views/MobileSession'
+import { useLifecycle } from '../../src/mobile/useLifecycle'
+
+const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** A move native code refused, as the page's port rejects with it. */
+const REFUSED = { code: 'INVALID_ARGUMENT', message: 'That move was refused.', retry: 'never' }
+
+/** The session view on its own, for one session, as the phone's shell renders it. */
+function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession
+      sessionId={sessionId}
+      surface="ios"
+      lifecycle={lifecycle}
+      connected={true}
+      onBack={() => undefined}
+    />
+  )
+}
+
+afterEach(() => {
+  cleanup()
+})
+
+type Person = ReturnType<typeof userEvent.setup>
+
+/**
+ * Wraps a port so the page's calls are written down in the order they were made: the moves of its
+ * terminal views, whose answers wait for the case once `gate.holding` is set, and the composer's
+ * commands. A held move reaches the stand-in host only as the case answers it.
+ */
+function gated(port: HostPort) {
+  const order: string[] = []
+  const held: { readonly move: TerminalMove; readonly answer: () => void; readonly refuse: (failure: unknown) => void }[] =
+    []
+  const gate = { holding: false }
+  const wrapped: HostPort = {
+    ...port,
+    openTerminalView: async (sessionId, grid, listener, opening, anchor) => {
+      const view = await port.openTerminalView(sessionId, grid, listener, opening, anchor)
+      return {
+        ...view,
+        move: (move) => {
+          if (!gate.holding) return view.move(move)
+          order.push('move')
+          return new Promise<void>((resolve, reject) => {
+            held.push({
+              move,
+              answer: () => {
+                order.push('answered')
+                view.move(move).then(resolve, reject)
+              },
+              refuse: (failure) => {
+                order.push('refused')
+                reject(failure)
+              }
+            })
+          })
+        }
+      }
+    },
+    composerSubmit: (params, opening, supersedes, mark) => {
+      order.push('submit')
+      return port.composerSubmit(params, opening, supersedes, mark)
+    },
+    composerSteer: (params, opening) => {
+      order.push('steer')
+      return port.composerSteer(params, opening)
+    },
+    composerInterrupt: (params, opening) => {
+      order.push('interrupt')
+      return port.composerInterrupt(params, opening)
+    }
+  }
+  return { port: wrapped, order, held, gate }
+}
+
+/** Where the terminal's window stands when a case begins, and whether the tray is open. */
+type Place = 'at the live screen' | 'above, tray shut' | 'above, tray open'
+
+/**
+ * Opens the session on its terminal view. Where the window is to stand above the live screen, the tray's Up
+ * takes it a page into the history and the page shows the way back; the tray is left open or shut as `place`
+ * says. From then on every move of the view waits for the case, and what the host was sent before is forgotten.
+ */
+async function scene(place: Place) {
+  const host = fakeHost()
+  const calls = gated(host.port)
+  const person = userEvent.setup()
+  render(
+    <AppProvider port={calls.port}>
+      <OnSession sessionId={SESSION_MAIN} />
+    </AppProvider>
+  )
+  await screen.findByText('Looking into why the reconnect test is flaky.')
+  await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
+  await screen.findAllByTestId('mobile-terminal-line', {}, { timeout: 8000 })
+  if (place !== 'at the live screen') {
+    await person.click(await screen.findByRole('button', { name: 'More keys and options' }, { timeout: 1500 }))
+    await person.click(screen.getByRole('button', { name: 'Move the window up' }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
+    })
+    if (place === 'above, tray shut') {
+      await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+    }
+  }
+  calls.order.length = 0
+  calls.gate.holding = true
+  return { person, ...calls }
+}
+
+/** Lets what a press started, and what its answers set off, run in real time. */
+async function quiet(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, 30))
+  })
+}
+
+/**
+ * Types into the composer's field, and lets the settle time of the control that has taken the place
+ * of Send pass, so the press that follows commits.
+ */
+async function written(person: Person, text: string): Promise<void> {
+  await person.type(screen.getByLabelText('Message this session'), text)
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
+  })
+}
+
+/** One way to send from the terminal view, and what stays after it was held back. */
+interface Way {
+  readonly name: string
+  readonly command: 'submit' | 'steer' | 'interrupt'
+  readonly place: Place
+  readonly press: (person: Person) => Promise<void>
+  /** What the composer's field holds once a press that was held back has ended. */
+  readonly field: string
+}
+
+const WAYS: readonly Way[] = [
+  {
+    name: "the composer's Send",
+    command: 'submit',
+    place: 'above, tray shut',
+    press: async (person) => {
+      await written(person, 'ls')
+      await person.click(screen.getByRole('button', { name: 'Send' }))
+    },
+    field: 'ls'
+  },
+  {
+    name: 'Steer',
+    command: 'steer',
+    place: 'above, tray shut',
+    press: async (person) => {
+      await written(person, 'ls')
+      await person.click(screen.getByRole('button', { name: 'More ways to send' }))
+      await person.click(screen.getByRole('button', { name: 'Steer' }))
+    },
+    field: 'ls'
+  },
+  {
+    // In the terminal view Stop stands in the tray: the composer's own slot does not hold it.
+    name: 'Stop',
+    command: 'interrupt',
+    place: 'above, tray open',
+    press: async (person) => {
+      await person.click(screen.getByTestId('composer-interrupt'))
+    },
+    field: ''
+  }
+]
+
+describe("what the phone's composer and Stop send from a window above the live screen (KR-REQ-13.12, 13.18)", () => {
+  for (const way of WAYS) {
+    it(`${way.name} brings the window back to the live screen first, and sends once that move has answered`, async () => {
+      const { person, order, held } = await scene(way.place)
+      await way.press(person)
+      // The return is made and not answered: the host has been sent nothing.
+      await waitFor(() => {
+        expect(order).toEqual(['move'])
+      })
+      await quiet()
+      expect(order).toEqual(['move'])
+      expect(held.map((each) => each.move)).toEqual([expect.objectContaining({ live: true })])
+      await act(async () => {
+        held[0]?.answer()
+      })
+      await waitFor(() => {
+        expect(order).toEqual(['move', 'answered', way.command])
+      })
+      // Sent once, and no second move.
+      await quiet()
+      expect(order).toEqual(['move', 'answered', way.command])
+      expect(held).toHaveLength(1)
+    })
+
+    it(`${way.name} sends nothing where the move to the live screen is refused, and what was written stays`, async () => {
+      const { person, order, held } = await scene(way.place)
+      await way.press(person)
+      await waitFor(() => {
+        expect(order).toEqual(['move'])
+      })
+      await act(async () => {
+        held[0]?.refuse(REFUSED)
+      })
+      await waitFor(() => {
+        expect(order).toEqual(['move', 'refused'])
+      })
+      await quiet()
+      expect(order).toEqual(['move', 'refused'])
+      // The refused move moved nothing: the window is still above the live screen.
+      expect(screen.getByRole('button', { name: 'Back to the live screen' })).toBeInTheDocument()
+      expect(screen.getByLabelText('Message this session')).toHaveValue(way.field)
+    })
+  }
+
+  it('sends one interrupt after one move to the live screen where Stop is pressed again while the move waits', async () => {
+    const { person, order, held } = await scene('above, tray open')
+    await person.click(screen.getByTestId('composer-interrupt'))
+    await waitFor(() => {
+      expect(order).toEqual(['move'])
+    })
+    await person.click(screen.getByTestId('composer-interrupt'))
+    await quiet()
+    expect(order).toEqual(['move'])
+    expect(held).toHaveLength(1)
+    await act(async () => {
+      held[0]?.answer()
+    })
+    await waitFor(() => {
+      expect(order).toEqual(['move', 'answered', 'interrupt'])
+    })
+    await quiet()
+    expect(order).toEqual(['move', 'answered', 'interrupt'])
+  })
+
+  it("sends the composer's text at once, with no move, while the window is at the live screen", async () => {
+    const { person, order, held } = await scene('at the live screen')
+    await written(person, 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(order).toEqual(['submit'])
+    })
+    expect(held).toEqual([])
+  })
+})
