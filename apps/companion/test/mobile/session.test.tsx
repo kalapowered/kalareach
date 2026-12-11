@@ -504,75 +504,30 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     })
     const send = screen.getByRole('button', { name: 'Send' })
     const sendBefore = send.hasAttribute('disabled') ? 'off' : 'on'
-    // The Send buttons that the page holds now: the pressed element is the only one, or a control that was made again
-    // has left the case with an element that is gone.
-    const sendsNow = () =>
-      Array.from(document.querySelectorAll('button')).filter((button) => (button.textContent ?? '').trim() === 'Send')
-    const connectedBefore = send.isConnected
-    const sameBefore = sendsNow().length === 1 && sendsNow()[0] === send
-    // What reaches the window from before the press until the assertion, in order, with where each event lands.
-    const events: string[] = []
-    const named = (target: EventTarget | null): string => {
-      if (target === send) return 'the pressed Send'
-      if (target === null) return 'nothing'
-      // The kind of object it is, so that a window, a document and an element are told apart by what they are.
-      const kind = Object.prototype.toString.call(target).slice(8, -1)
-      if (target === window || kind === 'Window') return 'window'
-      if (target === document || kind === 'HTMLDocument' || kind === 'Document') return 'document'
-      if (!(target instanceof Element)) return `an object of kind ${kind}`
-      const label =
-        target.getAttribute('data-testid') ??
-        target.getAttribute('aria-label') ??
-        (target.tagName === 'BUTTON' ? (target.textContent ?? '').trim() : '')
-      return `${target.tagName.toLowerCase()}${label === '' ? '' : ` ${label}`}${target.isConnected ? '' : ' (gone)'}`
-    }
-    // What the control and the focus say at the moment an event is heard: the slot's class (Send or Stop), whether it is
-    // off, whether a long press's mark is drawn on it, where the focus stands, and whether the sheet is open.
-    const standing = (): string => {
-      const slot = document.querySelector('.ms-send > button')
-      const control =
-        slot === null
-          ? 'no control'
-          : `${slot.className}${slot.hasAttribute('disabled') ? ', off' : ''}${slot.getAttribute('data-long-press-reached') === 'true' ? ', mark drawn' : ''}`
-      const sheet = document.querySelector('[role="dialog"]') === null ? '' : ', sheet open'
-      return `control: ${control}; focus: ${named(document.activeElement)}${sheet}`
-    }
-    const heard = (event: Event) => {
-      const pointer =
-        'pointerType' in event && typeof event.pointerType === 'string' && 'pointerId' in event
-          ? ` ${event.pointerType} #${String(event.pointerId)}`
-          : ''
-      const detail = event instanceof MouseEvent ? ` detail ${String(event.detail)}` : ''
-      const key = event instanceof KeyboardEvent ? ` ${event.key}` : ''
-      events.push(`${event.type}${pointer}${detail}${key} on ${named(event.target)} {${standing()}}`)
-    }
-    const kinds = ['pointerdown', 'pointerup', 'pointercancel', 'click', 'keydown', 'blur', 'focus']
-    for (const kind of kinds) window.addEventListener(kind, heard, true)
-    try {
-      await person.click(send)
-      await waitFor(() => {
-        // What the page says of the send and the stand-in store's record of it, so that a failure names its own cause.
-        const lines = [
-          ...Array.from(document.querySelectorAll('[role="status"]'), (line) => (line.textContent ?? '').trim()),
-          (screen.queryByTestId('send-state')?.textContent ?? '').trim()
-        ].filter((line) => line !== '')
-        const calls = controls.drafts.calls.map((call) => call.kind).join(', ')
-        const stored = controls.drafts
-          .all()
-          .map(
-            (held) =>
-              `${held.id} version ${held.revision} ${held.state} binding ${held.agentBindingRevision ?? 'none'}${held.copyOf === null ? '' : ` copy of ${held.copyOf}`}`
-          )
-          .join('; ')
-        const now = sendsNow()
-        expect(
-          sent,
-          `Send before the press: ${sendBefore}; the pressed element in the document: ${String(connectedBefore)} before the press, ${String(send.isConnected)} after; the only Send of the page is that element: ${String(sameBefore)} before the press, ${String(now.length === 1 && now[0] === send)} after (${String(now.length)} Send buttons); events at the window in order: [${events.join(' | ')}]; status lines: ${JSON.stringify(lines)}; the store's calls: [${calls}]; the store holds: [${stored}]`
-        ).toEqual(['5'])
-      })
-    } finally {
-      for (const kind of kinds) window.removeEventListener(kind, heard, true)
-    }
+    // The test's document fires a blur at the window when the focus moves from the body to an element, and a browser does not: the field takes the focus first, so that the press meets no such blur.
+    act(() => {
+      screen.getByLabelText('Message this session').focus()
+    })
+    await person.click(send)
+    await waitFor(() => {
+      // What the page says of the send and the stand-in store's record of it, so that a failure names its own cause.
+      const lines = [
+        ...Array.from(document.querySelectorAll('[role="status"]'), (line) => (line.textContent ?? '').trim()),
+        (screen.queryByTestId('send-state')?.textContent ?? '').trim()
+      ].filter((line) => line !== '')
+      const calls = controls.drafts.calls.map((call) => call.kind).join(', ')
+      const stored = controls.drafts
+        .all()
+        .map(
+          (held) =>
+            `${held.id} version ${held.revision} ${held.state} binding ${held.agentBindingRevision ?? 'none'}${held.copyOf === null ? '' : ` copy of ${held.copyOf}`}`
+        )
+        .join('; ')
+      expect(
+        sent,
+        `Send before the press: ${sendBefore}; status lines: ${JSON.stringify(lines)}; the store's calls: [${calls}]; the store holds: [${stored}]`
+      ).toEqual(['5'])
+    })
   })
 
   it('writes a new draft to the conversation the agent is in after a send, even if it moved since', async () => {
