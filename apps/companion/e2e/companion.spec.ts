@@ -3490,7 +3490,9 @@ test.describe("the phone's room for its terminal", () => {
   }) => {
     await page.setViewportSize({ width: 480, height: 520 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
-    // The terminal is the first pane. On a window this short its pane collapses the tab row, so no tab is pressed here.
+    // The host serves this session's conversation, so the conversation is the first view (the session's view is decided
+    // from what the host says): the person presses the Terminal tab, as in every other case of this group.
+    await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
@@ -3990,6 +3992,9 @@ test.describe("the phone's room for its terminal", () => {
           `a file on the draft, sending held back, the keyboard up for the ${typing}, text at 312% on ${surface}`
         )
         await expectWholeAndFound(sums.fits ? controls : controls.slice(1), keyboardClosed ? 568 : 568 - covered)
+        // A passing message (the file's, the control's) stands over the group's link until it goes, and a hit test at the
+        // link then finds the message: the group is read once no passing message stands.
+        await expect(page.locator('.toast'), 'no passing message stands over the group').toHaveCount(0, { timeout: 20_000 })
         // While the program's field has the keyboard the group holds the status row alone; while the composer has it the
         // reason and the way past it stand in the group, and they are required.
         await expectGroupAccess(
