@@ -2,8 +2,8 @@
 
 In a few words, `kr setup` is meant to get a just installed host ready to be used. It runs almost
 unattended. In a terminal, setup prints a short list of what it can do, and asks once: `Press Enter
-to go on, or Ctrl-C to stop and run kr setup later.` The list reads no record and runs no command of
-`kr`. The answer to that question is used for every item of the list. Only an empty line goes on,
+to go on, or Ctrl-C to stop and run kr setup later.` The list reads no record and runs no `kr`
+command. The answer to that question is used for every item of the list. Only an empty line goes on,
 and after that setup asks no more questions of its own. Each step then decides at its own time
 whether its work is done already or was turned off. Each step that changes something says so in one
 short line, except the start choice and the network join, which say nothing when done. A step that
@@ -91,8 +91,8 @@ changed to is new work. The path's line names no command, only the directory to 
 search path. Where one run writes a file and leaves another off, each file has its own line. The
 shell entry is judged by a successful status read. The login item is judged only where it reads
 `none` or `gone` and an identity is recorded. The boot start and lingering are one decision on two
-reads, both made at the boot step before either changes: a half that the record holds and that is
-absent now leaves both, and a half that failed before and was never recorded is completed. The
+reads, both made at the boot step before either changes. A half that the record holds and that is
+absent now leaves both. A half that failed before and was never recorded is completed. The
 power step is judged by a successful read that says that no value is declared. An agent that was
 installed later is connected by a later run. A shell package that a later release adds reads as
 left off: `kr shell install` makes it. The power step does not act where your own command set a
@@ -108,8 +108,8 @@ value, whatever the value, and says nothing of it.
   only in a run at a terminal, where the Enter at the opening is the yes. Under `--yes` and `--json`
   the answer to each of those four steps is no. A step that the run does not take changes nothing
   and prints nothing at a terminal. Under `--json` its outcome reads `skipped` for a step that you
-  skipped, `nothing to do` for one that does not apply on this system (a login item on a server, the
-  boot start on a Mac), and `declined` for the four that `--yes` answers no to. The sign-in and the
+  skipped, and `declined` for the four that `--yes` answers no to. It reads `nothing to do` for a
+  step that does not apply on this system (a login item on a server, the boot start on a Mac). The sign-in and the
   pairing say a line of their own, and an entry in the closing list where they are not done.
 - It never suggests automatic login. A Mac host serves only while someone is signed in.
 - It writes the startup file's block only in the person's home folder, and it follows no link that
@@ -158,10 +158,10 @@ value, whatever the value, and says nothing of it.
 | 4 | `startup` | Runs `kr host startup --set standalone`. A start you chose before, `standalone` or `service`, stays as it is. | runs | runs |
 | 5 | `network` | Runs `kr host network --join`, once: where the record shows it done, the step does nothing. When the command does not finish, it says `network join did not finish. Run kr host network --join`, the closing list holds the command, and the run goes on. | runs | runs |
 | 6 | `start` | Runs `kr host restart`, which starts the host's daemon with no session. No session is stopped: the workers keep running, the new daemon finds them again, and a phone's connection closes until it is up. A daemon that already answers is left as it is, and the step says nothing. Over SSH on a Mac it first says that the start can fail, because a remote shell cannot open the login keychain, and to run `kr setup` in Terminal on the Mac then. A restart that fails ends "failed" with `kr host restart did not finish, so it is not known whether KalaReach runs. Run kr host restart to see why`. | runs | runs |
-| 7 | `login` | On macOS and on a Linux desktop, runs `kr host login-item install`, so that the host starts when you sign in, and says `Login item installed.` A status that cannot be read ends "could not read" and installs nothing. Each state of the item ends as its writer says: `none`, `gone` and `unrecorded` run the install, except that `none` or `gone` where the record shows the item set up before, and an identity is recorded, is left off. The states `changed`, `foreign` and `outdated` are "not done yet", with words that say what is wrong and `kr host login-item status`. The state `elsewhere` is "not done yet" with `the recorded login item is elsewhere. Run kr host login-item status`. No install runs that cannot cure the state. | runs | **no** |
-| 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring does not get it. The step reads `kr host startup` and, where a boot start is chosen or can be made, `kr host linger`, before it changes either. It ends "could not read", with nothing changed, where a read failed: the command, the unit's definition, the record of where the keys are, the question to the user's service manager (its member `manager` is null, with `manager_unread` beside it), the manager's answer whether the unit is enabled (`boot_enabled` is null, with `boot_enabled_unread` beside it), or lingering. Where the keys' record was read and names another place than the owner-only directory, the step ends "not done yet", since an install cannot cure that. Setup does what the writer's remedy says for each of the seven words of the unit's file (see below). | runs | **no** |
+| 7 | `login` | Runs `kr host login-item install` on macOS and on a Linux desktop, so that the host starts when you sign in. It says `Login item installed.` A status that cannot be read ends "could not read" and installs nothing. Each state of the item ends as its writer says: `none`, `gone` and `unrecorded` run the install, except that `none` or `gone` where the record shows the item set up before, and an identity is recorded, is left off. The states `changed`, `foreign` and `outdated` are "not done yet", with words that say what is wrong and `kr host login-item status`. The state `elsewhere` is "not done yet" with `the recorded login item is elsewhere. Run kr host login-item status`. No install runs that cannot cure the state. | runs | **no** |
+| 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring does not get it. The step reads `kr host startup` and, where a boot start is chosen or can be made, `kr host linger`, before it changes either. It ends "could not read", with nothing changed, where a read of the command, the unit's definition, the record of where the keys are, or lingering failed. It ends so too where the question to the user's service manager gave no answer in time (its member `manager` is null, with `manager_unread` beside it). It ends so too where the manager did not say whether the unit is enabled (`boot_enabled` is null, with `boot_enabled_unread` beside it). Where the keys' record was read and names another place than the owner-only directory, the step ends "not done yet", since an install cannot cure that. Setup does what the writer's remedy says for each of the seven words of the unit's file (see below). | runs | **no** |
 | 9 | `linger` | Follows the boot step. It reads the setting when it runs, and if lingering is off, runs `kr host linger --enable`. This will cause the daemon to start when the computer boots, as opposed to when you log in. It never uses `sudo`. Where the system refuses, it says so and names the administrator's command. A setting that the system does not say (`unknown`) ends "could not read", never "off". After a boot start that was made in this run, a read that fails says `nothing further was changed`. The list names this step and the boot start together, and the run takes both or neither. | runs | **no** |
-| 10 | `power` | On every computer, with or without a battery, where no power value is declared, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. It is never set to `battery_too` during setup, but it is set by `kr host power`. A value that you declared stays, `off` too; it is neither "done" nor "not done", and the step says nothing of it. The success line is `Set to stay awake while an agent works (mains power only).` On a computer with no battery it is `Set to stay awake while an agent works.` If the setting cannot be read during setup, it is left alone and the step ends "could not read". Where no running host is known, it reads nothing and says `it needs a running host`. | runs | **no** |
+| 10 | `power` | On every computer, with or without a battery, where no power value is declared, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. It is never set to `battery_too` during setup, but it is set by `kr host power`. A value that you declared stays, `off` too; it is neither "done" nor "not done", and the step says nothing of it. The success line says `Set to stay awake while an agent works (mains power only)`, or, on a computer with no battery, `Set to stay awake while an agent works`. If the setting cannot be read during setup, it is left alone and the step ends "could not read". Where no running host is known, it reads nothing and says `it needs a running host`. | runs | **no** |
 | 11 | `agents` | For `claude` and `codex` found on the search path, runs `kr skill install --agent <agent> --scope user`. An agent is "already connected" only where its status says installed and lists nothing that no longer matches (a hook element that is missing, an older skill); otherwise the install runs again. For Claude Code the run says `Claude Code is connected.`; for Codex it says `Codex is connected. Open Codex once and trust its hooks.` Each agent has its own line. An agent whose status cannot be read says `<Agent>: could not read. Run <status command> to see why`. Where one agent was connected and another could not be read, the step ends "partly done" and says `nothing further was changed`. Where no running host is known, the step says `it needs a running host`. The installer's own lines show only where it fails; under `--yes` they show as it runs. If the setup command is run with `--json`, the installer will not report a next step, but `kr skill install --json` will. | runs | runs |
 | 12 | `account` | Reads `kr account show --json`, but only where a running host is known. A computer that is signed in and holds the relay's right is "already done"; so is one whose host uses another service as its relay, which needs no account. An account that the configuration withholds is never "already done". Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Where the first read gives no answer or an answer that setup cannot read, the step ends "could not read", shows the first line that the command wrote on its errors, names `kr account show` and starts no sign-in. Otherwise it starts `kr account sign-in` with no question and waits until you are signed in, up to ten minutes. See below. | runs, waits | stops |
 | 13 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. It reads the list of devices when it runs. Where the list cannot be read, or an entry of it lacks `grant_expired`, it ends "could not read" and starts no pairing. Where a paired device's access has ended, it is "not done yet", says to run `kr pair` and starts none. Where no running host is known, it reads no list and says `it needs a running host`. See below. | runs | stops |
@@ -222,8 +222,8 @@ running host`.
 
 A computer that is signed in and holds the relay's right is "already done", and setup starts
 nothing. Each of the following leaves the step "not done yet" and starts nothing: a configuration
-that allows no sign-in, a signed-in host that presents no account (an account that the
-configuration withholds is never "already done"), an account without the relay's right. A first
+that allows no sign-in, a signed-in host that presents no account, an account without the relay's
+right. An account that the configuration withholds is never "already done". A first
 read that gives no answer (the daemon does not answer), or an answer that setup cannot read, ends
 "could not read": the step shows the first line that the command wrote on its errors and starts
 nothing. For each "not done yet" of the others, the step's own line says what to put right first.
@@ -261,11 +261,11 @@ Setup then says one of these, and waits unless the last says otherwise:
 
 - Where a page opened and you can see it: `Sign in on the browser page that opened. Setup goes on
   when you are signed in, or after ten minutes.`
-- If that is not the case, a message like the following will be displayed: `Open this address in a
-  browser to sign this computer in: <address>` Then it says `Setup goes on when you are signed in,
-  or after ten minutes.` This form of operation is also chosen if there is no display on the computer where you are trying
-  to sign in (e. g. when you are operating a remote shell), or if the attempt to start a browser
-  does not give a positive answer (e. g. because there is no display).
+- Where no page opened that you can see, setup shows the address. That is also the case where the
+  computer has no display, for example in a remote shell, and where the attempt to start a browser
+  did not give a positive answer. The line reads `Open this address in a browser to sign this
+  computer in: <address>`. Then setup says `Setup goes on when you are signed in, or after ten
+  minutes.`
 - Where the command failed, was ended at its limit, or its answer is not the one that setup
   expects, setup has no address. Once a read shows the sign-in waiting for the browser, setup says
   ``A sign-in is open, but setup has no address for it. Run `kr account sign-in` for a new one, then
@@ -319,8 +319,8 @@ paired and its access has not ended, the step is "already done". A device whose 
 ended. Run kr pair` and starts no pairing by itself. More devices are paired by `kr pair`. Where no
 running host is known, setup reads no list: the step says `it needs a running host` and starts no
 pairing. Where the list cannot be read (the command fails, its answer is not the list of devices,
-or an entry of it lacks `grant_expired`), the step ends "could not read", shows the first line that
-the read wrote on its errors, starts no pairing and names `kr device list` and `kr pair`.
+or an entry of it lacks `grant_expired`), the step ends "could not read". It shows the first line
+that the read wrote on its errors, starts no pairing and names `kr device list` and `kr pair`.
 
 If you don't already have a device paired, instead of waiting for you to press enter, setup will
 print `Get the app on your phone: reach.kala.to/tester` and then run `kr pair` at once. It comes
@@ -506,8 +506,8 @@ the block's. [remove.md](remove.md) shows how to take the block out by hand.
 ## The record
 
 Setup keeps `setup.json` in the host's state directory: the steps whose work stands, each with the
-word of its outcome, and the files of the path step: those that hold the block, and those that the
-record names and that stay off. It is a summary for the person and for
+word of its outcome. It also keeps the files of the path step: those that hold the block, and those
+that the record names and that stay off. It is a summary for the person and for
 "already done". Nothing removes by it: each integration keeps a record of its own, and a removal
 finds the search path block by its two marker lines.
 
