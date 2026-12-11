@@ -1,8 +1,8 @@
 //! `kr setup`: the guided first run of a host.
 //!
-//! A run in a terminal first lists what it will do and asks once; then every step runs with no
-//! question, each one skippable and each one reading what is already done first, so that a second
-//! run changes nothing. It runs as the
+//! A run in a terminal first lists what it can do and asks once; then every step runs with no
+//! question, each one skippable and each one reading what is already done, and what was turned off,
+//! at its own time, so that a second run changes nothing. It runs as the
 //! person's own user and never as root. Where a step needs one of this program's own commands, it
 //! runs that command as a child, with one fixed argument list, through the [`steps::Surface`]
 //! seam. The child is the `kr` of this very release, so that the command a step runs is the one
@@ -390,11 +390,16 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         .iter()
         .filter(|(_, outcome)| outcome.fails())
         .count();
+    // A step that is not done, or whose state could not be read, takes 'ready' away. The sign-in and
+    // the pairing are the person's own acts and may come later: they are named below instead.
     let pending = results
         .iter()
         .filter(|(step, outcome)| {
             !matches!(step, Step::Account | Step::Pair)
-                && matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_))
+                && matches!(
+                    outcome,
+                    Outcome::Pending(_) | Outcome::Blocked(_) | Outcome::CouldNotRead(_)
+                )
         })
         .count();
     let mut words = vec![Shown::said("")];
@@ -424,9 +429,8 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
             "KalaReach is ready. Type kr to start a session.",
         ));
     }
-    if let Some(line) = plan::account_later(results) {
-        words.push(line);
-    }
+    words.extend(plan::account_later(results));
+    words.extend(plan::pair_later(results));
     words.push(Shown::said(
         "To change a choice later, see kr setup --help.",
     ));
@@ -1092,9 +1096,39 @@ mod closing {
                 "",
                 "KalaReach is ready. Type kr to start a session.",
                 "To use your phone from another network, run `kr account sign-in`.",
+                "To pair your phone, run `kr pair`.",
                 "To change a choice later, see kr setup --help."
             ]
         );
+    }
+
+    /// A step that could not read its state, or is not done, takes 'ready' away; a step that was
+    /// skipped, kept, left off or not applicable never does.
+    #[test]
+    fn only_a_step_that_is_not_done_or_could_not_read_takes_ready_away() {
+        for step in [
+            Outcome::Pending(Shown::said("later")),
+            Outcome::CouldNotRead(Shown::said("why")),
+        ] {
+            let said = said(&[(Step::Check, Outcome::Done), (Step::Power, step)]);
+            assert!(
+                said.iter().all(|line| !line.contains("is ready")),
+                "{said:?}"
+            );
+        }
+        for step in [
+            Outcome::Skipped,
+            Outcome::Kept,
+            Outcome::LeftOff(Shown::said("off")),
+            Outcome::NotNeeded,
+            Outcome::AlreadyDone,
+        ] {
+            let said = said(&[(Step::Check, Outcome::Done), (Step::Power, step)]);
+            assert!(
+                said.iter().any(|line| line.contains("is ready")),
+                "{said:?}"
+            );
+        }
     }
 
     /// A run that has a step that failed, or that could not finish, says what is left and does not

@@ -206,6 +206,27 @@ pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
             Outcome::Skipped | Outcome::Pending(_) => Some(Shown::said(
                 "To use your phone from another network, run `kr account sign-in`.",
             )),
+            Outcome::CouldNotRead(_) => Some(Shown::said(
+                "Where the sign-in stands is not known: run `kr account show` to see why, then `kr account sign-in`.",
+            )),
+            Outcome::Blocked(words) => Some(words.clone()),
+            _ => None,
+        }
+    })
+}
+
+/// The sentence that ends a run in which the pairing step did not pair a phone: it names the next
+/// command. Where something else comes first (the host has not started) it is the step's own words.
+#[must_use]
+pub fn pair_later(results: &[(Step, Outcome)]) -> Option<Shown> {
+    results.iter().find_map(|(step, outcome)| {
+        if *step != Step::Pair {
+            return None;
+        }
+        match outcome {
+            Outcome::Pending(_) | Outcome::CouldNotRead(_) => {
+                Some(Shown::said("To pair your phone, run `kr pair`."))
+            }
             Outcome::Blocked(words) => Some(words.clone()),
             _ => None,
         }

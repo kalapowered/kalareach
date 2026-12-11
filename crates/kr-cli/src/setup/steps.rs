@@ -1019,7 +1019,15 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
     if let Some(reason) = failed {
         Outcome::Failed(reason)
     } else if let Some(call) = unread_call {
-        unread(&call)
+        if connected > 0 {
+            // An agent was connected above: the words never say that nothing was changed.
+            Outcome::CouldNotRead(shown!(
+                "what is already done is not known for every agent, so nothing further was changed. Run `{}` to see why",
+                call.shows()
+            ))
+        } else {
+            unread(&call)
+        }
     } else if connected > 0 {
         Outcome::Done
     } else {
