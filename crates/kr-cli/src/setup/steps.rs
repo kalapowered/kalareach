@@ -938,13 +938,23 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
                     "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
                 ));
-                let words = Words::then_setup(reason);
+                let holdable = path::block(profile.syntax, &host.kr_directory).is_some();
+                let words = if holdable {
+                    Words::then_setup(reason)
+                } else {
+                    Words::plain(reason)
+                };
                 // A file that this run wrote stands, whatever the next one came to.
-                return Outcome::Failed(if wrote == 0 {
+                let words = if wrote == 0 {
                     words
                 } else {
                     words.after_a_change()
-                });
+                };
+                return if holdable {
+                    Outcome::Failed(words)
+                } else {
+                    Outcome::ByHand(words)
+                };
             }
         }
     }

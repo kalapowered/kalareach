@@ -266,7 +266,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
         _ => {
             return Err(shown!(
                 "{} has a mark of setup's block that stands alone, twice or out of order, so setup \
-                 writes nothing there: take the marked lines out by hand, then run setup again",
+                 writes nothing there: take the marked lines out by hand",
                 Shown::root(&profile.file)
             ));
         }
@@ -280,8 +280,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
     if find_block(&without_carriage_returns(bytes), &block).len() == 1 {
         return Ok(Held::Another(shown!(
             "{} holds setup's block for {}, but the line ends of the block were changed: set the \
-             line ends of the block's lines back to a line feed alone, or take the block out, then \
-             run setup again",
+             line ends of the block's lines back to a line feed alone, or take the block out",
             Shown::root(&profile.file),
             Shown::root(directory)
         )));
@@ -303,7 +302,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
     Ok(Held::Another(match other {
         Some(other) => shown!(
             "{} holds setup's block for {}, not for {}: change the line between its marks to `{}`, \
-             or take the block out, then run setup again",
+             or take the block out",
             Shown::root(&profile.file),
             Shown::root(Path::new(other)),
             Shown::root(directory),
@@ -311,7 +310,7 @@ pub fn holds(bytes: &[u8], profile: &Profile, directory: &Path) -> Result<Held, 
         ),
         None => shown!(
             "{} holds lines between setup's marks that are not setup's block for {}: change the \
-             line between the marks to `{}`, or take the block out, then run setup again",
+             line between the marks to `{}`, or take the block out",
             Shown::root(&profile.file),
             Shown::root(directory),
             to_write
@@ -738,7 +737,7 @@ fn lock(profile: &Profile, file: &File) -> Result<(), Shown> {
         }
     }
     Err(shown!(
-        "{} is in use by another run of setup: wait for it, then run setup again",
+        "{} is in use by another run of setup: wait for it",
         Shown::root(&profile.file)
     ))
 }

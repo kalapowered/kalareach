@@ -182,7 +182,10 @@ impl Words {
     /// right.
     #[must_use]
     pub fn then_setup(text: Shown) -> Self {
-        Self::of(Some(text), vec![Shown::said("kr setup")])
+        Self::of(
+            Some(shown!("{}. Then run `{}` again.", text, "kr setup")),
+            vec![Shown::said("kr setup")],
+        )
     }
 
     /// The words of a step that needs a running host and has none: the host's restart, then the

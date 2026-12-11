@@ -4766,6 +4766,54 @@ fn a_file_that_is_not_a_small_regular_file_is_refused() {
 }
 
 #[test]
+fn a_path_failure_that_a_second_run_can_cure_names_the_run_in_its_words_and_one_that_it_cannot_does_not()
+ {
+    let sentence = "Then run `kr setup` again.";
+    for (name, profile) in [
+        (
+            "a lone mark",
+            format!("{ORIGINAL}{}\nexport KEEP=1\n", path::BEGIN),
+        ),
+        (
+            "another block",
+            format!("{ORIGINAL}{}\necho hello\n{}\n", path::BEGIN, path::END),
+        ),
+    ] {
+        let world = World::new();
+        fs::write(world.zshrc(), profile).expect("a profile");
+        let results = execute(
+            &world.with_everything(),
+            &only(&[Step::Path], false),
+            &Stand::new(),
+            &mut Record::default(),
+        );
+        let found = outcome(&results, Step::Path);
+        assert!(found.unfinished(), "{name}: {found:?}");
+        let words = found.words().expect("words").said();
+        assert!(words.ends_with(sentence), "{name}: {words}");
+        assert_eq!(words.matches(sentence).count(), 1, "{name}: {words}");
+        assert_eq!(next_commands(&results), ["kr setup"], "{name}");
+    }
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.kr_directory = PathBuf::from("/opt/kr:bin");
+    let results = execute(
+        &host,
+        &only(&[Step::Path], false),
+        &Stand::new(),
+        &mut Record::default(),
+    );
+    let found = outcome(&results, Step::Path);
+    assert!(
+        matches!(found, Outcome::ByHand(_)) && !found.unfinished() && !found.fails(),
+        "{found:?}"
+    );
+    let words = found.words().expect("words").said();
+    assert!(!words.contains("kr setup"), "{words}");
+    assert!(next_commands(&results).is_empty(), "{results:?}");
+}
+
+#[test]
 fn a_lone_begin_mark_gets_no_second_block() {
     let world = World::new();
     let lone = format!("{ORIGINAL}{}\nexport KEEP=1\n", path::BEGIN);
