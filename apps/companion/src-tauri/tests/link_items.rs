@@ -41,6 +41,11 @@ const ADDRESS: &str = "https://example.com/reports/latest";
 /// The line the page draws for [`ADDRESS`].
 const DRAWN: &str = "example.com/reports/latest";
 
+/// When the items in these cases end: far ahead of the clock, as a pending item's end is. The desk
+/// lets go of an entry once the clock is a day past the end of its item, so an end in the past would
+/// drop the entry, and what its open stood in, at the next view.
+const ENDS_AT_MS: u64 = 4_000_000_000_000;
+
 fn item_id() -> QuestionId {
     QuestionId::new(Uuid::from_bytes([7; 16]))
 }
@@ -69,7 +74,7 @@ fn item(worker: &ScriptedWorker, revision: u64, state: QuestionState, address: &
             agent_binding_revision: Nullable::null(),
         },
         created_at_ms: TimestampMs::new(1_000),
-        expires_at_ms: TimestampMs::new(1_000 + 86_400_000),
+        expires_at_ms: TimestampMs::new(ENDS_AT_MS),
         answer: Nullable::null(),
         resolved_at_ms: Nullable::null(),
         item: Nullable::some(QuietItem::Link {
@@ -453,6 +458,50 @@ async fn a_new_view_of_an_item_whose_open_was_taken_says_so() {
         opened_so_far(&opened).len(),
         1,
         "a new view never makes an open that was taken idle again"
+    );
+}
+
+/// The computer lists the item again at a new revision with another address: a view of it after an
+/// open the platform took is still the outcome `consumed`, and no press opens the new address.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_of_an_item_whose_open_was_taken_says_so_at_a_new_revision_and_address() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let opened = opener(&page, HandOff::Taken);
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, _told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    let asked = press(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    let end = the_end_arrives(&worker, &mut link, 2).await;
+    link.refuse(&end, "the item cannot be ended").await;
+    let first = answered(asked).await.expect("the open's answer");
+    assert_eq!(first["outcome"], "opened", "{first}");
+    assert_eq!(first["ended"], false, "{first}");
+    let moved = item(
+        &worker,
+        3,
+        QuestionState::Pending,
+        "https://example.com/reports/other",
+    );
+    let again = page.call("link_item_view", params(&worker, 3));
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(moved)).await;
+    let told = answered(again).await.expect("the facts or a refusal");
+    assert_eq!(
+        told,
+        json!({ "outcome": "consumed" }),
+        "an item whose open was taken is told as that outcome alone at a new revision"
+    );
+    let second = answered(page.call(
+        "link_item_open",
+        open_params(&worker, 3, "example.com/reports/other"),
+    ))
+    .await
+    .expect("the open's answer");
+    assert_eq!(second["refusal"]["kind"], "busy", "{second}");
+    assert_eq!(
+        opened_so_far(&opened).len(),
+        1,
+        "no view of an item whose open was taken makes it idle again"
     );
 }
 
