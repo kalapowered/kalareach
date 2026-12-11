@@ -1672,6 +1672,70 @@ mod projection_tests {
         }
     }
 
+    /// An update says that the session gave rows up only to a client that may look above the screen.
+    /// Any other is told that none were, as it is told the live top for the oldest row, so that it
+    /// learns nothing of the rows above the screen.
+    #[test]
+    fn an_update_says_rows_were_given_up_only_to_a_client_that_may_look_above_the_screen() {
+        let engine = engine();
+        let delta = kr_term::snapshot::Delta {
+            base_cursor: 0,
+            next_cursor: 1,
+            projection_generation: 1,
+            rows: Vec::new(),
+            cursor: kr_term::snapshot::CursorState {
+                col: 1,
+                row: 0,
+                visible: true,
+                style: 1,
+                pending_wrap: false,
+            },
+            modes: Vec::new(),
+            hyperlinks: Vec::new(),
+            margins: None,
+            rendition: None,
+            tab_stops: None,
+            charsets: None,
+            title: None,
+            title_stack: None,
+            keyboard: None,
+            palette: None,
+            dimensions: None,
+            saved_cursors: None,
+            hyperlink: None,
+        };
+        let window = engine.anchored_viewport(Window::live(dimensions(80, 24)));
+        for (scope, expected) in [
+            (crate::render::Scope::WholeScreen, true),
+            (crate::render::Scope::LiveScreenAndRowsAbove, true),
+            (crate::render::Scope::LiveScreen, false),
+            (crate::render::Scope::PreviewedScreen, false),
+        ] {
+            let Ok(crate::snapshot::Owed::Update(update)) = crate::snapshot::advance(
+                &delta,
+                kr_term::snapshot::ActiveBuffer::Primary,
+                window,
+                700,
+                40,
+                true,
+                false,
+                scope,
+                None,
+            ) else {
+                panic!("a moved cursor is an update: {scope:?}");
+            };
+            let carried = update
+                .events
+                .iter()
+                .find_map(|outgoing| match &outgoing.event {
+                    kr_protocol::projection::ProjectionEvent::Delta(delta) => Some(delta),
+                    _ => None,
+                })
+                .expect("the update carries a delta");
+            assert_eq!(carried.evicted, expected, "{scope:?}");
+        }
+    }
+
     /// KR-REQ-08.79: a screen that fits arrives whole, however unevenly its content is spread.
     ///
     /// The bound is on the whole installation, not on each row's share of it. One long row among

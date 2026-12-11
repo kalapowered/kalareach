@@ -433,6 +433,9 @@ pub fn install(
     } else {
         screen_top_row
     })?;
+    // Whether the session has given rows up is told on the same terms: a client that may not look
+    // above the screen is told that none were, so it learns nothing of the rows above it.
+    let evicted = scope.shows_the_rows_above() && snapshot.evicted;
     let inactive_oldest = wire::row_id(snapshot.inactive_oldest_retained_row)?;
     let mut events = vec![
         outgoing(ProjectionEvent::Reset(ProjectionReset {
@@ -477,7 +480,7 @@ pub fn install(
             hyperlink: wire::hyperlink_within(snapshot.hyperlink.as_ref(), scope),
             palette: wire::palette(&snapshot.palette),
             oldest_retained_row: oldest,
-            evicted: snapshot.evicted,
+            evicted,
             degraded,
         }))),
     ];
@@ -577,6 +580,7 @@ pub fn install(
         generation,
         cursor,
         oldest,
+        evicted,
         inactive_oldest,
     );
     let mut margin = 0_usize;
@@ -630,6 +634,7 @@ pub fn install(
             generation,
             cursor,
             oldest,
+            evicted,
             inactive_oldest,
         );
         if !anything_left {
@@ -724,6 +729,7 @@ fn paged(
     generation: u64,
     cursor: u64,
     oldest: U64,
+    evicted: bool,
     inactive_oldest: U64,
 ) -> Vec<ProjectionRowPage> {
     let mut pages = Vec::new();
@@ -734,7 +740,7 @@ fn paged(
         // are the whole of that screen, or to keep rows that are gone, and which of those it is
         // changes with every buffer switch.
         let (page_oldest, page_evicted) = if *buffer == wire::buffer(snapshot.active_buffer) {
-            (oldest, snapshot.evicted)
+            (oldest, evicted)
         } else {
             (inactive_oldest, snapshot.inactive_evicted)
         };
@@ -759,7 +765,7 @@ fn paged(
             buffer: wire::buffer(snapshot.active_buffer),
             rows: Vec::new(),
             oldest_retained_row: oldest,
-            evicted: snapshot.evicted,
+            evicted,
             more: true,
         });
     }
@@ -884,7 +890,8 @@ pub fn advance(
         } else {
             screen_top_row
         })?,
-        evicted,
+        // And that none were given up, for the same client.
+        evicted: evicted && scope.shows_the_rows_above(),
         degraded,
     };
     // The whole message, measured, and not only its rows. A delta carries the state that changed

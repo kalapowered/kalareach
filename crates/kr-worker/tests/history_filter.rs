@@ -518,6 +518,79 @@ fn the_oldest_row_a_caller_is_told_is_the_live_top_unless_it_may_look_above_the_
     }
 }
 
+/// A shell that printed more lines than a session keeps: its oldest rows are given up.
+fn engine_that_has_given_rows_up() -> TerminalEngine {
+    let mut engine = TerminalEngine::new(
+        dimensions(80, 24),
+        std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+    )
+    .expect("a canonical grid");
+    let mut stream = Vec::new();
+    for line in 0..3_600 {
+        stream.extend_from_slice(format!("shell line {line}\r\n").as_bytes());
+    }
+    engine.feed(0, &stream, LaneGate::default());
+    engine
+}
+
+/// What the header of the installation of the live screen of a session that has given rows up says
+/// of it, and what each of its pages says, for a caller drawn `scope`.
+fn told_whether_rows_were_given_up(scope: Scope) -> (bool, Vec<bool>) {
+    let mut engine = engine_that_has_given_rows_up();
+    let events = installed_events(&mut engine, Window::live(dimensions(80, 24)), scope);
+    let mut header = None;
+    let mut pages = Vec::new();
+    for event in &events {
+        match event {
+            ProjectionEvent::Snapshot(snapshot) => header = Some(snapshot.evicted),
+            ProjectionEvent::Rows(page) => pages.push(page.evicted),
+            _ => {}
+        }
+    }
+    (header.expect("a header"), pages)
+}
+
+/// A caller that may look above the screen is told that the session gave rows up, by its header and
+/// by every page: the other cases of this kind hold only because the session did.
+#[test]
+fn a_caller_that_may_look_above_the_screen_is_told_that_rows_were_given_up() {
+    for scope in [Scope::WholeScreen, Scope::LiveScreenAndRowsAbove] {
+        let (header, pages) = told_whether_rows_were_given_up(scope);
+        assert!(header, "the header of {scope:?} says rows were given up");
+        assert!(!pages.is_empty(), "the screen of {scope:?} has pages");
+        assert!(
+            pages.iter().all(|evicted| *evicted),
+            "and so does every page of {scope:?}: {pages:?}"
+        );
+    }
+}
+
+/// A caller shown the live screen alone is told that no rows were given up, as it is told the live
+/// top for the oldest row: it learns nothing of the rows above the screen.
+#[test]
+fn a_caller_shown_the_live_screen_alone_is_not_told_that_rows_were_given_up() {
+    let (header, pages) = told_whether_rows_were_given_up(Scope::LiveScreen);
+    assert!(!header, "the header says none were");
+    assert!(!pages.is_empty(), "the screen has pages");
+    assert!(
+        pages.iter().all(|evicted| !*evicted),
+        "and so does every page: {pages:?}"
+    );
+}
+
+/// A caller shown a previewed screen is told that no rows were given up, as it is told the live top
+/// for the oldest row: it learns nothing of the rows above the screen.
+#[test]
+fn a_caller_shown_a_previewed_screen_is_not_told_that_rows_were_given_up() {
+    let (header, pages) = told_whether_rows_were_given_up(Scope::PreviewedScreen);
+    assert!(!header, "the header says none were");
+    assert!(!pages.is_empty(), "the screen has pages");
+    assert!(
+        pages.iter().all(|evicted| !*evicted),
+        "and so does every page: {pages:?}"
+    );
+}
+
 /// KR-REQ-10.50: what the terminal shows after an invitation exists is visible to a live-only
 /// viewer, and a buffer that stays hidden stays excluded until the terminal actually shows it.
 /// While an application holds the alternate buffer the viewer is drawn that and nothing of what
