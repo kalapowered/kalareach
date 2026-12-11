@@ -2581,8 +2581,8 @@ async fn a_take_only_where_the_lease_is_free_quotes_the_epoch_it_read() {
 }
 
 /// KR-REQ-13.18: a holder in the view's read ends a take only where the lease is free with no acquire
-/// at all, in the words of the session's refusal of a stale epoch; the person's own take, which names
-/// no condition, still takes the input from that holder.
+/// at all, in the holder's words; the person's own take, which names no condition, still takes the
+/// input from that holder.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_shows_a_holder() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
@@ -2600,7 +2600,7 @@ async fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_sho
         .await;
     assert_eq!(
         refused["control"]["ended"],
-        "This view cannot take control: the input lease has moved on"
+        "Another connection holds this terminal's input."
     );
     assert!(
         link.quiet_for(QUIET).await,
