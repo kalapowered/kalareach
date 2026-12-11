@@ -115,10 +115,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   const controls = useRef<HTMLDivElement | null>(null)
   const [closing, setClosing] = useState(false)
   const pressed = useRef(false)
-  // Which time the sheet has been open: each close of it ends the time, so that an outcome that comes
-  // after the person left the sheet (by the platform's Back, while the close was out) is told from one
-  // that comes while they are in it. A dismissal ends it at once; the cleanup ends it for any other close
-  // of the sheet, and for an unmount.
+  // Which time the sheet has been open: the cleanup of the layout effect below ends it at each close of
+  // the sheet and at each removal, so that an outcome that comes after the person left the sheet (by the
+  // platform's Back, while the close was out) is told from one that comes while they are in it.
   const sitting = useRef(0)
   useLayoutEffect(() => {
     if (!open) return undefined
@@ -177,8 +176,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   // close is on its way: the person has not dismissed what is being asked of the host. The platform's
   // Back is not held: it closes the sheet, and the outcome of the close is said in passing.
   const shut = (): void => {
-    // The sitting ends here, at the dismissal itself: an answer that comes before the sheet is drawn
-    // closed is already the answer of a sheet that was left.
+    // The stack commits a Back's close before it returns, so the cleanup of the layout effect above ends
+    // the sitting in that commit. This increment ends it at the dismissal itself, a moment before; no
+    // answer can come between the two, so it is a second guard with no effect of its own.
     sitting.current += 1
     setOpen(false)
   }
