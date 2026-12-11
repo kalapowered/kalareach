@@ -18,7 +18,7 @@
  * when the keyboard goes or the room is.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CommitButton } from '../../components/ui'
 import { CHIPS_NAME, chipName } from './launch-chips'
@@ -116,6 +116,7 @@ export function LaunchChips({
   const wanted = offers !== null
   // What stands in the row's place now decides the settle time of a press and what a press must meet again at its
   // release: see `useStartPress`.
+  const wordsId = useId()
   const stands: RowStands = offers === null || gives ? 'none' : needsControl ? 'place' : 'row'
   const guard = useStartPress({
     stands,
@@ -193,6 +194,8 @@ export function LaunchChips({
   }, [offers, gives])
   if (offers === null || gives) return null
   const size = Math.max(LEAST_TARGET, target)
+  // A dimmed start says what it waits for, in the words of the switch that gives the control, where control is not held.
+  const waits = needsControl && !input.typing
   return (
     <div className="launch-chips" data-testid="launch-chips" data-needs-control={needsControl ? '' : undefined}>
       <div className="launch-chips-row" role="group" aria-label={CHIPS_NAME} ref={row}>
@@ -202,8 +205,7 @@ export function LaunchChips({
             data-offer={offer.plugin_id}
             disabled={!chips.lit || needsControl}
             guard={guard}
-            // The words of the switch that gives the control: a dimmed start says what it waits for.
-            aria-description={needsControl && !input.typing ? 'Take control' : undefined}
+            aria-describedby={waits ? wordsId : undefined}
             style={{ minBlockSize: size }}
             onCommit={() => {
               const held = row.current?.contains(document.activeElement) === true
@@ -214,6 +216,11 @@ export function LaunchChips({
           </CommitButton>
         ))}
       </div>
+      {waits ? (
+        <span className="visually-hidden" id={wordsId}>
+          Take control
+        </span>
+      ) : null}
     </div>
   )
 }

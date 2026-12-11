@@ -948,7 +948,7 @@ test.describe('the foot under a thumb', () => {
     const start = page.getByRole('button', { name: 'Start Claude Code' })
     await expect(start).toBeDisabled()
     // Each dimmed control says what it waits for, in the words of the switch that gives the control.
-    await expect(start).toHaveAttribute('aria-description', 'Take control')
+    await expect(start).toHaveAccessibleDescription('Take control')
     const frame = page.getByTestId('launch-chips')
     const before = await frame.boundingBox()
     expect(before?.height ?? 0, 'the row is drawn before control, with a control’s height').toBeGreaterThanOrEqual(44)
@@ -959,7 +959,7 @@ test.describe('the foot under a thumb', () => {
     expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
     await takeControl(page)
     await expect(start).toBeEnabled()
-    await expect(start).not.toHaveAttribute('aria-description')
+    await expect(start).not.toHaveAttribute('aria-describedby')
     const after = await frame.boundingBox()
     for (const side of ['x', 'y', 'width', 'height'] as const) {
       expect(after?.[side] ?? Number.NaN, `the row's ${side} through the take`).toBeCloseTo(before?.[side] ?? Number.NaN, 0)

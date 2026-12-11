@@ -262,7 +262,7 @@ describe('the row of agent controls', () => {
     for (const control of controls) {
       expect(control).toBeDisabled()
       // Each says what it waits for, in the words of the switch that gives the control.
-      expect(control.getAttribute('aria-description')).toBe('Take control')
+      expect(control).toHaveAccessibleDescription('Take control')
       fireEvent.keyDown(control, { key: 'Enter' })
       fireEvent.keyUp(control, { key: 'Enter' })
       fireEvent.click(control)
@@ -295,7 +295,7 @@ describe('the row of agent controls', () => {
     })
     for (const control of before) {
       expect(control).toBeEnabled()
-      expect(control.hasAttribute('aria-description')).toBe(false)
+      expect(control.hasAttribute('aria-describedby')).toBe(false)
     }
     // A press that begins at once, with no settle time: the control is the one that the person aimed at.
     tap(before[1])
@@ -363,7 +363,7 @@ describe('the row of agent controls', () => {
     for (const control of controls) {
       expect(control).toBeDisabled()
       // Control is held here, so the words of the switch that gives it would be false.
-      expect(control.hasAttribute('aria-description')).toBe(false)
+      expect(control.hasAttribute('aria-describedby')).toBe(false)
     }
     host.now.reading = READY()
     view.redraw({ typing: true, controlState: 'controlling', stamp: 1 })
