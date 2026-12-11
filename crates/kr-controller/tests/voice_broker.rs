@@ -796,6 +796,16 @@ async fn seen_after_the_scopes_were_read(broker: &Broker) -> Vec<Seen> {
     .expect("the host reads which scopes the service offers")
 }
 
+/// How many requests for a token that lists this computer the host's account has been asked for.
+fn machine_publish_asks(host: &net_support::Host) -> usize {
+    host.controller()
+        .host_account()
+        .token_scopes_asked()
+        .iter()
+        .filter(|scope| scope.as_str() == "machine.publish")
+        .count()
+}
+
 /// The browser coming back to the daemon with `code`, as the service sends it on to the address
 /// the sign-in named. Returns the page the daemon answered with.
 async fn browser_answers(redirect_address: &str, authorise_url: &str, code: &str) -> String {
@@ -1061,15 +1071,23 @@ async fn a_host_whose_document_names_a_broker_brokers_a_call_through_it() {
         .expect("the start request");
     // The host's keeper of the account's list makes one read of the service's public metadata
     // when the host signs in, to learn which scopes the service offers: a GET with no body, no
-    // authorization and no signature. Every other request carries the signed-in account's token.
+    // authorization and no signature. Every request to that path is held to that shape, whatever it
+    // carries; every other request carries the signed-in account's token.
     let token = format!("Bearer {}", broker.access(1));
-    let (reads, others): (Vec<&Seen>, Vec<&Seen>) =
-        seen.iter().partition(|request| is_the_public_read(request));
+    let (to_the_metadata, others): (Vec<&Seen>, Vec<&Seen>) = seen
+        .iter()
+        .partition(|request| request.path == OFFERED_SCOPES_PATH);
     assert!(
-        reads.len() <= 1,
-        "the host read the service's public metadata {} times",
-        reads.len()
+        to_the_metadata.len() <= 1,
+        "the host sent {} requests to the service's public metadata",
+        to_the_metadata.len()
     );
+    for request in to_the_metadata {
+        assert!(
+            is_the_public_read(request),
+            "a request to the service's public metadata was not the public read: {request:?}"
+        );
+    }
     for request in others {
         assert_eq!(
             request.authorization.as_deref(),
@@ -3364,6 +3382,11 @@ async fn a_start_that_meets_an_account_being_changed_waits_and_is_refused_when_t
                     .all(|request| !request.path.starts_with("/api/voice/sessions")),
                 "nothing reached the broker while the account was being changed"
             );
+            assert_eq!(
+                machine_publish_asks(&host),
+                1,
+                "a second token for the listing scope was asked before the identity was released"
+            );
             identity.release();
         };
         let (started, ()) = tokio::join!(start, release);
@@ -3429,6 +3452,11 @@ async fn a_start_that_meets_an_account_being_changed_waits_and_is_made_under_the
                     .iter()
                     .all(|request| !request.path.starts_with("/api/voice/sessions")),
                 "nothing reached the broker while the account was being changed"
+            );
+            assert_eq!(
+                machine_publish_asks(&host),
+                1,
+                "a second token for the listing scope was asked before the identity was released"
             );
             identity.release();
         };
