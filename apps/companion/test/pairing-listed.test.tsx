@@ -93,13 +93,14 @@ function start(controls: FakeHostControls, port: HostPort): void {
 }
 
 describe('a read of the account’s computers that is out when the account signs out', () => {
-  it('draws nothing of its late answer, for the account that signed out or for another that signed in', async () => {
+  it('draws nothing of a late answer, for no account at all and for another that signed in after the read began', async () => {
     const { port, controls } = fakeHost()
     controls.account.holdMachines()
     start(controls, port)
     await waitFor(() => {
       expect(controls.account.machineReads).toBe(1)
     })
+    // The account signs out while its read is out: the read answers late, and no account shows rows.
     act(() => {
       controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
     })
@@ -110,27 +111,25 @@ describe('a read of the account’s computers that is out when the account signs
       await Promise.resolve()
     })
     expect(screen.queryByTestId('listed-section')).toBeNull()
-  })
-
-  it('draws nothing of its late answer for another sign-in that began after it', async () => {
-    const { port, controls } = fakeHost()
-    controls.account.holdMachines()
-    start(controls, port)
-    await waitFor(() => {
-      expect(controls.account.machineReads).toBe(1)
-    })
-    act(() => {
-      controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
-    })
+    // Another account signs in and signs out while its own read is out, and a third signs in.
     act(() => {
       controls.account.set({ ...SIGNED_IN, generation: 'grant-2' })
     })
     await waitFor(() => {
       expect(controls.account.machineReads).toBe(2)
     })
-    // The first sign-in's read answers while the second's is out: its rows are not shown for it.
     act(() => {
-      controls.account.answerMachines(0, listing([OTHER]))
+      controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
+    })
+    act(() => {
+      controls.account.set({ ...SIGNED_IN, generation: 'grant-3' })
+    })
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(3)
+    })
+    // The second account's read answers while the third's is out: its rows are not shown for the third.
+    act(() => {
+      controls.account.answerMachines(1, { state: 'listed', generation: 'grant-2', rows: [OTHER] })
     })
     await act(async () => {
       await Promise.resolve()
@@ -138,7 +137,7 @@ describe('a read of the account’s computers that is out when the account signs
     expect(screen.queryByTestId('listed-section')).toBeNull()
     const later: ListedComputer = { ...OTHER, reference: 'listed-reference-2', platform: 'Windows' }
     act(() => {
-      controls.account.answerMachines(1, { state: 'listed', generation: 'grant-2', rows: [later] })
+      controls.account.answerMachines(2, { state: 'listed', generation: 'grant-3', rows: [later] })
     })
     expect(await screen.findByTestId('listed-host')).toHaveTextContent('Windows · Not paired on this computer')
     expect(screen.getAllByTestId('listed-host')).toHaveLength(1)
@@ -457,21 +456,35 @@ describe('what a computer says after a remove that did not go', () => {
     expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
   })
 
-  it('leaves no line of the old row when the account signs out before the fresh list answers', async () => {
+  it('leaves no line and no dimming of the old row for another account whose list holds the same reference', async () => {
     const { port, controls } = fakeHost()
     controls.account.setRemoval({ state: 'failed' })
     await startHeld(controls, port, [OTHER])
     await removeOnly(controls)
+    // The account signs out before the fresh list answers, and another account signs in.
     act(() => {
       controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
     })
+    act(() => {
+      controls.account.set({ ...SIGNED_IN, generation: 'grant-2' })
+    })
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(3)
+    })
+    // The first account's fresh list answers late, with the row still on it, and is not shown.
     act(() => {
       controls.account.answerMachines(1, listing([OTHER]))
     })
     await act(async () => {
       await Promise.resolve()
     })
-    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
     expect(screen.queryByTestId('listed-section')).toBeNull()
+    // The other account lists the same reference: the row shows as it is, with no line of the old one.
+    act(() => {
+      controls.account.answerMachines(2, { state: 'listed', generation: 'grant-2', rows: [OTHER] })
+    })
+    expect(await screen.findByTestId('listed-host')).not.toHaveAttribute('data-removing')
+    expect(screen.getByTestId('remove-listed')).toHaveAttribute('aria-disabled', 'false')
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
   })
 })
