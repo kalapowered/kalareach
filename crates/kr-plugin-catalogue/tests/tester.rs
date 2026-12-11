@@ -2752,3 +2752,101 @@ async fn a_pin_from_an_index_names_every_build() {
         );
     }
 }
+
+/// A build with the feature compiles the tester set of the bundle that the repository commits: the
+/// key of the root's own role and no key of another role, the root's own threshold, and a pin made
+/// from the bundle's index, which is generation 1 with two entries: the two agents, each at the
+/// version written here, with the build records written here (none for one, one for the other: a
+/// Codex build for macOS on arm64).
+#[cfg(feature = "tester-trust")]
+#[test]
+fn the_compiled_set_holds_the_root_role_key_alone() {
+    let (_, files) = support::committed_tester_bundle();
+    let root: serde_json::Value =
+        serde_json::from_slice(&files["metadata/root.json"]).expect("a readable root");
+    let keys_of = |role: &str| -> Vec<String> {
+        root["signed"]["roles"][role]["keyids"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the root names keys for the {role} role"))
+            .iter()
+            .map(|key| key.as_str().expect("a key identifier").to_owned())
+            .collect()
+    };
+    let trust = SeedTrust::compiled();
+    assert!(
+        trust.tester().is_some(),
+        "a build with the feature knows the tester set"
+    );
+    let set = trust.tester().expect("the tester set");
+    let root_keys = keys_of("root");
+    assert_eq!(root_keys.len(), 1, "the committed root names one root key");
+    assert!(
+        set.keys() == root_keys.as_slice(),
+        "the set holds the key of the root's own role"
+    );
+    for role in ["targets", "snapshot", "timestamp"] {
+        let others = keys_of(role);
+        assert!(!others.is_empty(), "the committed root names a {role} key");
+        assert!(
+            others.iter().all(|key| !set.keys().contains(key)),
+            "the set holds no key of the {role} role"
+        );
+    }
+    assert_eq!(set.keys().len(), 1, "the set holds one key and no other");
+    assert_eq!(
+        Some(set.threshold()),
+        root["signed"]["roles"]["root"]["threshold"].as_u64(),
+        "the set holds the root's own threshold"
+    );
+
+    let targets: serde_json::Value =
+        serde_json::from_slice(&files["metadata/targets.json"]).expect("readable targets");
+    assert_eq!(
+        targets["signed"]["targets"]
+            .as_object()
+            .map(serde_json::Map::len),
+        Some(16),
+        "the generation signs sixteen targets"
+    );
+    let index: CatalogueIndex =
+        serde_json::from_slice(&files["targets/index.json"]).expect("a readable index");
+    assert_eq!(index.generation.get(), 1, "the first set is generation 1");
+    assert_eq!(index.entries.len(), 2, "the index lists two packages");
+    assert_eq!(
+        set.pin(),
+        &TesterPin::from_index(&index),
+        "the pin is made from the entries of the committed index"
+    );
+
+    let mut pinned: Vec<(String, String, usize)> = set
+        .pin()
+        .packages()
+        .iter()
+        .map(|package| {
+            (
+                package.plugin_id.to_string(),
+                package.version.to_string(),
+                package.builds.len(),
+            )
+        })
+        .collect();
+    pinned.sort();
+    assert_eq!(
+        pinned,
+        vec![
+            ("kalareach/claude-code".to_owned(), "0.5.0".to_owned(), 0),
+            ("kalareach/codex".to_owned(), "0.4.0".to_owned(), 1),
+        ],
+        "the pin names the two agents and the build records of each"
+    );
+    let codex = set
+        .pin()
+        .packages()
+        .iter()
+        .find(|package| package.plugin_id.to_string() == "kalareach/codex")
+        .expect("the pin names the Codex package");
+    let native = &codex.builds[0];
+    assert_eq!(native.application.as_str(), "codex");
+    assert_eq!(native.os, OperatingSystem::MacOs);
+    assert_eq!(native.architecture, Architecture::Aarch64);
+}
