@@ -759,6 +759,7 @@ export function MobileSession({
     roomNow,
     pan,
     live,
+    movable,
     backToLive,
     control,
     takeControl,
@@ -2273,9 +2274,9 @@ export function MobileSession({
               }}
               controlling={controlling}
               onTap={toggle}
-              // The way back stands on the screen while the window is above the live screen and the tray is shut;
-              // an open tray holds it beside the place words.
-              onLive={aboveLive(frame) && !trayOpen ? live : null}
+              // The way back stands on the screen while the window is above the live screen, the view can move
+              // and the tray is shut; an open tray holds it beside the place words.
+              onLive={aboveLive(frame) && movable && !trayOpen ? live : null}
               programWheel={frame?.wheel ?? null}
               onProgramWheel={(at, turns) => {
                 toProgram({
@@ -2599,7 +2600,7 @@ export function MobileSession({
                   note={note}
                   warnings={terminalWarnings}
                   position={terminalPosition}
-                  onLive={aboveLive(frame) ? live : null}
+                  onLive={aboveLive(frame) && movable ? live : null}
                   modeWords={modeWords}
                   contact={
                     contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null

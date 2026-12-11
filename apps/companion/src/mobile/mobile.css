@@ -1184,8 +1184,8 @@
 
 /*
  * The way back to the live screen, in the thumb's corner of the terminal, while the window is above the live
- * screen and the tray is shut. It stands over the last row's end for as long as the window is above and no
- * longer. It is a button like the others: their target, their press, and nothing of its own that moves.
+ * screen, the view can move and the tray is shut. It stands over the last row's end for as long as all three
+ * hold and no longer. It is a button like the others: their target, their press, and nothing of its own that moves.
  */
 .m-terminal-live {
   position: absolute;

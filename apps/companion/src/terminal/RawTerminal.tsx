@@ -333,6 +333,7 @@ export function RawTerminal({
     roomNow,
     pan,
     live,
+    movable,
     control,
     takeControl,
     lookAround,
@@ -824,9 +825,10 @@ export function RawTerminal({
             </span>
           ) : null}
           <span data-testid="terminal-position">{position}</span>
-          {/* The way back: the view's `live()` alone, with no take and no release. The control goes once the
-              window is back, so the focus it held goes to where the person was. */}
-          {aboveLive(frame) ? (
+          {/* The way back: the view's `live()` alone, with no take and no release. It stands while the window is
+              above the live screen and the view can move, and goes once the window is back, so a press takes the
+              focus on: to the program's keyboard while this view controls the program, otherwise to the mode button. */}
+          {aboveLive(frame) && movable ? (
             <Button
               data-testid="terminal-live"
               aria-label={LIVE_NAME}

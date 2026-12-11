@@ -101,6 +101,12 @@ export interface TerminalViewing {
   /** Brings a window in the history back to the live screen, behind the moves already made. */
   readonly live: () => void
   /**
+   * Whether the view can take a move now: it is attached and has not ended. It is false while a view
+   * that was open attaches again, though the frame it drew is kept, and once the view has ended: a
+   * move made then goes nowhere, so nothing offers one.
+   */
+  readonly movable: boolean
+  /**
    * Brings a window above the live screen back to it and says when native code has answered that
    * move, which an act that sends the program something waits for before it sends. Null where there
    * is nothing to wait for: no window above, and no return on its way. Rejects with native code's
@@ -800,6 +806,7 @@ export function useTerminalView(
     roomNow,
     pan,
     live,
+    movable: openView !== null,
     backToLive,
     control,
     takeControl,
