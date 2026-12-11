@@ -71,6 +71,7 @@ use crate::quiet::Timer;
 use crate::relay_leases::{MIN_ASK_GAP, RELAY_DEADLINES, STANDING_RETRY};
 use record::{Confirmed, Record};
 
+mod check;
 pub mod record;
 
 /// The service's code for a sign-in that only the person can mend.
@@ -447,6 +448,25 @@ impl Keeper {
     /// Returns an error when the record cannot be read.
     pub fn row_of(&self, sign_in: &str) -> crate::error::Result<Option<record::Row>> {
         self.shared.record.row_of(sign_in)
+    }
+
+    /// What `kr doctor` says of this computer's listing at `now_ms`: the last result the service
+    /// confirmed for the sign-in held now, as that and no more. Before the first answer of a
+    /// sign-in it is not applicable, whatever an earlier sign-in's record holds.
+    #[must_use]
+    pub fn doctor_check(&self, now_ms: u64) -> kr_protocol::hostinfo::DoctorCheck {
+        let mark = self.shared.account.mark();
+        let present = mark.sign_in();
+        // A record that cannot be read gives no row, and the check then has no answer to report.
+        let row = present.and_then(|sign_in| self.shared.record.row_of(sign_in).ok().flatten());
+        check::check(present, &self.shared.observed(), row.as_ref(), now_ms)
+    }
+
+    /// What `kr doctor` says of a host that has no keeper: its document names no managed service,
+    /// or its route to the service is closed.
+    #[must_use]
+    pub fn unconfigured_check() -> kr_protocol::hostinfo::DoctorCheck {
+        check::unconfigured_check()
     }
 
     /// A count of the looks the keeper has finished, which changes each time one ends.

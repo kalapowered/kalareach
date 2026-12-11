@@ -1082,6 +1082,10 @@ impl Controller {
                 declared.relay.origin().is_some(),
             ),
         });
+        checks.push(match &self.machine_keeper {
+            Some(keeper) => keeper.doctor_check(self.wall_now_ms()),
+            None => crate::machine_listing::Keeper::unconfigured_check(),
+        });
         checks.push(self.managed_services_check());
         checks.push(self.grants_check());
         checks.push(self.voice_credentials.doctor_check());

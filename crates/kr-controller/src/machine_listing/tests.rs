@@ -14,6 +14,7 @@ use kr_client::services::machines::{ListingId, MachineList};
 use kr_client::services::{AccountToken, ServiceHeader, ServiceHttpAnswer};
 use kr_client::shown::Shown;
 use kr_protocol::error::ProtocolError;
+use kr_protocol::hostinfo::DoctorStatus;
 use rusqlite::Connection;
 
 use super::*;
@@ -792,6 +793,177 @@ async fn what_this_computer_told_the_service_is_listed_from_its_first_request() 
         kr_protocol::scalars::TimestampMs::new(first)
     );
     assert!(!item.deletable);
+}
+
+/* ---- What `kr doctor` says of the listing --------------------------------------------------- */
+
+/// A day, in milliseconds.
+const A_DAY_MS: u64 = 86_400_000;
+
+#[tokio::test]
+async fn the_check_says_the_listing_was_accepted_today_and_then_how_many_days_ago() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+    let now = rig.timer.unix_ms();
+    let today = rig.keeper.doctor_check(now);
+    assert_eq!(today.status, DoctorStatus::Ok);
+    assert_eq!(
+        today.detail(),
+        "Listed in your account. The service last accepted this computer's listing today."
+    );
+    assert_eq!(
+        rig.keeper.doctor_check(now + 3 * A_DAY_MS).detail(),
+        "Listed in your account. The service last accepted this computer's listing 3 days ago."
+    );
+}
+
+#[tokio::test]
+async fn the_check_says_what_the_service_confirmed_after_a_removal_and_after_a_full_account() {
+    let removed = rig(vec![Ok(PublishState::Removed)]);
+    removed.run();
+    removed.waits(1).await;
+    let check = removed.keeper.doctor_check(removed.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not listed: an app removed this computer from your account's list. Sign in again at \
+         this computer to list it."
+    );
+
+    let full = rig(vec![Ok(PublishState::Full)]);
+    full.run();
+    let (asked, _release) = within("a timed wait", full.timer.next_wait()).await;
+    assert_eq!(asked, STANDING_RETRY);
+    let check = full.keeper.doctor_check(full.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not listed: your account lists 32 computers. Remove one in an app; this computer tries \
+         again every 5 minutes."
+    );
+}
+
+#[tokio::test]
+async fn the_check_is_not_confirmed_after_a_cut_request() {
+    let rig = rig(vec![Err(cut())]);
+    rig.run();
+    let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, STANDING_RETRY);
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not confirmed: the last request to the service failed. It tries again."
+    );
+}
+
+#[tokio::test]
+async fn the_check_says_the_service_asks_for_a_new_sign_in_and_never_that_it_tries_again() {
+    let rig = rig(vec![Err(refused(
+        ErrorCode::PermissionDenied,
+        Some(SIGN_IN_REQUIRED),
+    ))]);
+    rig.run();
+    let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, STANDING_RETRY);
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not confirmed: the service asks for a new sign-in. Sign in again at this computer."
+    );
+}
+
+#[tokio::test]
+async fn the_check_says_a_sign_in_without_the_scope_must_be_made_again() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.account
+        .refuses_the_next_token(refused(ErrorCode::PermissionDenied, None));
+    rig.run();
+    rig.waits(1).await;
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not listed: the sign-in does not list this computer. Sign in again."
+    );
+}
+
+#[tokio::test]
+async fn the_check_is_not_applicable_where_the_service_does_not_list_computers() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.account
+        .refuses_the_next_token(refused(ErrorCode::PermissionDenied, None));
+    *rig.account
+        .offers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(false);
+    rig.run();
+    rig.waits(1).await;
+    assert_eq!(rig.service.publishes(), 0);
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::NotApplicable);
+}
+
+#[tokio::test]
+async fn the_check_before_the_first_answer_is_not_applicable_whatever_an_earlier_sign_in_left() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    let origin = "https://account.example";
+    record.sending("earlier", origin, 1000).expect("a row");
+    record
+        .confirmed("earlier", Confirmed::Listed, 1000)
+        .expect("a result");
+    // The host holds a new sign-in that has had no answer, and the keeper is not asked to run.
+    let rig = rig_with(
+        Account::holding(GrantMark::of_sign_in("new")),
+        Vec::new(),
+        directory,
+        record,
+    );
+    assert_eq!(rig.keeper.observed(), Observed::default());
+    let check = rig.keeper.doctor_check(1000);
+    assert_eq!(check.status, DoctorStatus::NotApplicable);
+    assert_eq!(
+        check.detail(),
+        "This computer has no answer from the service about its listing yet."
+    );
+}
+
+#[tokio::test]
+async fn a_restart_reports_what_the_record_holds_of_the_sign_in_the_host_holds() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    let origin = "https://account.example";
+    record.sending("one", origin, 1000).expect("a row");
+    record
+        .confirmed("one", Confirmed::Listed, 1000)
+        .expect("a result");
+    let rig = rig_with(
+        Account::holding(GrantMark::of_sign_in("one")),
+        Vec::new(),
+        directory,
+        record,
+    );
+    assert_eq!(rig.keeper.observed(), Observed::default());
+    let check = rig.keeper.doctor_check(1000 + 2 * A_DAY_MS);
+    assert_eq!(check.status, DoctorStatus::Ok);
+    assert_eq!(
+        check.detail(),
+        "Listed in your account. The service last accepted this computer's listing 2 days ago."
+    );
+}
+
+#[tokio::test]
+async fn the_check_of_a_host_signed_out_is_not_applicable() {
+    let rig = rig_over(Account::holding(GrantMark::signed_out()), Vec::new());
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::NotApplicable);
+    assert_eq!(
+        check.detail(),
+        "This computer is not signed in to an account, so it lists itself in none."
+    );
 }
 
 #[test]
