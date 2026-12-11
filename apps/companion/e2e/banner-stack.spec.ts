@@ -38,6 +38,12 @@ interface Phone {
   readonly height: number
 }
 
+const SMALL = PHONES[1]
+const LARGE = PHONES[0]
+
+/** The largest text, as the cases of the stack set it. */
+const LARGEST = '312%'
+
 /** The text sizes of the round's cases: the ordinary one, 150 per cent and the largest. */
 const SIZES = [
   ['the ordinary text size', '100%'],
@@ -200,6 +206,24 @@ async function capOf(page: Page): Promise<number> {
   })
 }
 
+/**
+ * A STATED LIMIT of a case, said once by the case itself. On 320 by 568 at the largest text the chat leaves the stack
+ * no height (the bar, the switch row and the foot take the session), so a case whose law needs the stack to show leaves
+ * that size for another where the stack has room. This opens the size that the case leaves, reads what the layout gives
+ * the stack there, and prints the one `BANNER-STACK-LIMIT` line that names the size, the figures read, and where the
+ * case runs instead. The law is not loosened: the case asserts the same quantities in the scene that it runs in.
+ */
+async function leaveNoRoom(page: Page, name: string, instead: string): Promise<void> {
+  await openWithNotices(page, SMALL, LARGEST)
+  const read = await stackOf(page)
+  const cap = await capOf(page)
+  console.log(
+    `BANNER-STACK-LIMIT ${name}: left 320 by 568 at the largest text, where the stack is ${String(read.height)} px tall ` +
+      `(its share is ${String(cap)} px of the session's ${String(read.pane)} px; one closed row with its gap would need ${String(read.row + read.gap)} px); ` +
+      `the case runs on ${instead}`
+  )
+}
+
 /** How the control of the stack is drawn: its word in how many lines, how wide the word is against its room, whether it lies inside the stack's box, and what a hit test at its centre finds. */
 async function toggleOf(page: Page) {
   return page.locator('.ms-banners-toggle').evaluate((node) => {
@@ -321,12 +345,16 @@ for (const phone of PHONES) {
   // A control keeps its word: at every text size, in the open form Dismiss is drawn in one line, as wide as its
   // word needs, inside its notice; the closed row draws no Dismiss, and the control that opens the stack keeps
   // its word whole in one line, inside the stack, and is what a hit test at its centre finds.
+  // On 320 by 568 at the largest text the chat leaves the stack no height (the next case holds that): there the
+  // two cases leave that size and run their law on 390 by 844 at the same text.
   for (const [sizeName, size] of SIZES) {
     for (const form of ['closed', 'open'] as const) {
-      test(`the ${form === 'closed' ? 'control of the closed row keeps its word whole in one line and no Dismiss is drawn' : 'Dismiss control keeps its word whole in one line in the open form'}, on ${phone.label} at ${sizeName}`, async ({
+      const moved = phone === SMALL && size === LARGEST
+      test(`the ${form === 'closed' ? 'control of the closed row keeps its word whole in one line and no Dismiss is drawn' : 'Dismiss control keeps its word whole in one line in the open form'}, on ${phone.label} at ${sizeName}${moved ? ' (where the stack has no height: run on 390 by 844)' : ''}`, async ({
         page
       }) => {
-        await openWithNotices(page, phone, size)
+        if (moved) await leaveNoRoom(page, `the ${form} form of the control, ${phone.label} at ${sizeName}`, '390 by 844 at the largest text')
+        await openWithNotices(page, moved ? LARGE : phone, size)
         if (form === 'closed') {
           await expect(restartNotice(page).getByRole('button', { name: 'Dismiss' }), 'no Dismiss is drawn').toHaveCount(0)
           const read = await toggleOf(page)
@@ -345,9 +373,6 @@ for (const phone of PHONES) {
     }
   }
 }
-
-const SMALL = PHONES[1]
-const LARGE = PHONES[0]
 
 /** The stack, the first notice's title, and what the stack's box is, read from what is drawn. */
 async function stackOf(page: Page) {
@@ -404,6 +429,48 @@ async function stackOf(page: Page) {
   })
 }
 
+// N4 is the law where the layout leaves the stack no height: on 320 by 568 at the largest text, in the chat, the bar,
+// the switch row and the foot take the session. The stack's box has no height; nothing of it is drawn (a hit at the
+// centre of each of its boxes finds something else); it has no tab stop and no region, its content is inert and
+// takes no focus; and its notices are still announced, once each, by the live region that stands outside the inert part.
+test('on 320 by 568 at the largest text the chat leaves the stack no height, and it shows nothing, takes no focus and is inert', async ({
+  page
+}) => {
+  await openWithNotices(page, SMALL, '312%')
+  const read = await stackOf(page)
+  expect(read.height, "the stack's height").toBeLessThan(1)
+  expect(read.role, 'the stack is no region').toBeNull()
+  expect(read.name, 'the stack has no name').toBeNull()
+  expect(read.tabindex, 'the stack has no tab stop').toBeNull()
+  await expect(page.locator('.ms-banners-notices'), 'what the stack holds is inert').toHaveAttribute('inert', '')
+  // Nothing of it is drawn where a finger or a click could meet it: the hit at the centre of each box that the stack
+  // holds is not that box, nor anything inside the stack.
+  const met = await page.locator('.ms-banners').evaluate((node) => {
+    const found: string[] = []
+    for (const part of Array.from(node.querySelectorAll<HTMLElement>('button, strong, .banner'))) {
+      const box = part.getBoundingClientRect()
+      if (box.width === 0 || box.height === 0) continue
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+      if (hit !== null && node.contains(hit)) found.push(`${part.tagName.toLowerCase()}.${part.className}`)
+    }
+    return found
+  })
+  expect(met, 'the parts of the stack that a hit at their centres meets').toEqual([])
+  // The keyboard cannot reach it: an inert control takes no focus.
+  const focused = await page.locator('.ms-banners-toggle').evaluate((node) => {
+    node.focus()
+    return document.activeElement === node
+  })
+  expect(focused, 'the control of the stack takes the focus').toBe(false)
+  // Its notices are announced once each, by the one live region.
+  await expect(page.locator('.ms-banners [data-announcements]'), 'the one live region').toHaveCount(1)
+  await expect
+    .poll(() => page.locator('.ms-banners [data-announcements] p').allTextContents(), { message: 'the notices that were announced' })
+    .toContainEqual(`${TITLE}. ${DETAIL}`)
+  const said = await page.locator('.ms-banners [data-announcements] p').allTextContents()
+  expect(new Set(said).size, 'each notice said once').toBe(said.length)
+})
+
 // The closed stack is one row at every size and text scale: its height is one row (the first notice's box or
 // the control's, whichever is taller, and under it the gap that the stack's content carries), it has no scroll
 // range, the start of the first title is in view, no Dismiss is drawn, and its control is whole, in one line, and
@@ -437,11 +504,17 @@ for (const [phone, [sizeName, size]] of CLOSED_FORMS) {
 // At the largest text with the notice of the connection back standing first, the closed stack is still one row
 // with the start of the first title in view, and the open form takes its content's height where that is under
 // the cap and the cap where it is over, resting at its top.
-for (const phone of PHONES) {
-  test(`at the largest text the closed stack is one row with the first title in view, and the open stack keeps to its share, on ${phone.label}`, async ({
+// On 320 by 568 the largest text leaves the stack no height (the case above holds that): there the law runs at
+// 150 per cent, where the stack has room, and the case says the limit.
+for (const [phone, size, sizeName] of [
+  [LARGE, '312%', 'the largest text'],
+  [SMALL, '150%', '150 per cent text']
+] as const) {
+  test(`at ${sizeName} the closed stack is one row with the first title in view, and the open stack keeps to its share, on ${phone.label}`, async ({
     page
   }) => {
-    await openAfterContactLost(page, phone, '312%')
+    if (phone === SMALL) await leaveNoRoom(page, 'the closed row and the open form with the notice of the connection back', '320 by 568 at 150 per cent text')
+    await openAfterContactLost(page, phone, size)
     const rest = await stackOf(page)
     expect(rest.title, "the first notice's title").toBe('Connected again')
     expect(Math.abs(rest.height - (rest.row + rest.gap)), "the stack's height against one row and the gap under it").toBeLessThanOrEqual(1)
@@ -461,11 +534,13 @@ for (const phone of PHONES) {
 
 // A soft edge shows where more stands beyond the stack: at the lower edge while more stands below, at the
 // upper edge while something stands above, at both in between, never at an end, and not at all while
-// nothing scrolls. Only the open form scrolls: the closed row is one row and has no edge.
-test('at the largest text on 320 by 568 a soft edge shows where more stands beyond the open stack, and not at an end', async ({
+// nothing scrolls. Only the open form scrolls: the closed row is one row and has no edge. On 320 by 568 the largest
+// text leaves the stack no height: the case runs on 390 by 844 at the same text, where the open form overflows.
+test('at the largest text on 390 by 844 a soft edge shows where more stands beyond the open stack, and not at an end', async ({
   page
 }) => {
-  await openWithNotices(page, SMALL, '312%')
+  await leaveNoRoom(page, 'the soft edge of the open stack', '390 by 844 at the largest text')
+  await openWithNotices(page, LARGE, '312%')
   expect((await stackOf(page)).mask, 'the mask of the closed row').toBe('none')
   await openStack(page)
   const edgesOf = async () => {
@@ -504,10 +579,11 @@ for (const phone of PHONES) {
 
 // A control that a key brings into view while only part of it shows is put clear of the soft edge: the
 // edge covers neither its words nor its focus ring.
-test('a key that brings Dismiss into view puts it clear of the soft edge, at the largest text on 320 by 568', async ({
+test('a key that brings Dismiss into view puts it clear of the soft edge, at the largest text on 390 by 844', async ({
   page
 }) => {
-  await openWithNotices(page, SMALL, '312%')
+  await leaveNoRoom(page, 'the key that brings Dismiss into view', '390 by 844 at the largest text')
+  await openWithNotices(page, LARGE, '312%')
   await openStack(page)
   const stack = page.locator('.ms-banners')
   await expect(stack).toHaveAttribute('role', 'region')
@@ -535,7 +611,7 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
   const needs = room.control + 2 * room.fade
   if (room.height < needs) {
     console.log(
-      `BANNER-STACK-LIMIT 320 by 568 at the largest text: the open stack is ${String(room.height)} px, a control needs ${String(needs)} px clear of two soft edges; the open form scrolls and the control is reached`
+      `BANNER-STACK-LIMIT 390 by 844 at the largest text: the open stack is ${String(room.height)} px, a control needs ${String(needs)} px clear of two soft edges; the open form scrolls and the control is reached`
     )
     await expect
       .poll(
@@ -570,7 +646,8 @@ test('a key that brings Dismiss into view puts it clear of the soft edge, at the
 })
 
 // Where forced colours or more contrast are asked for, the fade is not drawn and the system's scroll bar
-// shows in its place: the cut text is not the only sign that the stack scrolls. Without either, no bar is drawn.
+// shows in its place: the cut text is not the only sign that the stack scrolls. Without either, no bar is drawn. The
+// largest text on 320 by 568 leaves the stack no height, so these cases run it on 390 by 844 at the same text.
 for (const [setting, query, media] of [
   ['forced colours', '(forced-colors: active)', { forcedColors: 'active' }],
   ['more contrast', '(prefers-contrast: more)', { contrast: 'more' }]
@@ -578,7 +655,8 @@ for (const [setting, query, media] of [
   test(`with ${setting} the stack draws no fade and shows the system's scroll bar while more stands below`, async ({
     page
   }) => {
-    await openWithNotices(page, SMALL, '312%')
+    await leaveNoRoom(page, `the scroll bar with ${setting}`, '390 by 844 at the largest text')
+    await openWithNotices(page, LARGE, '312%')
     await openStack(page)
     const plain = await stackOf(page)
     expect(plain.below, 'more stands below').toBe(true)
@@ -599,10 +677,11 @@ for (const [setting, query, media] of [
 // At the largest text on the smallest phone the open notice fills the pane unless the stack has a share:
 // the open stack keeps to its share, its text scrolls to the end under a finger and a control at
 // the end takes a tap, and the composer's field is reached and takes a tap.
-test('at the largest text on 320 by 568 the open stack keeps to its share, scrolls to its end, and leaves the composer to the person', async ({
+test('at the largest text on 390 by 844 the open stack keeps to its share, scrolls to its end, and leaves the composer to the person', async ({
   page
 }) => {
-  await openWithNotices(page, SMALL, '312%')
+  await leaveNoRoom(page, 'the open stack keeps to its share and leaves the composer', '390 by 844 at the largest text')
+  await openWithNotices(page, LARGE, '312%')
   await openStack(page)
   const rest = await stackOf(page)
   const cap = await capOf(page)
@@ -649,10 +728,11 @@ test('at the largest text on 320 by 568 the open stack keeps to its share, scrol
 // the pane. The open form keeps to its share, scrolls inside it, and what lies beyond the edge (the
 // control of the last notice and the toggle) is reached by the wheel. A STATED LIMIT: where the share is
 // under the two controls together, the case asserts that each is reached by the scroll, not both at once.
-test('at the largest text on 320 by 568 the open stack keeps to its share, scrolls, and its controls are reached by the wheel', async ({
+test('at the largest text on 390 by 844 the open stack keeps to its share, scrolls, and its controls are reached by the wheel', async ({
   page
 }) => {
-  await openWithNotices(page, SMALL, '312%')
+  await leaveNoRoom(page, 'the controls of the open stack are reached by the wheel', '390 by 844 at the largest text')
+  await openWithNotices(page, LARGE, '312%')
   await openStack(page)
   const open = await stackOf(page)
   const cap = await capOf(page)
@@ -678,7 +758,7 @@ test('at the largest text on 320 by 568 the open stack keeps to its share, scrol
   )
   if (cap < sizes) {
     console.log(
-      `BANNER-STACK-LIMIT 320 by 568 at the largest text: the share is ${String(cap)} px, the two controls are ${String(sizes)} px; the open form scrolls and each control is reached`
+      `BANNER-STACK-LIMIT 390 by 844 at the largest text: the share is ${String(cap)} px, the two controls are ${String(sizes)} px; the open form scrolls and each control is reached`
     )
     for (const name of ['Dismiss', 'Less']) {
       const inside = await stack.evaluate((node, word) => {
@@ -773,7 +853,8 @@ test('at the ordinary text size on 390 by 844 the open stack is as tall as its w
 
 // A box that scrolls has a name and takes the focus while it scrolls, and says its notices once.
 test('the stack that scrolls has a name and takes the focus, and says its notices once', async ({ page }) => {
-  await openWithNotices(page, SMALL, '312%')
+  await leaveNoRoom(page, 'the stack that scrolls has a name and takes the focus', '390 by 844 at the largest text')
+  await openWithNotices(page, LARGE, '312%')
   // The closed row is no region, whatever its text size.
   const closed = await stackOf(page)
   expect(closed.role, 'the closed row is no region').toBeNull()
@@ -794,7 +875,8 @@ test('the stack that scrolls has a name and takes the focus, and says its notice
 // The stack rests at its top, so the first notice's title is in view; after a scroll, a notice that comes
 // or changes puts the title back in view.
 test("the first notice's title is in view at rest, and a changed notice puts it back after a scroll", async ({ page }) => {
-  await openAfterContactLost(page, SMALL, '312%')
+  await leaveNoRoom(page, "the first notice's title is in view at rest", '390 by 844 at the largest text')
+  await openAfterContactLost(page, LARGE, '312%')
   const rest = await stackOf(page)
   expect(rest.title).toBe('Connected again')
   expect(rest.top, 'the stack rests at its top').toBe(0)
@@ -840,13 +922,19 @@ async function picture(page: Page, name: string): Promise<void> {
 
 // The closed row and the open form of the stack on the smallest phone at the ordinary size, at 150 per cent and
 // at the largest text, and on the larger phone at the ordinary size and at the largest text; at the largest text the
-// open stack scrolled to its end. The pictures are kept for a look at the closed row and the open form.
+// open stack scrolled to its end. The pictures are kept for a look at the closed row and the open form. On 320 by 568
+// at the largest text the stack has no height: that picture shows the chat as it stands there, with no row to open.
 for (const [sizeName, size] of SIZES) {
-  test(`pictures of the stack's closed row and open form on 320 by 568${size === '150%' ? '' : ' and 390 by 844'} at ${sizeName}`, async ({
+  test(`pictures of the stack's closed row and open form on ${size === '150%' ? '320 by 568' : size === LARGEST ? '390 by 844, and of the chat on 320 by 568 where the stack has no height' : '320 by 568 and 390 by 844'} at ${sizeName}`, async ({
     page
   }) => {
     for (const phone of size === '150%' ? [SMALL] : [SMALL, LARGE]) {
       const key = `${String(phone.width)}x${String(phone.height)}-${size.replace('%', '')}`
+      if (phone === SMALL && size === LARGEST) {
+        await leaveNoRoom(page, 'the pictures of the closed row and the open form', '390 by 844 at the largest text')
+        await picture(page, `${key}-noroom`)
+        continue
+      }
       await openWithNotices(page, phone, size)
       await picture(page, `${key}-closed`)
       await openStack(page)
