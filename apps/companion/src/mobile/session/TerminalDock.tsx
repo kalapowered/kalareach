@@ -195,8 +195,7 @@ export function TerminalDock({
   // The tray rises from the dock and lies whole in the window: its greatest height is the smaller of its own limit and
   // the room above the dock, from the top of what a person sees (the window, or the box that clips the page) down to
   // the dock. The room is written for the style sheet (`--tray-room`) and is read again as that room changes.
-  // The tray is a layer that a person opened, so it may rise over the notices stack: that is the one place in the
-  // session where a part lies over another (everything else stands in the flow, one part after the other).
+  // The tray is a layer that a person opened, so it may rise over the notices stack.
   useLayoutEffect(() => {
     const element = dock.current
     if (!trayOpen || element === null) return undefined

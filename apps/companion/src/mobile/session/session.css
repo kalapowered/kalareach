@@ -28,9 +28,8 @@
  * its content's height, and no more than half of the session or what the foot, the group above it and the body's
  * least height leave. The open form no longer holds to a third of the session; it takes its content's height up to
  * that share. What does not fit scrolls inside the stack, which rests at its top (the title of the first notice is
- * in view). A finger on it scrolls it and does not pass the scroll on to the page at its end. A control that the
- * focus brings into view (a key, a screen reader's cursor) is put clear of the soft edge below: the stack keeps
- * the edge's own size as scroll padding, so the edge never covers a control's words or its focus ring.
+ * in view). A finger on it scrolls it and does not pass the scroll on to the page at its end. The stack keeps the
+ * soft edge's own size as scroll padding.
  */
 .ms-banners {
   overflow-x: hidden;
@@ -1309,12 +1308,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ms-tray {
-    animation-name: ms-fade;
     transition-property: none;
-  }
-
-  .ms-tray[data-leaving] {
-    animation-name: ms-fade-out;
   }
 
   .ms-attach-button,
@@ -1327,21 +1321,5 @@
   .ms-send-more:active:not(:disabled),
   .ms-key:active:not(:disabled) {
     transform: none;
-  }
-
-  @keyframes ms-fade {
-    from {
-      opacity: 0;
-    }
-
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes ms-fade-out {
-    to {
-      opacity: 0;
-    }
   }
 }

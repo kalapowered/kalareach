@@ -961,9 +961,8 @@
  * The switch between the chat and the terminal stays at the top of the body, whatever the body's
  * scroll. The body is kept at its end and a finger cannot scroll it back, so a row that scrolled out
  * of view where the foot leaves little room would stay out of reach. The row has the page's own
- * ground, so that the notices and the terminal pass under it, and it carries the space under it as its
- * own padding, so that nothing shows through that gap. Where the body does not scroll, the row stands
- * where it stood.
+ * ground and carries the space under it as its own padding, so that nothing shows through that gap.
+ * Where the body does not scroll, the row stands where it stood.
  */
 .m-session:is([data-pane='terminal'], [data-pane='semantic']) > .ms-body > .ms-switch {
   position: sticky;

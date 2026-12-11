@@ -6,8 +6,8 @@
  * with exactly one notice shows it whole, with its own controls and no control of the stack, and it ends
  * with `Less` only where the notice is taller than the stack's box. Two or more notices are closed to one
  * row, which draws the first notice alone with the control, until the person opens them; the form follows
- * the count, and the focus is never lost to a change of form. The stack has no height where the layout
- * leaves it none, and then it shows nothing and is inert, and it is a region only where it is open and has
+ * the count, and the focus moves where a change takes the control that has it. The stack shows nothing and is
+ * inert where its box holds less than one whole closed row, and it is a region only where it is open and has
  * a range to scroll. The stack's one live region says each notice once as it arrives, the notices that the
  * closed row hides included, and a standing notice's words are said from outside what the row hides.
  */
@@ -465,7 +465,7 @@ function Pile({ shown, fallback }: { readonly shown: readonly string[]; readonly
   )
 }
 
-describe('the form follows the count, and the focus is never lost to a change of form', () => {
+describe('the form follows the count, and the focus moves where a change takes the control that has it', () => {
   const stack = () => document.querySelector('.ms-banners') as HTMLElement
   const whole = () => stack().hasAttribute('data-open')
   const control = (name: string) => screen.findByRole('button', { name })

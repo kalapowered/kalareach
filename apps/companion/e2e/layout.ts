@@ -405,10 +405,9 @@ export function roomSums(page: Page): Promise<RoomSums> {
               : 0
           const terminalRow = probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)')
           const target = probe(session, 'inline-size:1px;block-size:var(--target, 0px)')
-          // The notices stand first, above the body that scrolls, as a row of their own in the session's flow: the stack
-          // takes its own height out of what the body, the group and the foot share, so its sum is one of the floors and
-          // not a part of the body's. The gap under it is the end of its own content, so it is in the box's height and
-          // is not counted again; where the stack has no height, it has no gap.
+          // The notices stand first, above the body that scrolls, as a row of their own in the session's flow. The gap
+          // under it is the end of its own content, so it is in the box's height and is not counted again; where the
+          // stack has no height, it has no gap.
           const noticeStack = session.querySelector<HTMLElement>(':scope > .ms-notices > .ms-banners:not([data-count="0"])')
           const notices = drawn(noticeStack) ? noticeStack.getBoundingClientRect().height : 0
           const viewSlot = body.querySelector<HTMLElement>(':scope > .ms-view')

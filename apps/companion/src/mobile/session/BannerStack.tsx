@@ -15,9 +15,10 @@
  * A second notice that arrives over a whole one closes the stack to its row, and the stack is whole again when one
  * notice remains. A person's opening of several notices lasts until the count falls to one or to none. One
  * exception, for the focus: while the focus is inside the stack, an arriving notice opens it and never closes it.
- * The focus is never lost to a change of form: where a change removes the control that has it (the stack's control
- * at a fall to one notice, a notice's own control when its notice goes), the first notice takes it by script and is
- * no tab stop. Every change of form is at once; nothing here moves.
+ * Where a change removes the control that has the focus (the stack's control at a fall to one notice, a notice's own
+ * control when its notice goes), the first notice takes it by script and is no tab stop; where the stack has no room,
+ * or no notice stands, the session's own target outside the stack takes it. Every change of form is at once; nothing
+ * here moves.
  *
  * Each child is a notice of its own, or a region that is empty until it has something to say. A
  * notice that is not shown is out of sight and not removed. The stack keeps one live region, in the
@@ -31,8 +32,8 @@
  * the body's least height leave. No code here measures that share. What does not fit scrolls inside the
  * stack, with a soft edge where more stands beyond; it rests at its top, so the title of the notice that
  * stands first is in view, and it goes back to its top when a notice comes or changes. Where the layout
- * leaves it no height it shows nothing and has no tab stop, and its notices and controls are inert, while
- * its live region, which stands outside them, still speaks.
+ * leaves it less than one whole closed row it shows nothing and has no tab stop, and its notices and controls are
+ * inert, while its live region, which stands outside them, still speaks.
  *
  * What the stack's own box says is written where the box changes, not through a state that commits a
  * frame late: its role, its name and its tab stop (only where it has a height and a range to scroll),
@@ -73,7 +74,7 @@ export function BannerStack({
   fallback,
   children
 }: {
-  /** The notice of lost contact, when there is one: it stands first, whole. */
+  /** The notice of lost contact, when there is one: it stands first. */
   readonly lead?: ReactNode
   /** Where the focus goes when no part of the stack can take it: a target outside the stack that the session already has. */
   readonly fallback?: RefObject<HTMLElement | null>

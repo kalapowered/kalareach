@@ -2022,7 +2022,7 @@ export function MobileSession({
       data-composer={shortForm || (pane !== 'terminal' && lowRoom) ? 'line' : undefined}
       data-typing={typingIn ?? undefined}
     >
-      {/* The session's skeleton, the same in both views: the notices stand first, above the body that scrolls, so that the switch row never lies over them and a finger and the wheel reach every control in them; the body holds the switch row and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
+      {/* The session's skeleton, the same in both views: the notices stand first, above the body that scrolls, so that the switch row does not lie over them; the body holds the switch row and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
       <div className="ms-notices">
         <BannerStack
           lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
