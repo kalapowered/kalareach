@@ -1793,9 +1793,9 @@ fn a_viewing_pairing(
     super::RemoteConnection::for_test(controller, device)
 }
 
-/// A share of the fake worker's session that the device of `connection` has redeemed, and whose
-/// history, like a pairing's with a bound of zero, gives the scope with the rows above the live
-/// screen.
+/// A share of the fake worker's session that the device of `connection` has redeemed. A share never
+/// gets the scope with the rows above the live screen: this one is a fixture whose history has a
+/// bound of zero, as a pairing's has when it gets that scope, for the comparison with it.
 fn a_viewing_share(
     world: &crate::service::a_close_a_worker_never_answers::Silent,
     connection: &super::RemoteConnection,
@@ -1980,6 +1980,73 @@ async fn an_attach_with_rows_above_is_not_refused_while_privacy_mode_is_off() {
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "with privacy mode off an attach is not held back: {answer:?}"
+    );
+    world.serving.abort();
+}
+
+/// An attach drawn the rows above the live screen is stopped once its check has read the privacy
+/// state, and privacy mode goes on there. The connection records the generation that the check
+/// read, which is older than the one in force, so the link that relays the attach's frames finds a
+/// changed generation at its first frame and ends. A record that read the generation again after
+/// the stop would hold the new one, and the worker's rows would pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_with_rows_above_records_the_generation_its_check_read() {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 36, 0);
+    let read_by_the_check = controller.privacy.generation_now();
+    let (arrived, release) = controller.pause_after_the_privacy_check();
+    let attaching = a_pairing_attaches(&world, &connection, 1);
+    tokio::pin!(attaching);
+    tokio::select! {
+        _ = &mut attaching => panic!("the attach was stopped once its check had read the state"),
+        reached = arrived => reached.expect("the attach reaches the place it is stopped at"),
+    }
+    privacy_mode_is_turned_on(controller).await;
+    let in_force = controller.privacy.generation_now();
+    assert_ne!(
+        in_force, read_by_the_check,
+        "privacy mode went on while the attach was stopped"
+    );
+    release.send(()).expect("the attach goes on");
+    let answer = attaching.await;
+    assert!(
+        !the_attach_waits_for_privacy_mode(&answer),
+        "the attach's check read the mode off, and it is forwarded: {answer:?}"
+    );
+    assert_eq!(
+        connection.rows_above_under(),
+        Some(read_by_the_check),
+        "the connection holds the generation that the check read"
+    );
+    assert_ne!(
+        connection.rows_above_under(),
+        Some(controller.privacy.generation_now()),
+        "so the relay finds the generation in force changed"
+    );
+    world.serving.abort();
+}
+
+/// A worker's answer for an earlier generation of privacy mode is not an answer for the one in
+/// force: the mode goes on and the worker answers, then the mode goes off and on again and the
+/// worker has answered neither change, so an attach with rows above is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_with_rows_above_is_refused_while_the_answer_on_record_is_for_an_earlier_generation()
+ {
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let controller = &world.controller;
+    let connection = a_viewing_pairing(controller, 37, 0);
+    privacy_mode_is_on_and_settled(controller, world.session_id).await;
+    privacy_mode_is_turned_off(controller).await;
+    privacy_mode_is_turned_on(controller).await;
+    let answer = a_pairing_attaches(&world, &connection, 1).await;
+    assert!(
+        the_attach_waits_for_privacy_mode(&answer),
+        "the answer on record is for an earlier generation, so the attach waits: {answer:?}"
     );
     world.serving.abort();
 }

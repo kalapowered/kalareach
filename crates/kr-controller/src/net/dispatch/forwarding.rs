@@ -632,19 +632,28 @@ impl RemoteConnection {
         // While privacy mode is on and this session's worker has not taken it, the worker may still
         // hold the rows that the mode removes, so an attach that is drawn the rows above the live
         // screen is not made yet. It is refused before the route is claimed, so a repeat of it is
-        // asked as a new request once the worker has taken the mode.
-        if draws_the_rows_above(mutation, acting) {
+        // asked as a new request once the worker has taken the mode. The generation that this read
+        // is the one the connection records for the attach, and no other is read for it.
+        let checked_under = if draws_the_rows_above(mutation, acting) {
             let privacy = Arc::clone(&self.controller.privacy);
-            let waits = tokio::task::spawn_blocking(move || {
+            let (waits, generation) = tokio::task::spawn_blocking(move || {
                 let published = privacy.state().now();
-                published.private && !privacy.worker_has_taken(session_id, published)
+                (
+                    published.private && !privacy.worker_has_taken(session_id, published),
+                    published.generation.get(),
+                )
             })
             .await
             .map_err(|_| privacy_state_unreadable())?;
             if waits {
                 return Err(privacy_mode_not_yet_taken());
             }
-        }
+            #[cfg(feature = "testing")]
+            self.controller.after_the_privacy_check.wait().await;
+            Some(generation)
+        } else {
+            None
+        };
         if let Err(refusal) = self.claim_route(mutation, Some(session_id), validated, own_claim) {
             return Err(refusal.into_error());
         }
@@ -753,12 +762,13 @@ impl RemoteConnection {
             super::acting::Held::Pairing => kr_protocol::local::ScreenBasis::Pairing,
         });
         // A pairing whose grant gives the scope with the rows above the live screen is drawn them
-        // by the worker, which asks the same rule of the same history scope. The privacy generation
-        // is read before the attach is forwarded: whatever the worker sends this connection from
-        // here on was read under that generation or a later one, and a change of it ends the link
-        // ([`RelayGrant`]).
-        if draws_the_rows_above(&mutation, acting) {
-            self.note_rows_above(self.controller.privacy.generation_now());
+        // by the worker, which asks the same rule of the same history scope. The connection records
+        // the privacy generation that the check before the route was claimed read, and reads none
+        // again: whatever the worker sends this connection from here on was read under that
+        // generation or a later one, and a change of it ends the link ([`RelayGrant`]), however
+        // late in the attach the change comes.
+        if let Some(generation) = checked_under {
+            self.note_rows_above(generation);
         }
         // The rights this request was decided with travel with the mutation: the grant as this
         // host's policy and its configured ceiling leave it. The worker admits an attachment and

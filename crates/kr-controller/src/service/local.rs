@@ -570,6 +570,19 @@ impl Controller {
         self.after_the_link.arm()
     }
 
+    /// Arms the pause the next attach that is drawn the rows above the live screen stops at once
+    /// the privacy state is read for it, before it is forwarded. Returns the end that says it has
+    /// arrived, and the end that lets it go. The pause fires once.
+    #[cfg(feature = "testing")]
+    pub fn pause_after_the_privacy_check(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.after_the_privacy_check.arm()
+    }
+
     /// Arms the pause a paired device's prompt that names a draft stops at once the privacy
     /// generation is read for it, before the device's registration is asked. Returns the end that
     /// says it has arrived, and the end that lets it go. The pause fires once.

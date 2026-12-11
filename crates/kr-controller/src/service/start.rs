@@ -1467,6 +1467,8 @@ impl Controller {
             #[cfg(feature = "testing")]
             after_the_link: ReadPause::default(),
             #[cfg(feature = "testing")]
+            after_the_privacy_check: ReadPause::default(),
+            #[cfg(feature = "testing")]
             after_the_stamp: ReadPause::default(),
             #[cfg(feature = "testing")]
             after_the_first_registry_ask: ReadPause::default(),
