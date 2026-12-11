@@ -1186,6 +1186,8 @@ export function MobileSession({
             end('refused')
             return
           }
+          // An answer that holds only the action says what a failure of which nothing is known says.
+          if (state === 'unknown' && stillHere()) say(UNKNOWN_OUTCOME_WORDS, 'danger')
           if (sending === null) return
           // The files that went with the prompt are the session's now, and no longer this composer's,
           // once the host performed it: the application ends its draft only then, so a prompt it

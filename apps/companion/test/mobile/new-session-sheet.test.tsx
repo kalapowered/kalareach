@@ -586,69 +586,66 @@ describe('the sheet that starts a session from the phone', () => {
     expect(creates).toBe(1)
   })
 
-  it('closes the sheet the same way where a failure that came through the boundary says the outcome is unknown', async () => {
-    const { port } = fakeHost()
-    let creates = 0
-    place({
-      ...port,
-      sessionCreate: () => {
-        creates += 1
-        return Promise.reject(
-          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown').toPayload()
-        )
-      }
-    })
-    const dialog = await openSheet()
-    await userEvent.click(within(dialog).getByRole('button', START))
-    await waitFor(() => {
-      expect(dialog).toHaveAttribute('data-open', 'false')
-    })
-    expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
-    expect(screen.queryByText(NOT_STARTED)).toBeNull()
-    expect(creates).toBe(1)
-  })
+  // One code and three values: only the member of the failure changes, the read that follows
+  // completes, and the next press is tried. The computer's refusal and a request that never left keep
+  // the sheet with the reason, and the next Start goes out; an outcome that is not known closes the
+  // sheet, says so, and leaves nothing to press for what may be a first that arrived.
+  it.each(['refused', 'not_sent', 'unknown'] as const)(
+    'sends the next press only where the failure says that no session started (%s)',
+    async (known) => {
+      const { port } = fakeHost()
+      let reads = 0
+      let creates = 0
+      place({
+        ...port,
+        sessionList: (...args: Parameters<HostPort['sessionList']>) => {
+          reads += 1
+          return port.sessionList(...args)
+        },
+        sessionCreate: () => {
+          creates += 1
+          return Promise.reject(new FakeHostError('SESSION_LIMIT', 'No room for another session.', known).toPayload())
+        }
+      })
+      const dialog = await openSheet()
+      const before = reads
+      await userEvent.click(within(dialog).getByRole('button', START))
 
-  it('keeps the sheet with the reason, and Start ready again, where a failure that came through the boundary refuses the request', async () => {
-    const { port } = fakeHost()
-    let creates = 0
-    place({
-      ...port,
-      sessionCreate: () => {
-        creates += 1
-        return Promise.reject(new FakeHostError('SESSION_LIMIT', 'No room for another session.', 'refused').toPayload())
-      }
-    })
-    const dialog = await openSheet()
-    await userEvent.click(within(dialog).getByRole('button', START))
-    const banner = await within(dialog).findByText(NOT_STARTED)
-    expect(banner.parentElement?.textContent).toMatch(/No room for another session\./)
-    expect(within(dialog).getByRole('button', START)).toBeEnabled()
-    expect(dialog).toHaveAttribute('data-open', 'true')
-    expect(said(NOT_KNOWN)).toHaveLength(0)
-    expect(creates).toBe(1)
-  })
-
-  it('keeps the sheet with the reason, and Start ready again, where a failure that came through the boundary says that nothing was sent', async () => {
-    const { port } = fakeHost()
-    let creates = 0
-    place({
-      ...port,
-      sessionCreate: () => {
-        creates += 1
-        return Promise.reject(
-          new FakeHostError('NOT_REACHABLE', 'This phone cannot reach the computer.', 'not_sent').toPayload()
+      if (known === 'unknown') {
+        await waitFor(() => {
+          expect(dialog).toHaveAttribute('data-open', 'false')
+        })
+        expect(said(NOT_KNOWN).length).toBeGreaterThan(0)
+        expect(screen.queryByText(NOT_STARTED)).toBeNull()
+        expect(screen.queryByText(/No room for another session\./)).toBeNull()
+        // The read that follows completes.
+        await waitFor(() => {
+          expect(reads).toBeGreaterThan(before)
+        })
+        await waitFor(
+          () => {
+            expect(screen.queryByRole('dialog')).toBeNull()
+          },
+          { timeout: 3000 }
         )
+        // The next press has nothing to press: Start is gone with the sheet, and no request goes out.
+        expect(screen.queryByRole('button', START)).toBeNull()
+        expect(creates).toBe(1)
+      } else {
+        const banner = await within(dialog).findByText(NOT_STARTED)
+        expect(banner.parentElement?.textContent).toMatch(/No room for another session\./)
+        expect(within(dialog).getByRole('button', START)).toBeEnabled()
+        expect(dialog).toHaveAttribute('data-open', 'true')
+        expect(said(NOT_KNOWN)).toHaveLength(0)
+        expect(creates).toBe(1)
+        // The next press goes out.
+        await userEvent.click(within(dialog).getByRole('button', START))
+        await waitFor(() => {
+          expect(creates).toBe(2)
+        })
       }
-    })
-    const dialog = await openSheet()
-    await userEvent.click(within(dialog).getByRole('button', START))
-    const banner = await within(dialog).findByText(NOT_STARTED)
-    expect(banner.parentElement?.textContent).toMatch(/This phone cannot reach the computer\./)
-    expect(within(dialog).getByRole('button', START)).toBeEnabled()
-    expect(dialog).toHaveAttribute('data-open', 'true')
-    expect(said(NOT_KNOWN)).toHaveLength(0)
-    expect(creates).toBe(1)
-  })
+    }
+  )
 
   it('has sent nothing where a failure comes before the call: the sheet stays with its failure, and Start is ready again', async () => {
     const { port, controls } = fakeHost()

@@ -285,8 +285,11 @@ describe("the phone's Queue (KR-REQ-13.12)", () => {
 // word and a send that never left give Send back with the text kept, and an outcome of which
 // nothing is known holds Send and offers only the person's own check, in the page's words.
 describe("the phone's prompt that fails after its send (KR-REQ-13.12)", () => {
-  for (const known of ['refused', 'not_sent'] as const) {
-    it(`keeps the text and gives Send back where the failure says ${known}`, async () => {
+  // One code and three values: only the member of the failure changes, the reads that follow
+  // complete, and the next press is tried.
+  it.each(['refused', 'not_sent', 'unknown'] as const)(
+    'sends the next press only where the failure says that nothing was taken (%s)',
+    async (known) => {
       const person = userEvent.setup()
       let sends = 0
       await open((port) => ({
@@ -306,49 +309,54 @@ describe("the phone's prompt that fails after its send (KR-REQ-13.12)", () => {
       await waitFor(() => {
         expect(screen.getByTestId('send-state')).toHaveAttribute(
           'data-state',
-          known === 'refused' ? 'refused' : 'not_taken'
+          known === 'unknown' ? 'unknown' : known === 'refused' ? 'refused' : 'not_taken'
         )
       })
-      expect(screen.getByTestId('said')).toHaveTextContent(/This device may not prompt\./)
-      expect(screen.getByTestId('said')).not.toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
-      expect(field).toHaveValue('run the migration')
-      await waitFor(() => {
-        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
-      })
-      expect(screen.queryByTestId('composer-send-anyway')).toBeNull()
-      expect(sends).toBe(1)
-    })
-  }
-
-  it('holds Send and says that nothing is known where the failure says so', async () => {
-    const person = userEvent.setup()
-    let sends = 0
-    await open((port) => ({
-      ...port,
-      composerSubmit: () => {
-        sends += 1
-        return Promise.reject(
-          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown').toPayload()
-        )
+      if (known === 'unknown') {
+        expect(screen.getByTestId('said')).toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+        expect(screen.getByTestId('said')).not.toHaveTextContent(/This device may not prompt\./)
+        // Nothing is offered again but the person's own check: Send is held, and the one control that
+        // is offered sends a new action only after the person has looked at what became of the first.
+        expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+        expect(await screen.findByTestId('composer-send-anyway')).toBeInTheDocument()
+      } else {
+        expect(screen.getByTestId('said')).toHaveTextContent(/This device may not prompt\./)
+        expect(screen.getByTestId('said')).not.toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+        expect(field).toHaveValue('run the migration')
+        await waitFor(() => {
+          expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+        })
+        expect(screen.queryByTestId('composer-send-anyway')).toBeNull()
       }
-    }))
+      expect(sends).toBe(1)
+
+      // The reads that follow complete, and the next press is tried: it goes out where nothing was
+      // taken, and sends nothing where it is not known.
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      })
+      await person.click(screen.getByRole('button', { name: 'Send' }))
+      await act(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      })
+      expect(sends).toBe(known === 'unknown' ? 1 : 2)
+    }
+  )
+
+  // The answer form of the same: the host's reply holds only an action's identifier.
+  it('holds Send and says where the outcome shows where the reply holds only an action', async () => {
+    const person = userEvent.setup()
+    const host = await open()
     const field = screen.getByLabelText('Message this session')
+    host.controls.leaveNextSendUnconfirmed()
 
     await person.type(field, 'run the migration')
     await person.click(screen.getByRole('button', { name: 'Send' }))
 
-    await waitFor(() => {
-      expect(screen.getByTestId('send-state')).toHaveAttribute('data-state', 'unknown')
-    })
+    await screen.findByTestId('composer-send-anyway')
     expect(screen.getByTestId('said')).toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
-    expect(screen.getByTestId('said')).not.toHaveTextContent(/did not say what became of it/)
-    // Nothing is offered again but the person's own check: Send is held, and the one control that
-    // is offered sends a new action only after the person has looked at what became of the first.
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
-    expect(await screen.findByTestId('composer-send-anyway')).toBeInTheDocument()
-    expect(sends).toBe(1)
   })
-
 })
 
 describe("the phone's Steer (KR-REQ-13.12)", () => {

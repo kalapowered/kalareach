@@ -30,6 +30,13 @@ function open(port: HostPort, place: Place = { view: 'sessions' }): void {
   )
 }
 
+/** Lets everything a settled promise has queued run, the way a macrotask does, without waiting for time. */
+async function settled(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
 /** Opens the creation sheet from the session list. */
 async function startCreating(person: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
   await person.click(await screen.findByRole('button', { name: 'New session' }))
@@ -236,9 +243,11 @@ describe('creating a session (KR-REQ-07.21)', () => {
 
   // What is known of a failed request decides what the form offers again: the computer's word and a
   // request that never left give the form back, and an outcome that is unknown, which may have
-  // started the session, gives nothing to press again.
-  for (const known of ['refused', 'not_sent'] as const) {
-    it(`gives the form back where the request failed and the failure says ${known}`, async () => {
+  // started the session, gives nothing to press again. One code and three values: only the member of
+  // the failure changes, the reads that follow complete, and the next press is tried.
+  it.each(['refused', 'not_sent', 'unknown'] as const)(
+    'sends the next press only where the failure says that no session was started (%s)',
+    async (known) => {
       const person = userEvent.setup()
       const { port } = fakeHost()
       let creates = 0
@@ -253,14 +262,32 @@ describe('creating a session (KR-REQ-07.21)', () => {
       await person.type(within(sheet).getByRole('textbox', { name: 'Directory' }), '/Users/rs/work/notes')
       await person.click(within(sheet).getByRole('button', { name: 'Create session' }))
 
-      expect(await within(sheet).findByText('The session was not created')).toBeInTheDocument()
-      expect(sheet).toHaveTextContent('No room for another session.')
-      expect(within(sheet).getByRole('button', { name: 'Create session' })).toBeEnabled()
+      if (known === 'unknown') {
+        expect(await within(sheet).findByText('Not known whether the session was created')).toBeInTheDocument()
+        expect(sheet).toHaveTextContent('The list of sessions shows it if it began.')
+        expect(within(sheet).queryByText('The session was not created')).toBeNull()
+        expect(sheet).not.toHaveTextContent('No room for another session.')
+        expect(within(sheet).getByRole('button', { name: 'Create session' })).toBeDisabled()
+      } else {
+        expect(await within(sheet).findByText('The session was not created')).toBeInTheDocument()
+        expect(sheet).toHaveTextContent('No room for another session.')
+        expect(within(sheet).getByRole('button', { name: 'Create session' })).toBeEnabled()
+      }
       expect(creates).toBe(1)
-    })
-  }
 
-  it('offers nothing to press again where the request failed and the failure says that nothing is known of it', async () => {
+      // The reads that follow complete, and the next press is tried: it goes out where nothing was
+      // started, and sends nothing where it is not known.
+      await settled()
+      await person.click(within(sheet).getByRole('button', { name: 'Create session' }))
+      await settled()
+      expect(creates).toBe(known === 'unknown' ? 1 : 2)
+    }
+  )
+
+  // The answer form of the same: the host's reply holds only an action's identifier, and it is not a
+  // failure. The form says what it says for a failure of which nothing is known, and sends nothing
+  // on the next press.
+  it('offers nothing to press where the reply to the request holds only an action', async () => {
     const person = userEvent.setup()
     const { port } = fakeHost()
     let creates = 0
@@ -268,9 +295,7 @@ describe('creating a session (KR-REQ-07.21)', () => {
       ...port,
       sessionCreate: () => {
         creates += 1
-        return Promise.reject(
-          new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown').toPayload()
-        )
+        return Promise.resolve({ receipt: null, value: null, action_id: 'c2000000-0000-4000-8000-000000000001' })
       }
     })
     const sheet = await startCreating(person)
@@ -281,6 +306,11 @@ describe('creating a session (KR-REQ-07.21)', () => {
     expect(sheet).toHaveTextContent('The list of sessions shows it if it began.')
     expect(within(sheet).queryByText('The session was not created')).toBeNull()
     expect(within(sheet).getByRole('button', { name: 'Create session' })).toBeDisabled()
+    expect(creates).toBe(1)
+
+    await settled()
+    await person.click(within(sheet).getByRole('button', { name: 'Create session' }))
+    await settled()
     expect(creates).toBe(1)
   })
 

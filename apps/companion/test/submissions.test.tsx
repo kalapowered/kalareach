@@ -206,6 +206,8 @@ describe('on the desktop', () => {
     expect(screen.getByTestId('composer-send')).toBeDisabled()
     expect(screen.getByTestId('composer-queue')).toBeDisabled()
     expect(sent).toHaveLength(1)
+    // The answer form says what the failure form says: where the outcome shows.
+    expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
 
     // A late receipt says it was applied: the person can write the next thing.
     act(() => {
@@ -224,46 +226,51 @@ describe('on the desktop', () => {
 
   // What is known of a prompt whose send failed decides what the composer offers: the computer's
   // word and a send that never left give the text back and Send with it, and an outcome of which
-  // nothing is known holds the composer and says so in the page's own words.
-  for (const known of ['refused', 'not_sent'] as const) {
-    it(`gives the text and Send back where the send fails and the failure says ${known}`, async () => {
+  // nothing is known holds the composer and says so in the page's own words. One code and three
+  // values: only the member of the failure changes, the reads that follow complete, and the next
+  // press is tried.
+  it.each(['refused', 'not_sent', 'unknown'] as const)(
+    'sends the next press only where the failure says that nothing was taken (%s)',
+    async (known) => {
       const sent: unknown[] = []
-      await sentOnce(
+      const { person } = await sentOnce(
         new FakeHostError('PERMISSION_DENIED', 'This device may not prompt.', known),
-        { state: 'refused' },
+        { state: 'unknown' },
         [],
         sent
       )
 
-      expect(await screen.findByText(/This device may not prompt\./)).toBeInTheDocument()
-      expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
-      await waitFor(() => {
-        expect(screen.getByTestId('composer-input')).toHaveValue('run the migration')
-      })
-      await waitFor(() => {
-        expect(screen.getByTestId('composer-send')).toBeEnabled()
-      })
+      if (known === 'unknown') {
+        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        expect(screen.queryByText(/This device may not prompt\./)).toBeNull()
+        await waitFor(() => {
+          expect(screen.getByTestId('composer-reason')).toHaveTextContent(/no confirmed outcome yet/)
+        })
+        expect(screen.getByTestId('composer-send')).toBeDisabled()
+        expect(screen.getByTestId('composer-queue')).toBeDisabled()
+      } else {
+        expect(await screen.findByText(/This device may not prompt\./)).toBeInTheDocument()
+        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        await waitFor(() => {
+          expect(screen.getByTestId('composer-input')).toHaveValue('run the migration')
+        })
+        await waitFor(() => {
+          expect(screen.getByTestId('composer-send')).toBeEnabled()
+        })
+      }
       expect(sent).toHaveLength(1)
-    })
-  }
 
-  it('holds the composer and says that nothing is known where the send fails and the failure says so', async () => {
-    const sent: unknown[] = []
-    await sentOnce(
-      new FakeHostError('OUTCOME_UNKNOWN', 'The host did not say what became of it.', 'unknown'),
-      { state: 'unknown' },
-      [],
-      sent
-    )
+      // The next press: it goes out where nothing was taken, and sends nothing where it is not known.
+      await flush()
+      await person.click(screen.getByTestId('composer-send'))
+      await flush()
+      expect(sent).toHaveLength(known === 'unknown' ? 1 : 2)
+    }
+  )
 
-    expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
-    expect(screen.queryByText(/did not say what became of it/)).toBeNull()
-    await waitFor(() => {
-      expect(screen.getByTestId('composer-reason')).toHaveTextContent(/no confirmed outcome yet/)
-    })
-    expect(screen.getByTestId('composer-send')).toBeDisabled()
-    expect(screen.getByTestId('composer-queue')).toBeDisabled()
-    expect(sent).toHaveLength(1)
+  it('says where the outcome of a prompt of which nothing is known shows, and no word of sending again', () => {
+    expect(UNKNOWN_OUTCOME_WORDS).toBe('Not known if that was sent. The conversation shows it.')
+    expect(UNKNOWN_OUTCOME_WORDS).not.toMatch(/again|confirm/i)
   })
 
   it('asks the host what became of an action whose outcome it never confirmed', async () => {
