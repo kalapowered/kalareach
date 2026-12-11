@@ -78,7 +78,15 @@ pub fn check(
         Some(Answer::Listed) => listed(row, now_ms),
         Some(Answer::Removed) => warning(Sentence::new().stated(REMOVED)),
         Some(Answer::Full) => full(),
-        Some(Answer::Failed) => warning(Sentence::new().stated(NOT_CONFIRMED)),
+        // A request that failed is a failure only after the service has answered the sign-in: the
+        // record keeps what it last said. With no answer at all it is no answer.
+        Some(Answer::Failed) => {
+            if observed.answered || row.is_some_and(|row| row.last_result.is_some()) {
+                warning(Sentence::new().stated(NOT_CONFIRMED))
+            } else {
+                not_applicable(NO_ANSWER)
+            }
+        }
         Some(Answer::SignInRefused) => warning(Sentence::new().stated(SIGN_IN_REFUSED)),
         Some(Answer::NoScope) => warning(Sentence::new().stated(NO_SCOPE)),
         Some(Answer::NotOffered) => not_applicable(NOT_OFFERED),
@@ -166,6 +174,15 @@ mod tests {
         Observed {
             sign_in: Some(sign_in.to_owned()),
             last: Some(last),
+            answered: last.is_the_services(),
+        }
+    }
+
+    /// What the keeper has seen after the service answered once and a later request failed.
+    fn failed_after_an_answer(sign_in: &str) -> Observed {
+        Observed {
+            answered: true,
+            ..seen(sign_in, Answer::Failed)
         }
     }
 
@@ -264,13 +281,32 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_request_is_not_confirmed() {
+    fn a_failed_request_with_no_answer_of_the_service_is_no_answer() {
         let check = check(Some("now"), &seen("now", Answer::Failed), None, NOW);
         says(
             &check,
-            DoctorStatus::Warning,
-            "Not confirmed: the last request to the service failed. It tries again.",
+            DoctorStatus::NotApplicable,
+            "This computer has no answer from the service about its listing yet.",
         );
+        // A row that holds no result of the service does not make a failure of it either.
+        let sent = row(None, None);
+        let check = check_with_row(&sent);
+        assert_eq!(check.status, DoctorStatus::NotApplicable);
+    }
+
+    fn check_with_row(row: &Row) -> DoctorCheck {
+        check(Some("now"), &seen("now", Answer::Failed), Some(row), NOW)
+    }
+
+    #[test]
+    fn a_failed_request_after_an_answer_of_the_service_is_not_confirmed() {
+        let words = "Not confirmed: the last request to the service failed. It tries again.";
+        // The answer was seen in this run.
+        let check = check(Some("now"), &failed_after_an_answer("now"), None, NOW);
+        says(&check, DoctorStatus::Warning, words);
+        // The answer is the one the record holds, as after a restart.
+        let listed = row(Some(Confirmed::Listed), Some(0));
+        says(&check_with_row(&listed), DoctorStatus::Warning, words);
     }
 
     #[test]

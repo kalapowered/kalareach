@@ -102,6 +102,15 @@ pub enum Answer {
 }
 
 impl Answer {
+    /// Whether the service itself gave this answer, as against a request that failed or a token
+    /// that could not be had.
+    const fn is_the_services(self) -> bool {
+        matches!(
+            self,
+            Self::Listed | Self::Removed | Self::Full | Self::SignInRefused
+        )
+    }
+
     /// What the service confirmed, when this answer is one it gave.
     const fn confirmed(self) -> Option<Confirmed> {
         match self {
@@ -212,6 +221,9 @@ pub struct Observed {
     /// What that try came to; none before the first. A try that a sign-out cancelled has no result
     /// and leaves this as it was.
     pub last: Option<Answer>,
+    /// Whether the service has answered a request of this run under that sign-in. A later request
+    /// that failed does not undo it, and without it a failed request is no answer at all.
+    pub answered: bool,
 }
 
 /// The platform word a publish names.
@@ -272,9 +284,13 @@ impl Shared {
         if answer == Answer::Cancelled {
             return;
         }
-        *self.observed.lock().unwrap_or_else(PoisonError::into_inner) = Observed {
+        let mut observed = self.observed.lock().unwrap_or_else(PoisonError::into_inner);
+        let answered =
+            answer.is_the_services() || (observed.sign_in == sign_in && observed.answered);
+        *observed = Observed {
             sign_in,
             last: Some(answer),
+            answered,
         };
     }
 

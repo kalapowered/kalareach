@@ -906,11 +906,27 @@ async fn the_check_says_what_the_service_confirmed_after_a_removal_and_after_a_f
 }
 
 #[tokio::test]
-async fn the_check_is_not_confirmed_after_a_cut_request() {
+async fn a_cut_request_before_any_answer_leaves_the_check_not_applicable() {
     let rig = rig(vec![Err(cut())]);
     rig.run();
     let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
     assert_eq!(asked, STANDING_RETRY);
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::NotApplicable);
+    assert_eq!(
+        check.detail(),
+        "This computer has no answer from the service about its listing yet."
+    );
+}
+
+#[tokio::test]
+async fn the_check_is_not_confirmed_after_a_cut_request_that_follows_an_answer() {
+    let rig = rig(vec![Ok(PublishState::Full), Err(cut())]);
+    rig.run();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    assert_eq!(rig.service.publishes(), 2);
+    assert_eq!(rig.keeper.observed().last, Some(Answer::Failed));
     let check = rig.keeper.doctor_check(rig.timer.unix_ms());
     assert_eq!(check.status, DoctorStatus::Warning);
     assert_eq!(
