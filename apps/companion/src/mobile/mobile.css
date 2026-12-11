@@ -1186,12 +1186,43 @@
  * The way back to the live screen, in the thumb's corner of the terminal, while the window is above the live
  * screen, the view can move and the tray is shut. It stands over the last row's end for as long as all three
  * hold and no longer. It is a button like the others: their target, their press, and nothing of its own that moves.
+ *
+ * It lies wholly inside the terminal's area at every text size. The layer is that area, drawn over the terminal
+ * and out of the way of a finger; it is out of the flow, so it takes no part in the terminal's height, and the
+ * control is measured against its height (`cqh`). Where the terminal leaves the control the height that its text
+ * and its target need, the control is drawn as a button is. Where it leaves less, the control's padding gives way
+ * first and its text size after it, so that one line of text still fits between the two insets; its target
+ * is then the room that the terminal leaves.
  */
-.m-terminal-live {
+.m-terminal-live-room {
   position: absolute;
+  inset: 0;
   z-index: 1;
+  container-type: size;
+  pointer-events: none;
+}
+
+.m-terminal-live {
+  /* What the control may be tall: the terminal's height less the inset over it and the inset under it. */
+  --live-room: calc(100cqh - 2 * var(--gap-2));
+  position: absolute;
   inset-block-end: var(--gap-2);
   inset-inline-end: var(--gap-2);
+  display: flex;
+  pointer-events: auto;
+}
+
+/*
+ * The numbers are those of `.btn`: a border of 1 px, a padding of 8 px over and under, and a line that is 1.4 times
+ * a text of 0.75rem. The three steps are `min` of what the button has and what the room allows, so nothing changes
+ * while the room is as tall as the button.
+ */
+.m-terminal .m-terminal-live > .btn {
+  --live-text: max(0px, min(0.75rem, calc((var(--live-room) - 2px) / 1.4)));
+  font-size: var(--live-text);
+  padding-block: min(8px, max(0px, calc((var(--live-room) - 2px - 1.4 * var(--live-text)) / 2)));
+  min-block-size: min(var(--target), var(--live-room));
+  max-block-size: var(--live-room);
 }
 
 /*

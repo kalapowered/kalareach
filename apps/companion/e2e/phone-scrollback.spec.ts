@@ -13,7 +13,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
-import { SCREENS, TEXTS, withSystemTextScale } from './phone-sizes'
+import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -294,4 +294,86 @@ test('the floating Live brings the window back in one step, with reduced motion'
   expect((await movesTaken(page)).live).toBe(before.live + 1)
   // No animated run through the rows: nothing animates once the press is over.
   await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0)
+})
+
+/**
+ * The floating control as the page draws it: its box, the line its text stands on, how many lines its text is
+ * drawn on, and the style that sizes it.
+ */
+function floatingBox(page: Page): Promise<{
+  readonly width: number
+  readonly height: number
+  readonly line: number
+  readonly lines: number
+  readonly fontSize: number
+  readonly paddingBlock: readonly [number, number]
+  readonly paddingInline: readonly [number, number]
+} | null> {
+  return page.evaluate(() => {
+    const button = document.querySelector('.m-terminal-live [data-testid="terminal-live"]')
+    if (button === null) return null
+    const box = button.getBoundingClientRect()
+    const style = getComputedStyle(button)
+    const words = document.createRange()
+    words.selectNodeContents(button)
+    return {
+      width: box.width,
+      height: box.height,
+      line: parseFloat(style.lineHeight),
+      lines: new Set(Array.from(words.getClientRects(), (rect) => Math.round(rect.top))).size,
+      fontSize: parseFloat(style.fontSize),
+      paddingBlock: [parseFloat(style.paddingTop), parseFloat(style.paddingBottom)] as const,
+      paddingInline: [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)] as const
+    }
+  })
+}
+
+test('the floating control keeps its text on one line, and a press of it returns the window, where the terminal is lower than it', async ({
+  page
+}) => {
+  // The narrowest phone at the largest text leaves the terminal its one row: lower than the control is by itself.
+  const screen = SCREENS[1]
+  const text = TEXTS[1]
+  if (screen === undefined || text === undefined) throw new Error('no phone size to try')
+  await open(page, screen.width, screen.height, text.scale, reportsNoMouse)
+  await takeControl(page)
+  await dragDown(page, 3)
+  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(HISTORY_ROW)
+  await expect(live(page)).toBeVisible()
+  await expect(live(page)).toHaveText('Live')
+  const drawn = await floatingBox(page)
+  if (drawn === null) throw new Error('the floating control is not drawn')
+  // One line: the control is not as high as two of its lines, and its text is drawn on one.
+  expect(drawn.height, JSON.stringify(drawn)).toBeLessThan(2 * drawn.line)
+  expect(drawn.lines, JSON.stringify(drawn)).toBe(1)
+  // The press returns the window once, and nothing of control.
+  const floated = await movesTaken(page)
+  await live(page).click()
+  await expect(live(page)).toHaveCount(0)
+  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(LIVE_ROW)
+  expect((await movesTaken(page)).live).toBe(floated.live + 1)
+  expect(await inputKinds(page)).toEqual(['take'])
+})
+
+test('the floating control is the size of a button where the terminal leaves it the room, at the ordinary phone and text', async ({
+  page
+}) => {
+  const screen = SCREENS[0]
+  const text = TEXTS[0]
+  if (screen === undefined || text === undefined) throw new Error('no phone size to try')
+  await open(page, screen.width, screen.height, text.scale, reportsNoMouse)
+  await takeControl(page)
+  await dragDown(page, 3)
+  await expect(live(page)).toBeVisible()
+  const drawn = await floatingBox(page)
+  if (drawn === null) throw new Error('the floating control is not drawn')
+  // The numbers are those of the button's own style, which the control keeps: a text of 0.75rem on a line of 1.4 (the
+  // root is 16 px at the default text), a padding of 8 px over and under and 12 px at the sides, a border of 1 px, and
+  // the platform's target as its least height.
+  const fontSize = 0.75 * 16 * text.scale
+  expect(drawn.fontSize).toBeCloseTo(fontSize, 1)
+  expect(drawn.paddingBlock).toEqual([8, 8])
+  expect(drawn.paddingInline).toEqual([12, 12])
+  expect(drawn.height, JSON.stringify(drawn)).toBeCloseTo(Math.max(TARGET.ios, 2 + 16 + 1.4 * fontSize), 1)
+  expect(drawn.width, JSON.stringify(drawn)).toBeGreaterThanOrEqual(TARGET.ios)
 })

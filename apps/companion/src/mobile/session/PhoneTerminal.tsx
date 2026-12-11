@@ -529,23 +529,27 @@ export function PhoneTerminal({
       </div>
       {/* The way back, in the thumb's corner, while the window is above the live screen, the view can move and the
           tray is shut. The press is its own: no drag begins under it, and its mouse-down is cancelled, so it
-          takes no focus and the program's field keeps it. It covers the last row's end only while the window is above. */}
+          takes no focus and the program's field keeps it. It covers the last row's end only while the window is above.
+          The layer round it is the terminal's own area, which the control is measured against so that it never
+          stands taller than the terminal does. */}
       {onLive === null ? null : (
-        <span className="m-terminal-live">
-          <Button
-            data-testid="terminal-live"
-            aria-label={LIVE_NAME}
-            onPointerDown={(event) => {
-              event.stopPropagation()
-            }}
-            onMouseDown={(event) => {
-              event.preventDefault()
-            }}
-            onClick={onLive}
-          >
-            {LIVE}
-          </Button>
-        </span>
+        <div className="m-terminal-live-room">
+          <span className="m-terminal-live">
+            <Button
+              data-testid="terminal-live"
+              aria-label={LIVE_NAME}
+              onPointerDown={(event) => {
+                event.stopPropagation()
+              }}
+              onMouseDown={(event) => {
+                event.preventDefault()
+              }}
+              onClick={onLive}
+            >
+              {LIVE}
+            </Button>
+          </span>
+        </div>
       )}
     </div>
   )
