@@ -1343,6 +1343,7 @@ impl Controller {
         let integrations = Arc::clone(&self.integrations);
         let search_path = self.catalogue.search_path().directories();
         let directory = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+        let walk = crate::catalogue::agent_programs::Walk::of_this_host();
         let probed = tokio::task::spawn_blocking(move || {
             let reading = integrations.read(&snapshot.packages);
             crate::catalogue::launch_probes::report(
@@ -1350,6 +1351,7 @@ impl Controller {
                 &search_path,
                 &directory,
                 kr_worker::broker::probe::DEADLINE,
+                walk.as_ref(),
             )
         });
         match tokio::time::timeout(DOCTOR_READS, probed).await {

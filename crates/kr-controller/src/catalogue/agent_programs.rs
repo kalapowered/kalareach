@@ -67,7 +67,7 @@ impl Walk {
     }
 
     /// Whether the file at `path` passes the walk.
-    fn passes(&self, path: &std::path::Path) -> bool {
+    pub(super) fn passes(&self, path: &std::path::Path) -> bool {
         #[cfg(unix)]
         {
             kr_client::writers::check(path, &self.stop, self.uid, self.trusted_group).is_ok()

@@ -22,6 +22,8 @@ use kr_protocol::scalars::Nullable;
 use kr_worker::broker::catalogue::{ReadPackage, Reading};
 use kr_worker::broker::connectors::InstalledConnector;
 
+use super::agent_programs::Walk;
+
 /// The most probe reports the doctor's answer carries.
 pub const MAX_REPORTS: usize = 64;
 
@@ -31,12 +33,21 @@ pub const MAX_REPORTS: usize = 64;
 /// It resolves each package's executable on `search_path`, runs the probes against them in
 /// `directory`, and belongs on a thread that may block: each probe is given `deadline` to print its
 /// answer and end, which is [`kr_worker::broker::probe::DEADLINE`] for the daemon's own reads.
+///
+/// A file is started only where `walk`, the walk the look for agent programs uses, passes it: a
+/// file that another account can write, or one in a folder that it can write, is not started and
+/// reads as not read. A request for the doctor needs no right, so a folder that another account
+/// can write would otherwise let a paired device make the daemon run what that account put there.
+///
+/// Named limit: where the platform has no walk (off Unix) there is none to pass, and the first hit
+/// is started as it was before; a walk for that platform is a later part.
 #[must_use]
 pub fn report(
     reading: &Reading,
     search_path: &[PathBuf],
     directory: &Path,
     deadline: Duration,
+    walk: Option<&Walk>,
 ) -> Vec<LaunchProbeReport> {
     let mut reports = Vec::new();
     for (package, read) in &reading.packages {
@@ -53,6 +64,7 @@ pub fn report(
             search_path,
             directory,
             deadline,
+            walk,
         ));
     }
     reports.sort_by(|left, right| left.plugin_id.cmp(&right.plugin_id));
@@ -67,6 +79,7 @@ fn one(
     search_path: &[PathBuf],
     directory: &Path,
     deadline: Duration,
+    walk: Option<&Walk>,
 ) -> LaunchProbeReport {
     let report = |state: LaunchProbeState,
                   executable: Option<&Path>,
@@ -85,6 +98,20 @@ fn one(
     let Some(executable) = executable_of(connector, search_path) else {
         return report(LaunchProbeState::NoExecutable, None, None, None);
     };
+    // Nothing of the file is started or read before the walk has passed it. Where the platform has
+    // a walk and none is given, nothing passes.
+    if cfg!(unix) && !walk.is_some_and(|walk| walk.passes(&executable)) {
+        return report(
+            LaunchProbeState::NotRead,
+            Some(&executable),
+            None,
+            Some(
+                "the program, or a folder on its way, can be written by another account, so it \
+                 was not started"
+                    .to_owned(),
+            ),
+        );
+    }
     // A launch starts a program and not the script a package manager puts in front of it, and so
     // does a probe: what the search finds first is what would be run.
     if !kr_worker::broker::commands::starts_directly(&executable) {
@@ -166,7 +193,22 @@ mod tests {
             let root = std::env::temp_dir()
                 .join(format!("kr-launch-probes-{name}-{}", kr_ipc::new_uuid()));
             std::fs::create_dir_all(&root).expect("a store directory");
+            #[cfg(unix)]
+            set_mode(&root, 0o755);
             Self(root)
+        }
+
+        /// What a file here has to pass before the probe starts it: on Unix the walk, which stops
+        /// at this directory, and off Unix none.
+        fn walk(&self) -> Option<Walk> {
+            #[cfg(unix)]
+            {
+                Some(Walk::within(&self.0))
+            }
+            #[cfg(not(unix))]
+            {
+                None
+            }
         }
 
         /// One Codex-shaped package whose probe runs `arguments` and reads [`MODE`], as an
@@ -194,6 +236,7 @@ mod tests {
         fn application(&self) -> (PathBuf, Vec<String>) {
             let directory = self.0.join("bin");
             std::fs::create_dir_all(&directory).expect("a directory");
+            set_mode(&directory, 0o755);
             kr_ipc::testing::place_script(
                 &directory.join("codex"),
                 format!("#!/bin/sh\ntouch {RAN}\nprintf '%s' '{PRINTED}'\nexit 1\n"),
@@ -248,13 +291,22 @@ mod tests {
         }
     }
 
+    /// Sets the mode of a folder of the case's own, so that the walk does not depend on the file
+    /// creation mask of the account that runs it.
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("a mode");
+    }
+
     fn reported(
         store: &Store,
         package: AdmittedPackage,
         search: &[PathBuf],
     ) -> Vec<LaunchProbeReport> {
         let reading = Integrations::new().read(&[package]);
-        report(&reading, search, &store.0, GENEROUS)
+        report(&reading, search, &store.0, GENEROUS, store.walk().as_ref())
     }
 
     fn words(arguments: &[String]) -> Vec<&str> {
@@ -287,6 +339,64 @@ mod tests {
             "{report:?}"
         );
         assert_eq!(report.reason.0, None);
+    }
+
+    /// KR-REQ-07.64: the probe starts a program only where the walk passes it. The control is the
+    /// same package and search path with a folder only the user can write, which starts the
+    /// application; the same folder written by any account is not started and reads as not read,
+    /// and neither is a file whose walk is not given.
+    #[cfg(unix)]
+    #[test]
+    fn kr_req_07_64_a_program_in_a_folder_another_account_can_write_is_not_started() {
+        let store = Store::new("unvouched");
+        let (bin, arguments) = store.application();
+        let ran = store.0.join(RAN);
+        let started = reported(
+            &store,
+            store.admitted(&words(&arguments), |_| {}),
+            std::slice::from_ref(&bin),
+        );
+        assert_eq!(started[0].state, LaunchProbeState::Read, "{:?}", started[0]);
+        assert!(ran.exists(), "the control did not start the application");
+        std::fs::remove_file(&ran).expect("the marker is removed");
+
+        set_mode(&bin, 0o777);
+        let refused = reported(
+            &store,
+            store.admitted(&words(&arguments), |_| {}),
+            std::slice::from_ref(&bin),
+        );
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(
+            refused[0].state,
+            LaunchProbeState::NotRead,
+            "{:?}",
+            refused[0]
+        );
+        assert_eq!(refused[0].mode.0, None);
+        assert!(refused[0].reason.0.is_some(), "{:?}", refused[0]);
+        assert!(
+            !ran.exists(),
+            "the probe started a program that another account can replace"
+        );
+
+        // Where the walk is not given, nothing passes it: the folder is as it was in the control.
+        set_mode(&bin, 0o755);
+        let reading = Integrations::new().read(&[store.admitted(&words(&arguments), |_| {})]);
+        let unwalked = report(
+            &reading,
+            std::slice::from_ref(&bin),
+            &store.0,
+            GENEROUS,
+            None,
+        );
+        assert_eq!(
+            unwalked[0].state,
+            LaunchProbeState::NotRead,
+            "{:?}",
+            unwalked[0]
+        );
+        assert!(!ran.exists(), "the probe started a program with no walk");
     }
 
     /// KR-REQ-07.64: a probe the installation did not grant is not run, and the doctor says so;
