@@ -2926,6 +2926,8 @@ impl Ceremony for GatedCeremony {
 struct OwnerDevice {
     phone: Phone,
     tokens: Arc<SignedInAccount>,
+    /// What the device's connections to the host went through, which counts the ones it opened.
+    control: Arc<LinkControl>,
 }
 
 impl OwnerDevice {
@@ -2951,7 +2953,11 @@ impl OwnerDevice {
                 policy_revision: rig.fixture.revision,
             },
         );
-        Self { phone, tokens }
+        Self {
+            phone,
+            tokens,
+            control,
+        }
     }
 
     /// The watcher of the hosts this device owns, which the application started with the device. A
@@ -3063,6 +3069,56 @@ async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_the_request_t
     assert_eq!(
         again.reference, waiting.reference,
         "the same request is listed"
+    );
+}
+
+/// The watcher of the hosts a device owns keeps the session it opened to a host through every cycle
+/// that cannot read the list of paired hosts: the list says nothing of the pairings, so the session
+/// is not let go, and no new connection is opened once the list reads again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_watcher_that_cannot_read_the_list_of_hosts_keeps_its_session_to_the_host() {
+    let rig = Rig::start().await;
+    let owner = OwnerDevice::of(&rig, Arc::new(NoOwner)).await;
+    let mut client = rig.fixture.host.client().await;
+    net_support::pairing::request(
+        rig.fixture.host.environment_id,
+        &mut client,
+        an_invitation(),
+    )
+    .await
+    .expect("the host asks its owner");
+    let watcher = owner.watcher();
+    let waiting = support::listed(&watcher, |request| request.checkable).await;
+    let opened = owner.control.surfaces_opened();
+    assert!(
+        opened >= 1,
+        "the watcher opened a connection to read what the host waits for"
+    );
+
+    let list = owner
+        .phone
+        .data
+        .path()
+        .join(companion_tauri::device::HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+    // Three visits hold at least two cycles that read no list.
+    tokio::time::sleep(Rates::PRODUCT.visit_every * 3).await;
+    std::fs::rename(&aside, &list).expect("the list is back");
+    // Two visits hold at least one cycle that visits the host again.
+    tokio::time::sleep(Rates::PRODUCT.visit_every * 2).await;
+
+    let again = support::listed(&watcher, |request| request.reference == waiting.reference).await;
+    assert_eq!(
+        again.reference, waiting.reference,
+        "the same request is listed"
+    );
+    assert_eq!(
+        owner.control.surfaces_opened(),
+        opened,
+        "a cycle that could not read the list let the session go, and the next visit opened another"
     );
 }
 
