@@ -3475,9 +3475,9 @@ reason in the list holds, when the session's output goes quiet on a screen a res
 for example once the line that wrapped has been cleared, when the session's size changes to one that
 screen can be carried at, or when a window report comes from a terminal whose window changed or that
 the session has told to begin again, and the screen it is then drawn can be carried. A client
-attached under a grant is shown the live screen alone, so it never has such a screen, because the
-rows of the other buffer are always left out: its restoration stays incomplete, and its attach says
-`restoration_incomplete` unless an earlier reason in the list above holds.
+attached under a grant is never drawn the buffer that is not showing, so it never has such a
+screen: its restoration stays incomplete, and its attach says `restoration_incomplete` unless an
+earlier reason in the list above holds.
 
 `kr status` also asks the session's worker whether a launch could be made at the session's root
 editor now, and prints one line for the answer:

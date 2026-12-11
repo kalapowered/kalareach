@@ -844,6 +844,13 @@ are content the exception never reached, so the report is refused rather than si
 the live screen, which would leave the client drawing as though it had moved. It can still move its
 window down or across the live screen, which is its own.
 
+If the attachment has a pairing grant that has the `session.view` permission, includes the live
+screen and reaches back to the first moment, it is drawn the rows above the live screen as well,
+and can place its window among them. These rows are kept in memory by the terminal engine rendering
+the session, and are limited to a maximum of 3500 rows of the primary buffer laid out for the
+current width of the session. These rows are not the stored output. A row may exist without any
+corresponding stored bytes. No rows are available while privacy mode is on.
+
 ### Further down the live screen, and across it
 
 A window shorter than the grid can start below the live screen's first line, and one narrower than

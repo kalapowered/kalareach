@@ -2196,8 +2196,8 @@ written or recorded as described below, after which the new screen will be sent.
 
 Rendering a screen back into bytes cannot carry everything a client that holds its own grid could
 apply. What it leaves out is counted rather than assumed away: the rows of the buffer that is not
-showing, for a client shown the live screen alone; the saved cursor of the buffer that is not
-showing, and a saved cursor of the showing buffer that lies outside the window; the keyboard
+showing, for a client that is not drawn the whole screen; the saved cursor of the buffer that is
+not showing, and a saved cursor of the showing buffer that lies outside the window; the keyboard
 negotiation of the buffer that is not showing, and all of it for a client that declared no terminal
 profile, together with the keyboard stack the session holds; the virtual title stack; soft-wrap
 markers; the right-hand side of a row wider than the window; and a pending wrap, whether the

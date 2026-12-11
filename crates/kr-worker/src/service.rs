@@ -13104,9 +13104,8 @@ impl WorkerService {
                     )
                 };
                 // And the owner is drawn the whole screen, because it holds no grant to be
-                // narrowed by. Every other caller is drawn the live screen alone: section 10's
-                // live-screen exception never reaches the buffer that is not showing, and this
-                // build serves a grant no retained content beyond it.
+                // narrowed by. Every other caller is narrowed below, and none is drawn the buffer
+                // that is not showing.
                 let mut result = session.attach(&params, granted, attachment_id)?;
                 if !owner {
                     // The one filter decides how much of the screen a pairing grant's caller is
