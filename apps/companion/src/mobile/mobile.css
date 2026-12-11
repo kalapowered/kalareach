@@ -1220,8 +1220,11 @@
  * Under the terminal the foot is fixed: it takes what its rows need and never scrolls, so a press on
  * one of its controls ends on that control. The padding that carries the home indicator's inset, or
  * lifts the foot over a keyboard, is the rule above and the same as in the conversation. Nothing in the
- * foot scrolls or gives way: what stands above the field's line is the group outside it (session.css), the
- * one part of the terminal view that gives way where the room is short.
+ * foot scrolls. Its first child, the row of agent starts, is the part that gives way first where the room
+ * is short (it is not drawn with a keyboard up, in the composer's low-room state, or in a window made short:
+ * the order stands at the rule for the terminal view above); the rest of the foot stays whole. What stands
+ * above the field's line is the group outside the foot (session.css): it is a scroll of its own and gives
+ * way later in that order.
  */
 .m-session[data-pane='terminal'] > .m-composer {
   box-sizing: content-box;
