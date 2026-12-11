@@ -228,9 +228,11 @@ pub(super) fn read_envelope(answer: &ServiceHttpAnswer, kind: Kind) -> Result<Va
 /// other routes of the service have them, and the code is kept only when this client's contract
 /// names it: its message, and a code it does not name, go no further than this function.
 ///
-/// One code is read by the kind of the request. The service's own `OUTCOME_UNKNOWN` says that it
-/// cannot tell whether it did what was asked: on a change that is an unknown outcome, and on a read
-/// nothing was done, so the service is not available now like any other failure of the service.
+/// One code is read by the kind of the request, under every status. The service's own
+/// `OUTCOME_UNKNOWN` says that it cannot tell whether it did what was asked: on a change that is an
+/// unknown outcome, and on a read nothing was done, so the service is not available now like any
+/// other failure of the service, and a person waits. The status that carried it does not change
+/// either class.
 fn refusal_of(error: &Value, status: u16, kind: Kind) -> Option<ClientError> {
     let object = error.as_object()?;
     if object
@@ -249,6 +251,7 @@ fn refusal_of(error: &Value, status: u16, kind: Kind) -> Option<ClientError> {
         (Kind::Change, "OUTCOME_UNKNOWN") => {
             (ErrorCode::OutcomeUnknown, UserAction::CheckTheOutcome)
         }
+        (Kind::Read, "OUTCOME_UNKNOWN") => (ErrorCode::UpstreamUnavailable, UserAction::Wait),
         _ => classify(code, status),
     };
     Some(ClientError::Refused {
