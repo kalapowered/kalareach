@@ -77,12 +77,22 @@ fn the_start_and_each_change_of_a_pairing_ask_for_the_decision() {
         .rfind("if ")
         .expect("the start's wake is under a condition")..];
     assert!(
-        condition.starts_with("if cfg!(mobile)"),
-        "a phone's start wakes the decision whatever it reads: {start}"
+        condition.starts_with("if decides_at_the_open("),
+        "the start's wake stands under the question of the open: {start}"
+    );
+    let open = function(&lib, "pub fn decides_at_the_open(");
+    let answer = open
+        .split_once('{')
+        .expect("the question of the open has a body")
+        .1
+        .trim_start();
+    assert!(
+        answer.starts_with("cfg!(mobile)"),
+        "a phone's start wakes the decision whatever it reads: {open}"
     );
     assert!(
-        condition.contains("host_in_use().is_err()"),
-        "a computer's start wakes it once where the choice could not be read: {start}"
+        answer.contains("host_in_use().is_err()"),
+        "a computer's start wakes it once where the choice could not be read: {open}"
     );
 
     let pairing = function(&lib, "pub fn start_pairing<");
