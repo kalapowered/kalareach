@@ -520,6 +520,14 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     now += SETTLE_MS + 50
     const send = await screen.findByRole('button', { name: 'Send' })
     const sendBefore = send.hasAttribute('disabled') ? 'off' : 'on'
+    // The button that kept the draft for the new conversation left the page with the focus, so the focus stands on the
+    // body. The test's document fires a blur at the window when the focus moves from the body to an element, and a
+    // browser does not; a blur at the window ends a press that is under way (a window that is lost while a finger is
+    // down), and the click that follows then has no press behind it. The field takes the focus first, as a person's tap
+    // in the message does, so that the press on Send meets no such blur.
+    act(() => {
+      screen.getByLabelText('Message this session').focus()
+    })
     try {
       // Focus the field first. The test document fires a window blur when focus leaves the body.
       act(() => {
