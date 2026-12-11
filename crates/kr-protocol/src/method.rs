@@ -675,8 +675,9 @@ methods! {
     doc: "For each agent package this host holds or its build carries, whether a program of the \
           package is found in the known search paths, and what stands of the package: installed, \
           enabled, admitted, the grant its command integration needs, the integration's state \
-          and whether the build's own generation holds it. The look never runs a program, and \
-          the answer holds no path of any file or directory.";
+          and whether the build's own generation holds it, with the catalogue, version and \
+          package hash of the release it holds, which `plugin.install` takes. The look never \
+          runs a program, and the answer holds no path of any file or directory.";
 
     DescriptionSetup = "description.setup", HostAndEnvironment,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)],

@@ -124,6 +124,16 @@ pub struct AgentProgram {
     /// Whether the package generation compiled into this build holds the package, so that it can
     /// be installed here.
     pub in_this_build: bool,
+    /// The id of the catalogue the compiled generation is installed from, as `plugin.install`
+    /// takes it; null where the compiled generation does not hold the package.
+    pub build_catalogue_id: Nullable<String>,
+    /// The version of the release the compiled generation holds, as `plugin.install` takes it; null
+    /// where the compiled generation does not hold the package.
+    pub build_version: Nullable<String>,
+    /// The package hash of that release, as `plugin.install` takes it; null where the compiled
+    /// generation does not hold the package. It is the hash of the compiled generation's release,
+    /// and not of a release installed here.
+    pub build_package_digest: Nullable<String>,
 }
 
 /// The parameters of `host.agent_programs.list`. There are none.

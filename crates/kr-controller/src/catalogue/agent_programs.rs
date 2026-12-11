@@ -130,6 +130,17 @@ pub fn look(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Wa
     }
 }
 
+/// What the catalogue's record of one installation holds that the answer tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// The package.
+    pub plugin_id: PluginId,
+    /// Whether the installation is enabled.
+    pub enabled: bool,
+    /// Whether the installation holds the grant the package's command integration needs.
+    pub grant_held: bool,
+}
+
 /// One installed agent package, as the daemon's records and the admissions in force give it.
 #[derive(Clone, Debug)]
 pub struct Installed {
@@ -147,12 +158,38 @@ pub struct Installed {
     pub integration: CommandIntegrationState,
 }
 
+/// One package of the generation compiled into this build, with the release the generation holds.
+#[derive(Clone, Debug)]
+pub struct Compiled {
+    /// The package.
+    pub plugin_id: PluginId,
+    /// Its manifest.
+    pub manifest: PluginManifest,
+    /// The id of the catalogue the generation is installed from.
+    pub catalogue_id: String,
+    /// The version of the release the generation holds.
+    pub version: String,
+    /// The package hash of that release: the hash of its manifest, which covers every other file.
+    pub package_digest: String,
+}
+
+impl Compiled {
+    /// The three members of the answer that name this release, as `plugin.install` takes them.
+    fn release(&self) -> (Nullable<String>, Nullable<String>, Nullable<String>) {
+        (
+            Nullable(Some(self.catalogue_id.clone())),
+            Nullable(Some(self.version.clone())),
+            Nullable(Some(self.package_digest.clone())),
+        )
+    }
+}
+
 /// What the answer is made of.
 pub struct Inputs<'a> {
     /// The installed packages.
     pub installed: Vec<Installed>,
     /// The packages of the generation compiled into this build.
-    pub generation: &'a [(PluginId, PluginManifest)],
+    pub generation: &'a [Compiled],
     /// Whether this build trusts a signing root at all.
     pub trusts_a_signing_root: bool,
     /// The search path the look uses.
@@ -194,39 +231,50 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
         manifest.is_none_or(|manifest| !manifest.match_rules.is_empty())
     };
     let mut packages: BTreeMap<String, AgentProgram> = BTreeMap::new();
-    for (plugin_id, manifest) in inputs.generation {
-        if !is_agent(Some(manifest)) {
+    for compiled in inputs.generation {
+        if !is_agent(Some(&compiled.manifest)) {
             continue;
         }
+        let (build_catalogue_id, build_version, build_package_digest) = compiled.release();
         packages.insert(
-            plugin_id.as_str().to_owned(),
+            compiled.plugin_id.as_str().to_owned(),
             AgentProgram {
-                plugin_id: plugin_id.clone(),
-                label: manifest.display_name.as_str().to_owned(),
-                command: Nullable(offered_command(manifest)),
-                program: looked(Some(manifest)),
+                plugin_id: compiled.plugin_id.clone(),
+                label: compiled.manifest.display_name.as_str().to_owned(),
+                command: Nullable(offered_command(&compiled.manifest)),
+                program: looked(Some(&compiled.manifest)),
                 installed: false,
                 enabled: false,
                 admission: Nullable::null(),
                 integration_grant_held: false,
                 integration: CommandIntegrationState::NotInstalled,
                 in_this_build: true,
+                build_catalogue_id,
+                build_version,
+                build_package_digest,
             },
         );
     }
     for installed in &inputs.installed {
+        // The release the generation compiled into this build holds for the same package, where it
+        // holds one.
+        let compiled = inputs
+            .generation
+            .iter()
+            .find(|compiled| compiled.plugin_id == installed.plugin_id);
         // An installation the admissions could not be read for is looked for by the manifest the
         // generation holds for the same package, where it holds one.
-        let manifest = installed.manifest.as_ref().or_else(|| {
-            inputs
-                .generation
-                .iter()
-                .find(|(generated, _)| *generated == installed.plugin_id)
-                .map(|(_, manifest)| manifest)
-        });
+        let manifest = installed
+            .manifest
+            .as_ref()
+            .or_else(|| compiled.map(|compiled| &compiled.manifest));
         if !is_agent(manifest) {
             continue;
         }
+        let (build_catalogue_id, build_version, build_package_digest) = compiled.map_or_else(
+            || (Nullable::null(), Nullable::null(), Nullable::null()),
+            Compiled::release,
+        );
         packages.insert(
             installed.plugin_id.as_str().to_owned(),
             AgentProgram {
@@ -242,10 +290,10 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
                 admission: Nullable(installed.admission),
                 integration_grant_held: installed.grant_held,
                 integration: installed.integration,
-                in_this_build: inputs
-                    .generation
-                    .iter()
-                    .any(|(generated, _)| *generated == installed.plugin_id),
+                in_this_build: compiled.is_some(),
+                build_catalogue_id,
+                build_version,
+                build_package_digest,
             },
         );
     }
@@ -259,13 +307,13 @@ pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
 /// The packages of the generation compiled into this build, read once. A package whose manifest
 /// cannot be read is left out: the bundle was checked against its lock when the build was made.
 #[must_use]
-pub fn compiled_generation() -> &'static [(PluginId, PluginManifest)] {
-    static GENERATION: OnceLock<Vec<(PluginId, PluginManifest)>> = OnceLock::new();
+pub fn compiled_generation() -> &'static [Compiled] {
+    static GENERATION: OnceLock<Vec<Compiled>> = OnceLock::new();
     GENERATION.get_or_init(|| {
         let Ok(bundle) = kr_plugin_catalogue::SeedBundle::embedded() else {
             return Vec::new();
         };
-        let mut found: BTreeMap<String, (PluginId, PluginManifest)> = BTreeMap::new();
+        let mut found: BTreeMap<String, Compiled> = BTreeMap::new();
         for package in bundle.packages() {
             let path = format!("{}/{}", package.directory, package.manifest.path);
             if let Some(manifest) = bundle
@@ -274,7 +322,13 @@ pub fn compiled_generation() -> &'static [(PluginId, PluginManifest)] {
             {
                 found.insert(
                     package.plugin_id.as_str().to_owned(),
-                    (package.plugin_id.clone(), manifest),
+                    Compiled {
+                        plugin_id: package.plugin_id.clone(),
+                        manifest,
+                        catalogue_id: kr_plugin_catalogue::seed::OFFICIAL.to_owned(),
+                        version: package.version.to_string(),
+                        package_digest: package.manifest.digest.to_string(),
+                    },
                 );
             }
         }
@@ -349,12 +403,12 @@ mod tests {
     }
 
     /// A manifest that names only `rules`, each a program name and the directories it sits in.
-    fn manifest_of(plugin: &str, rules: &[(&str, &[&str])]) -> (PluginId, PluginManifest) {
-        let (_, base) = compiled_generation()
+    fn manifest_of(plugin: &str, rules: &[(&str, &[&str])]) -> Compiled {
+        let base = compiled_generation()
             .iter()
-            .find(|(id, _)| id.as_str() == "kalareach/opencode")
+            .find(|compiled| compiled.plugin_id.as_str() == "kalareach/opencode")
             .expect("the generation holds opencode");
-        let mut value = serde_json::to_value(base).expect("encodes");
+        let mut value = serde_json::to_value(&base.manifest).expect("encodes");
         value["match_rules"] = serde_json::Value::Array(
             rules
                 .iter()
@@ -373,14 +427,17 @@ mod tests {
                 })
                 .collect(),
         );
-        (
-            PluginId::new(plugin).expect("an identifier"),
-            serde_json::from_value(value).expect("a manifest"),
-        )
+        Compiled {
+            plugin_id: PluginId::new(plugin).expect("an identifier"),
+            manifest: serde_json::from_value(value).expect("a manifest"),
+            catalogue_id: "fixture-catalogue".to_owned(),
+            version: "9.8.7".to_owned(),
+            package_digest: format!("fixture-digest-of-{plugin}"),
+        }
     }
 
     fn answer_for(
-        generation: &[(PluginId, PluginManifest)],
+        generation: &[Compiled],
         directories: Option<Vec<PathBuf>>,
         walk: Option<&Walk>,
     ) -> HostAgentProgramsListResult {
@@ -410,7 +467,7 @@ mod tests {
         let bin = top.folder("bin");
         let marker = top.0.join("marker");
         program(&bin, "tadprog", 0o755, &marker);
-        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[])]);
+        let manifest = manifest_of("k/one", &[("tadprog", &[])]).manifest;
         assert_eq!(look(&manifest, &[bin], Some(&top.walk())), Look::Found);
     }
 
@@ -440,7 +497,7 @@ mod tests {
         let dangling = top.folder("dangling");
         std::os::unix::fs::symlink(top.0.join("nowhere"), dangling.join("tadprog"))
             .expect("a link");
-        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[])]);
+        let manifest = manifest_of("k/one", &[("tadprog", &[])]).manifest;
         for directory in [plain, directory, dangling] {
             assert_eq!(
                 look(
@@ -461,7 +518,7 @@ mod tests {
         let marker = top.0.join("marker");
         program(&open, "tadprog", 0o755, &marker);
         set_mode(&open, 0o777);
-        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[])]);
+        let manifest = manifest_of("k/one", &[("tadprog", &[])]).manifest;
         assert_eq!(
             look(&manifest, std::slice::from_ref(&open), Some(&top.walk())),
             Look::Unvouched
@@ -491,7 +548,7 @@ mod tests {
         program(&good, "tadgood", 0o755, &marker);
         program(&open, "tadopen", 0o755, &marker);
         set_mode(&open, 0o777);
-        let (_, manifest) = manifest_of("k/one", &[("tadopen", &[]), ("tadgood", &[])]);
+        let manifest = manifest_of("k/one", &[("tadopen", &[]), ("tadgood", &[])]).manifest;
         assert_eq!(
             look(&manifest, &[open, good], Some(&top.walk())),
             Look::Found
@@ -522,7 +579,7 @@ mod tests {
         let marker = top.0.join("marker");
         program(&plain, "tadprog", 0o755, &marker);
         program(&suffixed, "tadprog", 0o755, &marker);
-        let (_, manifest) = manifest_of("k/one", &[("tadprog", &[".tad", "bin"])]);
+        let manifest = manifest_of("k/one", &[("tadprog", &[".tad", "bin"])]).manifest;
         assert_eq!(
             look(&manifest, &[plain], Some(&top.walk())),
             Look::NoHit,
@@ -579,7 +636,11 @@ mod tests {
     #[test]
     fn an_installed_package_carries_each_state_beside_the_look() {
         let generation = [manifest_of("k/one", &[("tad-no-such-program", &[])])];
-        let (plugin_id, manifest) = generation[0].clone();
+        let Compiled {
+            plugin_id,
+            manifest,
+            ..
+        } = generation[0].clone();
         let search_path = SearchPath::new();
         let states = [
             (false, CommandIntegrationState::NotGranted, None),
@@ -618,6 +679,107 @@ mod tests {
                 admission.or(Some(AgentAdmission::Admitted))
             );
             assert!(!answer.trusts_a_signing_root);
+        }
+    }
+
+    fn the_compiled_generation_answered() -> HostAgentProgramsListResult {
+        assemble(&Inputs {
+            installed: Vec::new(),
+            generation: compiled_generation(),
+            trusts_a_signing_root: true,
+            search_path: &SearchPath::new(),
+            walk: None,
+            now: Instant::now(),
+        })
+    }
+
+    #[test]
+    fn the_release_named_for_a_package_is_the_one_the_compiled_generation_holds() {
+        let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
+        let answer = the_compiled_generation_answered();
+        assert!(
+            !answer.packages.is_empty(),
+            "the bundled generation holds agent packages"
+        );
+        for package in &answer.packages {
+            let held = bundle
+                .packages()
+                .iter()
+                .find(|held| held.plugin_id == package.plugin_id)
+                .unwrap_or_else(|| panic!("{} is in the bundled generation", package.plugin_id));
+            assert_eq!(
+                package.build_catalogue_id.0.as_deref(),
+                Some(kr_plugin_catalogue::seed::OFFICIAL)
+            );
+            assert_eq!(package.build_version.0, Some(held.version.to_string()));
+            assert_eq!(
+                package.build_package_digest.0,
+                Some(held.manifest.digest.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn an_installed_package_names_the_release_of_the_generation_and_one_outside_it_names_none() {
+        let generation = [
+            manifest_of("k/one", &[("tad-no-such-program", &[])]),
+            manifest_of("k/two", &[("tad-no-such-program", &[])]),
+        ];
+        let outside = manifest_of("k/outside", &[("tad-no-such-program", &[])]);
+        let installed = |compiled: &Compiled| Installed {
+            plugin_id: compiled.plugin_id.clone(),
+            manifest: Some(compiled.manifest.clone()),
+            enabled: true,
+            admission: Some(AgentAdmission::Admitted),
+            grant_held: true,
+            integration: CommandIntegrationState::Off,
+        };
+        let answer = assemble(&Inputs {
+            installed: vec![installed(&generation[1]), installed(&outside)],
+            generation: &generation,
+            trusts_a_signing_root: true,
+            search_path: &SearchPath::new(),
+            walk: None,
+            now: Instant::now(),
+        });
+        let package = |plugin: &str| {
+            answer
+                .packages
+                .iter()
+                .find(|package| package.plugin_id.as_str() == plugin)
+                .unwrap_or_else(|| panic!("{plugin} is in the answer"))
+        };
+        for plugin in ["k/one", "k/two"] {
+            let package = package(plugin);
+            assert!(package.in_this_build);
+            assert_eq!(
+                package.build_catalogue_id.0.as_deref(),
+                Some("fixture-catalogue")
+            );
+            assert_eq!(package.build_version.0.as_deref(), Some("9.8.7"));
+            assert_eq!(
+                package.build_package_digest.0,
+                Some(format!("fixture-digest-of-{plugin}"))
+            );
+        }
+        let outside = package("k/outside");
+        assert!(outside.installed && !outside.in_this_build);
+        assert!(outside.build_catalogue_id.0.is_none());
+        assert!(outside.build_version.0.is_none());
+        assert!(outside.build_package_digest.0.is_none());
+    }
+
+    #[test]
+    fn the_answer_for_the_compiled_generation_holds_no_path() {
+        let text = serde_json::to_string(&the_compiled_generation_answered()).expect("encodes");
+        for place in [
+            std::env::temp_dir(),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        ] {
+            assert!(
+                !text.contains(&place.display().to_string()),
+                "the encoded answer names {place:?}: {text}"
+            );
         }
     }
 }
