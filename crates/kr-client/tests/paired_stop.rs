@@ -13,7 +13,7 @@
 
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
-    AttemptMode, FirstWrite, PairedHost, PairedHosts, PendingAttempt, Resumable,
+    AttemptKey, AttemptMode, FirstWrite, PairedHost, PairedHosts, PendingAttempt, Resumable,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
@@ -388,4 +388,61 @@ fn kr_req_13_12_a_new_attempt_over_a_marked_file_has_no_mark() {
     records.keep_attempt(&attempt).expect("the retry is kept");
     assert_eq!(standing(&records), "attempt");
     assert!(!String::from_utf8_lossy(&bytes(&records)).contains("stopped"));
+}
+
+/// The state of the attempt file that a removal starts from.
+fn stand(records: &PairedHosts, attempt: &PendingAttempt, file: &str) {
+    match file {
+        "unmarked" => records.keep_attempt(attempt).expect("the attempt is kept"),
+        "stopped" => marked(records, attempt),
+        _ => assert!(!attempt_file(records).exists(), "no file stands"),
+    }
+}
+
+/// KR-REQ-13.12: every removal of the attempt file ends with a flush of its folder, where no mark
+/// of a forgotten computer stands and where the file was already absent too. A flush that fails is
+/// said, and the removal stands.
+#[test]
+fn kr_req_13_12_every_removal_of_the_attempt_file_ends_with_a_flush_of_its_folder() {
+    type Clear = fn(&PairedHosts, &AttemptKey) -> Result<(), PairingFailure>;
+    let clears: [(&str, Clear, &[&str]); 3] = [
+        (
+            "a clear",
+            |records, _| records.clear_attempt(),
+            &["unmarked", "stopped", "absent"],
+        ),
+        (
+            "a clear of a key",
+            |records, key| records.clear_attempt_of(key),
+            &["unmarked", "absent"],
+        ),
+        (
+            "the stop owner's clear",
+            |records, key| records.clear_stopped_attempt_of(key),
+            &["unmarked", "stopped", "absent"],
+        ),
+    ];
+    for (name, clear, files) in clears {
+        for file in files {
+            let (_directory, records) = store();
+            let attempt = waiting(&host(1), 1, AttemptMode::Code);
+            let what = format!("{name} of a file that is {file}");
+
+            stand(&records, &attempt, file);
+            let flush = records.fail_folder_flush();
+            let refused = clear(&records, &attempt.key());
+            drop(flush);
+            assert!(refused.is_err(), "{what}: a flush that fails is said");
+            assert!(
+                !attempt_file(&records).exists(),
+                "{what}: the removal stands"
+            );
+
+            stand(&records, &attempt, file);
+            clear(&records, &attempt.key()).unwrap_or_else(|failure| {
+                panic!("{what}: a flush that works is no failure: {failure:?}")
+            });
+            assert!(!attempt_file(&records).exists(), "{what}: it is removed");
+        }
+    }
 }

@@ -860,9 +860,14 @@ fn a_forget_answers_gone_only_where_the_file_on_disk_proves_it() {
             .forget_if(paired.host_device_id, paired.device_id)
             .expect("the forget answers");
         drop(fault);
-        assert!(
+        assert_eq!(
             matches!(refused, ForgetOutcome::Kept { .. }),
-            "{what}: a write that failed before its rename proves nothing: {refused:?}"
+            listed_computer,
+            "{what}: kept is the answer only where a read shows the computer listed: {refused:?}"
+        );
+        assert!(
+            !matches!(refused, ForgetOutcome::Gone { .. }),
+            "{what}: a write that failed before its rename proves no forget: {refused:?}"
         );
         assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
         assert_eq!(
@@ -894,6 +899,45 @@ fn a_forget_answers_gone_only_where_the_file_on_disk_proves_it() {
         assert!(
             !listed(&records).contains(&paired.host_device_id),
             "{what}: the computer is not listed"
+        );
+    }
+}
+
+/// A forget of a computer that is not listed, whose attempt cannot be read and whose mark cannot be
+/// written, is not answered as kept and not as gone: the list does not hold the computer, no mark
+/// holds its attempt back, and the file that stands says neither.
+#[test]
+fn a_forget_of_an_unlisted_computer_whose_mark_cannot_be_written_is_neither_kept_nor_gone() {
+    for other_listed in [true, false] {
+        let (_directory, records) = store();
+        let (paired, other) = (host(1), host(5));
+        if other_listed {
+            records.record(other).expect("recorded");
+        }
+        std::fs::write(attempt_file(&records), b"this is not an attempt").expect("garbage");
+        let what = format!("another listed {other_listed}");
+
+        let fault = records.fail_hosts_write();
+        let outcome = records
+            .forget_if(paired.host_device_id, paired.device_id)
+            .expect("the forget answers");
+        drop(fault);
+        assert!(
+            !matches!(outcome, ForgetOutcome::Kept { .. }),
+            "{what}: no read shows the computer listed: {outcome:?}"
+        );
+        assert!(
+            !matches!(outcome, ForgetOutcome::Gone { .. }),
+            "{what}: nothing holds the attempt back: {outcome:?}"
+        );
+        assert!(marks(&records).is_empty(), "{what}: no mark is on disk");
+        assert!(
+            !listed(&records).contains(&paired.host_device_id),
+            "{what}: the computer is not listed"
+        );
+        assert!(
+            attempt_file(&records).exists(),
+            "{what}: the attempt that could not be read stands"
         );
     }
 }
