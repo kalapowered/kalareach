@@ -1,9 +1,18 @@
 //! The forms the machines routes use on the wire, and the readers of what they answer.
 //!
-//! Every path, name, bound and shape of a request or an answer is in this file, so that a change of
-//! the service's contract is a change here and nowhere else. The service is not trusted: an answer
-//! is read whole or refused whole, and a refusal says which rule it broke, never what the answer
-//! held.
+//! Every path, name, bound and shape of a request or an answer of these routes is in this file, so
+//! that a change of the service's contract is a change here and nowhere else. (The one address that
+//! is not here is the service's metadata document, which the account module reads: only what
+//! [`read_offered`] takes from it is here.) The service is not trusted: an answer is read whole or
+//! refused whole, and a refusal says which rule it broke, never what the answer held.
+//!
+//! The envelope is read here too, and strictly, not by the reader the other routes share: a success
+//! has exactly the members `ok` and `data` under a success status, a refusal exactly `ok` and
+//! `error`, and an `error` holds a `code`, a `message` and at most a `retryAfterSeconds`. Anything
+//! else, an unknown member, both outcomes, neither, a repeated member, a success under another
+//! status, is this reader's own refusal of the whole answer. A refusal the service makes is shown by
+//! this library's own words and the class of its code: the service's message is never read into
+//! an error, and nothing of it reaches a person.
 //!
 //! Where the contract leaves a form open, this file takes the narrowest one and says so beside it:
 //!
@@ -23,7 +32,10 @@ use serde_json::{Map, Value};
 
 use super::{ListingId, Machine, MachineList, PublishRequest, PublishState};
 use crate::error::{ClientError, Result};
-use crate::services::relay::unreadable;
+use crate::services::alternatives::Alternatives;
+use crate::services::relay::{ServiceHttpAnswer, classify, unreadable};
+use crate::services::signed::named_code;
+use crate::shown::Shown;
 
 /// Where the list is read, and where an entry is removed.
 pub(super) const LIST_PATH: &str = "/api/machines";
@@ -33,10 +45,8 @@ pub(super) const REMOVE_PATH: &str = "/api/machines/remove";
 pub(super) const PUBLISH_PATH: &str = "/api/machines/publish";
 
 /// The method a publish's credential names. The list and the remove carry a bearer token and no
-/// credential: their names only say which request an envelope answers.
+/// credential.
 pub const PUBLISH_METHOD: &str = "machine.publish";
-pub const LIST_METHOD: &str = "machine.list";
-pub const REMOVE_METHOD: &str = "machine.remove";
 
 /// The domain a publish's body is signed under: the text the service checks a publish against.
 pub const PUBLISH_DOMAIN: &str = "kr-relay-machine-publish/1";
@@ -120,17 +130,83 @@ pub(super) fn is_os(text: &str) -> bool {
             .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
 }
 
+/// Whether `object` has exactly the members `members`: each of them, and no other.
+fn has_exactly(object: &Map<String, Value>, members: &[&str]) -> bool {
+    object.len() == members.len() && members.iter().all(|name| object.contains_key(*name))
+}
+
 /// The members of `value`, which has to be an object of exactly `members`.
 fn object_of<'a>(
     value: &'a Value,
     members: &[&str],
     rule: &'static str,
 ) -> Result<&'a Map<String, Value>> {
-    let object = value.as_object().ok_or_else(|| refused(rule))?;
-    if object.len() != members.len() || members.iter().any(|name| !object.contains_key(*name)) {
-        return Err(refused(rule));
+    value
+        .as_object()
+        .filter(|object| has_exactly(object, members))
+        .ok_or_else(|| refused(rule))
+}
+
+/// The `data` of the envelope of an answer, read whole.
+///
+/// A success is exactly `{"ok": true, "data": ..}` under a success status. A refusal is exactly
+/// `{"ok": false, "error": {"code": .., "message": ..}}`, with a `retryAfterSeconds` in the error
+/// when the service names a delay: it comes back as an error of the class its code names and with
+/// this library's own words, and the service's message is never read into it. Every other answer,
+/// whatever its status, is refused as one that is not this reader's.
+pub(super) fn read_envelope(answer: &ServiceHttpAnswer) -> Result<Value> {
+    let not_read = |what: &'static str| unreadable(answer.status, what);
+    let value: Value = crate::services::json::read(&answer.body).map_err(|fault| {
+        unreadable(
+            answer.status,
+            crate::shown!("its answer is not one this client reads: {}", fault),
+        )
+    })?;
+    let envelope = value
+        .as_object()
+        .ok_or_else(|| not_read("its answer is not an envelope"))?;
+    let shape = "its answer is not an envelope of this service's two forms";
+    match envelope.get("ok").and_then(Value::as_bool) {
+        Some(true)
+            if (200..300).contains(&answer.status) && has_exactly(envelope, &["ok", "data"]) =>
+        {
+            Ok(envelope["data"].clone())
+        }
+        Some(false) if has_exactly(envelope, &["ok", "error"]) => {
+            Err(refusal_of(&envelope["error"], answer.status).unwrap_or_else(|| not_read(shape)))
+        }
+        _ => Err(not_read(shape)),
     }
-    Ok(object)
+}
+
+/// The error a refusal envelope's `error` stands for, or nothing when it is not one: an object of
+/// a text `code`, a text `message` and at most a whole-number `retryAfterSeconds`.
+///
+/// The error says the library's own words. The class and the action come from the code, as the
+/// other routes of the service have them, and the code is kept only when this client's contract
+/// names it: its message, and a code it does not name, go no further than this function.
+fn refusal_of(error: &Value, status: u16) -> Option<ClientError> {
+    let object = error.as_object()?;
+    if object
+        .keys()
+        .any(|name| !matches!(name.as_str(), "code" | "message" | "retryAfterSeconds"))
+    {
+        return None;
+    }
+    let code = object.get("code")?.as_str()?;
+    object.get("message")?.as_str()?;
+    let retry_after_seconds = match object.get("retryAfterSeconds") {
+        None => None,
+        Some(seconds) => Some(whole_of(seconds)?),
+    };
+    let (class, action) = classify(code, status);
+    Some(ClientError::Refused {
+        error: crate::error::refusal(class, Shown::said("the service refused the request")),
+        retry_after_seconds,
+        action,
+        service_code: named_code(code),
+        alternatives: Alternatives::none(),
+    })
 }
 
 /// A text of the form a key travels in: 43 characters of the unpadded URL-safe alphabet that
@@ -150,12 +226,14 @@ fn key_of(value: &Value, rule: &'static str) -> Result<[u8; 32]> {
     Ok(bytes)
 }
 
-/// A time in milliseconds: a whole number of at most 2^53.
+/// A whole number of at most 2^53.
+fn whole_of(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|number| *number <= MAX_TIME_MS)
+}
+
+/// A time in milliseconds.
 fn time_of(value: &Value, rule: &'static str) -> Result<u64> {
-    value
-        .as_u64()
-        .filter(|time| *time <= MAX_TIME_MS)
-        .ok_or_else(|| refused(rule))
+    whole_of(value).ok_or_else(|| refused(rule))
 }
 
 /// A listing's identifier: the 36 characters of a lower-case UUID.

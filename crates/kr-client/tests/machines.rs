@@ -424,6 +424,140 @@ async fn a_remove_names_the_listing_and_its_answer_is_an_empty_object() {
     }
 }
 
+/* ---- The envelope ---------------------------------------------------------------------------- */
+
+/// A listing the service named, for a route that needs one.
+async fn a_listing() -> ListingId {
+    let standin = Standin::answering(&[(200, &envelope(&list_of(1)))]);
+    service_over(&standin)
+        .list(&token())
+        .await
+        .expect("a list")
+        .machines[0]
+        .listing_id
+        .clone()
+}
+
+/// One call of the named route against `standin`, whatever its answer is.
+async fn ask(route: &str, standin: &Arc<Standin>) -> Result<()> {
+    let service = service_over(standin);
+    match route {
+        "list" => service.list(&token()).await.map(|_| ()),
+        "publish" => {
+            let request = PublishRequest::new("acct-1", EndpointKey::from_bytes([2; 32]), "linux")
+                .expect("a request");
+            service.publish(&token(), &request).await.map(|_| ())
+        }
+        "remove" => service.remove(&token(), &a_listing().await).await,
+        other => panic!("a route of the vector file: {other}"),
+    }
+}
+
+/// The frame of an envelope vector with the route's own good data in it.
+fn framed(vector: &serde_json::Value, frame: &serde_json::Value, route: &str) -> String {
+    text_of(frame, "frame").replace("%DATA%", text_of(&vector["data"], route))
+}
+
+/// The texts of the vectors' hostile words that an error never repeats.
+fn held_words(vector: &serde_json::Value) -> Vec<String> {
+    vector["held"]
+        .as_array()
+        .expect("held words")
+        .iter()
+        .map(|word| word.as_str().expect("a word").to_owned())
+        .collect()
+}
+
+/// Every whole envelope the vectors accept is read, and every one they refuse is refused whole, on
+/// each of the three routes: an unknown member, both outcomes or neither, a repeated member, a
+/// success under another status and an envelope that is not one all give no data, and none of them
+/// shows a word the service wrote.
+#[tokio::test]
+async fn each_envelope_in_the_vectors_is_read_whole_or_refused_whole_on_every_route() {
+    let vectors = vectors();
+    let envelopes = &vectors["envelopes"];
+    let held = held_words(envelopes);
+    let accepted = envelopes["accepted"].as_array().expect("accepted");
+    let refused = envelopes["refused"].as_array().expect("refused");
+    assert!(!accepted.is_empty() && refused.len() > 20, "the vectors");
+    for route in ["list", "publish", "remove"] {
+        for case in accepted {
+            let name = text_of(case, "name");
+            let status = u16::try_from(case["status"].as_u64().expect("a status")).expect("status");
+            let standin = Standin::answering(&[(status, &framed(envelopes, case, route))]);
+            ask(route, &standin)
+                .await
+                .unwrap_or_else(|error| panic!("{route}, {name}: {error}"));
+        }
+        for case in refused {
+            let name = text_of(case, "name");
+            let status = u16::try_from(case["status"].as_u64().expect("a status")).expect("status");
+            let standin = Standin::answering(&[(status, &framed(envelopes, case, route))]);
+            let error = ask(route, &standin)
+                .await
+                .expect_err(&format!("{route}, {name}"));
+            let said = format!("{error} {error:?}");
+            for word in &held {
+                assert!(
+                    !said.contains(word.as_str()),
+                    "{route}, {name}: the error repeats {word}"
+                );
+            }
+        }
+    }
+}
+
+/// A refusal the service makes is an error of the class its code names, with the delay it named and
+/// this library's own words: the service's message, and a code that the contract does not name,
+/// reach no one.
+#[tokio::test]
+async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes_class() {
+    let vectors = vectors();
+    let envelopes = &vectors["envelopes"];
+    let held = held_words(envelopes);
+    let refusals = envelopes["refusals"].as_array().expect("refusals");
+    assert!(refusals.len() >= 7, "the vectors");
+    for route in ["list", "publish", "remove"] {
+        for case in refusals {
+            let name = text_of(case, "name");
+            let status = u16::try_from(case["status"].as_u64().expect("a status")).expect("status");
+            let standin = Standin::answering(&[(status, &framed(envelopes, case, route))]);
+            let error = ask(route, &standin)
+                .await
+                .expect_err(&format!("{route}, {name}"));
+            assert_eq!(
+                error.code().as_str(),
+                text_of(case, "class"),
+                "{route}, {name}"
+            );
+            assert_eq!(
+                error.service_code(),
+                case["service_code"].as_str(),
+                "{route}, {name}: the code the contract names"
+            );
+            let delay = match &error {
+                ClientError::Refused {
+                    retry_after_seconds,
+                    ..
+                } => *retry_after_seconds,
+                other => panic!("{route}, {name}: not a refusal of the service: {other}"),
+            };
+            assert_eq!(
+                delay,
+                case["retry_after_seconds"].as_u64(),
+                "{route}, {name}"
+            );
+            let said = format!("{error} {error:?}");
+            for word in &held {
+                assert!(
+                    !said.contains(word.as_str()),
+                    "{route}, {name}: the error repeats {word}"
+                );
+            }
+        }
+    }
+}
+
 /* ---- The publish ----------------------------------------------------------------------------- */
 
 /// The request that one of the publish vectors holds the body of.

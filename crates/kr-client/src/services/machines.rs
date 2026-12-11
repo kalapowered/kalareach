@@ -18,7 +18,6 @@ use super::account::AccountToken;
 use super::relay::ManagedRelayLeaseService;
 use crate::error::{ClientError, Result};
 
-pub(crate) use wire::{LIST_METHOD, REMOVE_METHOD};
 pub use wire::{MAX_MACHINES, PUBLISH_DOMAIN, PUBLISH_METHOD};
 
 /// The identifier the service gave one entry of the list, which is what a remove names. It is
@@ -248,11 +247,8 @@ impl ManagedMachineService {
 impl MachineService for ManagedMachineService {
     fn list<'a>(&'a self, access: &'a AccountToken) -> ServiceFuture<'a, MachineList> {
         Box::pin(async move {
-            let data = self
-                .relay
-                .read_as_account(wire::LIST_PATH, wire::LIST_METHOD, access)
-                .await?;
-            wire::read_list(&data)
+            let answer = self.relay.read_as_account(wire::LIST_PATH, access).await?;
+            wire::read_list(&wire::read_envelope(&answer)?)
         })
     }
 
@@ -264,9 +260,9 @@ impl MachineService for ManagedMachineService {
         Box::pin(async move {
             let body = wire::PublishBody::of(request);
             let signing_input = body.signing_input()?;
-            let data = self
+            let answer = self
                 .relay
-                .call(
+                .post_signed(
                     wire::PUBLISH_PATH,
                     wire::PUBLISH_METHOD,
                     body,
@@ -274,7 +270,7 @@ impl MachineService for ManagedMachineService {
                     Some(access),
                 )
                 .await?;
-            wire::read_publish(&data)
+            wire::read_publish(&wire::read_envelope(&answer)?)
         })
     }
 
@@ -284,16 +280,11 @@ impl MachineService for ManagedMachineService {
         listing: &'a ListingId,
     ) -> ServiceFuture<'a, ()> {
         Box::pin(async move {
-            let data = self
+            let answer = self
                 .relay
-                .post_as_account(
-                    wire::REMOVE_PATH,
-                    wire::REMOVE_METHOD,
-                    &wire::RemoveBody::of(listing),
-                    access,
-                )
+                .post_as_account(wire::REMOVE_PATH, &wire::RemoveBody::of(listing), access)
                 .await?;
-            wire::read_remove(&data)
+            wire::read_remove(&wire::read_envelope(&answer)?)
         })
     }
 }

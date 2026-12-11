@@ -1002,34 +1002,32 @@ impl ManagedRelayLeaseService {
     }
 
     /// Reads `path` with an account's token as the request's one credential, and returns the
-    /// `data` of the envelope that answers.
+    /// answer as the transport read it, status included. The envelope is the caller's to read: the
+    /// routes that call this have a reader of their own.
     pub(crate) async fn read_as_account(
         &self,
         path: &str,
-        method: &str,
         bearer: &AccountToken,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<ServiceHttpAnswer> {
         let url = format!("{}{path}", self.origin.as_str());
         let authorisation = format!("Bearer {}", bearer.expose());
-        let answer = self
-            .http
+        self.http
             .get_json(
                 &url,
                 &[ServiceHeader::secret("authorization", &authorisation)],
             )
-            .await?;
-        data_of(&answer, method)
+            .await
     }
 
     /// Posts `body` to `path` with an account's token as the request's one credential, and no
-    /// signature, and returns the `data` of the envelope that answers.
+    /// signature, and returns the answer as the transport read it, status included. The envelope
+    /// is the caller's to read, as for [`Self::read_as_account`].
     pub(crate) async fn post_as_account<T: Serialize + Sync>(
         &self,
         path: &str,
-        method: &str,
         body: &T,
         bearer: &AccountToken,
-    ) -> Result<serde_json::Value> {
+    ) -> Result<ServiceHttpAnswer> {
         let request = serde_json::to_vec(body).map_err(|error| {
             malformed(crate::shown!(
                 "a request could not be written: {}",
@@ -1038,15 +1036,13 @@ impl ManagedRelayLeaseService {
         })?;
         let url = format!("{}{path}", self.origin.as_str());
         let authorisation = format!("Bearer {}", bearer.expose());
-        let answer = self
-            .http
+        self.http
             .post_json(
                 &url,
                 &request,
                 &[ServiceHeader::secret("authorization", &authorisation)],
             )
-            .await?;
-        data_of(&answer, method)
+            .await
     }
 }
 
@@ -1249,7 +1245,7 @@ pub(crate) fn data_of(answer: &ServiceHttpAnswer, method: &str) -> Result<serde_
 /// to be renewed is a login, and that is the code the service has for it. An authenticated account
 /// that may not spend here is neither: telling it to sign in again would send somebody round a loop
 /// they are already through.
-fn classify(code: &str, status: u16) -> (ErrorCode, UserAction) {
+pub(super) fn classify(code: &str, status: u16) -> (ErrorCode, UserAction) {
     match code {
         "UNAUTHENTICATED" => (ErrorCode::PermissionDenied, UserAction::FixConfiguration),
         "REAUTHENTICATION_REQUIRED" => (ErrorCode::PermissionDenied, UserAction::SignIn),
@@ -1275,18 +1271,12 @@ fn classify(code: &str, status: u16) -> (ErrorCode, UserAction) {
 /// installed a lease before it failed, so what became of it is unknown, and a caller sends it again
 /// only to find that out, never as a retry the caller did not decide on.
 ///
-/// A publish of a computer's entry may: the service writes the same entry again, or answers that it
-/// stands. A read of the list may, and so may a removal of an entry, which is a success where the
-/// entry is already gone.
+/// The routes of the account's list of computers are not asked here: they read their envelope in
+/// [`super::machines`], and a failure of the service on any of them is the transient fault that
+/// [`classify`] names, since a list is a read, a remove finishes what it began and a publish writes
+/// the same entry again.
 fn repeat_is_safe(method: &str) -> bool {
-    method == RELAY_LEASE_REVOKE_METHOD
-        || method == RELAY_PAYER_SIGN_IN_METHOD
-        || [
-            super::machines::PUBLISH_METHOD,
-            super::machines::LIST_METHOD,
-            super::machines::REMOVE_METHOD,
-        ]
-        .contains(&method)
+    method == RELAY_LEASE_REVOKE_METHOD || method == RELAY_PAYER_SIGN_IN_METHOD
 }
 
 /// An answer this client could not read, classified by the status that carried it.
