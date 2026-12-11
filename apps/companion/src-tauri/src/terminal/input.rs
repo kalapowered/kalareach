@@ -490,8 +490,7 @@ impl Lease {
 
     /// The session answered the read of its lease that a take only where it is free waits for. A
     /// lease with no holder lets the acquire go, quoting the epoch read; a holder in the read ends
-    /// the take with no acquire, in the words of the session's refusal of a stale epoch. Returns
-    /// whether control changed.
+    /// the take with no acquire, in the holder's words. Returns whether control changed.
     fn read(&mut self, outcome: Result<ParamsValue, ProtocolError>) -> bool {
         if !(self.wanted && self.only_if_free && self.held.is_none()) {
             // The take this read was made for is gone, or no longer asks for it.
@@ -502,10 +501,7 @@ impl Lease {
                 self.expected = Some(snapshot.lease.epoch);
                 false
             }
-            Ok(Ok(_)) => self.refused(refused_take(&ProtocolError::new(
-                ErrorCode::LeaseLost,
-                LEASE_MOVED_ON,
-            ))),
+            Ok(Ok(_)) => self.refused(HELD_ELSEWHERE.to_owned()),
             Ok(Err(_)) => self.refused(UNREAD_TAKE.to_owned()),
             Err(refusal) => self.refused(refused_take(&refusal)),
         }
@@ -606,9 +602,9 @@ impl Lease {
 /// What the take says when the session's answer to it, or to the read of its lease, cannot be read.
 const UNREAD_TAKE: &str = "This view cannot take control: the session's answer could not be read.";
 
-/// The words of the session's refusal of an acquire that quotes an epoch that has moved on, which a
-/// take ends in too where its read of the lease shows a holder.
-const LEASE_MOVED_ON: &str = "the input lease has moved on";
+/// What the take says where its read of the lease shows that another holds the input: the words that
+/// the conversation's palette says for that state.
+const HELD_ELSEWHERE: &str = "Another connection holds this terminal's input.";
 
 /// Why a take was refused, in words for the person.
 fn refused_take(refusal: &ProtocolError) -> String {
@@ -1080,8 +1076,8 @@ mod tests {
         assert_eq!(lease.owed(), None);
     }
 
-    /// A holder in the read ends the take with no acquire, in the words of the session's refusal of
-    /// a stale epoch.
+    /// A holder in the read ends the take with no acquire, in the holder's words and not in those of a
+    /// lease that moved on.
     #[test]
     fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_shows_a_holder() {
         let mut lease = Lease::default();
@@ -1093,7 +1089,7 @@ mod tests {
         assert_eq!(control.state, ControlState::Watching);
         assert_eq!(
             control.ended.as_deref(),
-            Some("This view cannot take control: the input lease has moved on")
+            Some("Another connection holds this terminal's input.")
         );
         assert_eq!(lease.owed(), None, "no acquire, and no second read");
         assert_eq!(lease.expected_epoch(), None);

@@ -544,7 +544,8 @@ describe('the stand-in host honours the condition of a take', () => {
     const { handle, host } = await opened()
     host.anotherHolds(true)
     await handle.input({ kind: 'take', number: 1, only_if_free: true })
-    expect(host.control).toEqual({ number: 1, state: 'watching', ended: REFUSED_ON_THE_EPOCH })
+    // The read shows the holder: the person gets the holder's words, which the palette says for that state.
+    expect(host.control).toEqual({ number: 1, state: 'watching', ended: SURFACE_WORDS.heldElsewhere })
     // Nothing was asked of the host: a grant has nothing to answer.
     host.grantControl()
     expect(host.control.state).toBe('watching')
@@ -556,6 +557,7 @@ describe('the stand-in host honours the condition of a take', () => {
     expect(host.control.state).toBe('taking')
     host.anotherHolds(true)
     host.grantControl()
+    // The host refuses the quoted epoch: the words for a lease that moved on, and not the holder's.
     expect(host.control).toEqual({ number: 1, state: 'watching', ended: REFUSED_ON_THE_EPOCH })
   })
 

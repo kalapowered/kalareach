@@ -5983,10 +5983,10 @@ function fakeTerminalView(
             controlChanged()
             if (wanted && !leased && !acquiring) {
               // A take that is only where the lease is free reads it first: a holder in that read ends the take
-              // with no acquire, in the words of the host's refusal of a stale epoch.
+              // with no acquire, in the holder's words.
               if (input.kind === 'take' && input.only_if_free === true && otherHolds) {
                 wanted = false
-                endedWhy = `This view cannot take control: ${LEASE_MOVED_ON}`
+                endedWhy = HELD_ELSEWHERE
                 return Promise.resolve()
               }
               acquiring = true
@@ -6047,6 +6047,9 @@ export const LOST_CONTROL = 'Control ended: another view took it, or the program
 
 /** What the host says when a take quotes an epoch that has moved on. */
 const LEASE_MOVED_ON = 'the input lease has moved on'
+
+/** What native code says where a take's own read of the lease shows that another holds the input. */
+const HELD_ELSEWHERE = "Another connection holds this terminal's input."
 
 /** The most wheel turns one input carries, as native code reads it. */
 const MAX_TURNS = 1024
