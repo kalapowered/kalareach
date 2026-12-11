@@ -533,6 +533,44 @@ fn a_cancelled_sign_in_changes_nothing() {
     assert!(exchanges.0.lock().expect("the record").is_empty());
 }
 
+/// A browser that stays open until the person cancels or the case lets it go. A case that lets it go
+/// itself never depends on the product's own cancellation to end its wait.
+struct WaitingUntilLetGo {
+    let_go: Arc<tokio::sync::Notify>,
+}
+
+impl Carrier for WaitingUntilLetGo {
+    fn plan(&self) -> Boxed<'_, Result<Plan, Unavailable>> {
+        Box::pin(async {
+            Ok(Plan {
+                redirect: Redirect::AppLink,
+            })
+        })
+    }
+
+    fn carry<'a>(
+        &'a self,
+        _plan: &'a Plan,
+        _url: String,
+        _pending: &'a mut PendingAuthorisation,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Boxed<'a, Ending> {
+        Box::pin(async move {
+            tokio::select! {
+                () = self.let_go.notified() => {}
+                () = async {
+                    while !*cancel.borrow() {
+                        if cancel.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                } => {}
+            }
+            Ending::Cancelled
+        })
+    }
+}
+
 /// A description of the service that is asked for and not given until it is let go.
 #[derive(Default)]
 struct Held {
@@ -555,12 +593,15 @@ impl Offering for Held {
 #[test]
 fn a_sign_in_shows_its_first_state_before_the_service_is_asked_anything() {
     let held = Arc::new(Held::default());
+    let let_go = Arc::new(tokio::sync::Notify::new());
     let exchanges = Arc::new(Exchanges::default());
     let views = Arc::new(Mutex::new(Vec::new()));
     let account = account_in(
         Arc::new(MemoryStore::new()),
         Client::Mobile,
-        Arc::new(Waiting),
+        Arc::new(WaitingUntilLetGo {
+            let_go: Arc::clone(&let_go),
+        }),
         &exchanges,
         &views,
         Arc::clone(&held) as Arc<dyn Offering>,
@@ -584,8 +625,18 @@ fn a_sign_in_shows_its_first_state_before_the_service_is_asked_anything() {
     // Where the first state is out, the service's description was still being waited for, since
     // nothing here has let it go: the state did not wait for it.
     let still_held = !signing_in.is_finished();
+    // The case lets both go itself, and its wait for the sign-in to end has a bound of its own: a
+    // sign-in that does not end fails the case in these words and never holds it.
     held.release.notify_one();
-    account.cancel();
+    let_go.notify_one();
+    let waited = Instant::now();
+    while !signing_in.is_finished() && waited.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        signing_in.is_finished(),
+        "the sign-in did not end within 20 seconds of its description and its browser being let go"
+    );
     let answer = signing_in.join().expect("the sign-in settles");
     assert!(
         first_state_out,
