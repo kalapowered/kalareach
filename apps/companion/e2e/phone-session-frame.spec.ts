@@ -205,7 +205,11 @@ test('a slot with nothing in it takes no room of its own: the view starts where 
   const row = await rectangleOf(page, '.ms-body > .ms-switch')
   const view = await rectangleOf(page, '.ms-body > .ms-view')
   expect(row[1] - body[1], 'the switch row starts at the top of the body').toBeCloseTo(0, 0)
-  expect(view[1] - body[1], 'the view starts where the switch row ends').toBeGreaterThanOrEqual(row[3])
+  // The view starts where the row and its margin end, within two pixels.
+  const margin = await page
+    .locator('.ms-body > .ms-switch')
+    .evaluate((slot) => Number.parseFloat(getComputedStyle(slot).marginBottom) || 0)
+  expect(Math.abs(view[1] - body[1] - (row[3] + margin)), 'the view starts where the switch row and its margin end').toBeLessThanOrEqual(2)
 })
 
 /** Resolves once the page has drawn `count` frames. */
@@ -309,11 +313,12 @@ async function expectNothingMoved(page: Page, before: Seen, what: string): Promi
   expect(running, 'no animation or transition runs on the switch row after it settled').toBe(0)
 }
 
-test('the switch row is added late with no motion and the terminal stays where it was', async ({ page }) => {
+test('the switch row stands from the first drawing and nothing moves when the host serves a conversation late', async ({
+  page
+}) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/harness.html?surface=ios&tab=attention')
-  await watchSwitchMotion(page)
-  // A session in which no conversation is served and no agent is bound: it shows the terminal and offers no switch, until the host serves a conversation.
+  // A session in which no conversation is served and no agent is bound: it opens on its conversation with the switch row drawn.
   const working = await page.evaluate(() => {
     const added = window.krTestHost?.addWorkingSession() ?? ''
     document.dispatchEvent(new Event('visibilitychange'))
@@ -322,24 +327,28 @@ test('the switch row is added late with no motion and the terminal stays where i
   expect(working).not.toBe('')
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
   await page.locator(`.pl-row[data-session="${working}"]`).click()
+  const row = page.getByRole('tablist', { name: 'Session view' })
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  await expect(row, 'the switch row stands before the host serves a conversation').toHaveCount(1)
+  await expect(page.locator('.ms-switch > *'), 'the switch slot holds the row from the first drawing').toHaveCount(1)
+  // The person chooses the terminal; it stays where it was while the host's answers come.
+  await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
   await expect(page.getByTestId('mobile-terminal')).toBeVisible()
-  const row = page.getByRole('tablist', { name: 'Session view' })
-  await expect.poll(async () => (await terminalSeen(page)).grid, { message: 'the grid told to the host before the row' }).not.toBeNull()
+  await expect.poll(async () => (await terminalSeen(page)).grid, { message: 'the grid told to the host' }).not.toBeNull()
   await framesDrawn(page, 2)
-  await expect(row, 'the switch row is absent before the host serves a conversation').toHaveCount(0)
-  await expect(page.locator('.ms-switch > *'), 'the switch slot holds nothing before the host serves a conversation').toHaveCount(0)
-  for (const [name, control] of footOf(page)) await expect(control, `${name} stands before the row`).toBeVisible()
-  const before = await terminalAtRest(page, 'the terminal and the grid told to the host are at rest before the row')
+  for (const [name, control] of footOf(page)) await expect(control, `${name} stands before the answer`).toBeVisible()
+  const before = await terminalAtRest(page, 'the terminal and the grid told to the host are at rest before the answer')
+  await watchSwitchMotion(page)
 
-  // The host's next answer to the read of the conversation says it serves one: the row is added and the terminal stays chosen.
+  // The host's next answer to the read of the conversation says it serves one: the row stays, and the terminal stays chosen.
   await page.evaluate((session) => {
     window.krTestHost?.records.setConversation(session, 'served')
   }, working)
-  await expect(row, 'the switch row is present once the host serves a conversation').toHaveCount(1)
+  await expect(row, 'the switch row stays once the host serves a conversation').toHaveCount(1)
   await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-  await expectNothingMoved(page, before, 'the row was added')
+  await expectNothingMoved(page, before, 'the host served a conversation')
 })
 
 test('the view that the route named stays when the host answers late, and nothing moves', async ({ page }) => {

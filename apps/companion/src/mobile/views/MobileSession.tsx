@@ -831,7 +831,7 @@ export function MobileSession({
     latched,
     dropLeftComposition: true
   })
-  // A pane that changes by anything other than those handlers (the host's answer settling the view) is a way out too.
+  // A pane that changes by anything other than those handlers (an armed start's show, the route) is a way out too.
   useEffect(() => {
     drop()
   }, [pane, drop])

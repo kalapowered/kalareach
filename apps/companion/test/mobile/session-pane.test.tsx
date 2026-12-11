@@ -233,8 +233,8 @@ describe('the view the phone session screen opens on', () => {
       </AppProvider>
     )
     const { rerender } = render(visit('first'))
-    // The agent's read answers after the first drawing: the first decision waits for it, so the
-    // view that it makes is the one that the later visit makes.
+    // The conversation shows first at every visit: nothing that the host answers after the first
+    // drawing moves the view.
     await screen.findByTestId('mobile-conversation')
     expect(paneShown()).toBe('semantic')
     rerender(visit('away'))

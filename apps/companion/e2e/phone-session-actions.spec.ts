@@ -241,12 +241,12 @@ for (const size of CASES) {
   })
 }
 
-test('a session whose host serves no conversation has its close control in its bar, with no switch row', async ({
+test('a session whose host serves no conversation has its close control in its bar, beside the switch row', async ({
   page
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/harness.html?surface=ios&tab=attention')
-  // A session in which no conversation is served: it has no switch row.
+  // A session in which no conversation is served: it opens on its conversation and draws the switch row.
   const working = await page.evaluate(() => {
     const added = window.krTestHost?.addWorkingSession() ?? ''
     document.dispatchEvent(new Event('visibilitychange'))

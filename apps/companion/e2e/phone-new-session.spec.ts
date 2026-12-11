@@ -2,8 +2,9 @@
  * Starting a session from the phone: the control at the end of the sessions place is reached and has
  * the size of a finger, the sheet it opens holds its choices and `Start` whole in the screen or
  * within the sheet's own scroll with no line past the right edge, a start opens the new session's
- * screen on its terminal with control taken, a session opened from the list takes no control by
- * itself, and a refusal keeps the sheet and says the host's reason.
+ * screen on its conversation with the palette of the host's agents and takes no control, a press of
+ * a start there ends in the terminal with one launch, and a refusal keeps the sheet and says the
+ * host's reason.
  *
  * It runs on both profiles of the phone, at 390 by 844 with the default text and at 320 by 568 with
  * the largest text. The scripted host stands in for native code.

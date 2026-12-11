@@ -20,8 +20,8 @@ const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 
 /**
- * Opens the session on its terminal, with the host sharing it without its live screen: the pane says
- * so in one line and has no dock under it.
+ * Opens the session, with the host sharing it without its live screen, and shows its terminal: the pane
+ * says so in one line and has no dock under it.
  */
 async function openWithoutLiveScreen(page: Page): Promise<void> {
   await page.addInitScript(
@@ -202,13 +202,13 @@ for (const scheme of ['light', 'dark'] as const) {
     [320, 568],
     [390, 844]
   ] as const) {
-    test(`opens a session on its terminal inside its room and keeps the switch in view, ${String(width)} by ${String(height)}, ${scheme}`, async ({
+    test(`shows the terminal of a session inside its room and keeps the switch in view, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
       await page.emulateMedia({ colorScheme: scheme })
       await page.setViewportSize({ width, height })
       await page.goto('/harness.html?surface=ios&session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
-      // The host serves the session's conversation, so the screen opens on Chat and the terminal is one press away.
+      // Every session opens on Chat, and the terminal is one press away.
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
@@ -343,9 +343,10 @@ test('reaches the way into the output under the sentence of a share with no live
     }
   })
   const said = JSON.stringify(seen)
-  // The way is below the fold, so the scroll below proves something.
+  // The way is not wholly in sight (the switch row now stands above the view in every session, so a sliver of the
+  // way's top edge can show), so the scroll below proves something.
   expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
-  await expect(way).not.toBeInViewport()
+  await expect(way).not.toBeInViewport({ ratio: 1 })
   // A finger scrolls the view (a touch there is the view's own to take), and the way follows the sentence.
   expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
   expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')

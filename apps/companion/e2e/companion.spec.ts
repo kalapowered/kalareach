@@ -1952,8 +1952,8 @@ test.describe('how the host presents a raw view', () => {
       await inTheme(page, theme)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
-      // The harness's setting applies to views opened after it, and the screen opens on its terminal:
-      // the conversation is taken first, so that the terminal's view opens again under the setting.
+      // The harness's setting applies to views opened after it: the conversation is taken first, so that the
+      // terminal's view opens, when the person shows it, under the setting.
       await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.presentTerminal('viewport', 'no_terminal_profile')
@@ -3488,8 +3488,8 @@ test.describe("the phone's room for its terminal", () => {
   }) => {
     await page.setViewportSize({ width: 480, height: 520 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
-    // The host serves this session's conversation, so the conversation is the first view (the session's view is decided
-    // from what the host says): the person presses the Terminal tab, as in every other case of this group.
+    // The conversation is the first view of every session: the person presses the Terminal tab, as in every other
+    // case of this group.
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
