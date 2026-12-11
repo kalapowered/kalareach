@@ -67,6 +67,17 @@ async function expectReached(control: Locator, least: number): Promise<void> {
   expect(width, 'the control’s width').toBeGreaterThanOrEqual(least)
 }
 
+/**
+ * Whether the session says it is in its low-room state, as the case expects of its size. The row of agent starts leaves
+ * IN the low-room state, not at a size: the state is the session's own measure (the room it has, in lines of its
+ * composer field's text), so a case that expects the row gone says first that the session is low on room.
+ */
+async function expectRoomState(page: Page, low: boolean): Promise<void> {
+  const session = page.locator('.m-session')
+  if (low) await expect(session, 'the session is in its low-room state').toHaveAttribute('data-low-room', '')
+  else await expect(session, 'the session is not in its low-room state').not.toHaveAttribute('data-low-room')
+}
+
 /** Each size on each surface. */
 const CASES = SURFACES.flatMap((surface) => SIZES.map((size) => ({ ...size, surface })))
 
@@ -80,6 +91,7 @@ for (const size of CASES) {
       page
     }) => {
       await openInControl(page, surface, size, 2)
+      await expectRoomState(page, lowRoom)
       const row = page.getByRole('group', { name: 'Start an agent' })
       if (lowRoom) {
         await expect(row, 'the row is not drawn in the low-room state').toHaveCount(0)
@@ -97,6 +109,7 @@ for (const size of CASES) {
     test('a press launches once and the row goes', async ({ page }) => {
       test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
+      await expectRoomState(page, false)
       const row = page.getByRole('group', { name: 'Start an agent' })
       await expect(row).toBeVisible()
       await row.getByRole('button', { name: 'Start Claude Code' }).click()

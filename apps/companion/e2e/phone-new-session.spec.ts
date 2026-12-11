@@ -14,7 +14,7 @@ import type { Locator } from '@playwright/test'
 import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
-import { overrunning } from './layout'
+import { expectGivingWay, overrunning, roomSums } from './layout'
 
 const LARGEST = 53 / 17
 const TARGETS = { ios: 44, android: 48 } as const
@@ -303,21 +303,23 @@ for (const surface of ['ios', 'android'] as const) {
       await page.getByRole('button', { name: 'Start' }).click()
 
       // Nothing is pressed after Start: the terminal shows, the switch says the phone has control,
-      // and the row of agents stands at the ready prompt, except in the session's low-room state (the
-      // largest text at 320 by 568), where the row is the first part of the foot to go.
+      // and the row of agents stands at the ready prompt.
       await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      // A session started here has no composer field (the host serves it no conversation), so it has nothing to
+      // count the lines of and is not in the low-room state at any size: the row, which gives way first in low
+      // room, stands at the largest text as at the default.
+      await expect(page.locator('.m-session')).not.toHaveAttribute('data-low-room')
       const row = page.getByRole('group', { name: 'Start an agent' })
-      if (size.scale === null) {
-        await expect(row).toBeVisible()
-        await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
-        for (const name of ['Start Claude Code', 'Start Codex CLI']) {
-          const control = row.getByRole('button', { name })
-          await control.scrollIntoViewIfNeeded()
-          await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
-        }
-      } else {
-        await expect(row).toHaveCount(0)
+      await expect(row).toBeVisible()
+      await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+      // The room's own check, with the row standing as a part of the foot and before any scroll of ours: nothing of
+      // the foot is cut, covered or out of reach at this size.
+      await expectGivingWay(page, await roomSums(page), `a started session with the row of agents, ${size.name}`)
+      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+        const control = row.getByRole('button', { name })
+        await control.scrollIntoViewIfNeeded()
+        await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
       }
       const takes = await page.evaluate(
         () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length

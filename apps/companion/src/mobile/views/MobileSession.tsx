@@ -2008,6 +2008,9 @@ export function MobileSession({
       ref={sessionRef}
       data-pane={pane}
       data-keyboard={keyboardUp ? '' : undefined}
+      // The low-room state: the session holds fewer lines of the composer field's text than the style file's room says.
+      // A session with no composer field has nothing to count the lines of, and is never low.
+      data-low-room={lowRoom ? '' : undefined}
       // The composer's one short form: the field with its controls beside it, while a keyboard is up or the window is low.
       data-composer={shortForm || (pane !== 'terminal' && lowRoom) ? 'line' : undefined}
       data-typing={typingIn ?? undefined}

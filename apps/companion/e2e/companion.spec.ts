@@ -3399,6 +3399,9 @@ test.describe("the phone's room for its terminal", () => {
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
     await takeControl(page)
+    // The row leaves IN the low-room state, so the case says first that the session is in it: the session's own measure
+    // (its room in lines of the composer field's text), not the size.
+    await expect(page.locator('.m-session'), 'the session is in its low-room state').toHaveAttribute('data-low-room', '')
     await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
   })
 
