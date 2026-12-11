@@ -3166,25 +3166,29 @@ impl SignedInAccount {
     /// The computers the account lists, read with this sign-in's token for the list scope.
     ///
     /// The answer is the service's list whole, none of it where the service's answer was refused;
-    /// or that this sign-in was not granted the scope; or that the service does not offer it
-    /// (`offered` is what a read of the service's metadata gave, which names no scope where that
-    /// read failed). Nothing is sent for either of the last two. The list is the grant's whose
-    /// token asked for it: the generation is taken together with the token, in one hold of the
-    /// lock and from the one read of the grant, so a sign-in that replaces this one at any moment
-    /// after that leaves the list tagged with the sign-in that asked.
+    /// or that the service does not offer it (`offered` is what the read of the service's
+    /// metadata gave). Nothing is sent for either of the last two, and the service's not offering
+    /// the scope is answered before this sign-in's lacking it. The list is the grant's whose token
+    /// asked for it: the generation is taken together with the token, in one hold of the lock and
+    /// from the one read of the grant, so a sign-in that replaces this one at any moment after
+    /// that leaves the list tagged with the sign-in that asked.
     ///
     /// # Errors
     ///
-    /// Returns an error when no account is signed in, or when the list could not be read or was
-    /// refused whole.
+    /// Returns an error when no account is signed in, when the read of the service's metadata
+    /// failed (the error is that read's: a failure to try again, which is not an answer that the
+    /// service lists no computers), or when the list could not be read or was refused whole.
     pub async fn machines(
         &self,
         service: &dyn MachineService,
-        offered: &OfferedScopes,
+        offered: Result<OfferedScopes>,
     ) -> Result<MachinesRead> {
         let Some(grant) = self.read_grant()? else {
             return Err(signed_out());
         };
+        // A read of the service's metadata that failed says nothing of what the service offers: it
+        // is the caller's failure to show and to try again, never "not offered".
+        let offered = offered?;
         if !offered.offers(MACHINE_LIST_SCOPE) {
             return Ok(MachinesRead::NotOffered);
         }

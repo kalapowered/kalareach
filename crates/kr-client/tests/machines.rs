@@ -663,9 +663,10 @@ async fn keep(account: &SignedInAccount, scopes: &[&str], refresh: &str) {
         .expect("a sign-in");
 }
 
-fn offering(scopes: &[&str]) -> OfferedScopes {
+/// What a read of the service's metadata gave when the service offers `scopes`.
+fn offering(scopes: &[&str]) -> Result<OfferedScopes> {
     let scopes: Vec<String> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
-    OfferedScopes::from_metadata(metadata_naming(&scopes).as_bytes()).expect("a document")
+    Ok(OfferedScopes::from_metadata(metadata_naming(&scopes).as_bytes()).expect("a document"))
 }
 
 fn generation_of(account: &SignedInAccount) -> String {
@@ -682,7 +683,7 @@ async fn the_reader_gives_the_rows_with_the_generation_of_the_sign_in() {
     let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
     let standin = Standin::answering(&[(200, &envelope(&list_of(2)))]);
     let read = account
-        .machines(&service_over(&standin), &offering(&[MACHINE_LIST_SCOPE]))
+        .machines(&service_over(&standin), offering(&[MACHINE_LIST_SCOPE]))
         .await
         .expect("a read");
     let MachinesRead::Listed(listed) = read else {
@@ -718,22 +719,26 @@ async fn the_reader_names_a_missing_scope_and_an_unoffered_one_and_sends_nothing
 
     let without = signed_in(&["openid"], "grant-a").await;
     let read = without
-        .machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
         .await
         .expect("a read");
     assert_eq!(read, MachinesRead::NoScope);
 
     let with = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
     let read = with
-        .machines(&service, &offering(&["openid"]))
+        .machines(&service, offering(&["openid"]))
         .await
         .expect("a read");
     assert_eq!(read, MachinesRead::NotOffered);
-    let read = with
-        .machines(&service, &OfferedScopes::default())
+    let read = without
+        .machines(&service, offering(&["openid"]))
         .await
         .expect("a read");
-    assert_eq!(read, MachinesRead::NotOffered, "a failed read offers none");
+    assert_eq!(
+        read,
+        MachinesRead::NotOffered,
+        "a service that does not offer the scope is answered before a sign-in that lacks it"
+    );
     assert!(standin.sent().is_empty(), "no request went out");
 
     let account = Arc::new(
@@ -745,14 +750,49 @@ async fn the_reader_names_a_missing_scope_and_an_unoffered_one_and_sends_nothing
         .with_clock(clock_ms),
     );
     account
-        .machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
         .await
         .expect_err("no account is signed in");
 
     standin.push(200, &envelope(r#"{"machines":[],"read_at_ms":1,"more":1}"#));
-    with.machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+    with.machines(&service, offering(&[MACHINE_LIST_SCOPE]))
         .await
         .expect_err("a refused list");
+}
+
+/// A read of the service's metadata that failed is a failure of the call, for a sign-in that may
+/// list and for one that may not, and it is never answered as a service that does not offer the
+/// scope: the person is told to try again, and the next call with a good read lists.
+#[tokio::test]
+async fn a_failed_read_of_the_offered_scopes_is_a_failure_and_not_an_unoffered_scope() {
+    let standin = Standin::answering(&[]);
+    let service = service_over(&standin);
+    let with = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let without = signed_in(&["openid"], "grant-a").await;
+    for account in [&with, &without] {
+        for (status, body) in [(503, ""), (404, ""), (200, "not json")] {
+            let metadata = Standin::answering(&[(status, body)]);
+            let failed = ManagedAccountService::new(
+                Arc::clone(&metadata) as Arc<dyn AccountHttp>,
+                Client::Desktop,
+            )
+            .offered_scopes()
+            .await;
+            let read = account.machines(&service, failed).await;
+            assert!(
+                read.is_err(),
+                "{status}: a failed read is no answer about the scope: {read:?}"
+            );
+        }
+    }
+    assert!(standin.sent().is_empty(), "no request went out");
+
+    standin.push(200, &envelope(&list_of(1)));
+    let read = with
+        .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    assert!(matches!(read, MachinesRead::Listed(_)), "{read:?}");
 }
 
 /// A service that replaces the sign-in while its list is out.
@@ -800,7 +840,7 @@ async fn the_generation_is_the_one_of_the_sign_in_that_asked() {
         account: Arc::clone(&account),
     };
     let read = account
-        .machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .machines(&service, offering(&[MACHINE_LIST_SCOPE]))
         .await
         .expect("a read");
     let MachinesRead::Listed(listed) = read else {
@@ -919,7 +959,7 @@ async fn the_generation_is_taken_with_the_token_and_not_found_by_the_tokens_text
     store.arm(2, replacement);
     let standin = Standin::answering(&[(200, &envelope(&list_of(1)))]);
     let read = account
-        .machines(&service_over(&standin), &offering(&[MACHINE_LIST_SCOPE]))
+        .machines(&service_over(&standin), offering(&[MACHINE_LIST_SCOPE]))
         .await
         .expect("a read");
     let MachinesRead::Listed(listed) = read else {
