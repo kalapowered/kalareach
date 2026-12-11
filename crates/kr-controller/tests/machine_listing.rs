@@ -838,10 +838,6 @@ async fn the_sign_ins_held_wait_for_a_queued_ending_that_the_service_takes_late(
         !looking.is_finished(),
         "the look waits while the service has not taken the ending"
     );
-    // What the keeper is handed to learn that the queue let an ending go. A host that gave the
-    // keeper a channel that nothing sends on fails here.
-    let settled = restarted.settlements();
-    assert_eq!(*settled.borrow(), 0, "the service has taken nothing yet");
     managed.release_revocations(8);
     let held = tokio::time::timeout(std::time::Duration::from_secs(60), looking)
         .await
@@ -851,9 +847,5 @@ async fn the_sign_ins_held_wait_for_a_queued_ending_that_the_service_takes_late(
     assert!(
         held.is_empty(),
         "no sign-in is held after the service took the ending: {held:?}"
-    );
-    assert!(
-        *settled.borrow() >= 1,
-        "the queue counted the ending that the service took"
     );
 }

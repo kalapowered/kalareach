@@ -1179,18 +1179,6 @@ impl HostAccount {
         }
     }
 
-    /// A count that rises by one each time the service acknowledges an ending that this host owed
-    /// it and the host's queue lets that ending go. It is a signal of its own: the account's state
-    /// is not published again with it. A host that signs in nowhere owes no ending, so its count
-    /// never rises.
-    #[must_use]
-    pub fn settlements(&self) -> watch::Receiver<u64> {
-        match &self.inner.held {
-            Some(held) => held.signed_in.settled(),
-            None => watch::channel(0).1,
-        }
-    }
-
     /// Whether the account service this host signs in at offers the scope that lists this
     /// computer: the question that tells a sign-in made without it, which the person mends by
     /// signing in again, from a service that lists no computers.

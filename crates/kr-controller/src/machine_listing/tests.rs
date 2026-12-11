@@ -155,8 +155,6 @@ struct Account {
     settling: Mutex<Option<Arc<TokenGate>>>,
     /// What the account publishes of the sign-in, which a refresh of another caller changes.
     statuses: watch::Sender<AccountStatus>,
-    /// How many endings the service has taken, which the queue counts.
-    settled: watch::Sender<u64>,
     /// Whether the read of the endings that are owed publishes the account's state again and then
     /// fails, as a recovery does that cannot write what it settled.
     cannot_read_the_endings: AtomicBool,
@@ -198,7 +196,6 @@ impl Account {
             gate: Mutex::default(),
             settling: Mutex::default(),
             statuses: watch::channel(AccountStatus::SignedOut).0,
-            settled: watch::channel(0).0,
             cannot_read_the_endings: AtomicBool::new(false),
             reads: AtomicUsize::new(0),
             answer_gate: Mutex::default(),
@@ -235,8 +232,8 @@ impl Account {
         (gate.reached.subscribe(), gate)
     }
 
-    /// The queue lets go of the ending of the sign-in named `sign_in` by its age, or because it
-    /// holds sixteen others: the service did not take it, and the queue does not count it.
+    /// The ending of the sign-in named `sign_in` leaves the queue, because the service took it or
+    /// because the queue dropped it by its age or its limit of sixteen, and nothing says so.
     fn leaves_the_queue_by_its_age(&self, sign_in: &str) {
         self.owed
             .lock()
@@ -367,10 +364,6 @@ impl SignIn for Account {
 
     fn statuses(&self) -> watch::Receiver<AccountStatus> {
         self.statuses.subscribe()
-    }
-
-    fn settled(&self) -> watch::Receiver<u64> {
-        self.settled.subscribe()
     }
 
     fn token<'a>(&'a self, _origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {

@@ -2207,11 +2207,6 @@ pub struct SignedInAccount {
     /// sign-outs can overlap, and the first to finish must not clear the signal of the second.
     leaving: AtomicUsize,
     status: tokio::sync::watch::Sender<AccountStatus>,
-    /// How many endings the service has acknowledged, as the queue or the memory list let them go:
-    /// it rises by one at each, after the removal of its entry was tried and whatever that reported,
-    /// and says nothing of the account's state. An ending that leaves the queue by its age, or
-    /// because the queue holds sixteen others, is not counted.
-    settled: tokio::sync::watch::Sender<u64>,
 }
 
 impl fmt::Debug for SignedInAccount {
@@ -2299,7 +2294,6 @@ impl SignedInAccount {
         client: Client,
     ) -> Self {
         let (status, _) = tokio::sync::watch::channel(AccountStatus::SignedOut);
-        let (settled, _) = tokio::sync::watch::channel(0);
         Self {
             service,
             store,
@@ -2317,7 +2311,6 @@ impl SignedInAccount {
             unsettled: Mutex::new(Vec::new()),
             leaving: AtomicUsize::new(0),
             status,
-            settled,
         }
     }
 
@@ -2388,16 +2381,6 @@ impl SignedInAccount {
     #[must_use]
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<AccountStatus> {
         self.status.subscribe()
-    }
-
-    /// A count that rises by one each time the service acknowledges an ending that this device owed
-    /// it, after the queue, or the list of tokens kept in memory, was made to let that ending go
-    /// (whatever the store reported of it). It is a signal of its own: the account's status is not
-    /// published again with it. An ending that the queue drops by its age or its limit of sixteen
-    /// is not counted.
-    #[must_use]
-    pub fn settled(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.settled.subscribe()
     }
 
     /// Where this device stands with an account now.
@@ -3192,7 +3175,6 @@ impl SignedInAccount {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .retain(|(held, token, _)| !(*held == grant_id && *token == refresh_token));
-                self.settled.send_modify(|settled| *settled += 1);
             }
         }
         for entry in entries {
@@ -3209,22 +3191,12 @@ impl SignedInAccount {
                 .await
                 .is_ok()
             {
-                // The service took the ending, and what the queue then says of the removal of its
-                // entry does not change that. The count rises after the removal was tried, whatever
-                // the lock, the read and the write reported: a look that came before it would read
-                // the entry and be wasted. The error still returns.
-                let removed = async {
-                    let _held = self.hold().await?;
-                    let mut current = self.read_pending()?;
-                    current.retain(|held| {
-                        !(held.grant_id == entry.grant_id
-                            && held.refresh_token == entry.refresh_token)
-                    });
-                    self.write_pending(&current)
-                }
-                .await;
-                self.settled.send_modify(|settled| *settled += 1);
-                removed?;
+                let _held = self.hold().await?;
+                let mut current = self.read_pending()?;
+                current.retain(|held| {
+                    !(held.grant_id == entry.grant_id && held.refresh_token == entry.refresh_token)
+                });
+                self.write_pending(&current)?;
             }
         }
         let _held = self.hold().await?;

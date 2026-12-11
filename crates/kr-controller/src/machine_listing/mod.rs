@@ -222,11 +222,6 @@ pub trait SignIn: Send + Sync {
     /// it, during the request of another caller.
     fn statuses(&self) -> watch::Receiver<AccountStatus>;
 
-    /// A count that rises each time the service acknowledges an ending that the host owed it and
-    /// the queue lets that ending go. It is a signal of its own, and the account's state is not
-    /// published again with it.
-    fn settled(&self) -> watch::Receiver<u64>;
-
     /// The token that lists this computer, with the account and the sign-in it was read under.
     fn token<'a>(&'a self, origin: &'a str) -> ServiceFuture<'a, TokenOfAccount>;
 
@@ -248,10 +243,6 @@ impl SignIn for HostAccount {
 
     fn statuses(&self) -> watch::Receiver<AccountStatus> {
         Self::statuses(self)
-    }
-
-    fn settled(&self) -> watch::Receiver<u64> {
-        self.settlements()
     }
 
     fn token<'a>(&'a self, origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {
@@ -653,7 +644,6 @@ fn standing_of(mark: &GrantMark) -> Standing {
 async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
     let mut changes = shared.account.changes();
     let mut states = shared.account.statuses();
-    let mut settled = shared.account.settled();
     // What the last try was made under, when it began, and when the answer asked for another.
     let mut tried: Standing = None;
     let mut last_try: Option<Instant> = None;
@@ -665,7 +655,6 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         // A change after this point is seen by the wait below.
         let _ = changes.borrow_and_update();
         let _ = states.borrow_and_update();
-        let _ = settled.borrow_and_update();
         // The standing is read before the look reads what is held, and the wait compares against
         // it: a sign-in that ends during the look is a change, and starts one more look.
         let mark = shared.account.mark();
@@ -733,17 +722,10 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
                 }
             }
         };
-        // (3): the queue let go of an ending the service took.
-        let took_an_ending = async {
-            if settled.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
         let woken = shared.wake.notified();
         tokio::select! {
             () = sleeping => {}
             () = mattered => {}
-            () = took_an_ending => {}
             () = woken => {}
         }
     }
