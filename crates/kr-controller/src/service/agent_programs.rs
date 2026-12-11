@@ -9,8 +9,8 @@ use std::time::Instant;
 
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_protocol::agent_programs::{
-    AgentAdmission, HostAgentProgramsListResult, HostSearchPathReportParams,
-    HostSearchPathReportResult,
+    AgentAdmission, HostAgentProgramsListParams, HostAgentProgramsListResult,
+    HostSearchPathReportParams, HostSearchPathReportResult,
 };
 use kr_protocol::catalogue::PluginAdmission;
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
@@ -85,10 +85,17 @@ impl Controller {
     ///
     /// # Errors
     ///
-    /// Returns the retryable `RESOURCE_UNAVAILABLE` refusal when another look is still running or
-    /// the catalogue is busy, a registry error when the catalogue's records cannot be read, and a
+    /// Returns an invalid argument for parameters that are not the list's closed type, the
+    /// retryable `RESOURCE_UNAVAILABLE` refusal when another look is still running or the
+    /// catalogue is busy, a registry error when the catalogue's records cannot be read, and a
     /// supervision error when the read of the installed packages does not finish in time.
-    pub(super) async fn host_agent_programs_list(self: &Arc<Self>) -> Result<ParamsValue> {
+    pub(super) async fn host_agent_programs_list(
+        self: &Arc<Self>,
+        params: &ParamsValue,
+    ) -> Result<ParamsValue> {
+        // The parameters are checked before anything is read: a member the list does not take is
+        // refused, and no look starts for it.
+        let HostAgentProgramsListParams {} = parse(params)?;
         // One look at a time. The blocking thread of the look holds the permit until it ends, so a
         // look whose caller gave up leaves no room for a second one on a stalled disk.
         let permit = Arc::clone(&self.agent_program_look)

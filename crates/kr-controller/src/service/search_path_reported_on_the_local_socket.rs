@@ -296,6 +296,28 @@ async fn the_list_is_answered_to_the_owner_and_to_a_decision_that_holds_host_man
     assert!(!listed(&device).packages.is_empty());
 }
 
+/// The list takes no parameters: a request that holds a member is refused as invalid, and a request
+/// with none is served after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_request_that_holds_a_member_is_refused_as_invalid() {
+    let door = Door::new().await;
+    let mut request = list_request();
+    request.params =
+        ParamsValue::from_typed(&serde_json::json!({ "unexpected": "member" })).expect("encodes");
+    let answer = door
+        .controller
+        .read_method(&door.actor_id, &request, false)
+        .await;
+    let refused = refusal(&answer).unwrap_or_else(|| panic!("the member was taken: {answer:?}"));
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+
+    let served = door
+        .controller
+        .read_method(&door.actor_id, &list_request(), false)
+        .await;
+    assert!(!listed(&served).packages.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_answer_holds_no_path()
  {
