@@ -133,6 +133,20 @@ const TEXT: ProgramInput = { kind: 'text', text: 'ls' }
 const PASTE: ProgramInput = { kind: 'paste', text: 'echo one' }
 const WHEEL: ProgramInput = { kind: 'wheel', column: 3, line: 2, turns: 1, shift: false, alt: false, control: false }
 
+/** A key press as the program's keyboard makes it. */
+const KEY: ProgramInput = {
+  kind: 'key',
+  event: 'press',
+  key: 'Escape',
+  base: null,
+  keypad: null,
+  shift: false,
+  alt: false,
+  control: false,
+  caps_lock: false,
+  num_lock: false
+}
+
 /** A launch as a chip presses it: the host decides what it makes of it. */
 const PRESS = { command: 'claude', expected_prompt_generation: 1, expected_buffer_revision: 1 } as never
 
@@ -140,6 +154,7 @@ describe('what is sent to the program from a window above the live screen', () =
   for (const [name, input] of [
     ['text', TEXT],
     ['a paste', PASTE],
+    ['a key', KEY],
     ['a wheel turn the program gets', WHEEL]
   ] as const) {
     it(`sends ${name} only after the move to the live screen has answered`, async () => {
@@ -295,6 +310,21 @@ describe('every return to the live screen is waited for, and nothing goes after 
     expect(order).toEqual(['move', 'answered', 'text'])
     expect(held).toHaveLength(1)
     expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toHaveLength(1)
+  })
+
+  it('sends no key where the move to the live screen is refused', async () => {
+    const { view, controls, order, held } = await aboveTheLiveScreen()
+    let sent: Promise<void> | undefined
+    act(() => {
+      sent = view.result.current.toProgram(KEY)
+    })
+    expect(order).toEqual(['move'])
+    await act(async () => {
+      held[0]?.refuse(REFUSED)
+      await expect(sent).rejects.toMatchObject(NOT_BACK)
+    })
+    expect(order).toEqual(['move', 'refused'])
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'key')).toEqual([])
   })
 
   it('sends nothing where the Live move fails, and the failed move no longer waits', async () => {

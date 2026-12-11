@@ -70,9 +70,12 @@ function gated(port: HostPort) {
           return new Promise<void>((resolve, reject) => {
             held.push({
               move,
+              // 'answered' is written once the stand-in's call has settled, which is all the page can see of it.
               answer: () => {
-                order.push('answered')
-                view.move(move).then(resolve, reject)
+                view.move(move).then(() => {
+                  order.push('answered')
+                  resolve()
+                }, reject)
               },
               refuse: (failure) => {
                 order.push('refused')
@@ -90,6 +93,10 @@ function gated(port: HostPort) {
     composerSteer: (params, opening) => {
       order.push('steer')
       return port.composerSteer(params, opening)
+    },
+    composerQueue: (params, opening, mark) => {
+      order.push('queue')
+      return port.composerQueue(params, opening, mark)
     },
     composerInterrupt: (params, opening) => {
       order.push('interrupt')
@@ -155,7 +162,7 @@ async function written(person: Person, text: string): Promise<void> {
 /** One way to send from the terminal view, and what stays after it was held back. */
 interface Way {
   readonly name: string
-  readonly command: 'submit' | 'steer' | 'interrupt'
+  readonly command: 'submit' | 'steer' | 'queue' | 'interrupt'
   readonly place: Place
   readonly press: (person: Person) => Promise<void>
   /** What the composer's field holds once a press that was held back has ended. */
@@ -185,6 +192,18 @@ const WAYS: readonly Way[] = [
     field: 'ls'
   },
   {
+    // Queue is the same send as Send and Steer, behind the same sheet.
+    name: 'Queue',
+    command: 'queue',
+    place: 'above, tray shut',
+    press: async (person) => {
+      await written(person, 'ls')
+      await person.click(screen.getByRole('button', { name: 'More ways to send' }))
+      await person.click(screen.getByRole('button', { name: 'Queue' }))
+    },
+    field: 'ls'
+  },
+  {
     // In the terminal view Stop stands in the tray: the composer's own slot does not hold it.
     name: 'Stop',
     command: 'interrupt',
@@ -201,10 +220,12 @@ describe("what the phone's composer and Stop send from a window above the live s
     it(`${way.name} brings the window back to the live screen first, and sends once that move has answered`, async () => {
       const { person, order, held } = await scene(way.place)
       await way.press(person)
-      // The return is made and not answered: the host has been sent nothing.
+      // The return is made and not answered: the host has been sent nothing. The first call is waited for
+      // and then read once, so a send that went at once fails here in these words, not at the time limit.
       await waitFor(() => {
-        expect(order).toEqual(['move'])
+        expect(order.length).toBeGreaterThan(0)
       })
+      expect(order).toEqual(['move'])
       await quiet()
       expect(order).toEqual(['move'])
       expect(held.map((each) => each.move)).toEqual([expect.objectContaining({ live: true })])
@@ -224,8 +245,9 @@ describe("what the phone's composer and Stop send from a window above the live s
       const { person, order, held } = await scene(way.place)
       await way.press(person)
       await waitFor(() => {
-        expect(order).toEqual(['move'])
+        expect(order.length).toBeGreaterThan(0)
       })
+      expect(order).toEqual(['move'])
       await act(async () => {
         held[0]?.refuse(REFUSED)
       })
@@ -244,6 +266,29 @@ describe("what the phone's composer and Stop send from a window above the live s
       expect(line).not.toHaveTextContent('Refused by the host')
     })
   }
+
+  it('sends once after one move where Send is pressed again while the move waits', async () => {
+    const { person, order, held } = await scene('above, tray shut')
+    await written(person, 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(order.length).toBeGreaterThan(0)
+    })
+    expect(order).toEqual(['move'])
+    // The first press is on its way, and Send is held back until it ends: the second press makes nothing.
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await quiet()
+    expect(order).toEqual(['move'])
+    expect(held).toHaveLength(1)
+    await act(async () => {
+      held[0]?.answer()
+    })
+    await waitFor(() => {
+      expect(order).toEqual(['move', 'answered', 'submit'])
+    })
+    await quiet()
+    expect(order).toEqual(['move', 'answered', 'submit'])
+  })
 
   it('says the send was not made, never that its outcome is unknown, where the move to the live screen failed so', async () => {
     const { person, order, held } = await scene('above, tray shut')
@@ -268,8 +313,9 @@ describe("what the phone's composer and Stop send from a window above the live s
     const { person, order, held } = await scene('above, tray open')
     await person.click(screen.getByTestId('composer-interrupt'))
     await waitFor(() => {
-      expect(order).toEqual(['move'])
+      expect(order.length).toBeGreaterThan(0)
     })
+    expect(order).toEqual(['move'])
     await person.click(screen.getByTestId('composer-interrupt'))
     await quiet()
     expect(order).toEqual(['move'])
@@ -301,7 +347,7 @@ describe("what the phone's composer and Stop send from a window above the live s
     expect(held).toEqual([])
   })
 
-  it("sends the composer's text at once, with no move, while the window is at the live screen", async () => {
+  it("sends the composer's text with no move of the window while the window is at the live screen", async () => {
     const { person, order, held } = await scene('at the live screen')
     await written(person, 'ls')
     await person.click(screen.getByRole('button', { name: 'Send' }))
