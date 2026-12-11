@@ -1363,7 +1363,9 @@ export function fakeHost(
           in_contact: true
         }
       ]
-    })()
+    })(),
+    hosts_known: true,
+    in_use_known: true
   }
   /**
    * What the address asks this host to say about the pairing records: that they could not be opened

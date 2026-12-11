@@ -137,8 +137,14 @@ pub struct PairingView {
     pub invitation: Option<InvitationSummary>,
     /// Where this device reads a code from, besides the pasteboard.
     pub sources: Sources,
-    /// The hosts this computer is paired with.
+    /// The hosts this computer is paired with. Empty, and no answer, where `hosts_known` is false.
     pub hosts: Vec<HostRow>,
+    /// False when the list of paired hosts could not be read: `hosts` is then empty and says
+    /// nothing of the hosts this computer is paired with.
+    pub hosts_known: bool,
+    /// False when which host is in use is not known: no row is then marked in use, and none is
+    /// marked as not in use either.
+    pub in_use_known: bool,
 }
 
 /// What taking an invitation in found.
@@ -1078,15 +1084,16 @@ impl Device {
         self.leases.as_ref()
     }
 
-    /// Everything the pairing screen shows.
+    /// Everything the pairing screen shows. A list of hosts that could not be read and a choice
+    /// that is not known are each said by a member of the view, and neither is shown as none.
     #[must_use]
     pub fn view(&self) -> PairingView {
         let contact = lock(&self.contact).clone();
-        let in_use = lock(&self.in_use).pairing();
-        let hosts = self
-            .pairing
-            .hosts
-            .list()
+        let choice = lock(&self.in_use).clone();
+        let in_use = choice.pairing();
+        let listed = self.pairing.hosts.list();
+        let hosts_known = listed.is_ok();
+        let hosts = listed
             .unwrap_or_default()
             .iter()
             .rev()
@@ -1105,18 +1112,26 @@ impl Device {
             invitation: self.held_summary(),
             sources: *lock(&self.sources),
             hosts,
+            hosts_known,
+            in_use_known: !matches!(choice, InUse::Unknown(_)),
         }
     }
 
-    /// The paired host the page named by `reference`, when this computer has one by that name.
-    #[must_use]
-    pub fn host_by_reference(&self, reference: &str) -> Option<PairedHost> {
-        self.pairing
+    /// The paired host the page named by `reference`: none when the list was read and holds no
+    /// host by that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when the list of paired hosts could not be read. That says nothing
+    /// of the hosts there are, so no caller reads it as no host by that name.
+    pub fn host_by_reference(&self, reference: &str) -> Result<Option<PairedHost>> {
+        Ok(self
+            .pairing
             .hosts
             .list()
-            .unwrap_or_default()
+            .map_err(|failure| failed(&failure))?
             .into_iter()
-            .find(|host| hosts::reference_of(host) == reference)
+            .find(|host| hosts::reference_of(host) == reference))
     }
 
     /// The host this application's commands went to when it last ran or was last told, when this
@@ -1501,6 +1516,19 @@ impl Device {
         Ok(self.paired_as(host)?.is_some())
     }
 
+    /// Every host this computer is paired with, in the order the records keep them.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when the records could not be read. That says nothing of the hosts
+    /// there are, so no caller reads it as an empty list.
+    pub fn paired_hosts(&self) -> Result<Vec<PairedHost>> {
+        self.pairing
+            .hosts
+            .list()
+            .map_err(|failure| failed(&failure))
+    }
+
     /// The identity the host `host` gave this device in the pairing this computer holds with it, if
     /// it holds one. A host that is paired again gives the device another.
     ///
@@ -1662,7 +1690,8 @@ impl Device {
     }
 
     /// The hosts this computer is an owner of, which it watches for confirmations: none when the
-    /// list of paired hosts cannot be read.
+    /// list of paired hosts cannot be read. A reader that must tell that from a list without an
+    /// owner host asks [`Self::read_owner_hosts`].
     #[must_use]
     pub fn owner_hosts(&self) -> Vec<PairedHost> {
         self.read_owner_hosts().unwrap_or_default()

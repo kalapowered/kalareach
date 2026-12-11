@@ -479,7 +479,12 @@ async fn choosing_between_two_paired_hosts_goes_to_the_one_chosen_last() {
     // Choices made together are made one after another: when they are done, the host the screen
     // says is in use is the host the connection is to.
     let device = companion.device();
-    let host_of = |reference: &String| device.host_by_reference(reference).expect("a paired host");
+    let host_of = |reference: &String| {
+        device
+            .host_by_reference(reference)
+            .expect("the list is read")
+            .expect("a paired host")
+    };
     let (a, b) = (host_of(&references[0]), host_of(&references[1]));
     let handle = companion.app.handle().clone();
     for round in 0..8 {
@@ -1038,6 +1043,7 @@ async fn the_visit_hold_releases_after_the_read_and_before_the_checks() {
         Some(hold.host),
         device
             .host_by_reference(&second)
+            .expect("the list is read")
             .map(|host| host.host_device_id)
     );
     assert!(
@@ -1356,6 +1362,7 @@ async fn a_choice_made_from_a_listing_that_has_since_forgotten_the_host_is_refus
     let found = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the host is listed");
 
     companion
@@ -1689,6 +1696,7 @@ async fn paired_context_retries_when_a_choice_completes_during_the_device_read()
     let second = companion
         .device()
         .host_by_reference(&two.references.1)
+        .expect("the list is read")
         .expect("the second host is listed");
     assert_eq!(
         context.host.host_device_id, second.host_device_id,
@@ -1799,6 +1807,7 @@ async fn a_choice_made_with_a_stale_pairing_changes_nothing() {
     let current = companion
         .device()
         .host_by_reference(&the_host(companion))
+        .expect("the list is read")
         .expect("the pairing is listed");
     // The listing the choice was made from names another pairing with the same host.
     let mut stale = current.clone();
@@ -1848,6 +1857,7 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_is_refuse
     let current = companion
         .device()
         .host_by_reference(&the_host(companion))
+        .expect("the list is read")
         .expect("the pairing is listed");
     let state = companion.app.state::<companion_tauri::AppState>();
 
@@ -1870,6 +1880,7 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_is_refuse
     let other_pairing = companion
         .device()
         .host_by_reference(&the_host(companion))
+        .expect("the list is read")
         .expect("the pairing with the other host is listed");
     // The pairing with the first host that a second pairing commits: the same host, and another
     // identity this device has with it. A host does not pair an endpoint it holds a second time, so
@@ -1968,6 +1979,7 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_of_the_sa
     let first = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the pairing is listed");
     let state = companion.app.state::<companion_tauri::AppState>();
 
@@ -2004,6 +2016,7 @@ async fn a_choice_that_waits_for_the_gate_across_a_forget_and_a_repair_of_the_sa
     let second = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the pairing is listed again");
     assert_eq!(second.host_device_id, first.host_device_id, "the same host");
     assert_ne!(
@@ -2072,6 +2085,7 @@ async fn a_choice_that_stops_part_of_the_way_is_told_so_and_the_state_names_the_
     let chosen = companion
         .device()
         .host_by_reference(&two.references.1)
+        .expect("the list is read")
         .expect("the second host is listed");
     let mut hold = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
     let handle = companion.app.handle().clone();
@@ -3168,6 +3182,7 @@ impl Visiting {
         self.companion()
             .device()
             .host_by_reference(reference)
+            .expect("the list is read")
             .expect("the host is listed")
             .host_device_id
     }
@@ -3176,7 +3191,10 @@ impl Visiting {
     /// would. The new record is returned.
     fn pair_a_again(&self) -> kr_client::pairing::paired::PairedHost {
         let device = self.companion().device();
-        let old = device.host_by_reference(&self.a_ref).expect("A is listed");
+        let old = device
+            .host_by_reference(&self.a_ref)
+            .expect("the list is read")
+            .expect("A is listed");
         self.companion()
             .call("hosts_forget", json!({ "reference": self.a_ref }))
             .expect("A is forgotten");
@@ -3712,7 +3730,10 @@ async fn a_re_pair_after_the_read_without_a_forget_is_rejected_by_the_second_ver
     let a = v.id_of(&v.a_ref);
     let hold = visit_held(&mut visits, a).await;
     let device = v.companion().device();
-    let old = device.host_by_reference(&v.a_ref).expect("A is listed");
+    let old = device
+        .host_by_reference(&v.a_ref)
+        .expect("the list is read")
+        .expect("A is listed");
     let new = kr_client::pairing::paired::PairedHost {
         device_id: kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([9; 16])),
         ..old
@@ -3795,7 +3816,10 @@ async fn a_visitor_queued_across_a_forget_takes_no_connection_and_makes_no_recor
     .expect("the queued visitor to A is admitted and waits for its turn");
     let asked = v.control.asked_of(&endpoint);
     let device = v.companion().device();
-    let listed = device.host_by_reference(&v.a_ref).expect("A is listed");
+    let listed = device
+        .host_by_reference(&v.a_ref)
+        .expect("the list is read")
+        .expect("A is listed");
     v.companion()
         .call("hosts_forget", json!({ "reference": v.a_ref }))
         .expect("A is forgotten");
@@ -3871,7 +3895,10 @@ async fn a_visit_that_fails_its_second_check_after_its_host_was_chosen_leaves_th
         .expect("the host in use has a record");
     // A is paired again under another identity, with no forget: the visit's second check fails.
     let device = v.companion().device();
-    let old = device.host_by_reference(&v.a_ref).expect("A is listed");
+    let old = device
+        .host_by_reference(&v.a_ref)
+        .expect("the list is read")
+        .expect("A is listed");
     let new = kr_client::pairing::paired::PairedHost {
         device_id: kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([9; 16])),
         ..old
@@ -4029,7 +4056,10 @@ async fn a_host_replaced_at_the_same_endpoint_loses_its_row_cache_and_connection
     assert!(row_of(&first, &v.a_ref).expect("A's row")["result"].is_object());
     let closed = v.control.closed();
     let device = v.companion().device();
-    let old = device.host_by_reference(&v.a_ref).expect("A is listed");
+    let old = device
+        .host_by_reference(&v.a_ref)
+        .expect("the list is read")
+        .expect("A is listed");
     let replacement = kr_client::pairing::paired::PairedHost {
         host_device_id: kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes(
             [7; 16],
@@ -4056,7 +4086,10 @@ async fn a_host_replaced_at_the_same_endpoint_loses_its_row_cache_and_connection
 async fn a_stale_listing_leaves_the_current_record_alone() {
     let v = visiting().await;
     let device = v.companion().device();
-    let current = device.host_by_reference(&v.a_ref).expect("A is listed");
+    let current = device
+        .host_by_reference(&v.a_ref)
+        .expect("the list is read")
+        .expect("A is listed");
     let earlier = kr_client::pairing::paired::PairedHost {
         device_id: kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([9; 16])),
         ..current.clone()
@@ -4136,7 +4169,10 @@ async fn a_replace_after_the_host_was_chosen_and_reached_changes_nothing() {
     // The owner holds a record of A under another pairing: the device was listing A so when a pass
     // visited it, and nothing told the owner when the listing went back to the pairing it holds.
     let device = v.companion().device();
-    let held = device.host_by_reference(&v.a_ref).expect("A is listed");
+    let held = device
+        .host_by_reference(&v.a_ref)
+        .expect("the list is read")
+        .expect("A is listed");
     let other = kr_client::pairing::paired::PairedHost {
         device_id: kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([9; 16])),
         ..held.clone()
@@ -4240,6 +4276,7 @@ async fn a_stale_choice_leaves_the_current_pairings_record_read_and_connection_a
         .companion()
         .device()
         .host_by_reference(&v.a_ref)
+        .expect("the list is read")
         .expect("A is listed");
     stale.device_id =
         kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([42; 16]));

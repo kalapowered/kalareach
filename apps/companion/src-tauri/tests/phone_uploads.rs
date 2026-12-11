@@ -1959,6 +1959,7 @@ async fn kr_req_13_12_forgetting_a_host_removes_its_uploads_copies_and_drafts() 
     let host = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the pairing is listed");
     companion_tauri::hosts::forget_host(companion.app.handle(), &host)
         .await

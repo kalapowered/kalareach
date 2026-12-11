@@ -144,8 +144,11 @@ export function PairScreens({
     })
   }
   // The page goes with its pairing: a host that has left the list, once the attempt is over, leaves
-  // no confirmation to hold, and the first screen comes back.
-  if (confirmed !== null && state.state !== 'paired' && view.hosts.length === 0) setConfirmed(null)
+  // no confirmation to hold, and the first screen comes back. A list that could not be read has no
+  // host left in it, and says nothing of the one that was paired.
+  if (confirmed !== null && state.state !== 'paired' && view.hosts_known && view.hosts.length === 0) {
+    setConfirmed(null)
+  }
   if (!attempting && (state.state !== 'idle' || model.screen !== 'entry')) setAttempting(true)
 
   // A phone that already holds a paired host and stands at the entry again has nothing left to pair:

@@ -5667,6 +5667,7 @@ async fn a_refused_choice_leaves_the_sessions_open_on_the_host_in_use() {
     let mut stale = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the pairing is listed");
     stale.device_id =
         kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([42; 16]));
@@ -5728,6 +5729,7 @@ async fn a_refused_choice_lets_go_of_the_open_sessions_of_a_host_that_the_file_d
     let mut stale = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the pairing is listed");
     stale.device_id =
         kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([43; 16]));

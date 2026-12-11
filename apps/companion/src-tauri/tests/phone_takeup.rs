@@ -1209,6 +1209,7 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_s
     let chosen = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the second host is listed");
     assert!(
         matches!(
@@ -1353,6 +1354,7 @@ async fn a_choice_by_hand_whose_flush_fails_over_an_invalid_file_is_remembered_a
     let chosen = companion
         .device()
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the second host is listed");
     let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
     let (answered, after, decision) = chosen_by_hand(companion, &reference).await;
@@ -1418,6 +1420,7 @@ async fn a_refused_choice_still_ends_the_connection_that_the_file_does_not_name(
     let record = companion
         .device()
         .host_by_reference(&reference_for(companion, &host))
+        .expect("the list is read")
         .expect("the host is listed");
     let UseRead::State(held) = companion.device().use_read() else {
         panic!("the file reads");
@@ -1571,6 +1574,7 @@ async fn a_list_that_cannot_be_read_at_the_step_ends_the_connection_and_leaves_t
     let record = companion
         .device()
         .host_by_reference(&reference_for(companion, &host))
+        .expect("the list is read")
         .expect("the host is listed");
     let before = views_of(companion);
     let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");

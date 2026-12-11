@@ -27,7 +27,7 @@ export function useNow(periodMs: number = CLOCK_MS): number {
 
 /**
  * The computers this phone is paired with: null before they are read, and `unavailable` when the
- * pairing records cannot be read, where the pairing flow says why.
+ * pairing records cannot be read or their list could not be, where the pairing flow says why.
  */
 export function usePairedComputers(): readonly HostRow[] | 'unavailable' | null {
   const { port } = useApp()
@@ -43,7 +43,7 @@ export function usePairedComputers(): readonly HostRow[] | 'unavailable' | null 
       .onPairing((next) => {
         heard = true
         if (!watching) return
-        setHosts('unavailable' in next ? 'unavailable' : next.hosts)
+        setHosts('unavailable' in next || !next.hosts_known ? 'unavailable' : next.hosts)
       })
       .then(async (unlisten) => {
         if (!watching) {
@@ -52,7 +52,7 @@ export function usePairedComputers(): readonly HostRow[] | 'unavailable' | null 
         }
         stop = unlisten
         const current = await port.pairingView()
-        if (watching && !heard) setHosts(current.hosts)
+        if (watching && !heard) setHosts(current.hosts_known ? current.hosts : 'unavailable')
       })
       .catch(() => {
         if (watching && !heard) setHosts('unavailable')

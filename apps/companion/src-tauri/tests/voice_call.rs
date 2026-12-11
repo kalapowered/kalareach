@@ -4065,7 +4065,10 @@ impl companion_tauri::voice::HostReach for FailsWhenTold {
         self.inner.pairing(host)
     }
 
-    fn another_host_in_use(&self, host: &kr_client::pairing::paired::PairedHost) -> bool {
+    fn another_host_in_use(
+        &self,
+        host: &kr_client::pairing::paired::PairedHost,
+    ) -> companion_tauri::voice::Choice {
         self.inner.another_host_in_use(host)
     }
 

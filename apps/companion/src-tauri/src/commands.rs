@@ -3802,7 +3802,7 @@ pub async fn hosts_use<R: tauri::Runtime>(
 ) -> Result<crate::contact::Publication> {
     let host = state
         .device()?
-        .host_by_reference(&reference)
+        .host_by_reference(&reference)?
         .ok_or_else(crate::hosts::unknown_host)?;
     crate::hosts::use_host(&app, host).await
 }
@@ -3895,7 +3895,7 @@ fn unavailable_push_view() -> crate::push::PushView {
 #[tauri::command]
 pub async fn inbox_hosts(state: State<'_, AppState>) -> Result<crate::inbox::InboxHosts> {
     let device = state.device()?;
-    Ok(state.inbox().visit(&device).await)
+    state.inbox().visit(&device).await
 }
 
 /// Forgets a host this computer is paired with, named by the reference the pairing screen listed it
@@ -3912,7 +3912,7 @@ pub async fn hosts_forget<R: tauri::Runtime>(
 ) -> Result<crate::contact::Publication> {
     let host = state
         .device()?
-        .host_by_reference(&reference)
+        .host_by_reference(&reference)?
         .ok_or_else(crate::hosts::unknown_host)?;
     let forgotten = crate::hosts::forget_host(&app, &host).await?;
     // The starts this device sent to the host are no longer kept, and no later answer names them.

@@ -1037,7 +1037,8 @@ impl PushDesk {
     ///
     /// # Errors
     ///
-    /// Returns a refusal when this phone is not paired with that host.
+    /// Returns a refusal when the list of paired hosts was read and holds no such host, and a local
+    /// failure when the list could not be read.
     pub fn enable(
         self: &Arc<Self>,
         reference: &str,
@@ -1045,7 +1046,7 @@ impl PushDesk {
     ) -> Result<PushView> {
         let host = self
             .device
-            .host_by_reference(reference)
+            .host_by_reference(reference)?
             .ok_or_else(crate::hosts::unknown_host)?;
         if self.write_blocked {
             // A host started now would be one this phone could not remember.
@@ -1092,12 +1093,12 @@ impl PushDesk {
     ///
     /// # Errors
     ///
-    /// Returns a refusal when this phone is not paired with that host, and a local failure when the
-    /// choice could not be kept or its key not filed.
+    /// Returns a refusal when the list of paired hosts was read and holds no such host, and a local
+    /// failure when the list could not be read, the choice could not be kept or its key not filed.
     pub async fn set_previews(self: &Arc<Self>, reference: &str, on: bool) -> Result<PushView> {
         let host = self
             .device
-            .host_by_reference(reference)
+            .host_by_reference(reference)?
             .ok_or_else(crate::hosts::unknown_host)?;
         if self.write_blocked {
             // A choice made now would be one this phone could not remember.

@@ -244,22 +244,20 @@ impl InboxDesk {
     /// them. A host this device forgot, or began to use, while it was visited is not among them. A
     /// read made for an account that has left by the time the answer is ready is retired, and not
     /// handed on.
-    pub async fn visit(self: &Arc<Self>, device: &Arc<Device>) -> InboxHosts {
-        let Ok(listed) = device.pairing().hosts.list() else {
-            return InboxHosts {
-                revision: self.owner.revision(),
-                hosts: Vec::new(),
-            };
-        };
-        // Which host is in use cannot be told when the records cannot be read, so no host is
-        // visited then.
-        let Ok(in_use) = device.host_in_use() else {
-            return InboxHosts {
-                revision: self.owner.revision(),
-                hosts: Vec::new(),
-            };
-        };
-        let in_use = in_use.map(|host| host.host_device_id);
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when the list of paired hosts, or which host is in use, is not
+    /// known. Then no host is visited, and the failure is no answer: an empty list of rows would
+    /// read as a visit that found no other host.
+    pub async fn visit(
+        self: &Arc<Self>,
+        device: &Arc<Device>,
+    ) -> std::result::Result<InboxHosts, CommandError> {
+        let listed = device.paired_hosts()?;
+        // Which host is in use cannot be told when the choice is not known or the records cannot
+        // be read, so no host is visited then.
+        let in_use = device.host_in_use()?.map(|host| host.host_device_id);
         let hosts: Vec<PairedHost> = listed
             .iter()
             .filter(|host| Some(host.host_device_id) != in_use)
@@ -280,7 +278,7 @@ impl InboxDesk {
             let _ = visit.await;
         }
         let ids: Vec<DeviceId> = hosts.iter().map(|host| host.host_device_id).collect();
-        self.answer(&ids).await
+        Ok(self.answer(&ids).await)
     }
 
     /// Lets go of the record of a host that is no longer listed, once the pairing it belongs to is

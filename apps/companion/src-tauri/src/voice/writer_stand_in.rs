@@ -39,7 +39,7 @@ use kr_protocol::voice_host::{
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, watch};
 use tokio::time::Instant;
 
-use super::host::{CallHost, HostReach, Pairing, Reaching, reusable};
+use super::host::{CallHost, Choice, HostReach, Pairing, Reaching, reusable};
 use crate::connection::Unopened;
 use crate::error::{CommandError, Result};
 
@@ -612,8 +612,8 @@ impl HostReach for ReachStandIn {
         Pairing::Held
     }
 
-    fn another_host_in_use(&self, _host: &PairedHost) -> bool {
-        false
+    fn another_host_in_use(&self, _host: &PairedHost) -> Choice {
+        Choice::NotAnother
     }
 
     fn authorisation_key(&self) -> Result<AuthorisationKeyPair> {

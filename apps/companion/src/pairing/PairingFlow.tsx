@@ -912,6 +912,12 @@ export function PairingFlow({
         />
       ) : null}
 
+      {screen === 'entry' && !view.hosts_known ? (
+        <p role="status" className="small" data-testid="hosts-unread">
+          This computer could not read its list of computers.
+        </p>
+      ) : null}
+
       {screen === 'entry' && view.hosts.length > 0 ? (
         <PairedHosts
           hosts={view.hosts}

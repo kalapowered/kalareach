@@ -949,6 +949,7 @@ async fn a_silent_host_holds_up_no_other_hosts_inbox() {
     let visits = tokio::time::timeout(VISIT_WITHIN * 2, desk.visit(&device))
         .await
         .expect("the visit does not wait on the silent host past its bound")
+        .expect("the lists are read")
         .hosts;
     silent.accepted(1).await;
     let state_of = |name: &str| {

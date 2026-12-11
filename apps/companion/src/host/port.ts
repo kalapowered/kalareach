@@ -1115,7 +1115,18 @@ export interface PairingView {
   readonly state: AttemptState
   readonly invitation: InvitationSummary | null
   readonly sources: PairingSources
+  /** The hosts this computer is paired with. Empty, and no answer, when `hosts_known` is false. */
   readonly hosts: readonly HostRow[]
+  /**
+   * False when native code could not read the list of paired hosts: `hosts` is then empty and says
+   * nothing of the hosts this computer is paired with.
+   */
+  readonly hosts_known: boolean
+  /**
+   * False when native code does not know which host is in use: no row then says it is in use, and
+   * none says it is not.
+   */
+  readonly in_use_known: boolean
 }
 
 /**

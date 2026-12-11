@@ -750,7 +750,7 @@ impl Rig {
     /// is not using.
     async fn inbox_of(&self, desk: &Arc<InboxDesk>) -> Found {
         let device = self.companion().device();
-        let mut rows = desk.visit(&device).await.hosts;
+        let mut rows = desk.visit(&device).await.expect("the lists are read").hosts;
         assert_eq!(rows.len(), 1, "the member host is the one host visited");
         Found::of(desk, rows.remove(0))
     }
@@ -3169,6 +3169,7 @@ async fn an_inbox_answer_a_slow_host_holds_has_nothing_of_a_host_whose_account_s
     let member = rig.member_reference();
     let member_host = device
         .host_by_reference(&member)
+        .expect("the list is read")
         .expect("the member host is listed")
         .host_device_id;
     let (mut member_visit, mut slow) = holding_visits_but(desk.watch_visits(), member_host);
@@ -3180,7 +3181,7 @@ async fn an_inbox_answer_a_slow_host_holds_has_nothing_of_a_host_whose_account_s
             .await;
         visit_held(&mut slow).await.release();
     });
-    let rows = rows.hosts;
+    let rows = rows.expect("the lists are read").hosts;
     let listed = rows
         .iter()
         .find(|row| row.reference == member)
@@ -3282,6 +3283,7 @@ async fn an_account_that_left_invalidates_the_hosts_earlier_cache() {
         .companion()
         .device()
         .host_by_reference(&member)
+        .expect("the list is read")
         .expect("the member host is listed")
         .host_device_id;
     let (mut member_visit, mut slow) =

@@ -3421,6 +3421,7 @@ pub fn reference_for(companion: &Companion, host: &Host) -> String {
         .find(|reference| {
             device
                 .host_by_reference(reference)
+                .expect("the list is read")
                 .is_some_and(|paired| paired.host_endpoint_id == host.network().endpoint_id())
         })
         .expect("the host is listed")

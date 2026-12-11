@@ -171,7 +171,8 @@ export function Inbox({
     let current = true
     ask(() => port.pairingView()).then(
       (view) => {
-        if (current) setPaired(view.hosts.map((each) => each.reference))
+        // A list that could not be read is not a list without computers: nothing is taken away by it.
+        if (current && view.hosts_known) setPaired(view.hosts.map((each) => each.reference))
       },
       () => undefined
     )

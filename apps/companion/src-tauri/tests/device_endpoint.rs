@@ -535,7 +535,7 @@ async fn forgetting_a_host_takes_it_out_of_the_one_endpoint() {
         control.at_the_forget(move || {
             seen.lock()
                 .expect("the record")
-                .push(device.host_by_reference(&reference).is_none());
+                .push(matches!(device.host_by_reference(&reference), Ok(None)));
         });
     }
     companion
@@ -551,8 +551,8 @@ async fn forgetting_a_host_takes_it_out_of_the_one_endpoint() {
     // The command has returned: the state holds no such host, and the endpoint's relay addresses
     // hold the one both hosts named and not the one only the forgotten host named.
     assert!(
-        device.host_by_reference(&reference).is_none(),
-        "the records hold no such host"
+        matches!(device.host_by_reference(&reference), Ok(None)),
+        "the records are read and hold no such host"
     );
     assert_eq!(
         control.relay_urls().await,
@@ -600,7 +600,7 @@ fn visit_started(
     device: &Arc<companion_tauri::device::Device>,
 ) -> tokio::task::JoinHandle<InboxHosts> {
     let (desk, device) = (Arc::clone(desk), Arc::clone(device));
-    tokio::spawn(async move { desk.visit(&device).await })
+    tokio::spawn(async move { desk.visit(&device).await.expect("the lists are read") })
 }
 
 /// A visit that began before the person forgot a host does not put the host back into the device's
@@ -868,7 +868,11 @@ async fn the_local_cleanup_is_done_when_the_link_is_told_to_forget_the_host() {
         Wiring::product().expect("the product's wiring"),
         |_| {},
     ));
-    state.inbox().visit(&device).await;
+    state
+        .inbox()
+        .visit(&device)
+        .await
+        .expect("the lists are read");
     let record = record_of(&device, &visited);
     assert!(
         registrations

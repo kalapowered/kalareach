@@ -33,9 +33,14 @@ function usePairedHosts(): readonly HostRow[] | null {
     port
       .onPairing((next) => {
         heard = true
-        // Records that cannot be opened say nothing of the hosts: what was known stays, and a phone
-        // that knew nothing starts from pairing, which says why it cannot pair.
-        if (watching) setHosts((held) => ('unavailable' in next ? (held ?? []) : next.hosts))
+        // Records that cannot be opened, and a list that could not be read, say nothing of the hosts:
+        // what was known stays, and a phone that knew nothing starts from pairing, which says why it
+        // cannot pair.
+        if (watching) {
+          setHosts((held) =>
+            'unavailable' in next || !next.hosts_known ? (held ?? []) : next.hosts
+          )
+        }
       })
       .then(async (unlisten) => {
         if (!watching) {
@@ -44,7 +49,9 @@ function usePairedHosts(): readonly HostRow[] | null {
         }
         stop = unlisten
         const current = await port.pairingView()
-        if (watching && !heard) setHosts(current.hosts)
+        if (watching && !heard) {
+          setHosts((held) => (current.hosts_known ? current.hosts : (held ?? [])))
+        }
       })
       .catch(() => {
         if (watching && !heard) setHosts((held) => held ?? [])

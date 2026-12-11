@@ -2500,6 +2500,7 @@ async fn a_host_forgotten_while_it_waits_for_its_turn_proposes_nothing() {
     let second_host = phone
         .device
         .host_by_reference(&references[1])
+        .expect("the list is read")
         .expect("the second host");
     phone.desk.forgotten(second_host.host_device_id);
     phone.receiver.with(|state| state.answering = true);
@@ -2787,6 +2788,7 @@ async fn a_record_the_system_fails_to_read_is_left_in_place_and_not_written_over
     let paired = phone
         .device
         .host_by_reference(&reference)
+        .expect("the list is read")
         .expect("the host");
     restarted.desk.forgotten(paired.host_device_id);
     // Forgetting hands the receivers their keys again, which holds the desk for a moment; no run
@@ -3053,6 +3055,7 @@ async fn a_phone_whose_host_took_a_higher_revision_is_not_refused_at_its_next_co
     let before = phone
         .device
         .host_by_reference(&phone.references()[0])
+        .expect("the list is read")
         .expect("the paired host");
     let opened_before = companion_tauri::connection::Connection::paired(&phone.device, &before)
         .await
@@ -3089,6 +3092,7 @@ async fn a_revision_behind_the_one_the_host_holds_is_refused_and_the_phones_reco
     let paired = phone
         .device
         .host_by_reference(&phone.references()[0])
+        .expect("the list is read")
         .expect("the paired host");
     the_host_takes_revision(&phone, &paired, 2).await;
 
@@ -3134,6 +3138,7 @@ async fn a_look_beside_a_run_reaches_its_host_and_the_run_keeps_its_connection()
         phone
             .device
             .host_by_reference(&references[number])
+            .expect("the list is read")
             .expect("a paired host")
     };
     phone.device.use_host(&host(0)).expect("the host in use");
@@ -3212,6 +3217,7 @@ async fn a_look_reaches_a_host_beside_the_one_in_use_and_the_one_in_use_keeps_an
         phone
             .device
             .host_by_reference(&references[number])
+            .expect("the list is read")
             .expect("a paired host")
     };
     phone.device.use_host(&host(0)).expect("the host in use");
@@ -3293,6 +3299,7 @@ async fn a_forgotten_host_that_never_answers_ends_its_run_and_a_host_on_its_rela
         phone
             .device
             .host_by_reference(&references[number])
+            .expect("the list is read")
             .expect("a paired host")
     };
     phone.device.use_host(&host(0)).expect("the host in use");
@@ -4699,6 +4706,7 @@ async fn a_view_read_earlier_never_reaches_the_page_after_one_read_later() {
             phone
                 .device
                 .host_by_reference(reference)
+                .expect("the list is read")
                 .expect("a host")
                 .host_device_id
         })

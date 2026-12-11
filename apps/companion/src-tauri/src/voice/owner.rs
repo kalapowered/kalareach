@@ -73,8 +73,8 @@ use super::advice::MuteAdvice;
 use super::cause::{Cause, HOST_FOUND_CLOSED, HOST_SILENT_SETTLED, unsettled_words};
 use super::delegation::{Cause as Why, Frozen, Gate, Record, Told};
 use super::host::{
-    CallHost, Delivered, Exchange, Handover, HostReach, Pairing, StopOver, ask_again, hand_over,
-    not_reached_words, revoke_at_host, sent_nothing,
+    CallHost, Choice, Delivered, Exchange, Handover, HostReach, Pairing, StopOver, ask_again,
+    hand_over, not_reached_words, revoke_at_host, sent_nothing,
 };
 use super::host_control::{
     CloseEvidence, CloseWord, ContextQueued, HostControl, HostEnding, HostLimits, HostLink,
@@ -2385,7 +2385,8 @@ impl Owner {
             if self.reach.pairing(&host.paired) == Pairing::Gone {
                 return Some(Cause::HostForgotten);
             }
-            if self.reach.another_host_in_use(&host.paired) {
+            // A choice that is not known ends nothing: only a read that names another host does.
+            if self.reach.another_host_in_use(&host.paired) == Choice::Another {
                 return Some(Cause::HostChanged);
             }
         }

@@ -259,10 +259,13 @@ impl Owner {
                 .ok_or_else(|| CommandError::refused("that request is not waiting here"))?;
             (entry.host, entry.listed.clone())
         };
+        // A list that cannot be read is not a list without this host: the review is refused with the
+        // read's failure, and says nothing of whether the request is waiting.
         let host = self
             .device
-            .owner_hosts()
+            .paired_hosts()?
             .into_iter()
+            .filter(PairedHost::is_owner)
             .find(|owned| owned.host_device_id == host_id)
             .ok_or_else(|| CommandError::refused("that request is not waiting here"))?;
         // A session that answers now, and the challenge as the host holds it now: one the host
@@ -275,12 +278,13 @@ impl Owner {
         };
         // The ceremony can last until its challenge expires, and the person may have forgotten the
         // host and paired it again meanwhile: the closing visit is made for the record as it stands
-        // now, and not at all for a host that is no longer an owner host.
-        if let Some(host) = self
-            .device
-            .owner_hosts()
-            .into_iter()
-            .find(|owned| owned.host_device_id == host_id)
+        // now, and not at all for a host that is no longer an owner host, nor when the list cannot
+        // be read: the next cycle makes the visit.
+        if let Ok(listed) = self.device.paired_hosts()
+            && let Some(host) = listed
+                .into_iter()
+                .filter(PairedHost::is_owner)
+                .find(|owned| owned.host_device_id == host_id)
         {
             self.refresh(&host).await;
         }
@@ -294,8 +298,8 @@ impl Owner {
         // leave that schedule alone. A mark taken after the list, or after the visits, would not.
         let mark = self.acquirer.mark();
         let read = self.device.read_owner_hosts();
-        // A list that cannot be read is read as no host, as everywhere else the owned hosts are
-        // listed; it says nothing about the pairings, so it prunes nothing.
+        // A list that cannot be read gives no host to visit. It says nothing about the pairings, so
+        // it prunes nothing: not the schedules, the sessions, nor the requests that wait.
         let owned = read.as_deref().unwrap_or_default();
         for host in owned {
             self.refresh(host).await;
@@ -304,14 +308,16 @@ impl Owner {
         let current: BTreeSet<PairingId> = owned.iter().map(PairingId::of).collect();
         if read.is_ok() {
             self.acquirer.prune(&current, mark);
+            self.sessions.retain_current(&current);
         }
-        self.sessions.retain_current(&current);
         // A challenge's reference outlives its host's visits until the challenge expires, and no
         // longer, whether or not any host is left to visit.
         let now = self.device.pairing().clock.wall_clock_ms();
         lock(&self.references).retain(|_, shown| shown.expires_at_ms > now);
         let before = lock(&self.entries).len();
-        lock(&self.entries).retain(|entry| owns(&entry.host));
+        if read.is_ok() {
+            lock(&self.entries).retain(|entry| owns(&entry.host));
+        }
         let kind = self.ceremony.kind();
         let ceremony_changed = std::mem::replace(&mut *lock(&self.told), kind) != kind;
         if lock(&self.entries).len() != before || ceremony_changed {

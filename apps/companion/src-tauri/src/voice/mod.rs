@@ -55,7 +55,7 @@ use kr_protocol::voice_host::HOST_CLIENT_ABSENT_SECONDS;
 use tokio::sync::{mpsc, oneshot};
 
 pub use cause::Cause;
-pub use host::{AppReach, CallHost, HostReach, Pairing, Reaching};
+pub use host::{AppReach, CallHost, Choice, HostReach, Pairing, Reaching};
 pub use host_control::HostEnding;
 pub use kept::{Kept, KeptVoice};
 pub use view::{
