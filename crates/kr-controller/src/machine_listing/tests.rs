@@ -327,6 +327,11 @@ impl Account {
         self.statuses.send_replace(AccountStatus::SignedOut);
     }
 
+    /// A change of the account begins: the gate rises, and nothing else is published.
+    fn raises_the_gate(&self) {
+        self.changes.send_replace(true);
+    }
+
     /// The send of the sign-out reaches the service, which takes the ending of `sign_in`, and the
     /// gate falls. Nothing else is published.
     fn ends_the_sign_out(&self, sign_in: &str) {
@@ -811,6 +816,13 @@ async fn a_removed_answer_ends_the_asking_and_is_not_an_accepted_listing() {
     let row = rig.row("one");
     assert_eq!(row.last_result, Some(Confirmed::Removed));
     assert_eq!(row.last_accepted_ms, None);
+
+    // One pace ends: the look that follows asks for no token and sends no request.
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.tokens(), 1, "the pace asked for a token");
+    assert_eq!(rig.service.publishes(), 1, "the pace sent a request");
 }
 
 #[tokio::test]
@@ -980,6 +992,19 @@ async fn a_sign_in_without_the_scope_that_the_service_offers_is_not_asked_again(
     assert_eq!(rig.service.publishes(), 0, "no request was made");
     assert_eq!(rig.timer.asked_for(), [STANDING_RETRY]);
     assert_eq!(rig.keeper.observed().last, Some(Answer::NoScope));
+
+    // One pace ends: the look that follows asks for no token and reads nothing of the service.
+    let reads = rig.account.offer_reads();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.tokens(), 1, "the pace asked for a token");
+    assert_eq!(
+        rig.account.offer_reads(),
+        reads,
+        "the pace read the metadata"
+    );
+    assert_eq!(rig.service.publishes(), 0, "the pace sent a request");
 }
 
 #[tokio::test]
@@ -993,6 +1018,19 @@ async fn a_service_that_does_not_offer_the_scope_is_not_asked_again() {
     assert_eq!(rig.service.publishes(), 0);
     assert_eq!(rig.timer.asked_for(), [STANDING_RETRY]);
     assert_eq!(rig.keeper.observed().last, Some(Answer::NotOffered));
+
+    // One pace ends: the look that follows asks for no token and reads nothing of the service.
+    let reads = rig.account.offer_reads();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.tokens(), 1, "the pace asked for a token");
+    assert_eq!(
+        rig.account.offer_reads(),
+        reads,
+        "the pace read the metadata"
+    );
+    assert_eq!(rig.service.publishes(), 0, "the pace sent a request");
 }
 
 #[tokio::test]
@@ -1427,7 +1465,11 @@ async fn a_look_whose_read_failed_makes_no_try_and_runs_the_recovery_once() {
     rig.run();
     rig.waits(1).await;
     the_keeper_has_every_turn_it_can_take().await;
-    assert_eq!(rig.account.reads(), 1, "one read, and so one revocation");
+    assert_eq!(
+        rig.account.reads(),
+        1,
+        "one read of the sign-ins held, and the stand-in runs the recovery once in each read"
+    );
     assert_eq!(
         rig.account.tokens(),
         0,
@@ -1451,6 +1493,48 @@ async fn a_look_whose_read_failed_makes_no_try_and_runs_the_recovery_once() {
     the_keeper_has_every_turn_it_can_take().await;
     assert_eq!(rig.account.tokens(), 1);
     assert_eq!(rig.service.publishes(), 1);
+}
+
+#[tokio::test]
+async fn a_read_that_fails_after_a_good_try_makes_no_second_publish() {
+    let rig = rig(vec![Ok(PublishState::Listed), Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+    assert_eq!(rig.service.publishes(), 1);
+
+    // The next read fails, as a recovery does that cannot write what it settled.
+    rig.account.cannot_read_the_endings();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.reads(), 2);
+    assert_eq!(
+        rig.service.publishes(),
+        1,
+        "a look that could not read made a second publish"
+    );
+    assert_eq!(
+        rig.account.tokens(),
+        1,
+        "a look that could not read made a try"
+    );
+    assert_eq!(
+        rig.timer.asked_for(),
+        [STANDING_RETRY, STANDING_RETRY],
+        "the look that could not read asked for the pace"
+    );
+
+    // The read works again for the same sign-in: still one publish.
+    rig.account.can_read_the_endings();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(3).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.reads(), 3);
+    assert_eq!(
+        rig.service.publishes(),
+        1,
+        "the recovery of a failed read published the sign-in again"
+    );
 }
 
 #[tokio::test]
@@ -1623,8 +1707,13 @@ async fn a_sign_in_kept_during_a_look_is_listed_once_under_the_new_sign_in() {
     assert_eq!(rig.service.publishes(), 1, "one request for the one change");
     assert!(rig.keeper.row_of("two").expect("reads").is_some());
     assert_eq!(rig.account.reads(), 2, "one more look at once");
+    assert_eq!(
+        rig.timer.asked_for(),
+        [STANDING_RETRY, STANDING_RETRY],
+        "each look asked for the pace and none for a gap: no second try was due"
+    );
 
-    // The gap passes: no second request for the sign-in that was listed.
+    // The pace passes: no second request for the sign-in that was listed.
     rig.lets_the_wait_end(STANDING_RETRY).await;
     rig.waits(3).await;
     the_keeper_has_every_turn_it_can_take().await;
@@ -1674,6 +1763,61 @@ async fn states_published_again_start_no_look_and_do_not_move_the_pace() {
         [STANDING_RETRY],
         "the pace is one sleep, set when the look ended"
     );
+}
+
+#[tokio::test]
+async fn a_rise_of_the_gate_alone_starts_no_look() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+
+    // A sign-in or a sign-out begins: only its end wakes the keeper.
+    rig.account.raises_the_gate();
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        rig.account.reads(),
+        1,
+        "the rise of the gate started a look"
+    );
+    assert_eq!(
+        rig.timer.asked_for(),
+        [STANDING_RETRY],
+        "the rise of the gate moved the pace"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_owed_to_the_check_after_two_readings_that_differ() {
+    // The first reading is unread and the second reads signed out, and the other way round.
+    for (first, second) in [
+        (GrantMark::unread(), GrantMark::signed_out()),
+        (GrantMark::signed_out(), GrantMark::unread()),
+    ] {
+        let rig = signed_out_owing("owed");
+        rig.account.the_mark_reads(first);
+        let (mut reached, answer) = rig.account.holds_the_answer_of_the_next_read();
+        rig.run();
+        within("the look's read", reached.wait_for(|reached| *reached))
+            .await
+            .expect("the gate lives");
+
+        // The mark reads otherwise by the time the look reads it again.
+        rig.account.the_mark_reads(second);
+        answer.release.notify_one();
+        rig.waits(1).await;
+        the_keeper_has_every_turn_it_can_take().await;
+
+        // The mark reads signed out for the check, and the row of the ending stands.
+        rig.account.the_mark_reads(GrantMark::signed_out());
+        assert!(rig.keeper.row_of("owed").expect("reads").is_some());
+        assert!(
+            !rig.keeper
+                .doctor_check(rig.timer.unix_ms())
+                .detail()
+                .contains("not settled"),
+            "a look whose two readings differed left an ending owed to the check"
+        );
+    }
 }
 
 #[tokio::test]
