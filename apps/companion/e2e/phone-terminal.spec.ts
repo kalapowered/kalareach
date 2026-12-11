@@ -850,6 +850,10 @@ test.describe('the status row', () => {
 test.describe('the foot under a thumb', () => {
   test('keeps its top edge on every frame while control is taken, with its place for the program’s field', async ({ page }) => {
     await openTerminal(page, 390, 844)
+    // The row of agent starts follows control: it stands in its place before control, dimmed, once the host has said so.
+    // That reading is the start of the watch, not what it watches: the take is.
+    const start = page.getByRole('button', { name: 'Start Claude Code' })
+    await expect(start).toBeDisabled()
     await page.evaluate(() => {
       const watch = window as unknown as { tops: number[]; watching: boolean }
       watch.tops = []
@@ -865,6 +869,8 @@ test.describe('the foot under a thumb', () => {
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is there before control').toBeLessThanOrEqual(1.5)
     await takeControl(page)
     await expect(page.getByLabel('Type to the program')).toHaveCount(1)
+    // The host's answer to the take makes the row's controls live: they go live where they stand.
+    await expect(start).toBeEnabled()
     // Two frames after the program's field is there, so that a foot that moved late would show.
     await page.evaluate(
       () =>
@@ -884,6 +890,31 @@ test.describe('the foot under a thumb', () => {
     expect(tops.length, 'frames read').toBeGreaterThan(2)
     expect(Array.from(new Set(tops)), 'the foot’s top edge on each frame').toHaveLength(1)
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is as high with the field').toBeLessThanOrEqual(1.5)
+  })
+
+  test('draws the row of agent starts dimmed before control, in the box it has once control is held, and a press on it takes no control', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    const start = page.getByRole('button', { name: 'Start Claude Code' })
+    await expect(start).toBeDisabled()
+    // Each dimmed control says what it waits for, in the words of the switch that gives the control.
+    await expect(start).toHaveAttribute('aria-description', 'Take control')
+    const frame = page.getByTestId('launch-chips')
+    const before = await frame.boundingBox()
+    expect(before?.height ?? 0, 'the row is drawn before control, with a control’s height').toBeGreaterThanOrEqual(44)
+    // A press at the centre of a dimmed control reaches nothing: no control is taken and no launch is sent.
+    const at = await start.boundingBox()
+    await page.mouse.click((at?.x ?? 0) + (at?.width ?? 0) / 2, (at?.y ?? 0) + (at?.height ?? 0) / 2)
+    await expect(page.getByRole('switch', { name: 'Take control' })).toHaveAttribute('aria-checked', 'false')
+    expect(await page.evaluate(() => window.krTestHost?.launches.length)).toBe(0)
+    await takeControl(page)
+    await expect(start).toBeEnabled()
+    await expect(start).not.toHaveAttribute('aria-description')
+    const after = await frame.boundingBox()
+    for (const side of ['x', 'y', 'width', 'height'] as const) {
+      expect(after?.[side] ?? Number.NaN, `the row's ${side} through the take`).toBeCloseTo(before?.[side] ?? Number.NaN, 0)
+    }
   })
 
   test('keeps the control under a held pointer where it is while a focus change asks for the other row', async ({ page }) => {

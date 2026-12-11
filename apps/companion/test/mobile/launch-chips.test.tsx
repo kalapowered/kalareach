@@ -15,7 +15,7 @@ import recorded from '../../../../fixtures/shell-launch/answers.json'
 import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
-import { chipsDrawing } from '../../src/mobile/session/launch-chips'
+import { chipsDrawing, chipsPlace } from '../../src/mobile/session/launch-chips'
 import { LaunchChips } from '../../src/mobile/session/LaunchChips'
 import type { LaunchChipsInput, LaunchLink } from '../../src/mobile/session/useLaunchChips'
 
@@ -104,6 +104,7 @@ const HELD: LaunchChipsInput = {
   controlState: 'controlling',
   holdsRight: true,
   typing: true,
+  terminal: true,
   connected: true
 }
 
@@ -186,11 +187,86 @@ describe('the row of agent controls', () => {
     expect(row()).toBeNull()
   })
 
-  it('is not drawn where the screen does not let the person type to the program', async () => {
+  it('is not drawn where the terminal view does not stand', async () => {
     const host = scripted()
-    draw(host.link, { typing: false })
+    draw(host.link, { typing: false, terminal: false })
     await surfaceRead(host)
     expect(row()).toBeNull()
+  })
+
+  it('stands dimmed in its place before control, and a press on one of its controls sends nothing', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    draw(host.link, { typing: false, controlState: 'viewing' })
+    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const controls = within(group).getAllByRole('button')
+    expect(controls.map((button) => button.textContent)).toEqual(['Start Claude Code', 'Start Codex CLI'])
+    for (const control of controls) {
+      expect(control).toBeDisabled()
+      // Each says what it waits for, in the words of the switch that gives the control.
+      expect(control.getAttribute('aria-description')).toBe('Take control')
+      fireEvent.keyDown(control, { key: 'Enter' })
+      fireEvent.keyUp(control, { key: 'Enter' })
+      fireEvent.click(control)
+    }
+    expect(host.pressed).toEqual([])
+  })
+
+  it('goes live where it stands when control is taken: the same row and controls, none added or moved', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    const view = draw(host.link, { typing: false, controlState: 'viewing' })
+    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    const frame = group.parentElement
+    const before = within(group).getAllByRole('button')
+    expect(frame?.hasAttribute('data-needs-control')).toBe(true)
+    // The host says, at the take, that this link holds the input at a prompt that is ready.
+    host.now.reading = READY()
+    view.redraw({ typing: true, controlState: 'controlling' })
+    await waitFor(() => {
+      expect(before[0]).toBeEnabled()
+    })
+    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    expect(group.parentElement).toBe(frame)
+    expect(frame?.hasAttribute('data-needs-control')).toBe(false)
+    const after = within(group).getAllByRole('button')
+    expect(after).toHaveLength(before.length)
+    // The same elements: the take remounts none of them, so none moves.
+    after.forEach((control, at) => {
+      expect(control).toBe(before[at])
+    })
+    for (const control of before) {
+      expect(control).toBeEnabled()
+      expect(control.hasAttribute('aria-description')).toBe(false)
+    }
+    fireEvent.click(before[1])
+    expect(host.pressed).toHaveLength(1)
+  })
+
+  it('keeps its place through the take while the first reading after it is still the one before control', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    const view = draw(host.link, { typing: false, controlState: 'viewing' })
+    const group = await screen.findByRole('group', { name: 'Start an agent' })
+    // Control is taken here, and the reading has not changed yet: the place stands, and does not go and come back.
+    view.redraw({ typing: true, controlState: 'controlling' })
+    expect(screen.getByRole('group', { name: 'Start an agent' })).toBe(group)
+    for (const control of within(group).getAllByRole('button')) expect(control).toBeDisabled()
+  })
+
+  it('has no place where control cannot come: no right, no terminal view, or the input held elsewhere', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    const view = draw(host.link, { typing: false, holdsRight: false })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+    view.redraw({ holdsRight: true, terminal: false })
+    expect(row()).toBeNull()
+    host.now.reading = reading('verified_held_elsewhere', 2)
+    view.redraw({ holdsRight: true, terminal: true, stamp: 1 })
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
   })
 
   it('goes while a launch of the screen is in flight', async () => {
@@ -378,6 +454,25 @@ describe('the row of agent controls', () => {
     expect(row()).toBeNull()
   })
 
+  it('has no place in the low-room state or with a keyboard up, before control and after it alike', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    const view = draw(host.link, { typing: false, controlState: 'viewing', lowRoom: true })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+    view.redraw({ lowRoom: false, keyboardUp: true })
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    host.now.reading = READY()
+    view.redraw({ typing: true, controlState: 'controlling', lowRoom: true, keyboardUp: false })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+    // With the room back the row stands, live where control is held.
+    view.redraw({ typing: true, controlState: 'controlling', lowRoom: false, keyboardUp: false })
+    expect(await screen.findByRole('button', { name: 'Start Claude Code' })).toBeEnabled()
+  })
+
   it('gives the focus to the terminal’s keyboard when a keyboard comes up while a control of the row has it', async () => {
     const host = scripted()
     const view = draw(host.link)
@@ -429,5 +524,53 @@ describe('when the row is drawn', () => {
       kind: 'absent',
       because: 'offers'
     })
+  })
+})
+
+describe('where the row keeps its place', () => {
+  const kept = (over: Partial<Parameters<typeof chipsPlace>[0]> = {}) =>
+    chipsPlace({
+      reading: reading('free_no_fence', 2),
+      holdsRight: true,
+      inFlight: false,
+      terminal: true,
+      ...over
+    })
+
+  /** A verified prompt whose input nobody holds. */
+  function verifiedFree(): LaunchSurfaceReading {
+    const free = reading('verified_held_elsewhere', 2) as unknown as { surface: { input: string } }
+    free.surface.input = 'free'
+    return free as unknown as LaunchSurfaceReading
+  }
+
+  it('keeps the agents of the row before control, where nobody holds the input and no fence stands', () => {
+    expect(kept()?.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
+  })
+
+  it('keeps them where the prompt is verified and nobody holds the input, and where this device holds it', () => {
+    expect(kept({ reading: verifiedFree() })?.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
+    expect(kept({ reading: READY() })?.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
+  })
+
+  it('keeps nothing where control cannot bring the row', () => {
+    expect(kept({ holdsRight: false })).toBeNull()
+    expect(kept({ terminal: false })).toBeNull()
+    expect(kept({ inFlight: true })).toBeNull()
+    expect(kept({ reading: null })).toBeNull()
+    expect(kept({ reading: { state: 'not_served' } })).toBeNull()
+    expect(kept({ reading: reading('verified_held_elsewhere', 2) })).toBeNull()
+    expect(kept({ reading: reading('not_at_prompt', 2) })).toBeNull()
+    expect(kept({ reading: reading('stock_shell', 2) })).toBeNull()
+    expect(kept({ reading: reading('free_no_fence', 0) })).toBeNull()
+  })
+
+  it('keeps what the row draws once control is held: the same agents in the same order', () => {
+    const drawn = chipsDrawing({ reading: READY(), holdsRight: true, typing: true, inFlight: false })
+    expect(drawn.kind).toBe('row')
+    if (drawn.kind !== 'row') return
+    expect(kept({ reading: reading('free_no_fence', 2) })?.map((offer) => offer.plugin_id)).toEqual(
+      drawn.offers.map((offer) => offer.plugin_id)
+    )
   })
 })

@@ -354,7 +354,10 @@ for (const surface of ['ios', 'android'] as const) {
       () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length
     )
     expect(takes, 'no take was made by the screen').toBe(0)
-    await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+    // The row of agents follows control: it stands in its place, dimmed, and nothing in it is pressed.
+    const dimmed = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
+    await expect(dimmed).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+    for (const control of await dimmed.all()) await expect(control).toBeDisabled()
   })
 
   test(`asks for a window when the switch is on, and keeps the switch for the next start, ${surface}`, async ({

@@ -6,6 +6,9 @@
  * of this screen is in flight, this device holds the right a launch needs and this screen lets the
  * person type to the program now. Each condition is its own answer so that a person, and a test, can
  * tell which one keeps the row away.
+ *
+ * Where only control keeps the row away, its place stays: the foot has the row's height before control
+ * and after it, so that nothing in the foot comes or goes at the take.
  */
 
 import type { LaunchShell } from '@kalareach/protocol'
@@ -55,6 +58,38 @@ export function chipsDrawing(conditions: ChipsConditions): ChipsDrawing {
     promptGeneration: drawn.promptGeneration,
     bufferRevision: drawn.bufferRevision
   }
+}
+
+/** What the row's place is decided from: the row's conditions that taking control does not change, and the view. */
+export interface PlaceConditions {
+  /** The newest reading of the launch surface, or null where there is none. */
+  readonly reading: LaunchSurfaceReading | null
+  /** Whether this device holds the right that a launch needs. */
+  readonly holdsRight: boolean
+  /** Whether a launch of this screen is in flight. */
+  readonly inFlight: boolean
+  /** Whether the terminal view stands: the row is never drawn in the conversation, and keeps no place there. */
+  readonly terminal: boolean
+}
+
+/**
+ * The agents of the row whose place is kept while the row is not drawn because control is not taken
+ * yet, or is given back; nothing where no row follows control. The row follows control where the host
+ * offers agents, this device holds the right and the reading says that this device holds the input or
+ * that nobody does (no fence stands before control, and control makes the prompt one a launch can be
+ * installed at). The place has the row's own height, so the foot keeps its height through the take.
+ */
+export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceConditions): LaunchOffers | null {
+  if (!terminal || !holdsRight || inFlight || reading === null) return null
+  const drawn = drawing(reading, holdsRight)
+  if (drawn.kind === 'live') return drawn.offers.length === 0 ? null : drawn.offers
+  if (drawn.kind === 'not_held_here') {
+    return drawn.input === 'free' && drawn.offers.length > 0 ? drawn.offers : null
+  }
+  if (drawn.kind === 'take_control' && reading.state === 'served') {
+    return reading.surface.offers.length === 0 ? null : reading.surface.offers
+  }
+  return null
 }
 
 /** The name of the control that starts one offer, as the host gives the offer's label. */

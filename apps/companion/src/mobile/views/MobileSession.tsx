@@ -2256,6 +2256,7 @@ export function MobileSession({
             controlState={control?.state ?? null}
             holdsRight={canControl}
             typing={typingToProgram}
+            terminal={pane === 'terminal' && !viewEnded && !over}
             connected={connected === true}
             target={target}
             keyboardUp={keyboardUp}

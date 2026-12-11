@@ -6,6 +6,11 @@
  * sideways where its controls are wider than the screen. A launch the host refuses is explained in a
  * message in passing, which does not depend on the row being there: a launch takes the row away.
  *
+ * The row follows control. Where the reading says that taking control would bring it, it stands in its
+ * place before control too, with the same controls at the same size, dimmed and disabled, each described
+ * by the words of the switch that gives the control. The take then changes no height and moves nothing:
+ * the controls go live where they stand.
+ *
  * The terminal's room comes first. The row is an offer, and the first part of the foot to go: while a
  * software keyboard stands over the page it is not drawn, on every phone, nor while the session is in
  * its low-room state, and where the window is a phone's made short it is not drawn when the terminal
@@ -103,7 +108,11 @@ export function LaunchChips({
   const [gives, setGives] = useState(false)
   const took = useRef(0)
   const screen = useRef<HTMLElement | null>(null)
-  const wanted = drawing.kind === 'row'
+  // The row follows control: before control (and after it is given back) it stands in its place, dimmed, with the
+  // controls it will have, so that the take changes no height. `offers` is what the controls are, or null.
+  const needsControl = drawing.kind !== 'row' && chips.place !== null
+  const offers = drawing.kind === 'row' ? drawing.offers : chips.place
+  const wanted = offers !== null
   // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
   // While a keyboard stands it gives way. With none, only a short window weighs the room: the answer
   // comes from the heights in pixels of the terminal's pane, the row's take and one terminal row, and
@@ -156,7 +165,6 @@ export function LaunchChips({
     screen.querySelector<HTMLElement>('[data-program-keyboard]')?.focus()
   })
   // The row's edge says more follow whenever the controls are wider than the row, at every width and text size.
-  const offers = drawing.kind === 'row' ? drawing.offers : null
   useLayoutEffect(() => {
     const element = row.current
     if (element === null) return undefined
@@ -172,16 +180,18 @@ export function LaunchChips({
       watching.disconnect()
     }
   }, [offers, gives])
-  if (drawing.kind !== 'row' || gives) return null
+  if (offers === null || gives) return null
   const size = Math.max(LEAST_TARGET, target)
   return (
-    <div className="launch-chips" data-testid="launch-chips">
+    <div className="launch-chips" data-testid="launch-chips" data-needs-control={needsControl ? '' : undefined}>
       <div className="launch-chips-row" role="group" aria-label={CHIPS_NAME} ref={row}>
-        {drawing.offers.map((offer) => (
+        {offers.map((offer) => (
           <CommitButton
             key={offer.plugin_id}
             data-offer={offer.plugin_id}
-            disabled={!chips.lit}
+            disabled={!chips.lit || needsControl}
+            // The words of the switch that gives the control: a dimmed start says what it waits for.
+            aria-description={needsControl ? 'Take control' : undefined}
             style={{ minBlockSize: size }}
             onCommit={() => {
               const held = row.current?.contains(document.activeElement) === true
