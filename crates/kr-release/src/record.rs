@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agents;
+use crate::cut::{Bundle, Cut};
 use crate::refusal::{Refusal, Result, digest, digest_file, hex, read, read_json, refuse};
 
 /// The classes a record keeps, in the order the specification names them.
@@ -107,8 +108,10 @@ pub fn build(
     if named != expected {
         refuse!("{LOCK} keeps the classes {named:?}, and a release record keeps {CLASSES:?}");
     }
-    let pinned_plugins = bundled_plugins_commit(checkout)?;
-    let enabled = capabilities(checkout, target)?;
+    let cut = Cut::of(checkout, target)?;
+    let bundle = cut.bundle();
+    let pinned_plugins = bundle.commit(checkout)?;
+    let enabled = capabilities(checkout, target, bundle)?;
 
     let mut classes = Vec::new();
     for name in CLASSES {
@@ -120,7 +123,14 @@ pub fn build(
                 }
                 let mut records = Vec::new();
                 for cited in &class.records {
-                    records.extend(cite(checkout, name, cited, elsewhere, &pinned_plugins)?);
+                    records.extend(cite(
+                        checkout,
+                        name,
+                        cited,
+                        elsewhere,
+                        &pinned_plugins,
+                        cut,
+                    )?);
                 }
                 json!({ "class": name, "state": "recorded", "records": records })
             }
@@ -158,18 +168,10 @@ pub fn build(
     }
     Ok(json!({
         "format": 1,
+        "cut": cut.name(),
         "classes": classes,
         "capabilities": enabled,
     }))
-}
-
-/// The commit of the plugins repository the bundled catalogue was taken from.
-fn bundled_plugins_commit(checkout: &Path) -> Result<String> {
-    let lock = read_json(&checkout.join("bundled-plugins.lock"))?;
-    lock["source"]["commit"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| Refusal("bundled-plugins.lock names no commit".to_owned()))
 }
 
 /// One citation, as the records it stands for.
@@ -179,9 +181,10 @@ fn cite(
     cited: &Cited,
     elsewhere: &Elsewhere,
     pinned_plugins: &str,
+    cut: Cut,
 ) -> Result<Vec<Value>> {
     let Some(repository) = &cited.repository else {
-        return in_checkout(checkout, class, cited);
+        return in_checkout(checkout, class, cited, cut);
     };
     let Some(revision) = &cited.revision else {
         refuse!(
@@ -265,8 +268,9 @@ fn cite(
     Ok(vec![record])
 }
 
-/// A record in this checkout: a file, or every file of a directory that ends in `*.json`.
-fn in_checkout(checkout: &Path, class: &str, cited: &Cited) -> Result<Vec<Value>> {
+/// A record in this checkout: a file, or every file of a directory that ends in `*.json`. The lock
+/// of the bundled catalogue is the cut's own.
+fn in_checkout(checkout: &Path, class: &str, cited: &Cited, cut: Cut) -> Result<Vec<Value>> {
     let paths: Vec<String> = if let Some(directory) = cited.path.strip_suffix("/*.json") {
         let mut found: Vec<String> = std::fs::read_dir(checkout.join(directory))
             .map_err(|error| Refusal(format!("{class}: {directory} cannot be read: {error}")))?
@@ -282,7 +286,7 @@ fn in_checkout(checkout: &Path, class: &str, cited: &Cited) -> Result<Vec<Value>
         found.sort();
         found
     } else {
-        vec![cited.path.clone()]
+        vec![cut.cited(&cited.path).to_owned()]
     };
     if paths.is_empty() {
         refuse!("{class}: {} matches no file", cited.path);
@@ -322,10 +326,10 @@ fn in_checkout(checkout: &Path, class: &str, cited: &Cited) -> Result<Vec<Value>
 /// # Errors
 ///
 /// Returns a refusal for a build whose plugin cites no qualification.
-fn capabilities(checkout: &Path, target: &str) -> Result<Vec<Value>> {
-    let qualifications = agents::qualifications(checkout)?;
+fn capabilities(checkout: &Path, target: &str, bundle: Bundle) -> Result<Vec<Value>> {
+    let qualifications = agents::qualifications(checkout, bundle)?;
     let mut enabled = Vec::new();
-    for agent in agents::agents(checkout, target)? {
+    for agent in agents::agents(checkout, target, bundle)? {
         let cited = qualifications
             .get(&agent.plugin)
             .filter(|cited| !cited.is_empty());

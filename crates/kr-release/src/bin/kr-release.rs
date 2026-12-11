@@ -10,7 +10,14 @@
 //! kr-release sign     --tree T --checkout C --key KEY... [--plugins DIR] [--web DIR]
 //! kr-release verify   --tree T --root ROOT
 //! kr-release dev-keys --out DIR --signers N
+//! kr-release cut      --checkout C --target TRIPLE
+//! kr-release plugins-commit --checkout C --target TRIPLE
 //! ```
+//!
+//! `cut` prints the kind of release the checkout makes for a target, `tester` or `production`, which
+//! it reads from the channel folder the checkout carries; `plugins-commit` prints the commit of the
+//! plugins repository that the bundled catalogue of that kind was taken from. Every other command
+//! reads the same kind the same way.
 //!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
 //! to sign a `release.json` that is not what the tree now makes, and signs it with each key.
@@ -28,6 +35,7 @@ use kr_protocol::update::{
     SignedMembers,
 };
 use kr_release::assemble::{Inputs, assemble};
+use kr_release::cut::Cut;
 use kr_release::record;
 use kr_release::{Refusal, Result};
 
@@ -158,6 +166,21 @@ enum Command {
         #[arg(long, default_value_t = 2)]
         signers: u64,
     },
+    /// Prints the kind of release a checkout makes for a target: `tester` or `production`.
+    Cut {
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        target: String,
+    },
+    /// Prints the commit of the plugins repository that the bundled catalogue of a target's cut was
+    /// taken from.
+    PluginsCommit {
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        target: String,
+    },
 }
 
 /// The other repositories' checkouts, where they are at hand.
@@ -276,6 +299,17 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Verify { tree, root } => verify(&tree, &root),
         Command::DevKeys { out, signers } => dev_keys(&out, signers),
+        Command::Cut { checkout, target } => {
+            println!("{}", Cut::of(&checkout, &target)?.name());
+            Ok(())
+        }
+        Command::PluginsCommit { checkout, target } => {
+            println!(
+                "{}",
+                Cut::of(&checkout, &target)?.bundle().commit(&checkout)?
+            );
+            Ok(())
+        }
     }
 }
 

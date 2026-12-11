@@ -6,6 +6,9 @@
 //! the capabilities the entry declares: a named build opens every capability its release declares.
 //! The bundled index names one build today, for macOS on arm64, so only a release for that target
 //! lists one.
+//!
+//! The index is the one of the bundle the release's cut compiles in: a reader takes the `Bundle`
+//! it is given, and names no file of its own.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,18 +17,14 @@ use kr_plugin_sdk::catalogue::CatalogueIndex;
 use kr_plugin_sdk::matching::{Architecture, OperatingSystem};
 use kr_protocol::update::ReleaseAgent;
 
+use crate::cut::Bundle;
 use crate::refusal::{Refusal, Result, digest_file, hex, read_json, refuse, scalar};
-
-/// The two files of the bundled catalogue the release reads, and the lock that pins them.
-const INDEX: &str = "bundled-plugins/targets/index.json";
-const TARGETS: &str = "bundled-plugins/metadata/targets.json";
-const LOCK: &str = "bundled-plugins.lock";
 
 /// The bundled index, read as the catalogue reads it, after it is held to what pins it: the lock
 /// that the bundled catalogue is synchronised to names its digest and its targets metadata's, and
 /// that metadata names the index's.
-fn index(checkout: &Path) -> Result<CatalogueIndex> {
-    let lock = read_json(&checkout.join(LOCK))?;
+fn index(checkout: &Path, bundle: Bundle) -> Result<CatalogueIndex> {
+    let lock = bundle.read_lock(checkout)?;
     let locked = |path: &str| -> Result<String> {
         lock["metadata"]
             .as_array()
@@ -34,22 +33,22 @@ fn index(checkout: &Path) -> Result<CatalogueIndex> {
             .find(|entry| entry["path"] == path)
             .and_then(|entry| entry["digest"].as_str())
             .map(str::to_owned)
-            .ok_or_else(|| Refusal(format!("{LOCK} pins no {path}")))
+            .ok_or_else(|| Refusal(format!("{} pins no {path}", bundle.lock)))
     };
     let held = |file: &str, pinned: String| -> Result<()> {
         if hex(&digest_file(&checkout.join(file))?) != pinned {
-            refuse!("{file} is not the file {LOCK} pins");
+            refuse!("{file} is not the file {} pins", bundle.lock);
         }
         Ok(())
     };
-    held(INDEX, locked("targets/index.json")?)?;
-    held(TARGETS, locked("metadata/targets.json")?)?;
-    let targets = read_json(&checkout.join(TARGETS))?;
+    held(bundle.index, locked("targets/index.json")?)?;
+    held(bundle.targets, locked("metadata/targets.json")?)?;
+    let targets = read_json(&checkout.join(bundle.targets))?;
     let pinned = targets["signed"]["targets"]["index.json"]["hashes"]["sha256"]
         .as_str()
         .ok_or_else(|| Refusal("the bundled targets metadata pins no index".to_owned()))?;
-    held(INDEX, pinned.to_owned())?;
-    let index: CatalogueIndex = serde_json::from_value(read_json(&checkout.join(INDEX))?)
+    held(bundle.index, pinned.to_owned())?;
+    let index: CatalogueIndex = serde_json::from_value(read_json(&checkout.join(bundle.index))?)
         .map_err(|error| Refusal(format!("the bundled index is not an index: {error}")))?;
     for entry in &index.entries {
         entry
@@ -70,10 +69,10 @@ fn index(checkout: &Path) -> Result<CatalogueIndex> {
 ///
 /// Returns a refusal when the index is not the one the lock and the bundled metadata pin, or
 /// breaks a rule a catalogue index keeps.
-pub fn agents(checkout: &Path, target: &str) -> Result<Vec<ReleaseAgent>> {
+pub fn agents(checkout: &Path, target: &str, bundle: Bundle) -> Result<Vec<ReleaseAgent>> {
     let (os, architecture) = platform(target)?;
     let mut agents = Vec::new();
-    for entry in index(checkout)?.entries {
+    for entry in index(checkout, bundle)?.entries {
         let capabilities: Vec<String> = entry
             .capabilities
             .iter()
@@ -110,9 +109,12 @@ pub fn agents(checkout: &Path, target: &str) -> Result<Vec<ReleaseAgent>> {
 /// # Errors
 ///
 /// Returns a refusal when the index cannot be read as [`agents`] reads it.
-pub fn qualifications(checkout: &Path) -> Result<BTreeMap<String, Vec<serde_json::Value>>> {
+pub fn qualifications(
+    checkout: &Path,
+    bundle: Bundle,
+) -> Result<BTreeMap<String, Vec<serde_json::Value>>> {
     let mut by_plugin = BTreeMap::new();
-    for entry in index(checkout)?.entries {
+    for entry in index(checkout, bundle)?.entries {
         let results = entry
             .qualification
             .iter()
