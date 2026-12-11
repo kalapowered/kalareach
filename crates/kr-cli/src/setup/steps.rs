@@ -487,7 +487,7 @@ impl Unread {
 /// shows the state, never the command that would change it.
 pub(super) fn unread(call: &Call) -> Outcome {
     Outcome::CouldNotRead(shown!(
-        "what is already done is not known, so nothing was changed. Run `{}` to see why",
+        "nothing was changed. Run `{}` to see why",
         call.shows()
     ))
 }
@@ -504,7 +504,7 @@ pub(super) fn unread_because(call: &Call, why: &Unread, surface: &dyn Surface) -
 pub(super) fn unread_further(call: &Call, why: &Unread, surface: &dyn Surface) -> Outcome {
     why.show(surface);
     Outcome::CouldNotRead(shown!(
-        "what is already done is not known, so nothing further was changed. Run `{}` to see why",
+        "nothing further was changed. Run `{}` to see why",
         call.shows()
     ))
 }
@@ -997,7 +997,7 @@ fn join_network(at: &Setting<'_>, go: Go) -> Outcome {
         Outcome::Done
     } else {
         Outcome::Pending(shown!(
-            "not joined: `{}` did not finish; run it when you can",
+            "network join did not finish. Run `{}`",
             Call::NetworkJoin.retry()
         ))
     }
@@ -1082,7 +1082,7 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
             // An agent was connected above: that part counts as an act (the record and the notice
             // follow it), and the words never say that nothing was changed.
             Outcome::PartlyDone(shown!(
-                "what is already done is not known for every agent, so nothing further was changed. Run `{}` to see why",
+                "nothing further was changed. Run `{}` to see why",
                 call.shows()
             ))
         } else {
@@ -1146,6 +1146,7 @@ struct DeviceList {
     devices: Vec<Object<DeviceOne>>,
 }
 
+/// Named limit: a device whose `feed_removed` member is set reads as paired.
 #[derive(Deserialize)]
 struct DeviceOne {
     revoked: bool,
@@ -1428,11 +1429,8 @@ fn withheld() -> Outcome {
 /// last sentence is for a person who did both already, so that the remedy does not go round.
 fn no_relay_right() -> Outcome {
     Outcome::Blocked(shown!(
-        "this computer is signed in, but the relay will not serve it: the account does not hold the \
-         relay's right. Run `{}` so that the host reads its configuration again, then `{}` to sign \
-         in again; `kr account show` says more. If you did both since this host's network \
-         settings last changed, the service did not grant this account a relay: `kr account show` \
-         says what it granted",
+        "this computer is signed in, but the account lacks the relay's right. Run `{}`, then `{}`. \
+         If that does not help, `kr account show` says what was granted",
         Call::Restart.retry(),
         Call::AccountSignIn.retry()
     ))
@@ -1453,10 +1451,7 @@ fn fewer_rights() -> Outcome {
 /// first, and a join never replaces a setting that the configuration holds.
 fn names_no_relay() -> Outcome {
     Outcome::Blocked(shown!(
-        "this computer is signed in, but this host's configuration names no relay, so the account \
-         holds no right to one. `{}` reads the KalaReach service's description and writes its \
-         network settings into the configuration, and replaces none that the configuration \
-         already holds; then run `{}` so that the host reads it, and `{}` to sign in again",
+        "this computer is signed in, but this host names no relay. Run `{}`, `{}`, then `{}`",
         Call::NetworkJoin.retry(),
         Call::Restart.retry(),
         Call::AccountSignIn.retry()
@@ -1551,11 +1546,11 @@ fn no_address() -> Shown {
 }
 
 /// What setup says once the sign-in is started and a browser page opened.
-const SIGN_IN_WAIT: &str =
-    "Sign in on the browser page that opened. Setup goes on when you are signed in.";
+const SIGN_IN_WAIT: &str = "Sign in on the browser page that opened. Setup goes on when you are signed in, or after ten minutes.";
 
-/// What setup says where no browser page opened, after the address that the person opens.
-const SIGN_IN_GOES_ON: &str = "Setup goes on when you are signed in.";
+/// What setup says where no browser page opened, after the address that the person opens. Setup also
+/// goes on at its time limit.
+const SIGN_IN_GOES_ON: &str = "Setup goes on when you are signed in, or after ten minutes.";
 
 /// Signs this computer in to a KalaReach account, so that the relay serves it. It starts a sign-in
 /// only for a person who can answer, and never for a computer that is signed in. It waits for the

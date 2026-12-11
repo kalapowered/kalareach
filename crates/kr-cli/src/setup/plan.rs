@@ -273,7 +273,8 @@ pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<&'static str> {
     list
 }
 
-/// Whether a step of this run changed something: only then does the run keep a record. The check
+/// Whether a step of this run changed something: only then does the run keep a record. Named limit:
+/// work that setup finds done enters the record only in a run where another step is done. The check
 /// changes nothing, so it never counts, and a step that found its work done, or that was skipped
 /// or left pending, ran nothing.
 #[must_use]

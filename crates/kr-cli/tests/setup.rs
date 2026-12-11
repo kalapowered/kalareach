@@ -2992,9 +2992,8 @@ fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_h
             &[
                 "kr host restart",
                 "kr account sign-in",
-                "If you did both since this host's network settings last changed",
-                "the service did not grant this account a relay",
-                "`kr account show` says what it granted",
+                "If that does not help",
+                "`kr account show` says what was granted",
             ]
         ),
         "{words}"
@@ -3420,7 +3419,7 @@ fn the_wait_sentence_stands_after_the_sign_in_and_before_the_pairing_in_every_co
             let wait = if seen {
                 SIGN_IN_SENTENCE
             } else {
-                "Setup goes on when you are signed in."
+                "Setup goes on when you are signed in, or after ten minutes."
             };
             let sentences: Vec<usize> = events
                 .iter()
@@ -3477,7 +3476,10 @@ fn where_no_browser_could_open_setup_says_the_address_that_the_command_gives() {
         said[address].starts_with("Open this address in a browser"),
         "{said:?}"
     );
-    assert_eq!(said[address + 1], "Setup goes on when you are signed in.");
+    assert_eq!(
+        said[address + 1],
+        "Setup goes on when you are signed in, or after ten minutes."
+    );
     assert!(
         said.iter().all(|line| !line.contains("page that opened")),
         "{said:?}"
@@ -5090,7 +5092,7 @@ fn each_step_that_changes_something_says_one_short_line() {
             "Set to stay awake while an agent works (mains power only).",
             "Claude Code is connected.",
             "Codex is connected. Open Codex once and trust its hooks.",
-            "Sign in on the browser page that opened. Setup goes on when you are signed in.",
+            "Sign in on the browser page that opened. Setup goes on when you are signed in, or after ten minutes.",
             "This computer is signed in.",
         ]
     );
@@ -5159,7 +5161,7 @@ fn a_step_that_could_not_finish_keeps_its_full_reason() {
     let lines = stand.said();
     assert!(
         lines.iter().any(|line| line
-            == "Join the network: not done yet: not joined: `kr host network --join` did not finish; run it when you can"),
+            == "Join the network: not done yet: network join did not finish. Run `kr host network --join`"),
         "{lines:?}"
     );
 }
@@ -5217,9 +5219,7 @@ fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
     let said = stand.said();
     assert_eq!(
         said.last().map(String::as_str),
-        Some(
-            "Setup changed nothing. Run kr setup when you are ready; kr setup --help names each step's own command."
-        ),
+        Some("Setup changed nothing. Run kr setup when you are ready."),
         "{said:?}"
     );
     assert!(
@@ -5286,9 +5286,7 @@ fn a_line_that_was_queued_before_the_prompt_is_thrown_away_and_starts_nothing() 
     assert_nothing_was_changed(&world, &stand);
     assert_eq!(
         stand.said().last().map(String::as_str),
-        Some(
-            "Setup changed nothing. Run kr setup when you are ready; kr setup --help names each step's own command."
-        )
+        Some("Setup changed nothing. Run kr setup when you are ready.")
     );
 }
 
@@ -5351,8 +5349,7 @@ fn a_run_without_a_prompt_discards_nothing_and_reads_nothing() {
 }
 
 /// What setup says once the sign-in is started and it waits.
-const SIGN_IN_SENTENCE: &str =
-    "Sign in on the browser page that opened. Setup goes on when you are signed in.";
+const SIGN_IN_SENTENCE: &str = "Sign in on the browser page that opened. Setup goes on when you are signed in, or after ten minutes.";
 
 /// The index of the first event that `matches`, or a failure that names `what`.
 fn index_of(stand: &Stand, what: &str, matches: impl Fn(&Event) -> bool) -> usize {
@@ -5677,7 +5674,8 @@ fn a_sign_in_that_is_finishing_with_no_address_is_still_waited_for() {
     let said = stand.said();
     assert_eq!(
         said.iter()
-            .filter(|line| line.as_str() == "Setup goes on when you are signed in.")
+            .filter(|line| line.as_str()
+                == "Setup goes on when you are signed in, or after ten minutes.")
             .count(),
         1,
         "{said:?}"

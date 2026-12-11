@@ -19,7 +19,7 @@ use super::steps::{
 use crate::linger::End;
 use crate::service_manager::State;
 
-/// The `login-item status` answer.
+/// The `login-item status` answer. Named limit: the writer's `pending` member is not read.
 #[derive(Deserialize)]
 struct LoginDocument {
     state: Option<String>,

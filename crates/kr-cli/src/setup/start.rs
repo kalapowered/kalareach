@@ -35,6 +35,8 @@ impl Machine {
         let session_type = std::env::var("XDG_SESSION_TYPE").ok();
         Self {
             battery: battery_present(),
+            // Named limit: the display variables are read as they stand, and a remote shell can set
+            // them, so a session reached over SSH can read as a desktop.
             desktop: cfg!(target_os = "macos")
                 || desktop_named(
                     set("DISPLAY"),
@@ -120,8 +122,8 @@ fn pmset_batt() -> Option<String> {
             Ok(None) | Err(_) => {
                 // This process's own child, not collected yet. It is ended and then looked at for
                 // a short time more, never waited for without an end: a probe that does not end is
-                // left, and the computer is taken to have a battery (QB17: the short look after the
-                // bound is a grace that the bound does not count).
+                // left, and the computer is taken to have a battery. Named limit: the short look
+                // after the bound is a grace that the bound does not count.
                 let _ = child.kill();
                 let ended = Instant::now() + Duration::from_secs(1);
                 while child.try_wait().is_ok_and(|status| status.is_none())
@@ -154,9 +156,8 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcom
     // own result says what happened.
     if host.macos && host.machine.remote {
         surface.say(&Shown::said(
-            "You are connected over SSH. On a Mac the host's keys are in the login keychain, \
-             which a remote shell cannot use, so the daemon's start may fail at its first key. If \
-             it does, run `kr setup` again in Terminal on the Mac itself.",
+            "Over SSH a Mac cannot open the login keychain, so the start can fail. If it does, run \
+             `kr setup` in Terminal on the Mac.",
         ));
     }
     // A restart that fails shows what it printed, on both streams, before the step's own words.
@@ -164,9 +165,8 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcom
         Outcome::Done
     } else {
         Outcome::Failed(Shown::said(
-            "`kr host restart` did not finish, so setup does not know whether a daemon runs now; \
-             run `kr host restart` yourself to see why, and `kr host power` to see whether a \
-             daemon answers",
+            "`kr host restart` did not finish, so it is not known whether KalaReach runs. Run \
+             `kr host restart` to see why",
         ))
     }
 }

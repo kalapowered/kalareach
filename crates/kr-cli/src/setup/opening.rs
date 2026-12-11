@@ -23,7 +23,7 @@ const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup l
 /// What setup says when the person stops at the opening, or when the opening cannot be answered. It
 /// speaks of setup's own changes: what every command of this program does at its start is not
 /// setup's.
-pub const STOPPED: &str = "Setup changed nothing. Run kr setup when you are ready; kr setup --help names each step's own command.";
+pub const STOPPED: &str = "Setup changed nothing. Run kr setup when you are ready.";
 
 /// The start line: what starts KalaReach, and when. Each of the three that the run does is in it.
 fn start_line(now: bool, at_sign_in: bool, at_boot: bool) -> Option<&'static str> {
