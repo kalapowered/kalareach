@@ -389,6 +389,8 @@ fn a_first_save_with_files_stores_all_of_it_or_none() {
         .call("device_draft_save", request)
         .expect_err("the draft with its files does not fit");
     assert_eq!(code_of(&refused), "QUOTA_EXCEEDED");
+    // The device's own store refused it, and a store on this device sends nothing.
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
     assert!(
         drafts_of(&window.read()).is_empty(),
         "no record holds only the text"
@@ -421,6 +423,7 @@ fn the_limit_on_a_draft_counts_the_bytes_it_is_stored_as() {
         )
         .expect_err("forty thousand two-byte letters do not");
     assert_eq!(code_of(&refused), "QUOTA_EXCEEDED");
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
 }
 
 /// KR-REQ-13.13: the rules the page cannot be left to keep: a draft keeps its session, never goes back to open by
