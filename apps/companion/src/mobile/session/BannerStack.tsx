@@ -16,6 +16,11 @@
  * it, with a soft edge where more stands beyond. It rests at its top, so the title of the notice that
  * stands first is in view, and it goes back to its top when a notice comes or changes. While it scrolls
  * it takes the focus and has a name.
+ *
+ * It stands above the session's body, outside what scrolls, and it gives way to what stands under it: the foot,
+ * the switch row and, under the terminal, the view's floor are kept whole, so the stack is held to what they
+ * leave, and where that is less than two soft edges it is not drawn (it stays in the page, and its words are
+ * still announced).
  */
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -48,6 +53,31 @@ function closedHeight(outer: HTMLElement, list: HTMLElement): number {
   return height
 }
 
+/**
+ * What the stack may take of the session without taking from the body under it more than the body can give: the
+ * room that the stack and the body share (the stack's own height with the body's, or the body's less the gap that
+ * the stack's place would add), less what the body keeps. The body keeps its switch row, and under the terminal
+ * the view's floor too; in the conversation it keeps its own least height. Null where the session has no body to
+ * read (no layout).
+ */
+function shareOf(outer: HTMLElement, pane: Element): number | null {
+  const body = pane.querySelector<HTMLElement>(':scope > .ms-body')
+  if (body === null) return null
+  const gap = parseFloat(getComputedStyle(pane).rowGap) || 0
+  const inFlow = getComputedStyle(outer).position !== 'absolute'
+  const held = inFlow ? outer.getBoundingClientRect().height + body.clientHeight : body.clientHeight - gap
+  const drawn = Array.from(body.querySelectorAll<HTMLElement>(':scope > .ms-switch, :scope > .ms-switch-room')).find(
+    (row) => row.offsetHeight > 0
+  )
+  const row = drawn === undefined ? 0 : drawn.offsetHeight + (parseFloat(getComputedStyle(drawn).marginBottom) || 0)
+  const view = body.querySelector<HTMLElement>(':scope > .ms-view')
+  const floor = view === null ? 0 : parseFloat(getComputedStyle(view).minBlockSize) || 0
+  const kind = pane.getAttribute('data-pane')
+  const keeps =
+    kind === 'semantic' ? parseFloat(getComputedStyle(body).minBlockSize) || row : kind === 'terminal' ? row + floor : row
+  return held - keeps
+}
+
 export function BannerStack({
   lead,
   children
@@ -61,6 +91,8 @@ export function BannerStack({
   const [count, setCount] = useState(0)
   const [open, setOpen] = useState(false)
   const [scrolls, setScrolls] = useState(false)
+  // Whether the session has no room to show the stack, which then stays in the page and is out of the flow.
+  const [gone, setGone] = useState(false)
   const standing = lead !== undefined && lead !== null && lead !== false
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
@@ -90,12 +122,26 @@ export function BannerStack({
       if (room <= 0) {
         outer.style.removeProperty('--ms-banners-room')
         outer.style.removeProperty('--ms-fade')
+        setGone(false)
         return
       }
       // The soft edge is one line of the caption (1.3 rem) and never more than a twelfth of the session.
       const fade = Math.min(1.3 * parseFloat(getComputedStyle(document.documentElement).fontSize), room / 12)
-      if (!outer.hasAttribute('data-open')) closed = closedHeight(outer, element)
-      const limit = Math.min(Math.max(room / 3, closed + fade), room / 2)
+      // The closed form is read where the stack is drawn in the flow: out of it the stack is one pixel wide.
+      if (!outer.hasAttribute('data-open') && getComputedStyle(outer).position !== 'absolute') {
+        closed = closedHeight(outer, element)
+      }
+      let limit = Math.min(Math.max(room / 3, closed + fade), room / 2)
+      // The stack gives way to what stands under it: where the foot, the switch row and the view's floor leave it less
+      // than two soft edges it is not drawn (it stays in the page, with its live region), and above that it is
+      // held to what they leave.
+      const share = pane === null ? null : shareOf(outer, pane)
+      if (share !== null) {
+        setGone(share < 2 * fade)
+        limit = Math.min(limit, Math.max(share, 0))
+      } else {
+        setGone(false)
+      }
       outer.style.setProperty('--ms-banners-room', `${String(Math.floor(limit))}px`)
       outer.style.setProperty('--ms-fade', `${String(Math.floor(fade))}px`)
     }
@@ -144,8 +190,10 @@ export function BannerStack({
       data-open={open ? '' : undefined}
       data-count={count + (standing ? 1 : 0)}
       data-listed={count > 0 ? '' : undefined}
-      // A box that scrolls is reached by the keyboard and has a name; a box that holds all its notices is neither.
-      {...(scrolls ? { role: 'region', 'aria-label': 'Notices', tabIndex: 0 } : {})}
+      data-gone={gone ? '' : undefined}
+      // A box that scrolls is reached by the keyboard and has a name; a box that holds all its notices is neither,
+      // and a box that has no room is not a place for the focus.
+      {...(scrolls && !gone ? { role: 'region', 'aria-label': 'Notices', tabIndex: 0 } : {})}
     >
       <AnnouncementScope>
         {standing ? <div className="ms-banners-lead">{lead}</div> : null}

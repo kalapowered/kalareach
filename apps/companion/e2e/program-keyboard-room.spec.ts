@@ -174,8 +174,11 @@ function readRoom(page: Page): Promise<Room> {
           const size = px(gridStyle.fontSize)
           const lineHeight = gridStyle.lineHeight
           const pitch = lineHeight.endsWith('px') ? px(lineHeight) : px(lineHeight) * size
-          const noticeSlot = body.querySelector<HTMLElement>(':scope > .ms-notices')
-          const noticesDrawn = noticeSlot !== null && getComputedStyle(noticeSlot).display !== 'none'
+          // The notices stack stands above the body, outside what scrolls, and is drawn only where the session leaves it room.
+          const noticeSlot = session.querySelector<HTMLElement>(
+            ':scope > .ms-notices > .ms-banners:not([data-count="0"], [data-gone])'
+          )
+          const noticesDrawn = noticeSlot !== null
           const cursor = document.querySelector<HTMLElement>('[data-testid="terminal-cursor"]')
           const cursorBox = cursor === null ? null : cursor.getBoundingClientRect()
           const statusRow = document.querySelector<HTMLElement>('.ms-thin-row')
@@ -196,7 +199,7 @@ function readRoom(page: Page): Promise<Room> {
             chat: { top: tabBox.top, bottom: tabBox.bottom, left: tabBox.left, right: tabBox.right },
             notices:
               noticeSlot !== null && noticesDrawn
-                ? noticeSlot.getBoundingClientRect().height + px(getComputedStyle(noticeSlot).marginBottom)
+                ? noticeSlot.getBoundingClientRect().height + px(getComputedStyle(session).rowGap)
                 : 0,
             floor: probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)'),
             surface: {
@@ -288,7 +291,7 @@ function shownOf(room: Room, cell: Cell): { readonly top: number; readonly botto
 
 /** The figures of one state, on one line for the log. */
 function said(room: Room, surface: Surface, screen: Screen, held: boolean): string {
-  const left = room.body.height - room.switchRow.height - room.notices - room.floor
+  const left = room.body.height - room.switchRow.height - room.floor
   const start = `${surface} ${String(screen.width)}x${String(screen.height)} at ${screen.scale}${held ? ', sending held back' : ''}`
   const cell = room.cell
   const shown = cell === null ? null : shownOf(room, cell)
@@ -296,7 +299,7 @@ function said(room: Room, surface: Surface, screen: Screen, held: boolean): stri
     `PROGRAM-ROOM ${start}: the body ${fig(room.body.height)} px (it holds ${fig(room.body.holds)}), ` +
     `the switch row ${fig(room.switchRow.height)} px (its frame ${fig(room.frame.bottom - room.frame.top)}, ` +
     `from ${fig(room.switchRow.top)} to ${fig(room.switchRow.bottom)}), the notices ${fig(room.notices)} px, ` +
-    `the view's floor ${fig(room.floor)} px, the room that is left ${fig(left)} px (the body less the switch row, the notices and the floor), ` +
+    `the view's floor ${fig(room.floor)} px, the room that is left ${fig(left)} px (the body less the switch row and the floor; the notices stand above it),` +
     `the grid's padding ${fig(room.grid.paddingTop)} over and ${fig(room.grid.paddingBottom)} under its lines (a line ${fig(room.grid.pitch)} px), ` +
     (cell === null || shown === null
       ? `the cursor's cell is not drawn, `

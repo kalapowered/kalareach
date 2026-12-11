@@ -8,9 +8,9 @@
  */
 
 /*
- * What the conversation must keep in sight stands in the notices slot, above the list: the approval's
- * notice and the refusal of the read. The slot's own spacing under a stack that shows a banner is the
- * only spacing under both, so the block adds none there.
+ * What the conversation must keep in sight stands in the body, under the switch row and above the list: the
+ * approval's notice and the refusal of the read. The notices stack stands above the body, so the block carries
+ * its own space under it.
  */
 .ms-chat-notices {
   display: flex;
@@ -28,14 +28,6 @@
 
 .ms-chat-notices > * {
   flex: none;
-}
-
-.ms-banners:not([data-count='0']) + .ms-chat-notices {
-  margin-block-start: var(--gap-3);
-}
-
-.ms-notices:has(> .ms-banners:not([data-count='0'])) > .ms-chat-notices {
-  margin-block-end: 0;
 }
 
 .m-stream {

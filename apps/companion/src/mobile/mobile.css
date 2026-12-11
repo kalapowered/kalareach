@@ -733,10 +733,48 @@
 }
 
 /*
- * The body: the switch row, the notices and the view, in that order and in both views. It is a column
- * that takes the view's floor into the room it asks for, and a slot with nothing in it takes none:
- * the spacing under the switch and under the notices belongs to those slots, so a slot that is empty
- * leaves no gap and the view's top edge is the body's.
+ * The notices stand first in the session, above the body that scrolls: the switch row is sticky in that body, so
+ * a stack inside it would pass under the row and lose its controls to a finger and to the wheel. The slot is
+ * only the stack's place (the stack is its own box, session.css): with nothing to show the stack is out of the
+ * flow and takes neither room nor a gap, and where the foot, the switch row and the view's floor leave it no
+ * room it gives way as well (BannerStack). Where it shows, the session's own gap is the space under it.
+ */
+.m-session > .ms-notices {
+  display: contents;
+}
+
+.m-session > .ms-notices > .ms-banners {
+  flex: 0 1 auto;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+
+/*
+ * A stack with nothing to show, or one that has no room (data-gone), stays in the page with its live region but
+ * is out of the flow, as the status row's empty line is: it takes no height and no gap that the session would put
+ * after it, and its words are still announced when they come.
+ */
+.m-session > .ms-notices > .ms-banners:is([data-count='0'], [data-gone]) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  max-block-size: 1px;
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+/*
+ * The grid views take a row for the stack only while it shows. The body keeps its own row, and its least height
+ * in the conversation is the switch row's room.
+ */
+.m-session:has(> .ms-notices > .ms-banners:not([data-count='0'], [data-gone])) {
+  grid-template-rows: auto 1fr auto;
+}
+
+/*
+ * The body: the switch row and the view, in that order and in both views. It is a column that takes the
+ * view's floor into the room it asks for, and a slot with nothing in it takes none: the spacing under the
+ * switch belongs to its slot, so a slot that is empty leaves no gap and the view's top edge is the body's.
  */
 .ms-body {
   display: flex;
@@ -745,8 +783,7 @@
 }
 
 .ms-body > .ms-switch,
-.ms-body > .ms-switch-room,
-.ms-body > .ms-notices {
+.ms-body > .ms-switch-room {
   flex: none;
   min-inline-size: 0;
 }
@@ -780,11 +817,6 @@
 /* The space under the row is two of the first gap, the second gap's size. */
 .ms-body > .ms-switch {
   margin-block-end: var(--gap-2);
-}
-
-/* The notices' stack stays in the page, with its live region, whether it shows a notice or not. */
-.ms-body > .ms-notices:has(> .ms-banners:not([data-count='0'])) {
-  margin-block-end: var(--gap-3);
 }
 
 /* The view takes all that is left of the body, and its floor is the room it never gives up. */
@@ -936,12 +968,18 @@
   grid-template-rows: minmax(var(--switch-room), 1fr) auto;
 }
 
+/* While the notices stack shows it takes the first row, and the body keeps its least height under it. */
+.m-session[data-pane='semantic']:has(> .ms-notices > .ms-banners:not([data-count='0'], [data-gone])) {
+  grid-template-rows: auto minmax(var(--switch-room), 1fr) auto;
+}
+
 .m-main:has(> .m-session[data-pane='semantic']) {
   overflow: hidden;
 }
 
 .m-session[data-pane='semantic'] > .ms-body {
-  min-block-size: 0;
+  /* The least height the body keeps, which the notices stack reads to know what it may take. */
+  min-block-size: var(--switch-room);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;

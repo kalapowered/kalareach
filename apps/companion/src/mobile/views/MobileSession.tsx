@@ -2019,25 +2019,7 @@ export function MobileSession({
       data-composer={shortForm || (pane !== 'terminal' && lowRoom) ? 'line' : undefined}
       data-typing={typingIn ?? undefined}
     >
-      {/* The session's skeleton, the same in both views: the body holds the switch row, the notices and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
-      <div className="ms-body" ref={bodyRef}>
-      <div className="ms-switch">
-        {showsSwitch && view !== null ? (
-          <ViewSwitch
-            view={view}
-            onChange={(next) => {
-              remember()
-              change(next)
-            }}
-          />
-        ) : null}
-      </div>
-      {/* Under the terminal the row's room is kept whether or not a switch is drawn, so that a switch which the host serves late moves nothing and tells the host no new grid. A keyboard leaves no room to keep. It is the row's own markup, unseen and hidden from every reader, so its height is the row's at every text size. */}
-      {pane === 'terminal' && !(showsSwitch && view !== null) && !keyboardUp ? (
-        <div className="ms-switch-room" aria-hidden="true">
-          <ViewSwitch view="terminal" onChange={keepRoom} />
-        </div>
-      ) : null}
+      {/* The session's skeleton, the same in both views: the notices stand first, above the body that scrolls, so that the switch row never lies over them and a finger and the wheel reach every control in them; the body holds the switch row and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
       <div className="ms-notices">
         <BannerStack
           lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
@@ -2090,6 +2072,25 @@ export function MobileSession({
           />
         )}
         </BannerStack>
+      </div>
+      <div className="ms-body" ref={bodyRef}>
+      <div className="ms-switch">
+        {showsSwitch && view !== null ? (
+          <ViewSwitch
+            view={view}
+            onChange={(next) => {
+              remember()
+              change(next)
+            }}
+          />
+        ) : null}
+      </div>
+      {/* Under the terminal the row's room is kept whether or not a switch is drawn, so that a switch which the host serves late moves nothing and tells the host no new grid. A keyboard leaves no room to keep. It is the row's own markup, unseen and hidden from every reader, so its height is the row's at every text size. */}
+      {pane === 'terminal' && !(showsSwitch && view !== null) && !keyboardUp ? (
+        <div className="ms-switch-room" aria-hidden="true">
+          <ViewSwitch view="terminal" onChange={keepRoom} />
+        </div>
+      ) : null}
         {pane === 'semantic' && (approvalNotice !== null || (read !== null && read.refusal !== null)) ? (
           // What the conversation must never lose from sight stands here, above the list that scrolls, so that the
           // stream opening at its end and moving as it grows can never carry it away.
@@ -2108,7 +2109,6 @@ export function MobileSession({
             ) : null}
           </div>
         ) : null}
-      </div>
 
       <div className="m-pane ms-view" ref={paneRef} tabIndex={-1} onScroll={remember}>
         {pane === 'semantic' ? (

@@ -404,14 +404,18 @@ export function roomSums(page: Page): Promise<RoomSums> {
               : 0
           const terminalRow = probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)')
           const target = probe(session, 'inline-size:1px;block-size:var(--target, 0px)')
-          // The notices stand first and whole between the switch row and the view (they are the room the body
-          // keeps for them), so under the terminal they are part of the body's floor as drawn.
-          const noticeSlot = body.querySelector<HTMLElement>(':scope > .ms-notices')
-          const notices = drawn(noticeSlot) ? noticeSlot.getBoundingClientRect().height + px(getComputedStyle(noticeSlot).marginBottom) : 0
+          // The notices stand first, above the body that scrolls, and the stack is drawn only where the session leaves it
+          // room (it gives way to the foot, the switch row and the view's floor): where it shows, it takes its own
+          // height and the session's gap under it out of what the body, the group and the foot share, so its sum is
+          // one of the floors and not a part of the body's.
+          const noticeStack = session.querySelector<HTMLElement>(
+            ':scope > .ms-notices > .ms-banners:not([data-count="0"], [data-gone])'
+          )
+          const notices = drawn(noticeStack) ? noticeStack.getBoundingClientRect().height + px(getComputedStyle(session).rowGap) : 0
           const viewSlot = body.querySelector<HTMLElement>(':scope > .ms-view')
           const bodyFloor =
             session.dataset.pane === 'terminal'
-              ? switchRow + notices + terminalRow
+              ? switchRow + terminalRow
               : session.dataset.pane === 'semantic'
                 ? probe(session, 'inline-size:1px;block-size:var(--switch-room, 0px)')
                 : switchRow
@@ -478,7 +482,7 @@ export function roomSums(page: Page): Promise<RoomSums> {
           const groupHolds = groupDrawn && group !== null ? holdsOf(group) : 0
           const groupFloor = !groupDrawn || groupStyle === null ? 0 : groupStyle.flexShrink === '0' ? groupHeight : px(groupStyle.minHeight)
           const air = sessionGap * (groupDrawn ? 2 : 1) + footPadding + footGap * Math.max(0, rows.length - 1) + margins
-          const floors = bodyFloor + air + groupFloor + rows.reduce((sum, row) => sum + row.floor, 0)
+          const floors = bodyFloor + notices + air + groupFloor + rows.reduce((sum, row) => sum + row.floor, 0)
           const fits = floors <= room + 0.5
           const bodyHeight = body.getBoundingClientRect().height
           // The group: what it shows of what it holds, and its floor, where it has a box.
