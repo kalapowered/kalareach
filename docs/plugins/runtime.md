@@ -1156,8 +1156,9 @@ package that cannot arrive. A cached file counts only when its bytes are the one
 A build can trust one more signing root beside the production and the development roots: the tester
 root, which signs the two agent packages that a tester build carries. A build knows the tester set
 only when it is built with the feature `tester-trust`. Without the feature no tester key is compiled
-and the mark below is never written. With the feature the build compiles the tester root's key and
-the tester bundle that the root signed. A production build never trusts the tester root
+and the mark below is never written. With the feature the build compiles the tester root's key, and
+the tester bundle that the root signed is the only bundle it embeds and seeds from. A production
+build never trusts the tester root
 automatically, and an owner's own enrolment
 of a repository stays the owner's act: the host does not read an enrolment's name, kind or address
 to decide that it belongs to the tester catalogue.
