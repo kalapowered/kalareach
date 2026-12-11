@@ -1,6 +1,12 @@
 /**
  * The platform's Back as the framework gives it to the page: asked for once for each page load, when
  * the host port is built, on Android only, and never taken back.
+ *
+ * A limit of the framework, which no case here can change: after a reload it keeps the channel of the
+ * old page, and until the new page's request is taken a Back can end in that dead channel and do
+ * nothing. A request that fails leaves it so. The cases hold what the page does: it asks again at each
+ * load, and asks no more after a failure. The framework's own calls of the function that the page
+ * gave it are drawn only where the request was answered.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -109,7 +115,22 @@ describe('the Back event of the framework', () => {
     }
   })
 
-  it('logs a request that fails once, asks no more, and still reaches the listeners', async () => {
+  it('is asked for again by each page load, and the request of an earlier load is not taken back', async () => {
+    const unregister = vi.fn(() => Promise.resolve())
+    asked.mockResolvedValue({ unregister })
+    const first = await pageLoad(ANDROID)
+    first.build()
+    const second = await pageLoad(ANDROID)
+    second.build()
+    await Promise.resolve()
+    expect(asked).toHaveBeenCalledTimes(2)
+    expect(unregister).not.toHaveBeenCalled()
+  })
+
+  // The framework refused the request, so it never calls the function that the module gave it: the
+  // page gets no Back from the framework, and a failed request is not asked again. After a reload
+  // that leaves the framework's channel of the old page as the only one, and a Back there does nothing.
+  it('logs a request that fails once and asks no more, so that the page gets no Back from the framework', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     asked.mockRejectedValue(new Error('no listener may be registered'))
     const { build } = await pageLoad(ANDROID)
@@ -118,10 +139,13 @@ describe('the Back event of the framework', () => {
     await vi.waitFor(() => {
       expect(logged).toHaveBeenCalledTimes(1)
     })
-    expect(asked).toHaveBeenCalledTimes(1)
     const heard = vi.fn()
+    const stop = build().onBack(heard)
+    stop()
     build().onBack(heard)
-    frameworkBack()()
-    expect(heard).toHaveBeenCalledTimes(1)
+    await Promise.resolve()
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(logged).toHaveBeenCalledTimes(1)
+    expect(heard).not.toHaveBeenCalled()
   })
 })
