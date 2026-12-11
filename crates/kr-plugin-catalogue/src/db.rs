@@ -2159,7 +2159,7 @@ mod tests {
             plugin_id: PluginId::new("kalareach/example-declarative").expect("a plugin"),
             package_digest: PayloadDigest::of(digest),
             origin: ReleaseOrigin {
-                repository_id: RepositoryId::new("official").expect("an identifier"),
+                repository_id: RepositoryId::new(crate::seed::OFFICIAL).expect("an identifier"),
                 enrolment_key: key.clone(),
             },
             cap: [PluginCapability::MetadataMatch].into_iter().collect(),
