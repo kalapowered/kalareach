@@ -134,14 +134,22 @@ pub fn is_listing_text(text: &str) -> bool {
 
 /// What a list comes to once the guard has read it, or none where the list is refused whole.
 ///
-/// A list of more than [`MAX_MACHINES`] rows is refused whole: no service that keeps to its
-/// contract writes one, so nothing of it is shown. Of the rows of a list that is read:
+/// Two rules are at work here, and each has its owner.
 ///
-/// - a row whose listing identifier or platform word is not in its form is dropped;
+/// The client library's reader owns the rule for an answer that is not what it reads: the answer is
+/// refused whole, because a directory of a service that is not trusted is read whole or not at all.
+/// The guard says the same where it holds a list that the reader would have refused, so both layers
+/// give one result (no list is shown). A list is refused whole for:
+///
+/// - more than [`MAX_MACHINES`] rows;
+/// - a row whose listing identifier or platform word is not in its form;
+/// - a row that repeats the host key or the listing identifier of an earlier row of the list, a row
+///   that the guard itself drops included.
+///
+/// The guard owns its own rules, which go row by row. Of the rows of a list that is read:
+///
 /// - a row listed at a time that a JavaScript date cannot hold (later than [`MAX_LISTED_AT_MS`]) is
 ///   dropped;
-/// - a row that repeats the host key or the listing identifier of an earlier row of the list is
-///   dropped, so the first of them is the one that stays;
 /// - a row is "paired here" only when one pairing has BOTH the row's host key and its endpoint;
 /// - a row with the endpoint of a pairing and another key is dropped: it claims a computer this
 ///   device is paired with, under a key that is not that computer's.
@@ -156,16 +164,16 @@ pub fn guard(list: &MachineList, pairings: &[Pairing]) -> Option<Vec<Kept>> {
     let mut listings = HashSet::new();
     let mut kept = Vec::with_capacity(list.machines.len());
     for machine in &list.machines {
-        // A dropped row still holds its key and its identifier: a later row never takes them.
-        let new_key = keys.insert(machine.host_key);
-        let new_listing = listings.insert(machine.listing_id.clone());
-        if !new_key || !new_listing {
-            continue;
-        }
-        if !is_listing_text(machine.listing_id.as_str())
+        // The reader's rule: a repeat, or a row not in its form, refuses the list whole.
+        if !keys.insert(machine.host_key)
+            || !listings.insert(machine.listing_id.clone())
+            || !is_listing_text(machine.listing_id.as_str())
             || !is_platform_word(&machine.os)
-            || machine.listed_at_ms > MAX_LISTED_AT_MS
         {
+            return None;
+        }
+        // The guard's own rules, row by row.
+        if machine.listed_at_ms > MAX_LISTED_AT_MS {
             continue;
         }
         let here = pairings.contains(&Pairing::new(machine.host_key, machine.endpoint_id));
@@ -826,38 +834,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_repeated_host_key_or_listing_keeps_its_first_row() {
-        let mut list = read(&[row(1, 11, "macos"), row(2, 12, "linux")]).await;
-        // A third row with the first row's key and the second's listing, a fourth with a new key
-        // and the first's listing, a fifth with the second row's key and a new listing.
+    async fn a_repeated_host_key_or_listing_refuses_the_list_whole() {
+        let list = read(&[row(1, 11, "macos"), row(2, 12, "linux")]).await;
+        assert_eq!(
+            first_bytes(&guard(&list, &[]).expect("a list with no repeat")),
+            [1, 2]
+        );
+        // A row with the first row's key and the second's listing, one with a new key and the
+        // first's listing, and one with the second row's key and a new listing: the reader refuses
+        // each of them, and so does the guard.
         let mut same_key = list.machines[0].clone();
         same_key.listing_id = list.machines[1].listing_id.clone();
         let mut same_listing = list.machines[0].clone();
         same_listing.host_key = key(7);
         let mut same_key_again = list.machines[1].clone();
         same_key_again.endpoint_id = endpoint(55);
-        list.machines
-            .extend([same_key, same_listing, same_key_again]);
-        let kept = guard(&list, &[]).expect("a list within the bound");
-        assert_eq!(first_bytes(&kept), [1, 2]);
-        assert_eq!(kept[0].mark, mark_of(&endpoint(11)));
-        assert_eq!(kept[1].mark, mark_of(&endpoint(12)));
+        for (name, repeat) in [
+            ("a key", same_key),
+            ("a listing", same_listing),
+            ("a key at another endpoint", same_key_again),
+        ] {
+            let mut repeated = list.clone();
+            repeated.machines.push(repeat);
+            assert!(guard(&repeated, &[]).is_none(), "{name}");
+        }
     }
 
     #[tokio::test]
-    async fn a_row_with_a_platform_word_out_of_its_form_is_dropped() {
+    async fn a_repeat_of_a_row_the_guard_drops_refuses_the_list_whole() {
+        const LATEST: u64 = 8_640_000_000_000_000;
+        let mut list = read(&[row_at(1, 11, "macos", LATEST + 1), row(2, 12, "linux")]).await;
+        assert_eq!(
+            first_bytes(&guard(&list, &[]).expect("a list with no repeat")),
+            [2]
+        );
+        let mut again = list.machines[0].clone();
+        again.listed_at_ms = 0;
+        list.machines.push(again);
+        assert!(guard(&list, &[]).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_row_with_a_platform_word_out_of_its_form_refuses_the_list_whole() {
         for word in ["", "Linux", "mac os", "abcdefghijklmnopq", "a.b", "é"] {
             assert!(!is_platform_word(word), "{word:?}");
             // The reader refuses such a word, so the row is made as the reader would give a good
-            // one and the word is put in after: the guard is the second check.
-            let mut one = read(&[row(5, 15, "linux")]).await;
+            // one and the word is put in after: the guard says what the reader says.
+            let mut one = read(&[row(5, 15, "linux"), row(6, 16, "macos")]).await;
             one.machines[0].os = word.to_owned();
-            assert!(
-                guard(&one, &[])
-                    .expect("a list within the bound")
-                    .is_empty(),
-                "{word:?}"
-            );
+            assert!(guard(&one, &[]).is_none(), "{word:?}");
         }
         for word in ["a", "a-z_0-9-abcdefgh", "freebsd"] {
             assert!(is_platform_word(word), "{word:?}");

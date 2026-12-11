@@ -174,11 +174,24 @@ fn pairing_record() -> PairedHost {
 
 /// One row of the service's list: the computer's key and its endpoint, and a listing made from `n`.
 fn row(n: u8, host_key: &[u8], endpoint: &[u8]) -> String {
+    row_of_os(n, host_key, endpoint, "macos")
+}
+
+/// The same row, for a computer whose platform word is `os`.
+fn row_of_os(n: u8, host_key: &[u8], endpoint: &[u8], os: &str) -> String {
     format!(
-        r#"{{"listing_id":"{n:08x}-0000-4000-8000-{n:012x}","host_key":"{}","endpoint_id":"{}","os":"macos","listed_at_ms":{}}}"#,
+        r#"{{"listing_id":"{n:08x}-0000-4000-8000-{n:012x}","host_key":"{}","endpoint_id":"{}","os":"{os}","listed_at_ms":{}}}"#,
         to_base64url(host_key),
         to_base64url(endpoint),
         1_790_000_000_000_u64 + u64::from(n),
+    )
+}
+
+/// The service's whole answer to a read of the list made of `rows`.
+fn list_of(rows: &[String]) -> String {
+    format!(
+        r#"{{"ok":true,"data":{{"machines":[{}],"read_at_ms":1790251200000}}}}"#,
+        rows.join(",")
     )
 }
 
@@ -235,19 +248,26 @@ struct Scene {
 }
 
 async fn scene() -> Scene {
+    scene_listing(|paired_key, paired_endpoint| {
+        list_of(&[
+            // A row that is this device's own pairing: its key and its endpoint.
+            row(1, paired_key, paired_endpoint),
+            // A row that is nothing this device holds.
+            row(2, &[0x22; 32], &[0x32; 32]),
+            // A row that names a pairing's endpoint under another key: it is dropped.
+            row(3, &[0x23; 32], paired_endpoint),
+        ])
+    })
+    .await
+}
+
+/// The same device and account, at a service whose answer to a read is `answer` made from the
+/// paired computer's key and endpoint.
+async fn scene_listing(answer: impl FnOnce(&[u8; 32], &[u8; 32]) -> String) -> Scene {
     let paired = pairing_record();
     let paired_key = *paired.host_keys.authorisation.as_bytes();
     let paired_endpoint = *paired.host_endpoint_id.as_bytes();
-    let list = format!(
-        r#"{{"ok":true,"data":{{"machines":[{},{},{}],"read_at_ms":1790251200000}}}}"#,
-        // A row that is this device's own pairing: its key and its endpoint.
-        row(1, &paired_key, &paired_endpoint),
-        // A row that is nothing this device holds.
-        row(2, &[0x22; 32], &[0x32; 32]),
-        // A row that names a pairing's endpoint under another key: it is dropped.
-        row(3, &[0x23; 32], &paired_endpoint),
-    );
-    let service = ListService::answering(list);
+    let service = ListService::answering(answer(&paired_key, &paired_endpoint));
     let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
     let mut parts = support::parts(
         Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
@@ -429,6 +449,60 @@ async fn a_remove_goes_by_a_reference_of_the_latest_read_and_touches_no_pairing(
         "{after}"
     );
     assert_eq!(after["hosts"], before["hosts"], "{after}");
+}
+
+/// What the command that reads the account's computers tells the page when the service lists `rows`.
+async fn told_for(rows: Vec<String>) -> serde_json::Value {
+    // `_data` is named first so the directory of the records outlives the device that reads them.
+    let Scene {
+        _data, companion, ..
+    } = scene_listing(|_, _| list_of(&rows)).await;
+    companion
+        .call("account_machines", json!({}))
+        .expect("the list is read")
+}
+
+/// A directory of a service that is not trusted is read whole or not at all: a list that gives a
+/// computer's key twice is not shown, though the row before the repeat is good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_that_repeats_a_key_shows_no_computer() {
+    // The same two rows with no repeat are shown: the refusal is the repeat's and nothing else's.
+    let whole = told_for(vec![
+        row(1, &[0x21; 32], &[0x31; 32]),
+        row(2, &[0x22; 32], &[0x32; 32]),
+    ])
+    .await;
+    assert_eq!(rows_of(&whole).len(), 2, "{whole}");
+    let answer = told_for(vec![
+        row(1, &[0x21; 32], &[0x31; 32]),
+        row(2, &[0x21; 32], &[0x32; 32]),
+    ])
+    .await;
+    assert_eq!(answer["state"], "could_not_read", "{answer}");
+}
+
+/// The same for a listing that appears twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_that_repeats_a_listing_shows_no_computer() {
+    let answer = told_for(vec![
+        row(1, &[0x21; 32], &[0x31; 32]),
+        row(1, &[0x22; 32], &[0x32; 32]),
+    ])
+    .await;
+    assert_eq!(answer["state"], "could_not_read", "{answer}");
+}
+
+/// The same for a platform word that is not in its form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_with_a_platform_word_out_of_its_form_shows_no_computer() {
+    for os in ["Mac OS", "", "a.b", "abcdefghijklmnopq"] {
+        let answer = told_for(vec![
+            row(1, &[0x21; 32], &[0x31; 32]),
+            row_of_os(2, &[0x22; 32], &[0x32; 32], os),
+        ])
+        .await;
+        assert_eq!(answer["state"], "could_not_read", "{os:?} {answer}");
+    }
 }
 
 /// The account view says whether the sign-in holds the right to read the list, apart from the right
