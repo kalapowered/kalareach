@@ -224,6 +224,10 @@ async fn a_pending_item_with_an_offered_address_is_told_to_the_page_as_facts() {
     assert_eq!(facts["domain_start"], 0);
     assert_eq!(facts["domain_end"], 11);
     assert_eq!(facts["drawn"], DRAWN);
+    assert_eq!(
+        facts["consumed"], false,
+        "an item that was never opened here is not told as taken: {told}"
+    );
     assert!(
         !told.to_string().contains("https://"),
         "the facts hold no address: {told}"
@@ -411,6 +415,40 @@ async fn a_lost_answer_to_the_end_never_opens_again() {
         opened_so_far(&opened).len(),
         1,
         "the opener has one call, whatever became of the end"
+    );
+}
+
+/// A view that comes after an open the platform took, whose end was not confirmed, says the open was
+/// taken: the page draws such an item with Dismiss alone, also in a sheet that is mounted anew. The
+/// view keeps what the desk holds, so it never makes the item idle again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_view_of_an_item_whose_open_was_taken_says_so() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let opened = opener(&page, HandOff::Taken);
+    let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, first_told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    assert_eq!(first_told["facts"]["consumed"], false, "{first_told}");
+    let asked = press(&page, &worker, &mut link, 2, DRAWN, listed.clone()).await;
+    let end = the_end_arrives(&worker, &mut link, 2).await;
+    link.refuse(&end, "the item cannot be ended").await;
+    let first = answered(asked).await.expect("the open's answer");
+    assert_eq!(first["outcome"], "opened", "{first}");
+    assert_eq!(first["ended"], false, "{first}");
+    let again = page.call("link_item_view", params(&worker, 2));
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed)).await;
+    let told = answered(again).await.expect("the facts or a refusal");
+    assert_eq!(told["outcome"], "facts", "{told}");
+    assert_eq!(told["facts"]["consumed"], true, "{told}");
+    let second = answered(page.call("link_item_open", open_params(&worker, 2, DRAWN)))
+        .await
+        .expect("the open's answer");
+    assert_eq!(second["refusal"]["kind"], "busy", "{second}");
+    assert_eq!(
+        opened_so_far(&opened).len(),
+        1,
+        "a new view never makes an open that was taken idle again"
     );
 }
 

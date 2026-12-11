@@ -104,6 +104,10 @@ pub struct LinkFacts {
     /// The address line as it is drawn: the host, the port when there is one, and `path`. [`open`]
     /// takes it back unchanged.
     pub drawn: String,
+    /// Whether the platform took an open of this item on this phone. The item then never opens
+    /// again from here, whatever became of its end, and the page draws it with Dismiss alone, also
+    /// where the person closed the sheet and opened it anew.
+    pub consumed: bool,
 }
 
 impl fmt::Debug for LinkFacts {
@@ -323,12 +327,12 @@ impl LinkDesk {
     ///
     /// At the bound, the idle entry that ends soonest makes room. An entry whose open runs or was
     /// taken is never given up for room: where every entry is one of those, the new item is refused
-    /// as busy and nothing is dropped.
+    /// as busy and nothing is dropped. What the entry's open stands in is answered.
     ///
     /// # Errors
     ///
     /// [`LinkRefusalKind::Busy`] where the desk is full and no entry is idle.
-    fn keep(&self, question_id: QuestionId, mut entry: Kept) -> Result<(), LinkRefusalKind> {
+    fn keep(&self, question_id: QuestionId, mut entry: Kept) -> Result<Taken, LinkRefusalKind> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let now = now_ms();
         kept.retain(|_, held| held.expires_at_ms.get().saturating_add(KEPT_AFTER_END_MS) > now);
@@ -343,8 +347,9 @@ impl LinkDesk {
                 .ok_or(LinkRefusalKind::Busy)?;
             kept.remove(&room);
         }
+        let taken = entry.taken;
         kept.insert(question_id, entry);
-        Ok(())
+        Ok(taken)
     }
 
     /// Takes the one open of an item, for the line the person was shown.
@@ -503,7 +508,7 @@ pub async fn view(
         return refused(LinkRefusalKind::Unreachable);
     };
     let domain = parsed.domain();
-    let facts = LinkFacts {
+    let mut facts = LinkFacts {
         session_id: question.session_id,
         environment_id,
         question_id: question.question_id,
@@ -515,6 +520,7 @@ pub async fn view(
         port: parsed.port(),
         path: parsed.path().to_owned(),
         drawn: parsed.drawn(),
+        consumed: false,
     };
     let kept = state.link_items().keep(
         question.question_id,
@@ -528,7 +534,10 @@ pub async fn view(
         },
     );
     match kept {
-        Ok(()) => LinkItemView::Facts { facts },
+        Ok(taken) => {
+            facts.consumed = taken == Taken::Consumed;
+            LinkItemView::Facts { facts }
+        }
         Err(kind) => refused(kind),
     }
 }
@@ -670,6 +679,7 @@ mod tests {
             port: Some(8443),
             path: "/sentinelpath".to_owned(),
             drawn: "sentinelhost.example.com:8443/sentinelpath".to_owned(),
+            consumed: false,
         }
     }
 
@@ -750,6 +760,27 @@ mod tests {
 
     fn held_by(desk: &LinkDesk) -> usize {
         desk.kept.lock().expect("the desk").len()
+    }
+
+    /// Keeping an item again answers what its open stands in, so that a view of an item whose open
+    /// was taken says so and no other view does.
+    #[test]
+    fn keeping_an_item_again_answers_the_state_of_its_open() {
+        let desk = LinkDesk::default();
+        assert_eq!(
+            desk.keep(id_of(1), entry_in(Taken::Idle, 0)),
+            Ok(Taken::Idle)
+        );
+        desk.move_taken(id_of(1), Taken::Idle, Taken::Running);
+        assert_eq!(
+            desk.keep(id_of(1), entry_in(Taken::Idle, 0)),
+            Ok(Taken::Running)
+        );
+        desk.move_taken(id_of(1), Taken::Running, Taken::Consumed);
+        assert_eq!(
+            desk.keep(id_of(1), entry_in(Taken::Idle, 0)),
+            Ok(Taken::Consumed)
+        );
     }
 
     /// More items are viewed than the desk holds, and the two that end soonest are an open that was
