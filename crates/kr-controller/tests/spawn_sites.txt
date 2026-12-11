@@ -7,7 +7,7 @@
 # A row is the file, the function, the form of the start (the start function as written; a method
 # is written with a leading dot) and the callee (what the start runs: a function, or the first
 # call of an async block or a closure that does work), and stands for `count` starts that share all four.
-# `task` is the number (1 to 36) of the long-lived task of the daemon that the row belongs to, or `-`.
+# `task` is the number (1 to 37) of the long-lived task of the daemon that the row belongs to, or `-`.
 # Number 36 is the family of threads, tasks and process launches that a request starts and does not bound.
 #
 # Classes, and what the case checks of each:
@@ -150,6 +150,7 @@ crates/kr-controller/src/describe/host.rs | DescribeHost::start | .spawn | closu
 crates/kr-controller/src/describe/host.rs | DescribeHost::start | .spawn | closure{read_conditions_until_stopped} | 1 | supervised-later | 26 | description host thread and conditions reader thread; once, then stops
 crates/kr-controller/src/describe/link.rs | Links::watch | tokio::spawn | async{tokio::time::timeout} | 1 | supervised-later | 27 | the relink loop of one description link, kept by session id in the links table: the session's recorded closure removes and aborts it, a second watch for the same session replaces and aborts the older one, and it returns by itself when the describe host is gone or stopped; a session that stays live keeps it for as long as the session lives, which can be days; it has the shape of the attention relink loop (`AttentionModule::watch`), and both rows take the stricter class so that the supervisor sees the one loop and the other alike
 crates/kr-controller/src/desktop/power.rs | platform::acknowledged | std::thread::spawn | closure{.read_line} | 1 | supervised-later | 36 | on Windows, reads the first line that the PowerShell child prints, on a thread; the caller waits two seconds and then kills and waits for the child, which ends the thread unless a program that the child started holds the pipe, and then the thread lives until that program lets go; the code does not show that no such program exists
+crates/kr-controller/src/machine_listing/mod.rs | Keeper::run | tokio::spawn | drive | 1 | supervised-later | 37 | account listing keeper: lives as long as the daemon; the keeper's Drop stops it at its next wait and never aborts it, because the task may be inside a token's refresh, which a drop would leave half done
 crates/kr-controller/src/mailbox_reader/mod.rs | HostReading::senders | tokio::task::spawn_blocking | closure{PairedSenders::new} | 1 | joined | - | awaited where it stands
 crates/kr-controller/src/mailbox_reader/mod.rs | MailboxReader::run | tokio::spawn | drive | 1 | supervised-later | 14 | mailbox reader
 crates/kr-controller/src/mailbox_reader/mod.rs | Shared::on_record | tokio::task::spawn_blocking | closure{body} | 1 | joined | - | awaited where it stands

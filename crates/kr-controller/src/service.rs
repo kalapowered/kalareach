@@ -683,6 +683,8 @@ pub struct Controller {
     /// What keeps a relay lease for each paired device, when this host's configuration document
     /// selects a relay lease service.
     relay_keeper: Option<crate::relay_leases::RelayKeeper>,
+    /// What lists this computer in the account the host signs in at, when the host can sign in.
+    machine_keeper: Option<crate::machine_listing::Keeper>,
     /// What reads this host's own mailbox, when its configuration document selects an authority
     /// feed, whose service holds that mailbox.
     mailbox_reader: Option<crate::mailbox_reader::MailboxReader>,
@@ -2081,6 +2083,12 @@ impl Controller {
     #[must_use]
     pub const fn relay_keeper(&self) -> Option<&crate::relay_leases::RelayKeeper> {
         self.relay_keeper.as_ref()
+    }
+
+    /// What lists this computer in the account the host signs in at, when the host can sign in.
+    #[must_use]
+    pub const fn machine_keeper(&self) -> Option<&crate::machine_listing::Keeper> {
+        self.machine_keeper.as_ref()
     }
 
     /// What reads this host's own mailbox, when its configuration document selects an authority

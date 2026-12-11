@@ -2301,6 +2301,10 @@ pub async fn register(controller: &Arc<Controller>, setup: NetworkSetup) -> Resu
     if let Some(keeper) = controller.relay_keeper() {
         keeper.run(controller, Arc::clone(&host.devices), endpoint_id, relays);
     }
+    // The host is on the network at its endpoint, which is what the account's list names.
+    if let Some(keeper) = controller.machine_keeper() {
+        keeper.run(endpoint_id);
+    }
     Ok(Network { guard })
 }
 

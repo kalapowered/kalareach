@@ -123,7 +123,7 @@ fn the_roster_names_every_start_of_the_daemon_process() {
         assert!(found.files.contains(file), "the scan did not read {file}");
     }
     // Every long-lived task has a row, and so does the family of threads that no request bounds.
-    for number in 1..=36 {
+    for number in 1..=37 {
         assert!(
             roster.rows.iter().any(|row| row.task == Some(number)),
             "the roster has no row for long-lived task {number}"

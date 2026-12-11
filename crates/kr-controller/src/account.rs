@@ -673,6 +673,34 @@ impl PartialEq for GrantMark {
     }
 }
 
+impl GrantMark {
+    /// Whether the mark is of a sign-in that is kept: not a host signed out, a sign-in that ended,
+    /// or a store that cannot be read.
+    #[must_use]
+    pub const fn is_signed_in(&self) -> bool {
+        matches!(self.0, Some(AccountStatus::SignedIn { .. }))
+    }
+
+    /// The mark of a host that is signed out, for a suite that stands the account in.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub const fn signed_out() -> Self {
+        Self(Some(AccountStatus::SignedOut))
+    }
+
+    /// The mark of the sign-in named `generation`, for a suite that stands the account in.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn of_sign_in(generation: &str) -> Self {
+        Self(Some(AccountStatus::SignedIn {
+            email: None,
+            name: None,
+            scopes: Vec::new(),
+            generation: generation.to_owned(),
+        }))
+    }
+}
+
 impl HostAccount {
     /// The managed account of one environment, kept in `store`, at `service` where this host can
     /// reach the account service, or why it cannot. `refused` is why this host neither signs in nor
@@ -1058,6 +1086,35 @@ impl HostAccount {
         held.signed_in
             .token_of_account(MACHINE_PUBLISH_SCOPE, false)
             .await
+    }
+
+    /// A signal that changes each time a change of the account begins or ends: a sign-in that was
+    /// kept, a sign-out, a replacement. Whoever waits on it reads [`Self::grant_mark`] after each
+    /// change to learn what the account is now.
+    #[must_use]
+    pub fn changes(&self) -> watch::Receiver<bool> {
+        self.inner.changing.subscribe()
+    }
+
+    /// Whether the account service this host signs in at offers the scope that lists this
+    /// computer: the question that tells a sign-in made without it, which the person mends by
+    /// signing in again, from a service that lists no computers.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the offered scopes could not be read, or that this host can sign in nowhere.
+    pub async fn offers_machine_publish(&self) -> kr_client::Result<bool> {
+        let held = self.inner.held.as_ref().ok_or_else(|| {
+            kr_client::ClientError::refusal(
+                ErrorCode::HostNotConfigured,
+                kr_client::shown::Shown::said("this host signs in at no account service"),
+            )
+        })?;
+        Ok(held
+            .metadata
+            .offered_scopes()
+            .await?
+            .offers(MACHINE_PUBLISH_SCOPE))
     }
 
     /// The token source the backup clients present, held to `binding`: it hands out a token only

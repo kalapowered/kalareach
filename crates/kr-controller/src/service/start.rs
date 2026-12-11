@@ -1154,6 +1154,15 @@ impl Controller {
             // when one is.
             _ => None,
         };
+        // What lists this computer in the account the host signs in at. It signs as the host, goes
+        // through the proxy this daemon started with, and asks nothing until the network is up and
+        // the host is signed in.
+        let machine_keeper = crate::machine_listing::Keeper::managed(
+            &account,
+            &device_keys.authorisation,
+            &Self::outbound_of(&started)?,
+            Arc::clone(&timer),
+        );
         // The mailbox this host reads: a remote owner's announcement that the authority feed
         // changed is placed in the mailbox of the service that holds the feed, so the host reads
         // it at the service `authority.origin` names and at none other. It signs as the host and
@@ -1647,6 +1656,7 @@ impl Controller {
             backup_production,
             feed_runtime,
             relay_keeper,
+            machine_keeper,
             mailbox_reader,
             release_matrix,
             release_matrix_closed,

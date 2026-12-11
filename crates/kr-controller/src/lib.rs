@@ -61,6 +61,7 @@ pub mod grants;
 pub mod launch_commands;
 pub mod local_endpoints;
 pub mod machine;
+pub mod machine_listing;
 pub mod mailbox_reader;
 pub mod managed_transport;
 pub mod peer_check;
