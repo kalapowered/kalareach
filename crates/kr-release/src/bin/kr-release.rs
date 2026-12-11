@@ -27,7 +27,10 @@
 //! this, and a root that the checkout does not commit is not judged.
 //!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
-//! to sign a `release.json` that is not what the tree now makes, and signs it with each key.
+//! to sign a `release.json` that is not what the tree now makes, and signs it with each key. For a
+//! production cut it then reads the text that it is about to save for the tester catalogue root's
+//! key identifiers, the signers' own included, and writes nothing where it finds one: `check` reads
+//! the manifest as it stands, and a path written with a JSON escape passes it.
 //! `verify` is a host's own check of a release: the signatures against the update channel's root,
 //! then every file against the manifest. `dev-keys` makes a root and the keys that sign for it, for
 //! a run that signs with nothing but keys of its own: a key for each of the root, snapshot and
@@ -320,6 +323,10 @@ fn run(command: Command) -> Result<()> {
                 development,
             )?;
             let signed = sign(&members, &keys)?;
+            // What is saved is the members written again with the signatures, not the file that the
+            // scan of `fresh` read: a production cut holds this text to the same identifiers too.
+            let target = members.manifest().map_err(refusal)?.target;
+            guard::saved(&checkout, Cut::of(&checkout, &target)?, signed.as_bytes())?;
             std::fs::write(tree.join(MANIFEST_FILE), signed).map_err(refusal)
         }
         Command::Verify { tree, root } => verify(&tree, &root),
