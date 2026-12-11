@@ -23,15 +23,57 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { ANSWER_BOUND_MS, NewSessionSheet } from '../../src/mobile/places/new-session'
 import type { Connection } from '../../src/mobile/places/reach'
 
+/** The entry the history stands on before any sheet pushes one. */
+const HISTORY_AT_REST: unknown = window.history.state
+
+/**
+ * Lets every pop that a sheet asks for as it leaves arrive, before the next case begins. The history
+ * drops a pop that is still on its way when an entry is pushed, and the sheets count the pops they
+ * asked for: a case that opened a sheet straight after the one before it left one pop counted that
+ * never arrived. A case can leave more than one pop on its way (a sheet that left in the case, and the
+ * one that the unmount takes away), so the wait is for the history to stand on its entry again, and not
+ * for the first `popstate`. A pop that never comes fails the case that lost it, at its own end.
+ */
+async function historySettled(): Promise<void> {
+  await act(async () => {
+    await vi.waitFor(
+      () => {
+        expect(window.history.state, 'a pop that a sheet asked for did not arrive').toBe(HISTORY_AT_REST)
+      },
+      { timeout: 1000, interval: 5 }
+    )
+  })
+}
+
 afterEach(async () => {
   vi.useRealTimers()
   cleanup()
   localStorage.clear()
-  // A sheet that was open as the case ended takes its entry away by a pop that arrives a moment
-  // later: it is let arrive, so that it is not met by the next case.
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30))
-  })
+  await historySettled()
+})
+
+/** The records that are taken now: each call of `say` is added to every one of them, as it is made. */
+const records = vi.hoisted(() => new Set<string[]>())
+
+// The application's hook, with its `say` recorded where it is called. Two calls in one task draw one
+// message, so a record of what is drawn counts them once: these records count each call.
+vi.mock('../../src/app/state', async (importOriginal) => {
+  const real = await importOriginal<{ useApp: typeof useApp }>()
+  const { useMemo } = await import('react')
+  function useRecordedApp(): ReturnType<typeof useApp> {
+    const app = real.useApp()
+    const { say } = app
+    const recording = useMemo<typeof say>(
+      () =>
+        (...call) => {
+          for (const record of records) record.push(call[0])
+          say(...call)
+        },
+      [say]
+    )
+    return useMemo(() => ({ ...app, say: recording }), [app, recording])
+  }
+  return { ...real, useApp: useRecordedApp }
 })
 
 /** Where a sheet sits at rest. */
@@ -402,10 +444,9 @@ async function later(): Promise<void> {
 
 /**
  * Waits until what was said in passing, as `read` gives it, is exactly `words`, and shows that nothing
- * more is said after it (`pause` gives a second message the time that it would need). The record of
- * what was said is made by an effect that runs after the screen shows the message, so a case that reads
- * the record the moment the screen shows the text can read it early: every case that asserts what was
- * said reads the record through this, or through `toldNothing`.
+ * more is said after it (`pause` gives a second message the time that it would need). The record is
+ * made at each call of `say`, and a message that comes later is not in it yet: every case that asserts
+ * what was said reads the record through this, or through `toldNothing`.
  */
 async function toldExactly(
   read: () => readonly string[],
@@ -553,12 +594,14 @@ describe('the sheet that starts a session, where the connection changes under it
   })
 })
 
-/** Every message in passing, each time it was said, in order. */
+/** Every message in passing, in order: one entry in each record that is taken for each call of `say`. */
 function Told({ into }: { readonly into: string[] }): ReactNode {
-  const { toast } = useApp()
   useEffect(() => {
-    if (toast !== null) into.push(toast.text)
-  }, [toast, into])
+    records.add(into)
+    return () => {
+      records.delete(into)
+    }
+  }, [into])
   return null
 }
 

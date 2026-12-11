@@ -6,7 +6,7 @@
  * session screen, and an applied one leads back to the list with a message in passing.
  */
 
-import { useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useLayoutEffect, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
@@ -57,16 +57,33 @@ type Host = ReturnType<typeof fakeHost>
 type Port = Host['port']
 type Closed = Awaited<ReturnType<Port['sessionClose']>>
 
-/** Every message in passing that was said, in order, each time it was said. */
-const spoken: string[] = []
+/** Every message in passing that was said, in order: one entry for each call of `say`. */
+const spoken = vi.hoisted((): string[] => [])
 
-/** The message in passing, as the application holds it, and the record of each one that was said. */
+// The application's hook, with its `say` recorded where it is called. Two calls in one task draw one
+// message, so a record of what is drawn counts them once: this record counts each call.
+vi.mock('../../src/app/state', async (importOriginal) => {
+  const real = await importOriginal<{ useApp: typeof useApp }>()
+  const { useMemo } = await import('react')
+  function useRecordedApp(): ReturnType<typeof useApp> {
+    const app = real.useApp()
+    const { say } = app
+    const recording = useMemo<typeof say>(
+      () =>
+        (...call) => {
+          spoken.push(call[0])
+          say(...call)
+        },
+      [say]
+    )
+    return useMemo(() => ({ ...app, say: recording }), [app, recording])
+  }
+  return { ...real, useApp: useRecordedApp }
+})
+
+/** The message in passing, as the application holds it. */
 function Said(): ReactNode {
   const { toast } = useApp()
-  useEffect(() => {
-    const text = toast?.text
-    if (text !== undefined) spoken.push(text)
-  }, [toast])
   return <p data-testid="said">{toast?.text ?? ''}</p>
 }
 
@@ -824,8 +841,7 @@ async function later(): Promise<void> {
 
 /**
  * Waits until what was said in passing is exactly `words`, once, and shows that nothing more is said
- * after it. The record of what was said is made by an effect that runs after the screen shows the
- * message, so a case that reads the record the moment the screen shows the text can read it early:
+ * after it. The record is made at each call of `say`, and a message that comes later is not in it yet:
  * every case that asserts what was said reads the record through this, or through `saidNothing`.
  */
 async function saidOnce(words: string): Promise<void> {
