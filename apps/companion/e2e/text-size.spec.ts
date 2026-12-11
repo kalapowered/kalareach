@@ -1111,6 +1111,30 @@ test.describe('a passing message', () => {
     }
   }
 
+  /**
+   * Takes the picked file off the draft as a person does, and waits until the composer has come to rest
+   * without it. The file's row stands in the composer from the pick, the file's path list comes into it once
+   * the upload is done, and the host's answer for the path changes the list again after the message is up;
+   * a name that wraps over very many lines makes the composer taller than the screen. The card rests above
+   * the composer, and where the composer reaches too high for even one line of the words, the card is held
+   * under the top bar as one line that neither wraps nor scrolls. A card read while the composer still
+   * changes is read in either form, whichever the answer of the host has brought it to by then, so the card
+   * is read in the form it has with no file on the draft, once the composer is at rest. `holding` keeps the
+   * message where it is as a pointer resting on it does: the press moves the pointer off the card, which
+   * lets it go, and a message of a few words goes within a few seconds.
+   */
+  const takeFileOffDraft = async (page: Page, holding: boolean) => {
+    const holdToast = () => page.locator('.toast').dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+    const rows = page.getByTestId('draft-attachments')
+    await expect(rows, 'the picked file stands on the draft').toBeVisible()
+    await rows.getByRole('button', { name: /^Remove /u }).click()
+    if (holding) await holdToast()
+    await expect(rows, 'the file is taken off the draft').toHaveCount(0)
+    await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
+    await composerAtRest(page)
+    if (holding) await holdToast()
+  }
+
   /** Lays the toast out once it has come to rest, and says what it takes of the screen. */
   const settledToast = async (page: Page) => {
     // The toast arrives from below the screen: it is measured once it has come to rest on it.
@@ -1143,19 +1167,10 @@ test.describe('a passing message', () => {
       // Held where it is, as a pointer resting on it holds it: this case measures it, and no time decides it.
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
 
-      // The picked file's row, and the path of the file once it is sent, come into the composer a moment after
-      // the message, and the card rests above the composer. A name this long wraps over very many lines at this
-      // text size, so with the file on the draft the composer is taller than the screen and the card is held
-      // under the top bar as one line. The card is measured with no file on the draft: the file is taken off as a
-      // person does, and the card is read once the composer has come to rest.
-      const rows = page.getByTestId('draft-attachments')
-      await expect(rows, 'the picked file stands on the draft').toBeVisible()
-      await rows.getByRole('button', { name: /^Remove /u }).click()
-      await expect(rows, 'the file is taken off the draft').toHaveCount(0)
-      await expect(page.getByTestId('attachment-paths'), 'and its path with it').toHaveCount(0)
-      await composerAtRest(page)
-      // The press moved the pointer off the card, which let it go: it is held again.
-      await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      // A name this long wraps over very many lines at this text size, so with the file on the draft the
+      // composer is taller than the screen and the card is held under the top bar as one line. The card is
+      // measured with no file on the draft, once the composer has come to rest.
+      await takeFileOffDraft(page, true)
       await expect(toast, 'the message is still there').toContainText('a-long-name-for-a-file')
 
       const layout = await settledToast(page)
@@ -1204,10 +1219,16 @@ test.describe('a passing message', () => {
       await (await opened).setFiles(FILE)
       const toast = page.locator('.toast')
       await expect(toast).toContainText('a-long-name-for-a-file')
+      // The message is read with no file on the draft, once the composer has come to rest: with the file on
+      // it the card is held as one line, which does not scroll, or is not held, as the host's answer comes.
+      // No pointer holds the message here: its time is the page's own, which the case moves on below.
+      await takeFileOffDraft(page, false)
+      await expect(toast, 'the message is still there').toContainText('a-long-name-for-a-file')
       const layout = await settledToast(page)
       expect(layout?.scrolls, 'the words overflow their box').toBe(true)
-      // The pointer that pressed Files rests where the message came up, and a pointer on a message
-      // holds it: the engines differ in whether one that is already there counts, so it is moved away.
+      // The pointer that pressed Remove rests where the composer's row was, which can lie under the message
+      // now, and a pointer on a message holds it: the engines differ in whether one that is already there
+      // counts, so it is moved away.
       await page.mouse.move(1, 1)
 
       await page.clock.runFor(1_000)
@@ -1229,6 +1250,11 @@ test.describe('a passing message', () => {
       const toast = page.locator('.toast')
       await expect(toast).toContainText('notes.png')
       await toast.dispatchEvent('pointerover', { pointerType: 'mouse', pointerId: 1 })
+      // The notice is read with no file on the draft, once the composer has come to rest: the file's path
+      // list grows the composer after the message is up, and where it reaches high the card is held as one
+      // line that does not wrap.
+      await takeFileOffDraft(page, true)
+      await expect(toast, 'the message is still there').toContainText('notes.png')
       const layout = await settledToast(page)
       const reading = `words ${layout?.wordsWidth} wide, ${layout?.wordsHeight} high of ${layout?.wordsLimit}, text ${layout?.wordsScroll} high in lines of ${layout?.wordsLine}, toast ${layout?.height} high`
       expect(layout?.scrolls, `the shortened notice needs no scrolling (${reading})`).toBe(false)
