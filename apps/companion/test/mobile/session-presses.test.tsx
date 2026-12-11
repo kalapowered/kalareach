@@ -114,8 +114,8 @@ const OFF = { ...FINGER, clientX: 300, clientY: 300 } as const
 const MORE = { name: 'More ways to send' }
 
 /** A click that carries the type and the id of the pointer that made it, as an engine does that makes clicks pointer events. */
-function clickBy(pointerType: string, pointerId: number): MouseEvent {
-  const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+function clickBy(pointerType: string, pointerId: number, detail = 1): MouseEvent {
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail })
   Object.defineProperties(click, { pointerType: { value: pointerType }, pointerId: { value: pointerId } })
   return click
 }
@@ -468,8 +468,8 @@ interface Log {
 
 const logged = (): Log => ({ sent: [], stopped: [], pressed: [], dropped: [] })
 
-function actionOf(id: string, run: () => void): SendAction {
-  return { id, testId: id, disabled: false, run }
+function actionOf(id: string, run: () => void, disabled = false): SendAction {
+  return { id, testId: id, disabled, run }
 }
 
 /**
@@ -480,11 +480,17 @@ function Bare({
   empty,
   log,
   choices = true,
+  sendOff = false,
+  stopOff = false,
   onLeave
 }: {
   readonly empty: boolean
   readonly log: Log
   readonly choices?: boolean
+  /** Whether Send is off, as a send the host does not take now is. */
+  readonly sendOff?: boolean
+  /** Whether Stop is off. */
+  readonly stopOff?: boolean
   readonly onLeave?: () => void
 }): ReactNode {
   const [record] = useState(createPressRecord)
@@ -492,12 +498,12 @@ function Bare({
     <SendControl
       sendId="send"
       describedBy={undefined}
-      sendDisabled={false}
+      sendDisabled={sendOff}
       onSend={() => log.sent.push('send')}
       fieldEmpty={empty}
       steer={null}
       queue={choices ? actionOf('queue', () => undefined) : null}
-      stop={choices || empty ? actionOf('stop', () => log.stopped.push('stop')) : null}
+      stop={choices || empty ? actionOf('stop', () => log.stopped.push('stop'), stopOff) : null}
       target={44}
       leaveField={() => onLeave?.()}
       onPress={() => log.pressed.push('press')}
@@ -561,11 +567,11 @@ describe("the phone's record of a press on Send or Stop", () => {
     expect(log.stopped).toEqual([])
   })
 
-  it('takes a click that another pointer made as a person\'s own activation, though a press has just ended on the control', () => {
+  it('refuses a click that another pointer made, though a press has just ended on the control: a pointer\'s click commits only with its own press', () => {
     const { log, stop } = pressedOnSendThenStop()
     fireEvent.pointerUp(stop, FINGER)
     fireEvent(stop, clickBy('touch', SECOND.pointerId))
-    expect(log.stopped).toEqual(['stop'])
+    expect(log.stopped).toEqual([])
   })
 
   it('refuses the click that the press\'s own pointer made after it ended on the control', () => {
@@ -578,7 +584,49 @@ describe("the phone's record of a press on Send or Stop", () => {
   it('takes a click that no pointer made as a person\'s own activation, though a press has just ended on the control', () => {
     const { log, stop } = pressedOnSendThenStop()
     fireEvent.pointerUp(stop, FINGER)
-    fireEvent(stop, clickBy('', -1))
+    fireEvent(stop, clickBy('', -1, 0))
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  // A press that began while the control was off recorded nothing. Where the control turns on before the release, the
+  // click of that release is a pointer's click with no press behind it: it commits nothing, on Send and on Stop.
+  it('commits no pointer click whose press began while Send was off and which met Send on at the release', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} sendOff />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    view.rerender(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    fireEvent.pointerUp(screen.getByRole('button', { name: 'Send' }), FINGER)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 1 })
+    expect(log.sent).toEqual([])
+    // The activation of a key or an assistive tool (no pointer, detail zero) is the person's own, and acts.
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 0 })
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('commits no pointer click whose press began while Stop was off and which met Stop on at the release', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const view = render(<Bare empty log={log} stopOff />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Stop' }), FINGER)
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    fireEvent.pointerUp(screen.getByRole('button', { name: 'Stop' }), FINGER)
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }), { detail: 1 })
+    expect(log.stopped).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }), { detail: 0 })
     expect(log.stopped).toEqual(['stop'])
   })
 
@@ -938,7 +986,7 @@ describe("the phone's long press on Send", () => {
       vi.advanceTimersByTime(SETTLE_MS)
     })
     // A screen reader's or a switch's activation is no click of this press: it acts, and the press keeps its mark.
-    fireEvent(send, clickBy('', -1))
+    fireEvent(send, clickBy('', -1, 0))
     expect(log.sent).toEqual(['send'])
     // The click that the press's own pointer made is the press's, and is taken; the next click acts.
     fireEvent(send, clickBy('touch', ON.pointerId))

@@ -322,10 +322,14 @@ export function SendControl({
     if (press.swallowClick(event.nativeEvent)) return
     // A click is the click of a recorded press only where the record says that its press has ended on this
     // control (the record still stands: no pointer or key has begun since, and the click wait has not passed) and
-    // the click is that press's own: the same pointer where the engine names one. Every other click is a person's
-    // own activation and begins when it comes. How the click was made (its `detail`) decides nothing.
+    // the click is that press's own: the same pointer where the engine names one.
     const counted =
       held !== null && held.ended && (held.by === 'key' || madeBy(event.nativeEvent, held.pointer)) ? held : null
+    // A click that a pointer made (its `detail` is above zero) commits only with the press it ends. A press that began
+    // while the control was off recorded nothing, and where the control turns on before the release the click is no
+    // activation of the person's own: it would send or stop under a finger that aimed at something else. An
+    // activation with no pointer (a key, an assistive tool: `detail` zero) is the person's own and begins when it comes.
+    if (counted === null && event.detail > 0) return
     // The click of a press that began in an earlier mount (a session shown under the finger) commits nothing in
     // this one, and says nothing: a press that never ended refused nothing here.
     if (counted !== null && counted.mount !== mount) return
