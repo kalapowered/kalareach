@@ -307,14 +307,16 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
 
     /**
      * Hands a web address to the person's default browser, once, and answers one fixed kind of
-     * [LinkHandOff]. It answers no address and no error text.
+     * [LinkHandOff]. It answers no address and no error text. The arguments are read here, on the
+     * command's own thread, where a fault rejects the call; every fault after that is a kind of
+     * [LinkHandOff], so none ends the application's own thread.
      */
     @Command
     fun openLink(invoke: Invoke) {
-        val arguments = invoke.parseArgs(LinkArguments::class.java)
+        val href = invoke.parseArgs(LinkArguments::class.java).href
         activity.runOnUiThread {
             val answer = JSObject()
-            answer.put("result", LinkHandOff.toBrowser(activity, arguments.href).kind)
+            answer.put("result", LinkHandOff.toBrowser(activity, href).kind)
             invoke.resolve(answer)
         }
     }
