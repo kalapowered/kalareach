@@ -980,24 +980,23 @@ fn fixture_key() -> String {
     "ab".repeat(32)
 }
 
-/// Whether this machine has what the script needs to run.
+/// The script cases need `bash` and `python3`. They fail where one of them cannot be started: a
+/// case that returned there would be counted as passed with nothing run.
 #[cfg(unix)]
-fn script_can_run() -> bool {
-    let present = |program: &str| {
-        std::process::Command::new(program)
-            .arg("--version")
-            .output()
-            .is_ok()
-    };
-    if present("bash") && present("python3") {
-        return true;
+fn require_script_programs() {
+    for program in ["bash", "python3"] {
+        assert!(
+            std::process::Command::new(program)
+                .arg("--version")
+                .output()
+                .is_ok(),
+            "the script cases need {program}, and it cannot be started on this machine"
+        );
     }
-    eprintln!("skipping: bash and python3 are needed to run the script");
-    false
 }
 
 /// A bundle for the script's tester flavour, in a directory of its own, with the paths of the four
-/// files it reads and writes.
+/// files it reads and writes, and the script that is run over it.
 #[cfg(unix)]
 struct TesterBundle {
     directory: tempfile::TempDir,
@@ -1005,6 +1004,7 @@ struct TesterBundle {
     lock: PathBuf,
     trust_out: PathBuf,
     files_out: PathBuf,
+    script: PathBuf,
 }
 
 #[cfg(unix)]
@@ -1013,7 +1013,7 @@ impl TesterBundle {
     /// four paths.
     fn run(&self, extra: &[&str]) -> std::process::Output {
         std::process::Command::new("bash")
-            .arg(repository().join("scripts/sync-bundled-plugins.sh"))
+            .arg(&self.script)
             .args(["--flavour", "tester"])
             .args(extra)
             .arg("--bundle-root")
@@ -1081,6 +1081,20 @@ impl TesterBundle {
         self.write_lock(&lock);
     }
 
+    /// Changes the entries of the index, and the lock's account of it (the digest and the length),
+    /// so that the one thing that differs from a valid bundle is what `change` does to them.
+    fn change_index(&self, change: impl FnOnce(&mut Vec<serde_json::Value>)) {
+        let mut index: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(self.bundle_root.join("targets/index.json")).expect("an index"),
+        )
+        .expect("a readable index");
+        change(index["entries"].as_array_mut().expect("entries"));
+        self.replace(
+            "targets/index.json",
+            &serde_json::to_vec(&index).expect("an index"),
+        );
+    }
+
     /// The two generated files as they stand, the trust file and then the table of files; a file
     /// that is not there is `None`.
     fn generated(&self) -> [Option<Vec<u8>>; 2] {
@@ -1137,12 +1151,11 @@ fn replace_file(
 }
 
 /// A bundle as the tester flavour reads it, made of the committed one: the lock and the files cut
-/// to the two agents' packages, the index cut to their entries (and given an entry of another
-/// package when `third` is set), and, where `root_key` is given, the root naming that key in place
-/// of the development key. The lock stays consistent with the files, so that the script can refuse
-/// only what a case changes.
+/// to the two agents' packages, the index cut to their entries, and the root naming the fixture's
+/// key in place of the development key. The lock stays consistent with the files, so that the
+/// script can refuse only what a case changes.
 #[cfg(unix)]
-fn tester_bundle(root_key: Option<&str>, third: bool) -> TesterBundle {
+fn tester_bundle() -> TesterBundle {
     let directory = tempfile::tempdir().expect("a directory");
     let bundle_root = directory.path().join("bundled-plugins-tester");
     let lock_path = directory.path().join("bundled-plugins-tester.lock");
@@ -1179,26 +1192,20 @@ fn tester_bundle(root_key: Option<&str>, third: bool) -> TesterBundle {
         serde_json::from_slice(&files["targets/index.json"]).expect("an index");
     let entries = index["entries"].as_array_mut().expect("entries");
     entries.retain(|entry| TESTER_IDS.iter().any(|id| entry["plugin_id"] == *id));
-    if third {
-        let mut other = entries[0].clone();
-        other["plugin_id"] = serde_json::json!("kalareach/example-declarative");
-        entries.push(other);
-    }
     let index_bytes = serde_json::to_vec(&index).expect("an index");
     replace_file(&mut lock, &mut files, "targets/index.json", index_bytes);
 
-    if let Some(key) = root_key {
-        let mut root: serde_json::Value =
-            serde_json::from_slice(&files["metadata/1.root.json"]).expect("a root document");
-        root["signed"]["roles"]["root"]["keyids"] = serde_json::json!([key]);
-        let changed = serde_json::to_vec(&root).expect("a root");
-        let digest = kr_plugin_sdk::digest::PayloadDigest::of(&changed).to_string();
-        for path in ["metadata/1.root.json", "metadata/root.json"] {
-            replace_file(&mut lock, &mut files, path, changed.clone());
-        }
-        lock["trust_root"]["digest"] = serde_json::json!(digest);
-        lock["trust_root"]["key_ids"] = serde_json::json!([key]);
+    let key = fixture_key();
+    let mut root: serde_json::Value =
+        serde_json::from_slice(&files["metadata/1.root.json"]).expect("a root document");
+    root["signed"]["roles"]["root"]["keyids"] = serde_json::json!([key]);
+    let changed = serde_json::to_vec(&root).expect("a root");
+    let digest = kr_plugin_sdk::digest::PayloadDigest::of(&changed).to_string();
+    for path in ["metadata/1.root.json", "metadata/root.json"] {
+        replace_file(&mut lock, &mut files, path, changed.clone());
     }
+    lock["trust_root"]["digest"] = serde_json::json!(digest);
+    lock["trust_root"]["key_ids"] = serde_json::json!([key]);
     lock["source"]["generation_path"] = serde_json::json!("snapshots/tester");
 
     for (path, bytes) in &files {
@@ -1213,6 +1220,7 @@ fn tester_bundle(root_key: Option<&str>, third: bool) -> TesterBundle {
         lock: lock_path,
         trust_out,
         files_out,
+        script: repository().join("scripts/sync-bundled-plugins.sh"),
     }
 }
 
@@ -1252,7 +1260,7 @@ fn development_key() -> String {
 /// to it refuses for that change alone.
 #[cfg(unix)]
 fn prepared_tester_bundle() -> TesterBundle {
-    let bundle = tester_bundle(Some(&fixture_key()), false);
+    let bundle = tester_bundle();
     let generated = bundle.run(&["--generate"]);
     assert!(
         generated.status.success(),
@@ -1274,9 +1282,7 @@ fn prepared_tester_bundle() -> TesterBundle {
 #[cfg(unix)]
 #[test]
 fn the_default_flavour_generates_the_committed_files_byte_for_byte() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let repository = repository();
     for extra in [&[][..], &["--flavour", "development"][..]] {
         let directory = tempfile::tempdir().expect("a directory");
@@ -1318,11 +1324,9 @@ fn the_default_flavour_generates_the_committed_files_byte_for_byte() {
 #[cfg(unix)]
 #[test]
 fn the_tester_flavour_generates_its_files_and_verifies_a_tester_bundle() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let key = fixture_key();
-    let bundle = tester_bundle(Some(&key), false);
+    let bundle = tester_bundle();
 
     let generated = bundle.run(&["--generate"]);
     assert!(generated.status.success(), "{}", said(&generated));
@@ -1373,9 +1377,7 @@ fn the_tester_flavour_generates_its_files_and_verifies_a_tester_bundle() {
 #[cfg(unix)]
 #[test]
 fn a_refused_generation_replaces_no_file() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let finding = "metadata/1.root.json names a key of the development set, which a tester bundle never trusts";
 
     // The two files were there: a valid bundle, generated, and then rooted in the development key.
@@ -1405,7 +1407,7 @@ fn a_refused_generation_replaces_no_file() {
     assert_eq!(bundle.names(), names, "nothing was written beside them");
 
     // The two files were not there.
-    let bare = tester_bundle(Some(&fixture_key()), false);
+    let bare = tester_bundle();
     bare.change_root(|role| role["keyids"] = serde_json::json!([development_key()]));
     let names = bare.names();
     let refused = bare.run(&["--generate"]);
@@ -1433,9 +1435,7 @@ fn a_refused_generation_replaces_no_file() {
 #[cfg(unix)]
 #[test]
 fn a_tester_root_whose_threshold_is_a_string_is_refused() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let finding = "metadata/1.root.json has a roles.root.threshold that is not the integer 1";
     let bundle = prepared_tester_bundle();
     let before = bundle.generated();
@@ -1468,9 +1468,7 @@ fn a_tester_root_whose_threshold_is_a_string_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_tester_root_whose_key_identifier_is_in_capitals_is_refused() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let finding = "metadata/1.root.json has a key identifier in roles.root.keyids that is not 64 lowercase hexadecimal digits";
     let bundle = prepared_tester_bundle();
     let before = bundle.generated();
@@ -1503,9 +1501,7 @@ fn a_tester_root_whose_key_identifier_is_in_capitals_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_tester_root_whose_key_identifier_holds_a_quote_is_refused() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let finding = "metadata/1.root.json has a key identifier in roles.root.keyids that is not 64 lowercase hexadecimal digits";
     let quoted = format!("{}\"", "a".repeat(63));
     assert_eq!(quoted.len(), 64, "the identifier has the length of one");
@@ -1540,9 +1536,7 @@ fn a_tester_root_whose_key_identifier_holds_a_quote_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_tester_root_with_two_root_keys_is_refused() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let finding =
         "metadata/1.root.json names 2 keys in roles.root.keyids, and a tester root names one";
     let bundle = prepared_tester_bundle();
@@ -1575,9 +1569,7 @@ fn a_tester_root_with_two_root_keys_is_refused() {
 #[cfg(unix)]
 #[test]
 fn a_tester_root_with_no_root_key_is_refused() {
-    if !script_can_run() {
-        return;
-    }
+    require_script_programs();
     let finding =
         "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one";
     let bundle = prepared_tester_bundle();
@@ -1605,95 +1597,261 @@ fn a_tester_root_with_no_root_key_is_refused() {
     );
 }
 
-/// The tester flavour refuses a bundle rooted in the development key, an index that lists a third
-/// package, `--release`, a root key that the list of the tester roots does not hold, and a list
-/// that names a development key or is not a list; the development flavour takes no such list. Each
-/// bundle has its files generated first, so that the one rule a case breaks is what refuses it.
+/// A tester bundle whose root names the development key is refused as the tester root, since
+/// anybody can sign with that key. The trust file that the bundle holds is made to say what the
+/// script would have written for that root, so that the root is the one fault.
 #[cfg(unix)]
 #[test]
-fn the_tester_flavour_refuses_what_a_tester_bundle_must_not_hold() {
-    if !script_can_run() {
-        return;
-    }
-    let key = fixture_key();
-    let refused = |bundle: &TesterBundle, extra: &[&str], fragments: &[&str], what: &str| {
-        // The generator's own check may refuse the bundle after it wrote the files; it is the
-        // files that this run needs.
-        let _ = bundle.run(&["--generate"]);
-        let outcome = bundle.run(extra);
-        assert!(
-            !outcome.status.success(),
-            "{what} is refused: {}",
-            said(&outcome)
-        );
-        for fragment in fragments {
-            assert!(
-                said(&outcome).contains(fragment),
-                "{what} is refused for the rule that names it: {}",
-                said(&outcome)
-            );
-        }
-    };
+fn a_tester_bundle_rooted_in_the_development_key_is_refused() {
+    require_script_programs();
+    let (key, development) = (fixture_key(), development_key());
+    let bundle = prepared_tester_bundle();
+    bundle.change_root(|role| role["keyids"] = serde_json::json!([development]));
+    let held = std::fs::read_to_string(&bundle.trust_out).expect("the trust file");
+    assert_eq!(
+        held.matches(&key).count(),
+        1,
+        "the trust file names the fixture's key once"
+    );
+    std::fs::write(&bundle.trust_out, held.replace(&key, &development)).expect("the trust file");
 
-    refused(
-        &tester_bundle(None, false),
-        &["--verify"],
-        &["names a key of the development set"],
-        "a bundle rooted in the development key",
+    let refused = bundle.run(&["--verify"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&[
+            "metadata/1.root.json names a key of the development set, which a tester bundle never trusts"
+        ]),
+        "it is refused for that and for nothing else"
     );
-    refused(
-        &tester_bundle(Some(&key), true),
-        &["--verify"],
-        &["outside the two agents'"],
-        "an index that lists a third package",
+}
+
+/// A tester bundle whose root names a key of the production set is refused. The script that is run
+/// is a copy whose production set holds the fixture's key, with the scan that it loads beside it:
+/// the committed script holds no production key yet.
+#[cfg(unix)]
+#[test]
+fn a_tester_bundle_rooted_in_a_production_key_is_refused() {
+    require_script_programs();
+    let mut bundle = prepared_tester_bundle();
+    let original = std::fs::read_to_string(repository().join("scripts/sync-bundled-plugins.sh"))
+        .expect("the script");
+    assert_eq!(
+        original.matches("production_root_keys=()").count(),
+        1,
+        "the script names its production set once"
     );
-    let bundle = tester_bundle(Some(&key), false);
-    refused(
-        &bundle,
-        &["--verify", "--release"],
-        &["a release trusts no tester bundle"],
-        "a tester bundle under --release",
+    let alone = tempfile::tempdir().expect("a directory");
+    std::fs::create_dir_all(alone.path().join("scripts")).expect("a directory");
+    bundle.script = alone.path().join("scripts/sync-bundled-plugins.sh");
+    std::fs::write(
+        &bundle.script,
+        original.replace(
+            "production_root_keys=()",
+            &format!("production_root_keys=(\"{}\")", fixture_key()),
+        ),
+    )
+    .expect("a copy of the script");
+    std::fs::copy(
+        repository().join("scripts/check-release-secrets.py"),
+        alone.path().join("scripts/check-release-secrets.py"),
+    )
+    .expect("the scan copies");
+
+    let refused = bundle.run(&["--verify"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&[
+            "metadata/1.root.json names a production key, which a tester bundle never trusts"
+        ]),
+        "it is refused for that and for nothing else"
     );
+}
+
+/// A tester bundle is refused under `--release`: a release trusts no tester bundle.
+#[cfg(unix)]
+#[test]
+fn a_tester_bundle_is_refused_under_release() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    let refused = bundle.run(&["--verify", "--release"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&["a release trusts no tester bundle, so --release refuses it"]),
+        "it is refused for that and for nothing else"
+    );
+}
+
+/// An index that lists a package of a third identifier is refused for both of what it breaks: the
+/// identifier outside the two agents', and the count of entries.
+#[cfg(unix)]
+#[test]
+fn an_index_that_lists_a_third_package_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    bundle.change_index(|entries| {
+        let mut other = entries[0].clone();
+        other["plugin_id"] = serde_json::json!("kalareach/example-declarative");
+        entries.push(other);
+    });
+
+    let refused = bundle.run(&["--verify"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&[
+            "targets/index.json lists 1 package identifier(s) outside the two agents'",
+            "targets/index.json lists 3 entries, and a tester bundle carries one for each of the two agents",
+        ]),
+        "it is refused for those two and for nothing else"
+    );
+}
+
+/// An index that lists two versions of one agent is refused by the count of its entries alone: the
+/// identifiers are the two agents', and the lock's version of each stands in the index.
+#[cfg(unix)]
+#[test]
+fn an_index_with_two_versions_of_one_agent_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    bundle.change_index(|entries| {
+        let mut other = entries[0].clone();
+        other["version"] = serde_json::json!("9.9.9");
+        entries.push(other);
+    });
+
+    let refused = bundle.run(&["--verify"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&[
+            "targets/index.json lists 3 entries, and a tester bundle carries one for each of the two agents"
+        ]),
+        "it is refused for the count and for nothing else"
+    );
+}
+
+/// A root key that the list of the tester roots does not hold is refused.
+#[cfg(unix)]
+#[test]
+fn a_root_key_that_the_list_of_roots_does_not_hold_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
     let other = bundle.list("other-roots.txt", &format!("{}\n", "cd".repeat(32)));
-    refused(
-        &bundle,
-        &["--verify", "--tester-roots", &other],
-        &["does not hold"],
-        "a root key that the list does not hold",
+
+    let refused = bundle.run(&["--verify", "--tester-roots", &other]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&[
+            "metadata/1.root.json names a root key that the list of the tester roots does not hold"
+        ]),
+        "it is refused for that and for nothing else"
     );
-    let lock: serde_json::Value = serde_json::from_str(&lock_text()).expect("a readable lock");
-    let development = lock["trust_root"]["key_ids"][0]
-        .as_str()
-        .expect("the committed root's key")
-        .to_owned();
-    let naming = bundle.list("development-roots.txt", &format!("{key}\n{development}\n"));
-    refused(
-        &bundle,
-        &["--verify", "--tester-roots", &naming],
-        &[
-            "the list of the tester roots",
-            "line 2 names a key of the development set",
-        ],
-        "a list that names a development key",
-    );
-    let broken = bundle.list("broken-roots.txt", &format!("{key}\nnot an identifier\n"));
-    refused(
-        &bundle,
-        &["--verify", "--tester-roots", &broken],
-        &["line 2 is neither blank, a comment nor one identifier"],
-        "a list that is not a list",
+}
+
+/// A list of the tester roots that names a development key is refused, whole, at the line that
+/// names it.
+#[cfg(unix)]
+#[test]
+fn a_list_of_roots_that_names_a_development_key_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    let naming = bundle.list(
+        "development-roots.txt",
+        &format!("{}\n{}\n", fixture_key(), development_key()),
     );
 
-    let development_flavour = std::process::Command::new("bash")
+    let refused = bundle.run(&["--verify", "--tester-roots", &naming]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        vec![format!(
+            "the list of the tester roots {naming} line 2 names a key of the development set"
+        )],
+        "it is refused for that and for nothing else"
+    );
+}
+
+/// A list of the tester roots that is not a list is refused, whole, at the line that is not one.
+#[cfg(unix)]
+#[test]
+fn a_list_of_roots_that_is_not_a_list_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    let broken = bundle.list(
+        "broken-roots.txt",
+        &format!("{}\nnot an identifier\n", fixture_key()),
+    );
+
+    let refused = bundle.run(&["--verify", "--tester-roots", &broken]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        vec![format!(
+            "the list of the tester roots {broken} line 2 is neither blank, a comment nor one identifier"
+        )],
+        "it is refused for that and for nothing else"
+    );
+}
+
+/// A list of the tester roots goes with `--verify` alone: a copy reads the list that the pinned
+/// commit carries, so the argument without it is refused before anything is read.
+#[cfg(unix)]
+#[test]
+fn the_roots_argument_without_verify_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    let list = bundle.list("roots.txt", &format!("{}\n", fixture_key()));
+
+    let refused = bundle.run(&["--tester-roots", &list]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        vec![
+            "--tester-roots belongs to --verify: a copy reads the list that the pinned commit carries"
+                .to_owned()
+        ],
+        "it is refused for that and for nothing else"
+    );
+}
+
+/// A flavour that is neither development nor tester is refused.
+#[cfg(unix)]
+#[test]
+fn an_unknown_flavour_is_refused() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+
+    let refused = bundle.run(&["--verify", "--flavour", "preview"]);
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        vec!["--flavour is development or tester, not preview".to_owned()],
+        "it is refused for that and for nothing else"
+    );
+}
+
+/// The development flavour takes no list of the tester roots.
+#[cfg(unix)]
+#[test]
+fn the_development_flavour_takes_no_list_of_tester_roots() {
+    require_script_programs();
+    let bundle = prepared_tester_bundle();
+    let list = bundle.list("roots.txt", &format!("{}\n", fixture_key()));
+
+    let refused = std::process::Command::new("bash")
         .arg(repository().join("scripts/sync-bundled-plugins.sh"))
-        .args(["--verify", "--tester-roots", &other])
+        .args(["--verify", "--tester-roots", &list])
         .current_dir(repository())
         .output()
         .expect("the script runs");
-    assert!(
-        !development_flavour.status.success()
-            && said(&development_flavour).contains("belongs to the tester flavour"),
-        "{}",
-        said(&development_flavour)
+    assert!(!refused.status.success(), "{}", said(&refused));
+    assert_eq!(
+        said_lines(&refused),
+        vec!["--tester-roots belongs to the tester flavour".to_owned()],
+        "it is refused for that and for nothing else"
     );
 }
