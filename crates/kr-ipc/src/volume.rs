@@ -267,9 +267,9 @@ mod uuid_reply {
     /// read. A call that fails gives no reply to bind to its mount, and the name that it asked may
     /// now reach another mount (`ENOENT` is what a mount that covers a folder above the name
     /// answers), so no error of the call says that a mount has no identity: only a reply that is
-    /// bound to its mount and whose returned set holds no UUID says so. A Mac with a local file
-    /// system that refuses the call therefore reads its table in part, and an entry whose volume is
-    /// absent reads "cannot check" there.
+    /// bound to its mount says so, where its returned set holds no UUID or its UUID is all zeros. A
+    /// Mac with a local file system that refuses the call therefore reads its table in part, and an
+    /// entry whose volume is absent reads "cannot check" there.
     pub(super) fn call_failed(error: io::Error) -> io::Error {
         io::Error::other(error)
     }
@@ -984,6 +984,38 @@ mod tests {
         assert!(
             matches!(&result, Err(error) if !super::has_no_identity(error)),
             "the root asked with the identifier of another mount is a failed read: {result:?}"
+        );
+    }
+
+    /// The real call's error branch: the identity at a name that does not exist is a failed read, and
+    /// the system's error for a missing name stays inside it. On macOS only: the name lies in the
+    /// temporary folder, the case never makes it, writes nothing and starts no process, and asks with
+    /// an identifier of zeros (no reply is read, so no identifier is compared).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_real_call_at_a_name_that_does_not_exist_is_a_failed_read_that_keeps_the_systems_error() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let missing = std::env::temp_dir().join(format!(
+            "kr-ipc-volume-case-{}-never-made",
+            std::process::id()
+        ));
+        let name = std::ffi::CString::new(missing.as_os_str().as_bytes())
+            .expect("a path with no zero byte");
+        let error = super::platform::uuid_at_root(&name, [0; 8])
+            .expect_err("a name that does not exist has no identity to read");
+        assert!(
+            !super::has_no_identity(&error),
+            "an error of the call is a failed read, not a mount with no identity: {error:?}"
+        );
+        let kept = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<std::io::Error>())
+            .and_then(std::io::Error::raw_os_error);
+        assert_eq!(
+            kept,
+            Some(libc::ENOENT),
+            "the system's error for a missing name stays inside the failed read: {error:?}"
         );
     }
 
