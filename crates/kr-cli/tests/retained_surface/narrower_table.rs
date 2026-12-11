@@ -1173,8 +1173,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "dismiss",
                 kinds: &[SightKind::Target],
-                now: "e4a0d6d40fc14ff7b08ee5bb5845d750af588a10bca106a273a33e6a3074dfa8",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+                now: "3a3ed81752a94a0640849557bdc7c7bae442258f43c3d2019f1685deb0aa37b1",
+                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance. The name now holds two functions: the dismissal of a kept answer, as before, and the dismissal of a quiet link item, which builds no request of its own and ends the item through `questions::cancel`, whose request is `question.cancel` on the question's own target, so the added one names none of the six and sets no application instance.",
             },
             Account {
                 krate: "companion_tauri",
