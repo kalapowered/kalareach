@@ -112,6 +112,28 @@ export type DeviceId = string
  */
 export type AuthorityRevision = string
 /**
+ * Whether the admissions in force let new bindings use an installation, without the free text a
+ * device reads in `plugin.list`.
+ */
+export type AgentAdmission =
+  | {
+      state: 'admitted'
+    }
+  | {
+      /**
+       * Why, as a kind a program can act on.
+       */
+      reason:
+        | 'disabled'
+        | 'revoked'
+        | 'not_allowed'
+        | 'unsupported'
+        | 'incomplete'
+        | 'past_a_limit'
+        | 'unrecordable'
+      state: 'left_out'
+    }
+/**
  * The upstream agent's current turn identifier, where available.
  */
 export type AgentTurnId = string
@@ -2222,6 +2244,10 @@ export type ProcessRole = 'root' | 'backend' | 'descendant'
  */
 export type ProcessStanding = 'running' | 'ended' | 'unknown'
 /**
+ * What the look for one package's programs came to.
+ */
+export type ProgramLookup = 'found' | 'not_found' | 'unknown'
+/**
  * One directory the owner authorised for repository work.
  */
 export type ProjectLocationId = string
@@ -2641,6 +2667,10 @@ export type RootEditorFenceResult =
   | {
       refused: FenceRefusal
     }
+/**
+ * Where the search path of a record came from.
+ */
+export type SearchPathSource = 'kr_command'
 /**
  * Why a host is not running description inference now.
  */
@@ -3390,6 +3420,7 @@ export interface KalaReachProtocol {
   action_token_claim?: ActionTokenClaim
   action_window?: ActionWindow
   actor_envelope?: ActorEnvelope
+  agent_admission?: AgentAdmission
   agent_approval_inspect_params?: AgentApprovalInspectParams
   agent_approval_inspect_result?: AgentApprovalInspectResult
   agent_approval_respond_params?: AgentApprovalRespondParams
@@ -3410,6 +3441,7 @@ export interface KalaReachProtocol {
   agent_instances_params?: AgentInstancesParams
   agent_instances_result?: AgentInstancesResult
   agent_mutation_result?: AgentMutationResult1
+  agent_program?: AgentProgram
   agent_prompt_params?: AgentPromptParams
   agent_resource_cause?: AgentResourceCause
   agent_resource_content_class?: AgentResourceContentClass
@@ -3652,6 +3684,8 @@ export interface KalaReachProtocol {
   history_page_result?: HistoryPageResult
   history_times_params?: HistoryTimesParams
   history_times_result?: HistoryTimesResult
+  host_agent_programs_list_params?: HostAgentProgramsListParams
+  host_agent_programs_list_result?: HostAgentProgramsListResult
   host_checkpoint?: HostCheckpoint
   host_clock_establish_params?: HostClockEstablishParams
   host_clock_establish_result?: HostClockEstablishResult
@@ -3659,6 +3693,8 @@ export interface KalaReachProtocol {
   host_info_result?: HostInfoResult
   host_policy_confirm_params?: HostPolicyConfirmParams
   host_policy_confirm_result?: HostPolicyConfirmResult
+  host_search_path_report_params?: HostSearchPathReportParams
+  host_search_path_report_result?: HostSearchPathReportResult
   host_selection?: HostSelection
   host_stop_params?: HostStopParams
   host_stop_result?: HostStopResult
@@ -3899,6 +3935,7 @@ export interface KalaReachProtocol {
   process_listing?: ProcessListing
   process_role?: ProcessRole
   process_standing?: ProcessStanding
+  program_lookup?: ProgramLookup
   project_adopt_params?: ProjectAdoptParams
   project_adopt_result?: ProjectAdoptResult
   project_clone_params?: ProjectCloneParams
@@ -4000,6 +4037,8 @@ export interface KalaReachProtocol {
   run_tests_params?: RunTestsParams
   sealed_envelope?: SealedEnvelope
   sealed_recovery_bundle?: SealedRecoveryBundle
+  search_path_record?: SearchPathRecord
+  search_path_source?: SearchPathSource
   semantic_change?: SemanticChange
   semantic_continuation?: SemanticContinuation
   service_request_signature?: ServiceRequestSignature
@@ -5923,6 +5962,78 @@ export interface AgentMutationResult1 {
    * The upstream's own identifier for it, where the upstream gave one.
    */
   upstream_request_id: UpstreamRequestId | null
+}
+/**
+ * One agent package and what stands of it on this host.
+ */
+export interface AgentProgram {
+  /**
+   * Whether the admissions in force let new bindings use the installation; null where the
+   * package is not installed or the admissions could not be read.
+   */
+  admission: AgentAdmission | null
+  /**
+   * The id of the catalogue the compiled generation is installed from, as `plugin.install`
+   * takes it; null where the compiled generation does not hold the package.
+   */
+  build_catalogue_id: string | null
+  /**
+   * The package hash of that release, as `plugin.install` takes it; null where the compiled
+   * generation does not hold the package. It is the hash of the compiled generation's release,
+   * and not of a release installed here.
+   */
+  build_package_digest: string | null
+  /**
+   * The version of the release the compiled generation holds, as `plugin.install` takes it; null
+   * where the compiled generation does not hold the package.
+   */
+  build_version: string | null
+  /**
+   * The word a person types to start the agent, where the package gives one.
+   */
+  command: string | null
+  /**
+   * Whether the installation is enabled.
+   */
+  enabled: boolean
+  /**
+   * Whether the package generation compiled into this build holds the package, so that it can
+   * be installed here.
+   */
+  in_this_build: boolean
+  /**
+   * Whether the package is installed here.
+   */
+  installed: boolean
+  /**
+   * What a session created now gets of the package's command integration.
+   */
+  integration:
+    | 'on'
+    | 'off'
+    | 'not_granted'
+    | 'none_declared'
+    | 'not_admitted'
+    | 'unreadable'
+    | 'conflict'
+    | 'not_installed'
+    | 'unknown'
+  /**
+   * Whether the installation holds the grant the package's command integration needs.
+   */
+  integration_grant_held: boolean
+  /**
+   * The name the package gives the agent.
+   */
+  label: string
+  /**
+   * A plugin identifier from its manifest.
+   */
+  plugin_id: string
+  /**
+   * What the look for the package's programs came to.
+   */
+  program: 'found' | 'not_found' | 'unknown'
 }
 /**
  * Parameters of `agent.prompt.submit` and `agent.prompt.queue`.
@@ -19407,6 +19518,46 @@ export interface OutputTime {
   to_cursor: string
 }
 /**
+ * The parameters of `host.agent_programs.list`. There are none.
+ */
+export interface HostAgentProgramsListParams {}
+/**
+ * The result of `host.agent_programs.list`: where the host looked, and each agent package with
+ * what the look found and what stands of the package.
+ *
+ * This is the only type here that carries read-only metadata, so a later release may add an
+ * optional member to it without a change of level.
+ */
+export interface HostAgentProgramsListResult {
+  /**
+   * The agent packages, in the order of their identifiers.
+   */
+  packages: AgentProgram[]
+  /**
+   * The search path record the look used; null where none stands and the look used the
+   * daemon's own search path.
+   */
+  search_path: SearchPathRecord | null
+  /**
+   * Whether this build trusts a signing root at all. A build that trusts none installs nothing
+   * from its compiled generation.
+   */
+  trusts_a_signing_root: boolean
+}
+/**
+ * The record of the search path the daemon holds, without its directories.
+ */
+export interface SearchPathRecord {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  age_seconds: string
+  /**
+   * Where the record came from.
+   */
+  source: 'kr_command'
+}
+/**
  * The parameters of `host.clock.establish`.
  *
  * There are none: what the owner confirmed is the digest of [`CLOCK_PURPOSE`], and the effect is
@@ -20005,6 +20156,30 @@ export interface HostPolicyConfirmResult {
    * made again after one that ended it: the host keeps no record of the call.
    */
   lifted: boolean
+}
+/**
+ * The parameters of `host.search_path.report`.
+ */
+export interface HostSearchPathReportParams {
+  /**
+   * The directories of the person's search path in the order they are searched: at most 256, and
+   * at most 16,384 bytes in all. An empty or relative entry is dropped; a report over either
+   * bound is refused whole.
+   */
+  directories: string[]
+}
+/**
+ * The result of `host.search_path.report`.
+ */
+export interface HostSearchPathReportResult {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  dropped: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  kept: string
 }
 /**
  * `host.stop` parameters.
@@ -21352,6 +21527,8 @@ export interface MethodEntry {
     | 'backup.bundle.write'
     | 'host.update.handover'
     | 'host.stop'
+    | 'host.search_path.report'
+    | 'host.agent_programs.list'
     | 'description.setup'
     | 'description.configure'
     | 'description.download'
@@ -30913,6 +31090,8 @@ export interface ServiceRequestPayload {
     | 'backup.bundle.write'
     | 'host.update.handover'
     | 'host.stop'
+    | 'host.search_path.report'
+    | 'host.agent_programs.list'
     | 'description.setup'
     | 'description.configure'
     | 'description.download'
