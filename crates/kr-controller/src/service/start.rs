@@ -300,7 +300,15 @@ impl Controller {
     /// Returns an error when another daemon owns the environment, the registry cannot be opened,
     /// or the controller identity is missing.
     pub async fn start(setup: ControllerSetup) -> Result<Arc<Self>> {
-        Self::start_with(setup, Clocks::system(), Arc::new(RealTimer), None, None).await
+        Self::start_with(
+            setup,
+            Clocks::system(),
+            Arc::new(RealTimer),
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// Starts the daemon on the clocks a test gives it, by the same path [`Self::start`] takes on
@@ -311,7 +319,7 @@ impl Controller {
     /// As [`Self::start`].
     #[cfg(feature = "testing")]
     pub async fn start_on_clocks(setup: ControllerSetup, clocks: Clocks) -> Result<Arc<Self>> {
-        Self::start_with(setup, clocks, Arc::new(RealTimer), None, None).await
+        Self::start_with(setup, clocks, Arc::new(RealTimer), None, None, None).await
     }
 
     /// Starts the daemon with the wait between the passes of its backup carrier in the hands of
@@ -325,7 +333,7 @@ impl Controller {
         setup: ControllerSetup,
         timer: Arc<dyn Timer>,
     ) -> Result<Arc<Self>> {
-        Self::start_with(setup, Clocks::system(), timer, None, None).await
+        Self::start_with(setup, Clocks::system(), timer, None, None, None).await
     }
 
     /// Starts the daemon on the clocks a test gives it, with the waits of its carriers in the hands
@@ -340,12 +348,13 @@ impl Controller {
         clocks: Clocks,
         timer: Arc<dyn Timer>,
     ) -> Result<Arc<Self>> {
-        Self::start_with(setup, clocks, timer, None, None).await
+        Self::start_with(setup, clocks, timer, None, None, None).await
     }
 
     /// As [`Self::start_on_clocks_and_timer`], with the waits of the reader of the host's own
-    /// mailbox in the hands of `mailbox_timer` and the waits of the reader of the signed release
-    /// matrix in the hands of `release_matrix_timer`, and not of `timer`.
+    /// mailbox in the hands of `mailbox_timer`, the waits of the reader of the signed release
+    /// matrix in the hands of `release_matrix_timer`, and the waits of the keeper that lists this
+    /// computer in the account in the hands of `machine_listing_timer`, and not of `timer`.
     ///
     /// A suite that holds the carriers' waits and reads the order they were asked for in has no
     /// use for the waits of a task it is not about, and gives that task a timer of its own, which
@@ -361,6 +370,7 @@ impl Controller {
         timer: Arc<dyn Timer>,
         mailbox_timer: Arc<dyn Timer>,
         release_matrix_timer: Arc<dyn Timer>,
+        machine_listing_timer: Arc<dyn Timer>,
     ) -> Result<Arc<Self>> {
         Self::start_with(
             setup,
@@ -368,6 +378,7 @@ impl Controller {
             timer,
             Some(mailbox_timer),
             Some(release_matrix_timer),
+            Some(machine_listing_timer),
         )
         .await
     }
@@ -378,6 +389,7 @@ impl Controller {
         timer: Arc<dyn Timer>,
         mailbox_timer: Option<Arc<dyn Timer>>,
         release_matrix_timer: Option<Arc<dyn Timer>>,
+        machine_listing_timer: Option<Arc<dyn Timer>>,
     ) -> Result<Arc<Self>> {
         // The start is a long chain of steps, and its state is large. It is kept on the heap, so
         // that a caller that polls it from a small stack, as a test's thread is, does not hold it.
@@ -388,13 +400,14 @@ impl Controller {
             timer,
             mailbox_timer,
             release_matrix_timer,
+            machine_listing_timer,
         ))
         .await
     }
 
     /// The one start, with the schedule its debt pass keeps, the timer its carriers wait by and
-    /// the timers the reader of the host's own mailbox and the reader of the signed release matrix
-    /// wait by, when they are others.
+    /// the timers the reader of the host's own mailbox, the reader of the signed release matrix and
+    /// the keeper that lists this computer in the account wait by, when they are others.
     pub(super) async fn start_passing(
         setup: ControllerSetup,
         clocks: Clocks,
@@ -402,6 +415,7 @@ impl Controller {
         timer: Arc<dyn Timer>,
         mailbox_timer: Option<Arc<dyn Timer>>,
         release_matrix_timer: Option<Arc<dyn Timer>>,
+        machine_listing_timer: Option<Arc<dyn Timer>>,
     ) -> Result<Arc<Self>> {
         let Clocks {
             continuous: clock,
@@ -1166,7 +1180,7 @@ impl Controller {
             &account,
             &device_keys.authorisation,
             &Self::outbound_of(&started)?,
-            Arc::clone(&timer),
+            machine_listing_timer.unwrap_or_else(|| Arc::clone(&timer)),
             Arc::clone(&machine_listing_record),
         );
         // The mailbox this host reads: a remote owner's announcement that the authority feed
