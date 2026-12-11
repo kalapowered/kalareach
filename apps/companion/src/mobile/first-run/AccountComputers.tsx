@@ -112,8 +112,10 @@ export function AccountComputers({
       case 'signed_in': {
         note = view.outcome
         const read = listed.read
-        // A read that has answered is what the screen says, whatever the sign-in's flag says; the
-        // flag speaks only while the read has not answered, and for an answer of no scope.
+        // An answer that says the service lists no computers, or that the read did not work, is what
+        // the screen says, whatever the sign-in's flag says. Otherwise a flag that says the sign-in
+        // may not read the list wins, over a list as well as before any answer, as does an answer of
+        // no scope.
         if (read?.state === 'not_offered') {
           shown = {
             key: 'not-offered',
