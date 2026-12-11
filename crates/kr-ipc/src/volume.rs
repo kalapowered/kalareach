@@ -172,25 +172,94 @@ fn require_local(flags: u32, local: u32) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-use libc::{EINVAL, ENOTSUP};
-
-/// The numbers of these two errors in macOS's header. Only the tests of the other platforms compile
-/// [`offers_no_uuid`], and they run it over these numbers.
-#[cfg(all(test, not(target_os = "macos")))]
-const EINVAL: i32 = 22;
-#[cfg(all(test, not(target_os = "macos")))]
-const ENOTSUP: i32 = 45;
-
-/// Whether `raw`, the number of the error that the query for a mount's UUID failed with, says that
-/// the volume offers no UUID: `ENOTSUP` where the volume does not support the query, and `EINVAL`
-/// where it answers no volume attribute at all, as the device file system does. The attributes the
-/// query asks for are fixed and valid and its path is a mount's root, so `EINVAL` leaves only a
-/// mount that went between the two calls, which has no identity to give either. Any other number,
-/// or none, is a read that failed.
+/// The reply to the macOS query for a mount's UUID, and the reader of its bytes. The query asks for
+/// the returned set, which says which attributes the reply holds, for the identifier of the file
+/// system that answered, and for the UUID. `getattrlist` writes them in this order, each at a
+/// four-byte boundary, and leaves out an attribute that the returned set does not hold:
+///
+/// - bytes 0 to 3: the length of the reply. It is not read: it is 48 for the device file system
+///   too, whose reply holds no UUID.
+/// - bytes 4 to 23: the returned set, five words: the common, volume, directory, file and fork
+///   attributes that the reply holds.
+/// - bytes 24 to 31: the identifier of the file system, two words, where the common word holds
+///   [`FSID_BIT`].
+/// - bytes 32 to 47: the UUID, where the volume word holds [`UUID_BIT`]. It starts at byte 32 where
+///   the reply holds the identifier, which the reader requires before it reads the UUID.
+///
+/// The words are in the byte order of the machine, as the system writes them. No `libc` name is
+/// used here, so that the tests of every platform compile the reader.
 #[cfg(any(test, target_os = "macos"))]
-fn offers_no_uuid(raw: Option<i32>) -> bool {
-    matches!(raw, Some(EINVAL | ENOTSUP))
+mod uuid_reply {
+    use std::io;
+
+    use super::VolumeId;
+
+    /// The size of a reply that holds everything the query asks for.
+    pub(super) const SIZE: usize = 48;
+    /// The bit of the identifier of the file system in the returned set's common word
+    /// (`ATTR_CMN_FSID`).
+    pub(super) const FSID_BIT: u32 = 0x0000_0004;
+    /// The bit of the UUID in the returned set's volume word (`ATTR_VOL_UUID`).
+    pub(super) const UUID_BIT: u32 = 0x0004_0000;
+    /// Where the returned set's common word and its volume word start.
+    const COMMON_AT: usize = 4;
+    const VOLUME_AT: usize = 8;
+    /// The end of the fixed part (the length and the returned set), where the identifier starts.
+    const FIXED: usize = 24;
+    /// Where the UUID starts, after the identifier of eight bytes.
+    const UUID_AT: usize = FIXED + 8;
+
+    /// The UUID that the bytes of `reply` hold, where `mount` is the eight bytes of the identifier
+    /// of the file system that was asked.
+    ///
+    /// The returned set says what the reply holds. The identifier is read only where the common
+    /// word holds its bit, and it must equal `mount`: a reply of another mount is a failed read,
+    /// whether it holds a UUID or not. The UUID is read only where the volume word holds its bit.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Unsupported` where the returned set holds no UUID, and `InvalidData` where the UUID
+    /// is all zeros: the volume has no identity to give ([`super::has_no_identity`]). Any other
+    /// error is a failed read: a reply shorter than its fixed part or than its returned set says,
+    /// a returned set with no identifier, or an identifier that is not `mount`'s.
+    pub(super) fn read(reply: &[u8], mount: [u8; 8]) -> io::Result<VolumeId> {
+        let short = || io::Error::other("the reply is shorter than its returned set says");
+        let word = |at: usize| {
+            reply
+                .get(at..at + 4)
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .map(u32::from_ne_bytes)
+                .ok_or_else(short)
+        };
+        if reply.len() < FIXED {
+            return Err(io::Error::other("the reply is shorter than its fixed part"));
+        }
+        let common = word(COMMON_AT)?;
+        let volume = word(VOLUME_AT)?;
+        if common & FSID_BIT == 0 {
+            return Err(io::Error::other(
+                "the reply holds no identifier of the file system",
+            ));
+        }
+        let identifier = reply.get(FIXED..FIXED + 8).ok_or_else(short)?;
+        if identifier != mount {
+            return Err(io::Error::other(
+                "the reply is of another mount than the one asked for",
+            ));
+        }
+        if volume & UUID_BIT == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the volume has no UUID to read",
+            ));
+        }
+        let uuid = reply
+            .get(UUID_AT..UUID_AT + 16)
+            .and_then(|bytes| <[u8; 16]>::try_from(bytes).ok())
+            .ok_or_else(short)?;
+        let text = uuid::Uuid::from_bytes(uuid).hyphenated().to_string();
+        VolumeId::new(&text).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+    }
 }
 
 /// The identities that the reads of the mounts gave, and whether every read gave an answer: an
@@ -638,19 +707,41 @@ mod platform {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::Path;
 
+    use super::uuid_reply;
     use super::{Mounted, VolumeId};
 
-    /// What `getattrlist` returns for the volume's UUID: its own length, then the sixteen bytes.
-    #[repr(C)]
-    struct Reply {
-        length: u32,
-        uuid: [u8; 16],
+    // The reply that the reader of `uuid_reply` expects, against the system's own types.
+    const _: () = {
+        assert!(uuid_reply::FSID_BIT == libc::ATTR_CMN_FSID);
+        assert!(uuid_reply::UUID_BIT == libc::ATTR_VOL_UUID);
+        assert!(
+            uuid_reply::SIZE
+                == size_of::<u32>()
+                    + size_of::<libc::attribute_set_t>()
+                    + size_of::<libc::fsid_t>()
+                    + size_of::<libc::uuid_t>()
+        );
+    };
+
+    /// The bytes of a reply, aligned to the words that the system writes into them.
+    #[repr(C, align(4))]
+    struct Reply([u8; uuid_reply::SIZE]);
+
+    /// The eight bytes of a file system's identifier. `libc` keeps the two words of `fsid_t`
+    /// private.
+    fn fsid_bytes(identifier: libc::fsid_t) -> [u8; 8] {
+        // SAFETY: an `fsid_t` is two 32-bit integers with no padding, and any eight bytes are an
+        // array of bytes.
+        unsafe { std::mem::transmute::<libc::fsid_t, [u8; 8]>(identifier) }
     }
 
-    /// The folder that the volume `path` is on is mounted at, and the flags of that mount. The
-    /// attributes of a volume are answered only for the volume's root: asked at any other path, the
-    /// call fails with `EINVAL`.
-    fn mount_point_of(path: &CStr) -> io::Result<(CString, u32)> {
+    /// The name that the mount of the volume `path` is on was recorded under, the flags of that
+    /// mount, and the identifier of its file system, all from one `statfs` answer. The name is a
+    /// recorded one, not a root at the time of the query: a mount made later can cover it, and a
+    /// query by that name then reaches the other mount; a mount that went leaves a folder, and some
+    /// systems answer a query at a folder below a root for the volume that holds it. The identifier
+    /// tells these answers from the mount's own ([`uuid_at_root`]).
+    pub(super) fn mount_point_of(path: &CStr) -> io::Result<(CString, u32, [u8; 8])> {
         // SAFETY: a `statfs` is plain integers and character arrays, for which all zeros is a
         // valid value.
         let mut found = unsafe { std::mem::zeroed::<libc::statfs>() };
@@ -662,7 +753,7 @@ mod platform {
         }
         // SAFETY: the name is a terminated string inside the entry, which the call filled.
         let root = unsafe { CStr::from_ptr(found.f_mntonname.as_ptr()) }.to_owned();
-        Ok((root, found.f_flags))
+        Ok((root, found.f_flags, fsid_bytes(found.f_fsid)))
     }
 
     /// The flag of a mount that is local.
@@ -671,27 +762,29 @@ mod platform {
     pub(super) fn volume_of(path: &Path) -> io::Result<VolumeId> {
         let path = CString::new(path.as_os_str().as_bytes())
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let (root, flags) = mount_point_of(&path)?;
+        let (root, flags, mount) = mount_point_of(&path)?;
         // The table of mounts holds local mounts only, and so does a folder's own identity.
         super::require_local(flags, LOCAL)?;
-        uuid_at_root(&root)
+        uuid_at_root(&root, mount)
     }
 
-    /// The UUID of the volume whose root is the folder `root`.
-    fn uuid_at_root(root: &CStr) -> io::Result<VolumeId> {
+    /// The UUID of the volume whose root is the folder `root`, where `mount` is the eight bytes of
+    /// the identifier of the file system of the mount that `root` names. One call asks for the
+    /// returned set, the identifier of the file system that answers and the UUID. The reader
+    /// ([`uuid_reply::read`]) takes the UUID only where the returned set holds it, and only from a
+    /// reply whose identifier is `mount`: a name that another mount now covers reaches that mount,
+    /// and the read fails.
+    pub(super) fn uuid_at_root(root: &CStr, mount: [u8; 8]) -> io::Result<VolumeId> {
         let mut wanted = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
             reserved: 0,
-            commonattr: 0,
+            commonattr: libc::ATTR_CMN_RETURNED_ATTRS | libc::ATTR_CMN_FSID,
             volattr: libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID,
             dirattr: 0,
             fileattr: 0,
             forkattr: 0,
         };
-        let mut reply = Reply {
-            length: 0,
-            uuid: [0; 16],
-        };
+        let mut reply = Reply([0; uuid_reply::SIZE]);
         // SAFETY: the root is a valid C string for the whole call. The attribute list is a live
         // local of the type the call reads, and the reply is a live local of the size passed with
         // it, which the call fills and never writes past.
@@ -706,21 +799,15 @@ mod platform {
         };
         if status != 0 {
             let error = io::Error::last_os_error();
-            // A volume that offers no UUID is no failed read; any other error is.
-            return Err(if super::offers_no_uuid(error.raw_os_error()) {
+            // A volume that refuses the query offers no UUID: that is no failed read. Any other
+            // error, `EINVAL` too, is one.
+            return Err(if error.raw_os_error() == Some(libc::ENOTSUP) {
                 io::Error::new(io::ErrorKind::Unsupported, "the volume has no UUID to read")
             } else {
                 error
             });
         }
-        if usize::try_from(reply.length).ok() != Some(size_of::<Reply>()) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the volume has no UUID to read",
-            ));
-        }
-        let text = uuid::Uuid::from_bytes(reply.uuid).hyphenated().to_string();
-        VolumeId::new(&text).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+        uuid_reply::read(&reply.0, mount)
     }
 
     pub(super) fn mounted_volumes() -> io::Result<Mounted> {
@@ -746,7 +833,10 @@ mod platform {
         // for as long as its server stays silent, and a folder on one carries no identity that a
         // later start could find again. Only the local mounts are read.
         // A mount whose read failed for another reason than having no UUID leaves the table in
-        // part. Each mount is one volume here.
+        // part. Each row is read through its recorded name and bound to its own mount by the
+        // identifier of the row, so of two rows at one path, or of a row that a later mount covers,
+        // the one that is not on top reaches the other mount and fails the binding: the table is
+        // read in part. A row that gives a UUID is one volume here.
         let (volumes, every_mount_read) = super::identities_of(
             mounts
                 .iter()
@@ -755,7 +845,7 @@ mod platform {
                     // SAFETY: the name is a terminated string inside the entry, which the call
                     // filled.
                     let name = unsafe { CStr::from_ptr(mount.f_mntonname.as_ptr()) };
-                    uuid_at_root(name)
+                    uuid_at_root(name, fsid_bytes(mount.f_fsid))
                 }),
         );
         Ok(Mounted::new(volumes, whole && every_mount_read))
@@ -801,8 +891,9 @@ mod tests {
     }
 
     /// A folder that is not the root of its volume has the volume's identity, and the list of
-    /// mounted volumes holds it. On macOS only: the platform answers a volume's attributes at the
-    /// volume's root alone, and the folder of the temporary files is deep inside the data volume.
+    /// mounted volumes holds it. On macOS only: the folder of the temporary files is deep inside the
+    /// data volume, and the query is made at the name that `statfs` gives the mount, not at the
+    /// folder.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_folder_below_the_root_of_its_volume_has_the_identity_the_list_of_mounts_holds() {
@@ -851,8 +942,9 @@ mod tests {
         }
     }
 
-    /// The mount of the device file system answers no volume attribute, so it has no identity to
-    /// give. On macOS only: the case asks the system's own mount at `/dev`.
+    /// The mount of the device file system answers the query with its identifier and no UUID: its
+    /// returned set holds no UUID's bit, so it has no identity to give. On macOS only: the case asks
+    /// the system's own mount at `/dev`.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_mount_of_the_device_file_system_has_no_identity() {
@@ -864,32 +956,129 @@ mod tests {
         );
     }
 
-    /// A volume that answers the query for its UUID with `EINVAL` (the device file system does) or
-    /// `ENOTSUP` has none to read; any other error, or one with no number, is a read that failed.
-    /// Every platform runs it, over the numbers of macOS's header.
+    /// A query that reaches another mount than the one it was asked for is a failed read, not a
+    /// mount with no identity. On macOS only: the root `/` is asked with the identifier of the
+    /// mount at `/dev`, and, as the control, with its own.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn a_volume_that_answers_invalid_or_unsupported_has_no_uuid_and_any_other_error_is_a_failed_read()
-     {
-        const EPERM: i32 = 1;
-        const ENOENT: i32 = 2;
-        const EIO: i32 = 5;
-        const EACCES: i32 = 13;
-        const EBUSY: i32 = 16;
-        for number in [super::EINVAL, super::ENOTSUP] {
-            assert!(
-                super::offers_no_uuid(Some(number)),
-                "error {number} says the volume offers no UUID"
-            );
-        }
-        for number in [EACCES, EPERM, EIO, EBUSY, ENOENT] {
-            assert!(
-                !super::offers_no_uuid(Some(number)),
-                "error {number} is a failed read"
-            );
-        }
+    fn a_query_that_reaches_another_mount_than_its_row_is_a_failed_read() {
+        let (_, _, device) = super::platform::mount_point_of(c"/dev").expect("the mount at /dev");
+        let (root, _, own) = super::platform::mount_point_of(c"/").expect("the mount at /");
         assert!(
-            !super::offers_no_uuid(None),
-            "an error with no number is a failed read"
+            super::platform::uuid_at_root(&root, own).is_ok(),
+            "control: the root asked with its own identifier gives its UUID"
+        );
+        let result = super::platform::uuid_at_root(&root, device);
+        assert!(
+            matches!(&result, Err(error) if !super::has_no_identity(error)),
+            "the root asked with the identifier of another mount is a failed read: {result:?}"
+        );
+    }
+
+    /// The reader of the reply to the query for a mount's UUID: the returned set says what the
+    /// reply holds, and the identifier in the reply must be the mount's own, whether the reply
+    /// holds a UUID or not. Every platform runs it, over bytes that it builds.
+    #[test]
+    fn a_reply_gives_its_uuid_only_where_its_returned_set_holds_it_and_only_for_its_own_mount() {
+        use super::uuid_reply::{FSID_BIT, SIZE, UUID_BIT};
+
+        const MOUNT: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+        const UUID: [u8; 16] = [
+            0x5c, 0x1f, 0x0a, 0x52, 0x9b, 0x1e, 0x4a, 0x77, 0x8d, 0x2f, 0x0c, 0x3d, 0x5e, 0x6f,
+            0x7a, 0x81,
+        ];
+        // Bits of the returned set's words that the query does not read.
+        const OTHER: u32 = 0x8000_0000;
+        // The reply as the system lays it out: the length (48, whatever the returned set holds),
+        // the returned set (its common and volume words, then three words of zeros), the
+        // identifier and the UUID.
+        let reply = |common: u32, volume: u32, identifier: [u8; 8], uuid: [u8; 16]| {
+            let mut bytes = u32::try_from(SIZE).expect("a size").to_ne_bytes().to_vec();
+            for word in [common, volume, 0, 0, 0] {
+                bytes.extend_from_slice(&word.to_ne_bytes());
+            }
+            bytes.extend_from_slice(&identifier);
+            bytes.extend_from_slice(&uuid);
+            assert_eq!(bytes.len(), SIZE, "the reply is as long as the query's");
+            bytes
+        };
+        let read = |bytes: &[u8]| super::uuid_reply::read(bytes, MOUNT);
+        let failed = |bytes: &[u8], what: &str| {
+            let result = read(bytes);
+            assert!(
+                matches!(&result, Err(error) if !super::has_no_identity(error)),
+                "{what} is a failed read: {result:?}"
+            );
+        };
+        let no_identity = |bytes: &[u8], kind: std::io::ErrorKind, what: &str| {
+            let result = read(bytes);
+            assert!(
+                matches!(&result, Err(error) if error.kind() == kind && super::has_no_identity(error)),
+                "{what} has no identity, of the kind {kind:?}: {result:?}"
+            );
+        };
+
+        let whole = reply(FSID_BIT | OTHER, UUID_BIT | OTHER, MOUNT, UUID);
+        assert_eq!(
+            read(&whole).expect("the UUID of its own mount").as_str(),
+            "5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81",
+            "control: a reply that holds both reads"
+        );
+
+        // The UUID's bit decides: the bytes are there, and the returned set does not hold them.
+        let unsupported = std::io::ErrorKind::Unsupported;
+        no_identity(
+            &reply(FSID_BIT, OTHER, MOUNT, UUID),
+            unsupported,
+            "a reply whose returned set holds no UUID",
+        );
+        no_identity(
+            &reply(FSID_BIT, 0, MOUNT, [0; 16]),
+            unsupported,
+            "a reply with no UUID and no bytes of one",
+        );
+
+        // The identifier's bit decides too, and a reply with none is of no known mount.
+        failed(
+            &reply(OTHER, UUID_BIT, MOUNT, UUID),
+            "a reply whose returned set holds no identifier",
+        );
+        failed(
+            &reply(0, OTHER, MOUNT, UUID),
+            "a reply with no identifier and no UUID",
+        );
+
+        // The binding: an identifier that differs in either word, with or without a UUID.
+        let first_word = [9, 2, 3, 4, 5, 6, 7, 8];
+        let second_word = [1, 2, 3, 4, 5, 6, 7, 9];
+        for other in [first_word, second_word] {
+            failed(
+                &reply(FSID_BIT, UUID_BIT, other, UUID),
+                &format!("a reply of the mount {other:?} that holds a UUID"),
+            );
+            failed(
+                &reply(FSID_BIT, OTHER, other, UUID),
+                &format!("a reply of the mount {other:?} that holds none"),
+            );
+        }
+
+        // A reply that ends before what its returned set says it holds.
+        failed(&[], "an empty reply");
+        failed(&whole[..23], "a reply shorter than its fixed part");
+        failed(&whole[..24], "a reply that ends before its identifier");
+        failed(&whole[..31], "a reply with half an identifier");
+        failed(&whole[..47], "a reply with part of a UUID");
+        no_identity(
+            &reply(FSID_BIT, OTHER, MOUNT, UUID)[..32],
+            unsupported,
+            "a reply that ends after the identifier and holds no UUID",
+        );
+
+        // A UUID of all zeros is no identity, as everywhere else.
+        no_identity(
+            &reply(FSID_BIT, UUID_BIT, MOUNT, [0; 16]),
+            std::io::ErrorKind::InvalidData,
+            "a reply whose UUID is all zeros",
         );
     }
 
