@@ -169,7 +169,9 @@ impl Record {
                      service          TEXT NOT NULL,
                      first_sent_ms    INTEGER NOT NULL CHECK (first_sent_ms >= 0),
                      last_sent_ms     INTEGER NOT NULL CHECK (last_sent_ms >= 0),
-                     last_result      TEXT CHECK (last_result IN ('listed', 'removed', 'full')),
+                     last_result      TEXT CHECK (
+                         last_result IN ('listed', 'removed', 'full', 'sign-in-refused')
+                     ),
                      last_accepted_ms INTEGER CHECK (last_accepted_ms >= 0)
                  );",
             )
@@ -462,6 +464,57 @@ mod tests {
             Some(11),
             "a refusal accepts nothing and leaves the last acceptance as it was"
         );
+    }
+
+    /// Every kind of answer the type holds has its word in the list of words, is accepted by the
+    /// schema under that word, and reads back as the same answer after a reopen.
+    #[test]
+    fn every_answer_the_type_holds_is_stored_under_a_word_the_schema_accepts() {
+        // The match has no wildcard arm: a new kind of answer does not compile until it has its
+        // place in the walk, and the walk then holds it against the list of words and the schema.
+        fn after(answer: Option<Confirmed>) -> Option<Confirmed> {
+            match answer {
+                None => Some(Confirmed::Listed),
+                Some(Confirmed::Listed) => Some(Confirmed::Removed),
+                Some(Confirmed::Removed) => Some(Confirmed::Full),
+                Some(Confirmed::Full) => Some(Confirmed::SignInRefused),
+                Some(Confirmed::SignInRefused) => None,
+            }
+        }
+        let walked: Vec<Confirmed> =
+            std::iter::successors(after(None), |answer| after(Some(*answer)))
+                .take(RESULTS.len() + 1)
+                .collect();
+        let mut words: Vec<&str> = walked.iter().map(|answer| answer.text()).collect();
+        words.sort_unstable();
+        let mut listed = RESULTS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(
+            words, listed,
+            "each kind of answer has one word in the list, and each word one kind"
+        );
+
+        let (directory, record) = open();
+        for (number, answer) in walked.iter().enumerate() {
+            let sign_in = format!("sign-in-{number}");
+            record
+                .sending(&sign_in, "https://a.example", 10)
+                .expect("sends");
+            record
+                .confirmed(&sign_in, *answer, 11)
+                .unwrap_or_else(|error| {
+                    panic!("{answer:?} is stored as {:?}: {error}", answer.text())
+                });
+        }
+        drop(record);
+        let record = Record::open(directory.path()).expect("reopens");
+        for (number, answer) in walked.iter().enumerate() {
+            let row = record
+                .row_of(&format!("sign-in-{number}"))
+                .expect("reads")
+                .expect("a row");
+            assert_eq!(row.last_result, Some(*answer));
+        }
     }
 
     /// A confirmed result is written for the sign-in that asked and for no other row.
