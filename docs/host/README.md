@@ -609,11 +609,13 @@ platform, and the account's identifier that the sign-in's token names. The reque
 daemon's public key, a signature with its time and a nonce, the sign-in's token, and the build's
 version in a header, and the service sees the network address that the request comes from. The
 daemon sends no name, user name, path or relay of this computer. The sign-in asks for the scope
-`machine.publish` where the account service offers it. Where the service does not offer it, nothing
+`machine.publish` where the account service offers it. A sign-in made without that scope sends no
+`publish`: it sends one read of the service's public metadata, with no body and no token, to learn
+whether the service offers the scope. Where the service does not offer it, nothing
 is asked and the sign-in is whole.
 
 The daemon asks when a sign-in finishes, when it starts signed in, and whenever the sign-in it holds
-changes, and never twice within a minute. After an answer that lists or removes the computer it asks
+is another one or has other scopes, and never twice within a minute. After an answer that lists or removes the computer it asks
 no more until the sign-in changes. When the account already lists 32 computers, when a request
 failed or was cut, and when the service says the person must sign in again, it asks again every
 five minutes, so that removing a computer in an app takes effect without a restart. A sign-out does
@@ -622,8 +624,8 @@ runs on; the daemon then asks again after a minute, if a sign-in is still held.
 
 The daemon writes down each request in a file called `machine-listing.sqlite3` in its state
 directory, before the request leaves. For each sign-in the file holds the service, when the first
-and the latest request were about to leave, what the service last confirmed (`listed`, `removed` or
-`full`) and when it last accepted the listing. It names a sign-in by a digest and holds no token. A
+and the latest request were about to leave, what the service last confirmed (`listed`, `removed`,
+`full` or `sign-in-refused`) and when it last accepted the listing. It names a sign-in by a digest and holds no token. A
 request whose row cannot be written is not sent. A row stays while the host holds its sign-in or
 owes the service an ending for it, and goes at the next look of the daemon after the service has
 acknowledged that ending or the queue let it go, after 30 days. The queue of endings keeps sixteen
@@ -835,12 +837,15 @@ sum of those deadlines.
 
 The revocations a sign-in leaves queued are kept in the host's secure store. A queue that holds one
 entry naming a client this build does not know cannot be read, and the error does not say which
-entry it is. The daemon reads the queue when it starts, and each of these asks again if that read
-failed: a request for a token, a sign-in that is finishing, a sign-out, and the look at the sign-ins
-that the host holds or owes an ending for. While the queue cannot be read, a request for a token is
+entry it is. The daemon settles the queue once in a run: it reads it, sends the revocations it holds
+and lets go of the ones the service takes. It does so when it starts, and each of these asks again if
+that failed: a request for a token, a sign-in that is finishing, a sign-out, and the look at the
+sign-ins that the host holds or owes an ending for. Until it has succeeded, a request for a token is
 refused as a storage failure, a sign-in that is finishing keeps no grant and spends no code, a
-sign-out removes no grant and sends nothing, and the look at the sign-ins held fails. Once a read has
-succeeded, none of them reads the queue again in that run of the daemon.
+sign-out removes no grant and sends nothing, and the look at the sign-ins held fails. Once it has
+succeeded it is not done again in that run of the daemon. The queue itself is read at each look of
+the listing, at a sign-out, at a sign-in that replaces another, and at a refresh that the service
+refuses with a token left over.
 
 A phone that is lost during a call never stops it, and its call does not keep `kr account sign-in`
 and `sign-out` refused for good. A call is over when its own deadline passes, and when the managed
@@ -6657,9 +6662,9 @@ what it removes is exactly the thing a person cannot check for themselves.
   privacy mode; the "outboxes and captures" privacy mode fences are session content: output,
   descriptions and the queues that carry them off this host.
 * **The account's list of computers is not stopped.** The request that lists this computer in the
-  account carries the computer's endpoint, a word for its platform and the account's identifier,
-  and no session content, so privacy mode does not fence it. `kr privacy status` shows it as
-  "account list".
+  account carries no session content. Its body carries the computer's endpoint, a word for its
+  platform and the account's identifier, so privacy mode does not fence it. `kr privacy status`
+  shows it as "account list".
 * **The transfer service and sync are not driven.** Neither is one of the subsystems the daemon
   takes through the steps, and the worker's steps do not touch the transfer store. The transfer
   service keeps each published attachment's file, the PNG thumbnail it made of an image and the text
