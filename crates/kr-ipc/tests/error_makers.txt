@@ -35,6 +35,9 @@ crates/kr-controller/src/net/proxy.rs | WorkerProxy::call | UnexpectedMessage | 
 crates/kr-controller/src/service/attention_reach.rs | Controller::connect_role | Socket | 1 | connect | closure+own | - | by-kind
 crates/kr-controller/src/service/barrier.rs | refused_for_now | IdentityUnavailable | 1 | macro | pattern | - | -   # a matches! on the failure; no value is made
 crates/kr-controller/src/service/rendezvous.rs | Controller::rendezvous_claim | Frame | 1 | arrived | closure | - | agrees
+crates/kr-controller/src/service/workers.rs | failed_in_transport | PeerClosed | 1 | macro | pattern | - | -   # a matches! on the failure of an exchange over a worker's read link; no value is made
+crates/kr-controller/src/service/workers.rs | failed_in_transport | Socket | 1 | macro | pattern | - | -   # a matches! on the failure of an exchange over a worker's read link; no value is made
+crates/kr-controller/src/service/workers.rs | failed_in_transport | TruncatedFrame | 1 | macro | pattern | - | -   # a matches! on the failure of an exchange over a worker's read link; no value is made
 crates/kr-controller/src/service/workers.rs | is_displaced_by_a_later_connection | IdentityUnavailable | 1 | macro | pattern | - | -   # a matches! on the failure; no value is made
 crates/kr-controller/src/singleton.rs | SingletonLock::holder | Io | 1 | own | own | - | agrees
 crates/kr-controller/src/singleton.rs | SingletonLock::not_locked | Io | 1 | own | own | - | agrees
