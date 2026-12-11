@@ -545,6 +545,10 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         let _ = changes.borrow_and_update();
         let _ = states.borrow_and_update();
         shared.forget_ended().await;
+        // The look's wait may have lasted past the keeper's drop, which starts no new try.
+        if shared.stopped() {
+            return;
+        }
         let now = shared.timer.now();
         let mark = shared.account.mark();
         let signed_in = mark.is_signed_in();

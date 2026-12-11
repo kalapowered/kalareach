@@ -756,6 +756,30 @@ async fn dropping_the_keeper_ends_the_task_at_its_next_wait_and_never_aborts_it(
     .await;
 }
 
+#[tokio::test]
+async fn a_keeper_dropped_during_a_look_starts_no_try_after_it() {
+    let account = Account::holding(GrantMark::of_sign_in("one"));
+    let (mut reached, settling) = account.settles_before_the_next_read();
+    let rig = rig_over(account, vec![Ok(PublishState::Listed)]);
+    rig.run();
+    within("the look's wait", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
+    let shared = Arc::clone(&rig.keeper.shared);
+    drop(rig.keeper);
+
+    // The sign-in is held and untried, so a keeper that was not stopped would try now.
+    settling.release.notify_one();
+    within("the task's end", async {
+        while Arc::strong_count(&shared) > 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(rig.service.publishes(), 0, "no try began after the drop");
+    assert_eq!(rig.account.tokens(), 0);
+}
+
 /* ---- What the keeper writes down ------------------------------------------------------------ */
 
 #[tokio::test]
