@@ -4169,16 +4169,19 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                 .count()
         };
         // The no-address sentence is the step's detail only: it stands once on the step's own line,
-        // and the closing does not hold it.
+        // and the closing does not hold it. A line that says it again may begin it with a capital
+        // letter, so the count reads every line in lower case.
         if name == "failed-command-then-waiting" {
             let sentence = "a sign-in is open, but setup has no address for it";
             let on_step_lines = step_lines[name]
                 .iter()
-                .filter(|line| line.contains(sentence))
+                .filter(|line| line.to_lowercase().contains(sentence))
                 .count();
             assert_eq!(on_step_lines, 1, "{name}: {:?}", step_lines[name]);
             assert!(
-                words.iter().all(|line| !line.contains(sentence)),
+                words
+                    .iter()
+                    .all(|line| !line.to_lowercase().contains(sentence)),
                 "{name}: {words:?}"
             );
         }
@@ -6967,6 +6970,10 @@ fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
         "[true,[]]",
         r#"{"ok":true,"devices":[[true]]}"#,
         r#"{"ok":true,"devices":[true]}"#,
+        // A sequence with one value for each member of an entry, in the order of the entry's
+        // members: a derived reader would take it for a device that is revoked or one that stands.
+        r#"{"ok":true,"devices":[[true,false]]}"#,
+        r#"{"ok":true,"devices":[[false,false]]}"#,
     ];
     for document in documents {
         let world = World::new();
@@ -6983,7 +6990,8 @@ fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
             stand.attached()
         );
         let pair = outcome(&results, Step::Pair);
-        let detail = pair.detail().expect("a detail").to_string();
+        // A step that says nothing has no detail: the assertion fails on it, in this body.
+        let detail = pair.detail().map(ToString::to_string).unwrap_or_default();
         assert!(
             matches!(pair, Outcome::CouldNotRead(_))
                 && !pair.fails()
@@ -8293,12 +8301,12 @@ fn a_boot_start_installed_in_this_run_is_said_beside_lingerings_own_left_off_lin
     let said = stand.said();
     let installed = said
         .iter()
-        .position(|line| line == "The boot start is installed.")
-        .unwrap_or_else(|| panic!("the install is said: {said:?}"));
+        .position(|line| line == "The boot start is installed.");
+    assert!(installed.is_some(), "the install is said: {said:?}");
     let left_off = said
         .iter()
-        .position(|line| line.starts_with(&format!("{}: left off", Step::Linger.title())))
-        .unwrap_or_else(|| panic!("lingering's own line is said: {said:?}"));
+        .position(|line| line.starts_with(&format!("{}: left off", Step::Linger.title())));
+    assert!(left_off.is_some(), "lingering's own line is said: {said:?}");
     assert!(installed < left_off, "{said:?}");
     assert_eq!(
         said.iter()
@@ -8833,12 +8841,12 @@ fn a_failed_read_of_lingering_after_the_boot_start_was_made_says_nothing_further
     let said = stand.said();
     let installed = said
         .iter()
-        .position(|line| line == "The boot start is installed.")
-        .unwrap_or_else(|| panic!("the boot start's line: {said:?}"));
+        .position(|line| line == "The boot start is installed.");
+    assert!(installed.is_some(), "the boot start's line: {said:?}");
     let own = said
         .iter()
-        .position(|line| line.starts_with(Step::Linger.title()))
-        .unwrap_or_else(|| panic!("lingering's own line: {said:?}"));
+        .position(|line| line.starts_with(Step::Linger.title()));
+    assert!(own.is_some(), "lingering's own line: {said:?}");
     assert!(installed < own, "{said:?}");
     assert_eq!(
         said.iter()
@@ -8876,12 +8884,10 @@ fn a_pair_that_is_off_in_both_halves_names_each_half_s_command_in_order() {
         panic!("{:?}", outcome(&results, Step::Boot));
     };
     let words = words.said();
-    let boot = words
-        .find("kr host startup --set service --boot")
-        .unwrap_or_else(|| panic!("{words}"));
-    let linger = words
-        .find("kr host linger --enable")
-        .unwrap_or_else(|| panic!("{words}"));
+    let boot = words.find("kr host startup --set service --boot");
+    assert!(boot.is_some(), "{words}");
+    let linger = words.find("kr host linger --enable");
+    assert!(linger.is_some(), "{words}");
     assert!(boot < linger, "the boot command first: {words}");
     assert!(!stand.calls().contains(&Call::StartupBoot));
     // A step that was left off is no unfinished step: the closing's list holds none of its commands.
