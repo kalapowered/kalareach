@@ -1243,9 +1243,9 @@ export interface FakeHostControls {
   terminalWheel(wheel: TerminalWheel): void
   /**
    * Sets whether the raw terminal views opened from now on may go above the live screen: they may
-   * unless a test says otherwise. A view that may not has no room up, as the host sends it for a
-   * device that is not given the rows above: the window moves down its live screen and back, and
-   * never into the history.
+   * unless a test says otherwise. A view that may not has no room up at the live top, as the host
+   * sends it for a device that is not given the rows above: the window moves down its live screen
+   * and back, and never into the history.
    */
   terminalRowsAbove(allowed: boolean): void
   /**

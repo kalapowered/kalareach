@@ -124,8 +124,8 @@ export function TerminalTray({
               </Badge>
             ))}
             {position === null ? null : <span data-testid="terminal-position">{position}</span>}
-            {/* The way back, beside the place words: the view's `live()` alone. The press takes no focus, as the
-                tray's other presses take none: the program's field keeps it, and the keyboard stays up. */}
+            {/* The way back, beside the place words: the view's `live()` alone. Its mouse-down is cancelled, so the
+                press takes no focus: the program's field keeps it, and the keyboard stays up. */}
             {onLive === null ? null : (
               <Button
                 data-testid="terminal-live"

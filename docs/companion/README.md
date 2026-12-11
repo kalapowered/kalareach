@@ -224,9 +224,9 @@ the program gets the wheel on both platforms, as wheel events at the session's c
 pointer, one turn for each row of scrolling, in the encoding the program chose, and only while the
 program reports the mouse. A wheel never becomes arrow keys. On the phone a one-finger drag turns
 the wheel the same way, once for each row the finger crosses, at the cell under the finger, and the
-terminal keys go to the program; while the view watches, they are disabled. When the program is not
-using the wheel, control mode says so and points to Look around, which gives control back at once.
-Control also ends when another view takes it, when the program starts reading keys in a form the
+terminal keys go to the program; while the view watches, they are disabled. Over a program that does
+not use the mouse, the wheel (and on the phone a drag) moves the window in control mode too; every
+input first returns the window to the live screen. Control also ends when another view takes it, when the program starts reading keys in a form the
 view does not send, or when the session refuses the view's input, and the view goes back to view
 mode with a sentence on why. Every write under a lease carries its number in the view's input
 stream, and after a refused write the view writes under that lease no more: taking control again

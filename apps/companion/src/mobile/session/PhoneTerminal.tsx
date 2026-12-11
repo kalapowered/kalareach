@@ -88,7 +88,10 @@ function cursorStyle(cursor: PlacedCursor, cell: CellSize, palette: PaletteState
   }
 }
 
-/** The session's screen, as cells drawn as text, zoomed by the pinch and moved by a drag in view mode. */
+/**
+ * The session's screen, as cells drawn as text, zoomed by the pinch and moved by a drag in view mode,
+ * and in control mode over a program that reports no mouse.
+ */
 export function PhoneTerminal({
   screen,
   busy,
@@ -122,7 +125,10 @@ export function PhoneTerminal({
   readonly mode: ViewMode
   readonly zoom: number
   readonly onZoom: (steps: number) => void
-  /** Whether the view controls the program, so a drag in control mode turns its wheel. */
+  /**
+   * Whether the view controls the program, so a drag in control mode turns its wheel, or moves the
+   * window while the program reports no mouse.
+   */
   readonly controlling: boolean
   /** Whether a wheel turn reaches the program, or null with no screen. */
   readonly programWheel: TerminalWheel | null
@@ -132,7 +138,8 @@ export function PhoneTerminal({
   readonly onTap: () => void
   /**
    * Brings the window back to the live screen, or null where this control does not stand on the
-   * screen: the window is not above the live screen, or the tray holds it beside the place words.
+   * screen: the window is not above the live screen, the view cannot move, or the tray holds it
+   * beside the place words.
    */
   readonly onLive: (() => void) | null
 }): ReactNode {
@@ -142,8 +149,9 @@ export function PhoneTerminal({
   // Where the gesture began. A drag is the displacement from that origin, not a sum of each move's
   // step: adding steps makes the distance depend on how many events the device sent.
   const start = useRef<{ x: number; y: number; spread: number } | null>(null)
-  // The one-finger drag in progress in view mode. The part of it not sent is drawn on a layer of
-  // its own, which only the drag and the changes below touch.
+  // The one-finger drag in progress that moves the window: in view mode, and in control mode over a
+  // program that reports no mouse. The part of it not sent is drawn on a layer of its own, which only
+  // the drag and the changes below touch.
   const dragging = useRef<HeldDrag | null>(null)
   const dragLayer = useRef<HTMLDivElement | null>(null)
   // The one-finger drag in control mode, which turns the program's wheel: its finger, where it began
@@ -341,8 +349,9 @@ export function PhoneTerminal({
         rebase()
         tapping.current =
           pointers.current.size === 1 ? { pointer: event.pointerId, x: event.clientX, y: event.clientY } : null
-        // One finger in view mode drags the window, and one in control mode turns the program's
-        // wheel; a second one ends either and pinches.
+        // One finger drags the window in view mode, and in control mode over a program that reports no
+        // mouse; in control mode otherwise it turns the program's wheel. A second finger ends either
+        // and pinches.
         const at = { x: event.clientX, y: event.clientY }
         if (pointers.current.size === 1 && draggable && cell !== null) {
           dragging.current = { pointer: event.pointerId, drag: beginDrag(at), cell, last: at }
@@ -518,9 +527,9 @@ export function PhoneTerminal({
           )}
         </pre>
       </div>
-      {/* The way back, in the thumb's corner, while the window is above the live screen and the tray is shut.
-          The press is its own: no drag begins under it and the program's field keeps the focus, as for the
-          tray's buttons. It covers the last row's end only while the window is above. */}
+      {/* The way back, in the thumb's corner, while the window is above the live screen, the view can move and the
+          tray is shut. The press is its own: no drag begins under it, and its mouse-down is cancelled, so it
+          takes no focus and the program's field keeps it. It covers the last row's end only while the window is above. */}
       {onLive === null ? null : (
         <span className="m-terminal-live">
           <Button

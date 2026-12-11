@@ -503,9 +503,10 @@ export function RawTerminal({
 
   // The wheel is read here rather than through a React handler, so that it can be cancelled before
   // the page scrolls. In control mode it is the program's: turned at the session's cell under the
-  // pointer, once for each row of pixels, while the program reads it, and cancelled then; left to the
-  // page while it does not. In view mode this is the owner and cancels it. The listener is replaced
-  // as a change of mode is committed, so no turn after it is routed by the mode before.
+  // pointer, once for each row of pixels, while the program reads it, and cancelled then. A program
+  // that reports no mouse leaves it to the window, which this cancels and moves by. In view mode this
+  // is the owner and cancels it. The listener is replaced as a change of mode is committed, so no
+  // turn after it is routed by the mode before.
   useLayoutEffect(() => {
     const element = host.current
     if (!element) return
