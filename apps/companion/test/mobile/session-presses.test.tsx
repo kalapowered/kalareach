@@ -882,6 +882,7 @@ describe("the phone's record of a press on Send or Stop", () => {
     render(
       <AttachControl
         session="main"
+        drawn
         disabled={false}
         target={44}
         leaveField={() => undefined}

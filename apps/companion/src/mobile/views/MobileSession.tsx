@@ -2440,9 +2440,9 @@ export function MobileSession({
                     )}
                   </button>
                 ) : null}
-                {showsComposer || fileOffer.offered ? (
                 <AttachControl
                   session={sessionId}
+                  drawn={showsComposer || fileOffer.offered}
                   disabled={!fileOffer.offered}
                   target={target}
                   leaveField={leaveField}
@@ -2473,7 +2473,6 @@ export function MobileSession({
                     />
                   )}
                 </AttachControl>
-                ) : null}
                 {showsComposer ? (
                 <SendControl
                   key={`send:${sessionId}:${token ?? ''}`}

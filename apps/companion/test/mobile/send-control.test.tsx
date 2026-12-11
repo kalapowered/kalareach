@@ -395,7 +395,15 @@ describe('the sheet of the ways to send', () => {
 })
 
 describe('the sheet of the attach choices', () => {
-  function Attach({ left, session = 'main' }: { readonly left: string[]; readonly session?: string }): ReactNode {
+  function Attach({
+    left,
+    session = 'main',
+    drawn = true
+  }: {
+    readonly left: string[]
+    readonly session?: string
+    readonly drawn?: boolean
+  }): ReactNode {
     const line = useRef<HTMLParagraphElement | null>(null)
     return (
       <>
@@ -404,6 +412,7 @@ describe('the sheet of the attach choices', () => {
         </p>
         <AttachControl
           session={session}
+          drawn={drawn}
           disabled={false}
           target={44}
           leaveField={() => left.push('left')}
@@ -437,6 +446,28 @@ describe('the sheet of the attach choices', () => {
     fireEvent.click(screen.getByTestId('field'))
     expect(screen.getByTestId('field')).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Attach a photo or file' })).toHaveAttribute('data-open', 'true')
+  })
+
+  it('draws nothing where the screen offers no control and no sheet of its own is open', () => {
+    render(<Attach left={[]} drawn={false} />)
+    expect(screen.queryByRole('button', { name: 'Attach a photo or file' })).toBeNull()
+  })
+
+  it('stays drawn with its file field while its sheet is open where the screen stops offering it, and goes when the sheet is shut', async () => {
+    const left: string[] = []
+    const view = render(<Attach left={left} />)
+    const toggle = screen.getByRole('button', { name: 'Attach a photo or file' })
+    fireEvent.click(toggle)
+    const field = screen.getByTestId('field')
+    view.rerender(<Attach left={left} drawn={false} />)
+    // The same control and the same file field stand, so a file that the picker returns has a place to arrive.
+    expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toBe(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('field')).toBe(field)
+    fireEvent.click(await screen.findByRole('button', { name: 'Pick done' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Attach a photo or file' })).toBeNull()
+    })
   })
 
   it('closes when the pick returns, and the focus goes to its control and not to the field', async () => {

@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import { useRebind } from '../../src/app/drafts'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, LOST_CONTROL, terminalScreen, type HeldReads } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
@@ -40,6 +41,15 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
       onBack={() => undefined}
     />
   )
+}
+
+/**
+ * The same, with what the shell does for a draft that was kept from before: it binds the draft to its conversation
+ * again once the host says where that conversation stands.
+ */
+function OnSessionThatRebinds({ sessionId }: { readonly sessionId: string }): ReactNode {
+  useRebind(true)
+  return <OnSession sessionId={sessionId} />
 }
 
 /** The same, for a route that names the terminal, which is then the first pane. */
@@ -483,7 +493,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
       </AppProvider>
     )
     await screen.findByText('Looking into why the reconnect test is flaky.')
-    await person.type(screen.getByLabelText('Message this session'), 'Keep the timer')
+    await person.type(await screen.findByLabelText('Message this session'), 'Keep the timer')
 
     // The agent moves to another conversation, and the view reads it again, as it does when the
     // host is heard from.
@@ -497,23 +507,34 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
     expect(screen.getByLabelText('Message this session')).toHaveValue('Keep the timer')
 
-    await person.click(screen.getByTestId('composer-retarget'))
-    // A person cannot press a control that is off: Send comes on once the offer for the new conversation has come.
+    await person.click(await screen.findByTestId('composer-retarget'))
+    // The field and Send are drawn again for the new conversation. A person cannot press a control that is off, and
+    // takes no press on one that took its place a moment ago: wait for the field and for Send to be on, find Send
+    // again, and let the settle time pass on a clock of this case's own before the press (as the case below does).
+    await screen.findByLabelText('Message this session')
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     })
-    const send = screen.getByRole('button', { name: 'Send' })
+    let now = performance.now()
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    now += SETTLE_MS + 50
+    const send = await screen.findByRole('button', { name: 'Send' })
     const sendBefore = send.hasAttribute('disabled') ? 'off' : 'on'
-    // The test's document fires a blur at the window when the focus moves from the body to an element, and a browser does not: the field takes the focus first, so that the press meets no such blur.
-    act(() => {
-      screen.getByLabelText('Message this session').focus()
-    })
-    await person.click(send)
+    try {
+      // Focus the field first. The test document fires a window blur when focus leaves the body.
+      act(() => {
+        screen.getByLabelText('Message this session').focus()
+      })
+      await person.click(send)
+    } finally {
+      clock.mockRestore()
+    }
     await waitFor(() => {
       // What the page says of the send and the stand-in store's record of it, so that a failure names its own cause.
       const lines = [
         ...Array.from(document.querySelectorAll('[role="status"]'), (line) => (line.textContent ?? '').trim()),
-        (screen.queryByTestId('send-state')?.textContent ?? '').trim()
+        (screen.queryByTestId('send-state')?.textContent ?? '').trim(),
+        (screen.queryByTestId('press-dropped')?.textContent ?? '').trim()
       ].filter((line) => line !== '')
       const calls = controls.drafts.calls.map((call) => call.kind).join(', ')
       const stored = controls.drafts
@@ -594,18 +615,37 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
   })
 
   it('keeps a draft written before the agent was read to the first conversation it learns', async () => {
-    const person = userEvent.setup()
     const { port, controls } = fakeHost()
+    // No draft is typed before the agent is read: the conversation has no field until then. A draft that was kept from
+    // before is another matter: the device's store holds it for this session with no binding, as it does for a draft
+    // that was written before this device knew which conversation the agent was in.
+    controls.drafts.save({
+      id: null,
+      expectedRevision: null,
+      sessionId: SESSION_MAIN,
+      applicationInstanceId: null,
+      agentBindingRevision: null,
+      state: 'open',
+      text: 'Written early',
+      attachments: []
+    })
     const held = controls.hold('agentSnapshot')
     render(
       <AppProvider port={port}>
-        <OnSession sessionId={SESSION_MAIN} />
+        <OnSessionThatRebinds sessionId={SESSION_MAIN} />
       </AppProvider>
     )
     await made(held, 1)
-    await person.type(await screen.findByLabelText('Message this session'), 'Written early')
+    expect(screen.queryByLabelText('Message this session')).toBeNull()
     held.release()
     await screen.findByText('Looking into why the reconnect test is flaky.')
+    // The agent is read: the draft stands in the field, and Send is on once the draft is bound to the conversation.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Message this session')).toHaveValue('Written early')
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    })
 
     controls.records.moveBinding(SESSION_MAIN)
     act(() => {

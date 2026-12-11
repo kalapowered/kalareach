@@ -16,6 +16,11 @@
  *
  * Opening takes the focus from the field, so no keyboard stands over the sheet. At the close the focus
  * goes to this control, never back to the field.
+ *
+ * The caller says whether the control is offered in the screen (`drawn`). While its own sheet is open it
+ * stays drawn whatever the caller says, since a control that is taken out of the page with its sheet open
+ * can lose the file that the picker returns. Nothing else keeps it drawn: once the sheet is shut and the
+ * caller draws no control, it goes.
  */
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -27,6 +32,7 @@ const TITLE = 'Attach a photo or file'
 
 export function AttachControl({
   session,
+  drawn,
   disabled,
   target,
   leaveField,
@@ -36,6 +42,8 @@ export function AttachControl({
 }: {
   /** The session that is shown: the sheet belongs to the one that it was opened for. */
   readonly session: string
+  /** Whether the screen offers the control; an open sheet keeps it drawn where this is false. */
+  readonly drawn: boolean
   readonly disabled: boolean
   readonly target: number
   /** Called at the start of every press on this control, before the focus leaves the field. */
@@ -64,6 +72,7 @@ export function AttachControl({
     setOpenFor(null)
   }
 
+  if (!drawn && !open) return null
   return (
     <div className="ms-attach">
       <button
