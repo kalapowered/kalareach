@@ -133,7 +133,8 @@ describe("the scripted host and the agent's methods", () => {
     await port.composerInterrupt({ target: target(build), turn_id: running ?? '' })
     const after = controls.records.agentOf(SESSION_BUILD)
     expect(after.binding.turn_id).toBeNull()
-    expect(after.entries.map((entry) => entry.text)).toContain('Build it')
+    // The host's record holds the agent's words alone: what a person sent is shown from the phone's own record of the send.
+    expect(after.entries.map((entry) => entry.text)).not.toContain('Build it')
   })
 
   it('answers an approval once, and only with a decision the request offered', async () => {

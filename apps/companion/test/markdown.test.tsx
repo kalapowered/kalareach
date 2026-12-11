@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { openableScheme, renderMarkdown } from '../src/markdown/render'
@@ -91,12 +91,69 @@ describe('the Markdown renderer', () => {
     expect(context.importImage).toHaveBeenCalledWith('https://example.org/a.png')
   })
 
+  it('says why an import was refused on one line under the control that asked', () => {
+    show('![a screenshot](https://example.org/a.png)', {
+      importFailures: new Map([['https://example.org/a.png', 'The host refused that address.']])
+    })
+    const placeholder = screen.getByTestId('out').querySelector('.md-image-placeholder')
+    expect(within(placeholder as HTMLElement).getAllByRole('alert')).toHaveLength(1)
+    expect(within(placeholder as HTMLElement).getByRole('alert')).toHaveTextContent('The host refused that address.')
+    expect(within(placeholder as HTMLElement).getByRole('button', { name: 'Load this image' })).toBeInTheDocument()
+  })
+
+  it('shows no failure line for an image that nothing refused', () => {
+    show('![a screenshot](https://example.org/a.png)', {
+      importFailures: new Map([['https://example.org/b.png', 'Another image was refused.']])
+    })
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('shows an image once it has been imported', () => {
     show('![a screenshot](https://example.org/a.png)', {
       importedImages: new Map([['https://example.org/a.png', 'blob:imported']])
     })
     const image = screen.getByRole('img', { name: 'a screenshot' })
     expect(image).toHaveAttribute('src', 'blob:imported')
+  })
+
+  // A press on an image's control must never reach a link's handler: no control stands inside another.
+  it('draws the control of an image in a link beside the link, so pressing it never opens the link', async () => {
+    const { context } = show('[![x](https://a.test/x.png)](https://b.test/)')
+    const out = screen.getByTestId('out')
+    expect(out.querySelectorAll('button button')).toHaveLength(0)
+    expect(out.querySelectorAll('button.md-link .md-image-placeholder')).toHaveLength(0)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Load this image' }))
+    expect(context.importImage).toHaveBeenCalledWith('https://a.test/x.png')
+    expect(context.openLink).toHaveBeenCalledTimes(0)
+
+    // With no words left, the link shows its target.
+    await userEvent.click(screen.getByRole('button', { name: 'https://b.test/' }))
+    expect(context.openLink).toHaveBeenCalledTimes(1)
+    expect(context.openLink).toHaveBeenCalledWith('https://b.test/')
+  })
+
+  it('draws the image first and keeps the words that remain in the link', async () => {
+    const { context } = show('[**![x](https://a.test/x.png)** the chart](https://b.test/)')
+    const out = screen.getByTestId('out')
+    const placeholder = out.querySelector('.md-image-placeholder')
+    const link = screen.getByRole('button', { name: 'the chart' })
+    expect(out.querySelectorAll('button button')).toHaveLength(0)
+    expect(link.querySelector('strong')).toBeNull()
+    expect(placeholder?.compareDocumentPosition(link)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    await userEvent.click(link)
+    expect(context.openLink).toHaveBeenCalledTimes(1)
+    expect(context.importImage).toHaveBeenCalledTimes(0)
+  })
+
+  it('draws an imported image in a link outside the link as well', async () => {
+    const { context } = show('[![x](https://a.test/x.png)](https://b.test/)', {
+      importedImages: new Map([['https://a.test/x.png', 'blob:imported']])
+    })
+    const out = screen.getByTestId('out')
+    expect(out.querySelectorAll('button img')).toHaveLength(0)
+    await userEvent.click(screen.getByRole('img', { name: 'x' }))
+    expect(context.openLink).toHaveBeenCalledTimes(0)
   })
 
   it('shows an image that is not loaded by a shortened address and keeps the full target as its title', () => {

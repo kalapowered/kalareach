@@ -632,7 +632,7 @@ describe('the inbox of a phone paired with two hosts', () => {
       expect(controls.usedHosts).toEqual([LAPTOP.reference])
     })
     // The session opens on the host that is now in use.
-    expect(await screen.findByRole('button', { name: 'Back to sessions' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Back to Needs you/ })).toBeInTheDocument()
   })
 
   it('takes the other host into use before it opens the terminal of its notice', async () => {
@@ -675,6 +675,6 @@ describe('the inbox of a phone paired with two hosts', () => {
     await waitFor(() => {
       expect(controls.usedHosts).toEqual([LAPTOP.reference])
     })
-    expect(await screen.findByRole('button', { name: 'Back to sessions' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /^Back to Needs you/ })).toBeInTheDocument()
   })
 })

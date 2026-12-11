@@ -33,6 +33,7 @@ import {
 import {
   describeState,
   failed,
+  outWhileLost,
   queued,
   reconnectBanner,
   sendOutcomeOf,
@@ -244,11 +245,56 @@ describe('what the person sent', () => {
     expect(disconnected?.detail).toMatch(/no confirmed outcome/)
     expect(disconnected?.detail).not.toMatch(/succeeded|applied|done/i)
 
-    const reconnected = reconnectBanner(true, pending)
+    const reconnected = reconnectBanner(true, pending, null, false, outWhileLost(new Set(), false, pending))
     expect(reconnected?.title).toBe('Connected again')
     expect(reconnected?.detail).toMatch(/still waiting for a receipt/)
 
     expect(reconnectBanner(true, [])).toBeNull()
+  })
+
+  describe('what the connection coming back speaks of', () => {
+    const lostWhileOut = [sent(queued('s1', 'hello', 0), 'a1')]
+    const onItsWay = [sent(queued('s2', 'next', 1), 'a2')]
+
+    it('says nothing of a send that is on its way over a connection that was never lost', () => {
+      expect(reconnectBanner(true, onItsWay, null, true, outWhileLost(new Set(), true, onItsWay))).toBeNull()
+      expect(reconnectBanner(true, onItsWay, null, true, outWhileLost(new Set(), null, onItsWay))).toBeNull()
+      expect(outWhileLost(new Set(), true, onItsWay).size).toBe(0)
+    })
+
+    it('says it once, with the count, for a send that was out while the connection was lost', () => {
+      const out = outWhileLost(new Set(), false, lostWhileOut)
+      const back = reconnectBanner(true, lostWhileOut, null, true, out)
+      expect(back?.title).toBe('Connected again')
+      expect(back?.detail).toBe(
+        '1 action is still waiting for a receipt. The connection coming back is not an outcome.'
+      )
+      // The same answer on the next render, and the same set held: nothing is added by being up.
+      expect(outWhileLost(out, true, lostWhileOut)).toBe(out)
+      expect(reconnectBanner(true, lostWhileOut, null, true, out)).toEqual(back)
+    })
+
+    it('counts the send that was out through the loss and not the one made after it came back', () => {
+      const out = outWhileLost(new Set(), false, lostWhileOut)
+      const both = [...lostWhileOut, ...onItsWay]
+      expect(outWhileLost(out, true, both)).toBe(out)
+      expect(reconnectBanner(true, both, null, true, out)?.detail).toMatch(/^1 action is still waiting/)
+    })
+
+    it('stops speaking once the send that was out has its receipt', () => {
+      const out = outWhileLost(new Set(), false, lostWhileOut)
+      const done = lostWhileOut.map((each) => ({ ...each, state: 'applied' as const }))
+      expect(reconnectBanner(true, done, null, true, out)).toBeNull()
+    })
+
+    it('adds a send made while the connection stays lost, and each loss adds what is out then', () => {
+      const first = outWhileLost(new Set(), false, lostWhileOut)
+      const second = outWhileLost(first, false, [...lostWhileOut, ...onItsWay])
+      expect([...second]).toEqual(['s1', 's2'])
+      expect(reconnectBanner(true, [...lostWhileOut, ...onItsWay], null, true, second)?.detail).toMatch(
+        /^2 actions are still waiting/
+      )
+    })
   })
 
   it('says nothing about contact before anything has answered whether there is any', () => {
@@ -286,7 +332,8 @@ describe('what the person sent', () => {
     })
 
     it('has nothing to name while the host is in contact', () => {
-      expect(reconnectBanner(true, waiting, null, true)?.detail).not.toMatch(/kr doctor|on and online/)
+      const out = outWhileLost(new Set(), false, waiting)
+      expect(reconnectBanner(true, waiting, null, true, out)?.detail).not.toMatch(/kr doctor|on and online/)
       expect(reconnectBanner(true, [], null, true)).toBeNull()
     })
   })

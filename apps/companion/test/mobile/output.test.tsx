@@ -1,9 +1,9 @@
 /**
  * The phone's session reads the output the host retained for it.
  *
- * The phone's session screen has the retained output beside the conversation and the terminal: it
- * opens at the live end, reads older pages as the reader goes up, and a change of view and back
- * returns the reader to the place they left. The output is read by the same view the desktop uses,
+ * The phone's session screen has the retained output over its views, reached from the terminal's tray
+ * or from the button beside a sentence: it opens at the live end, reads older pages as the reader goes
+ * up, and a change of view and back returns the reader to the place they left. The output is read by the same view the desktop uses,
  * with the same method and the same bounds.
  */
 
@@ -41,7 +41,6 @@ function OnSession({ grantId = null }: { readonly grantId?: string | null }): Re
       grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />
@@ -54,6 +53,13 @@ function screenOn(port: HostPort, grantId: string | null = null): ReactNode {
       <OnSession grantId={grantId} />
     </AppProvider>
   )
+}
+
+/** Opens the retained output as a person does where the live screen stands: from the terminal, by the tray's item. */
+async function openOutput(person: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await person.click(await screen.findByRole('tab', { name: 'Terminal' }))
+  await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
+  await person.click(await screen.findByTestId('tray-output'))
 }
 
 /** The pages the output holds, by the cursor each begins at. */
@@ -70,7 +76,7 @@ function scrollTo(top: number, height = 1000): void {
 }
 
 describe("the phone's session reads the session's retained output (KR-REQ-13.15)", () => {
-  it('has an output view beside the conversation and the terminal, open at the live end', async () => {
+  it('has an output over the terminal, reached from its tray and open at the live end', async () => {
     const person = userEvent.setup()
     const { port } = fakeHost()
     render(
@@ -78,13 +84,10 @@ describe("the phone's session reads the session's retained output (KR-REQ-13.15)
         <OnSession />
       </AppProvider>
     )
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Conversation',
-      'Terminal',
-      'Output'
-    ])
+    await screen.findByRole('tab', { name: 'Chat' })
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['Chat', 'Terminal'])
 
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
     expect(await screen.findByTestId('retained-output')).toBeInTheDocument()
     await waitFor(() => {
       expect(screen.getByTestId('output-scroll').textContent).toContain('finished 900 tests')
@@ -105,7 +108,7 @@ describe("the phone's session reads the session's retained output (KR-REQ-13.15)
         <OnSession />
       </AppProvider>
     )
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
     await waitFor(() => {
       expect(held()).toHaveLength(1)
     })
@@ -120,9 +123,9 @@ describe("the phone's session reads the session's retained output (KR-REQ-13.15)
     const reading = held()
     expect(screen.getByTestId('output-scroll')).toHaveAttribute('data-following', 'false')
 
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     expect(screen.queryByTestId('retained-output')).toBeNull()
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
 
     // The window is the one the reader left, not a new one opened at the live end.
     expect(held()).toEqual(reading)
@@ -140,7 +143,8 @@ describe("the phone's output is the grant the screen opened the session under (K
       capacity: false
     })
     render(screenOn(port, SHARE))
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    // The opening is not open, so no view is decided: the way into the output stands beside the sentence.
+    await person.click(await screen.findByRole('button', { name: 'Open the output' }))
     expect(await screen.findByText('Not in contact with this host')).toBeInTheDocument()
     expect(controls.standings.carried.filter((call) => call.command === 'historyPage')).toEqual([])
 
@@ -161,7 +165,7 @@ describe("the phone's output is the grant the screen opened the session under (K
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const view = render(screenOn(port))
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
     await waitFor(() => {
       expect(held()).toHaveLength(1)
     })
@@ -186,7 +190,7 @@ describe("the phone's output is the grant the screen opened the session under (K
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const view = render(screenOn(port))
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
     await waitFor(() => {
       expect(held()).toHaveLength(1)
     })
@@ -218,7 +222,7 @@ describe("the phone's output is the grant the screen opened the session under (K
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const first = render(screenOn(port))
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
     await waitFor(() => {
       expect(held()).toHaveLength(1)
     })
@@ -237,7 +241,7 @@ describe("the phone's output is the grant the screen opened the session under (K
     first.rerender(<AppProvider port={port}>{null}</AppProvider>)
     controls.standings.answerOpens(SESSION_MAIN, OPEN_UNDER_SHARE)
     first.rerender(screenOn(port, SHARE))
-    await person.click(screen.getByRole('tab', { name: 'Output' }))
+    await openOutput(person)
     await waitFor(() => {
       expect(reads.count).toBeGreaterThan(1)
     })

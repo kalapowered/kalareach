@@ -118,7 +118,7 @@ function OnSession({
   onStartSpent
 }: {
   readonly startedHere?: boolean
-  readonly initialPane?: 'semantic' | 'terminal'
+  readonly initialPane?: 'terminal'
   readonly onStartSpent?: () => void
 }): ReactNode {
   const lifecycle = useLifecycle(null)

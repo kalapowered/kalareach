@@ -14,6 +14,7 @@ import {
   endsAsChannelEnd,
   isHandOver,
   isOutOfCounts,
+  outWhileLost,
   reconnectBanner,
   unconfirmedReason,
   unresolved,
@@ -64,7 +65,7 @@ describe('what a mark takes out of the counts', () => {
         awaits: awaitsHost(submission),
         reason: unconfirmedReason(submissions) !== null,
         waiting: unresolved(submissions).filter(awaitsHost).length,
-        banner: reconnectBanner(true, submissions) !== null
+        banner: reconnectBanner(true, submissions, null, false, outWhileLost(new Set(), false, submissions)) !== null
       }
     })
     expect(counted).toEqual([

@@ -107,8 +107,8 @@ const HELD: LaunchChipsInput = {
   connected: true
 }
 
-/** What a drawing of the row may change: its input, and whether a keyboard stands over the page. */
-type Drawn = Partial<LaunchChipsInput> & { readonly keyboardUp?: boolean }
+/** What a drawing of the row may change: its input, whether a keyboard stands over the page, and whether the session is low on room. */
+type Drawn = Partial<LaunchChipsInput> & { readonly keyboardUp?: boolean; readonly lowRoom?: boolean }
 
 /** Draws the row with the host stand-in's port around it. */
 function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => void } {
@@ -123,6 +123,7 @@ function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => 
           launch={link}
           target={44}
           keyboardUp={false}
+          lowRoom={false}
           terminalRoom={() => null}
           {...given}
           {...next}
@@ -354,6 +355,25 @@ describe('the row of agent controls', () => {
   it('is not drawn where a keyboard stands when the row is first weighed', async () => {
     const host = scripted()
     draw(host.link, { keyboardUp: true })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('is not drawn in the session’s low-room state, and is back when the room is', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    await screen.findByRole('group', { name: 'Start an agent' })
+    view.redraw({ lowRoom: true })
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    view.redraw({ lowRoom: false })
+    await screen.findByRole('group', { name: 'Start an agent' })
+  })
+
+  it('is not drawn where the session is in its low-room state when the row is first weighed', async () => {
+    const host = scripted()
+    draw(host.link, { lowRoom: true })
     await surfaceRead(host)
     expect(row()).toBeNull()
   })

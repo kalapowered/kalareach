@@ -15,9 +15,11 @@ import type { ProgramInput } from '../../src/host/port'
 import { NO_LATCH, ROW_KEYS } from '../../src/mobile/model/accessory'
 import { tapKey } from '../../src/mobile/session/key-send'
 import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { TerminalDock } from '../../src/mobile/session/TerminalDock'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
+import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -28,7 +30,6 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
       sessionId={sessionId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />
@@ -55,7 +56,7 @@ async function open(
       <OnSession sessionId={SESSION_MAIN} />
     </AppProvider>
   )
-  await screen.findByText('Find why the reconnect test is flaky.')
+  await screen.findByText('Looking into why the reconnect test is flaky.')
   return { host, person }
 }
 
@@ -93,6 +94,16 @@ function longPress(send: HTMLElement): void {
 async function settle(): Promise<void> {
   await act(async () => {
     await new Promise<void>((done) => setTimeout(done, 0))
+  })
+}
+
+/**
+ * Lets the settle time of a control that has just taken the place pass, in real time. A press that begins inside it
+ * commits nothing, and a letter typed in the field does not end it for a Send that took Stop's place at a change of view.
+ */
+async function afterSettleTime(): Promise<void> {
+  await act(async () => {
+    await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
   })
 }
 
@@ -187,9 +198,11 @@ describe("the phone's Stop", () => {
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
   })
 
-  it('is drawn in the terminal view only while the host says that the agent works', async () => {
+  it('is the first item of the terminal view’s tray, drawn only while the host says that the agent works', async () => {
     const { person } = await open()
     await onTerminal(person)
+    expect(screen.queryByTestId('composer-interrupt')).toBeNull()
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
     expect(screen.getByTestId('composer-interrupt')).toBeInTheDocument()
     cleanup()
 
@@ -197,6 +210,7 @@ describe("the phone's Stop", () => {
       host.controls.records.endTurn(SESSION_MAIN)
     })
     await onTerminal(idle.person)
+    await idle.person.click(screen.getByRole('button', { name: 'More keys and options' }))
     expect(screen.queryByTestId('composer-interrupt')).toBeNull()
   })
 })
@@ -232,7 +246,39 @@ describe("the phone's terminal control switch", () => {
     await waitFor(() => {
       expect(control).toHaveAttribute('aria-checked', 'false')
     })
-    expect(screen.getByText(LOST_CONTROL)).toBeInTheDocument()
+    // The reason stands in the status line above the keys (the switch's own description repeats it for a screen reader).
+    expect(within(screen.getByTestId('terminal-status')).getByText(LOST_CONTROL)).toBeInTheDocument()
+  })
+
+  it('says the loss of control in one live region only: the announcer’s, and not the status line’s words', async () => {
+    const { host, person } = await open()
+    await onTerminal(person)
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+    await waitFor(() => {
+      expect(host.controls.terminalViews[0]?.control.state).toBe('controlling')
+    })
+    act(() => {
+      host.controls.terminalViews[0]?.loseControl()
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toBeInTheDocument()
+    })
+    // Every live region of the page, the status line's included: the terminal's own text is not an announcement.
+    const saying = (): string[] =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"]), [data-announcements]'
+        )
+      )
+        .filter((region) => region.closest('.ms-view') === null)
+        .map((region) => (region.textContent ?? '').trim())
+        .filter((words) => words.includes(LOST_CONTROL) || words.includes('Control of the terminal ended.'))
+    await waitFor(() => {
+      expect(saying()).toEqual(['Control of the terminal ended.'])
+    })
+    // The reason still stands on the screen for the eye, outside every live region.
+    const reason = within(screen.getByTestId('terminal-status')).getByText(LOST_CONTROL)
+    expect(reason.closest('[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])')).toBeNull()
   })
 
   it('takes the control with one tap, and gives it back with one', async () => {
@@ -287,6 +333,51 @@ describe('what reaches the terminal without the control', () => {
     })
   })
 
+  it('sends no input from a key held down while the control was lost and taken again, and sends the next press', async () => {
+    const { host, person } = await open(undefined, (each) => {
+      each.controls.holdTerminalControl()
+    })
+    await onTerminal(person)
+    const row = screen.getByRole('group', { name: 'Terminal keys' })
+    await person.click(screen.getByRole('switch', { name: 'Take control' }))
+    act(() => {
+      host.controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(within(row).getByRole('button', { name: 'Escape' })).toBeEnabled()
+    })
+    const escape = within(row).getByRole('button', { name: 'Escape' })
+    const finger = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 }
+
+    // The finger comes down under the first control.
+    fireEvent.pointerDown(escape, finger)
+    // The control is lost and taken again while the finger stays down.
+    act(() => {
+      host.controls.terminalViews[0]?.loseControl()
+    })
+    await waitFor(() => {
+      expect(escape).toBeDisabled()
+    })
+    await person.click(screen.getByRole('switch', { name: 'Take control' }))
+    act(() => {
+      host.controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(escape).toBeEnabled()
+    })
+    // The finger lifts: the press that began under the first control sends nothing under the second.
+    fireEvent.pointerUp(escape, finger)
+    fireEvent.click(escape)
+    await settle()
+    expect(programInputs(host)).toEqual([])
+
+    // A press that begins and ends under the second control reaches the program: the key row was not dead.
+    await person.click(escape)
+    await waitFor(() => {
+      expect(programInputs(host).map((input) => input.kind)).toEqual(['key', 'key'])
+    })
+  })
+
   it('opens the rest of the keys and the view words in a tray, and closes it with Escape', async () => {
     const { person } = await open()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
@@ -307,7 +398,47 @@ describe('what reaches the terminal without the control', () => {
     expect(screen.getByRole('group', { name: 'Move the window' })).toBeInTheDocument()
     await person.keyboard('{Escape}')
     expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
-    expect(more).toHaveFocus()
+    // A press on the opener takes no focus and the tray takes none, so Escape has none to give back: the
+    // keyboard of a program's field would stay up.
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    expect(more).not.toHaveFocus()
+  })
+
+  it('closes the tray with Escape while the program’s field has the focus: the field keeps it and the program gets no key', async () => {
+    const { host, person } = await open()
+    await onTerminal(person)
+    await person.click(screen.getByRole('switch', { name: 'Take control', checked: false }))
+    await waitFor(() => {
+      expect(host.controls.terminalViews[0]?.control.state).toBe('controlling')
+    })
+    const field = await screen.findByLabelText('Type to the program')
+    act(() => {
+      field.focus()
+    })
+    expect(field).toHaveFocus()
+    const more = screen.getByRole('button', { name: 'More keys and options' })
+    await person.click(more)
+    expect(more).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('group', { name: 'More terminal keys' })).toBeInTheDocument()
+    // The press on the opener took no focus: the keyboard of the field is still the one that is up.
+    expect(field).toHaveFocus()
+    await settle()
+    const before = programInputs(host).length
+
+    await person.keyboard('{Escape}')
+    expect(screen.queryByRole('group', { name: 'More terminal keys' })).toBeNull()
+    expect(more).toHaveAttribute('aria-expanded', 'false')
+    // The focus stays on the field, and the key that closed the tray reached the program neither as a press nor as a release.
+    expect(field).toHaveFocus()
+    await settle()
+    expect(programInputs(host)).toHaveLength(before)
+
+    // With the tray shut the next Escape is the program's: the field sends keys, so the count above was a guard and not a dead field.
+    await person.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(programInputs(host).length).toBeGreaterThan(before)
+    })
+    expect(programInputs(host).map((input) => input.kind)).toContain('key')
   })
 })
 
@@ -319,7 +450,6 @@ describe('the keys of the row, on their own', () => {
     disabled: false,
     reason: null,
     reasonId: 'control-reason',
-    reasonTestId: null,
     onTake: () => undefined,
     onRelease: () => undefined
   }
@@ -332,12 +462,12 @@ describe('the keys of the row, on their own', () => {
         surface="ios"
         latch={NO_LATCH}
         keysOff={keysOff}
+        origin={() => ({ session: 'session', take: 1 })}
         onKey={(key) => {
           taps.push(key.id)
         }}
         control={control}
         stop={null}
-        thin={null}
         trayId="tray"
         trayOpen={true}
         onTray={() => undefined}
@@ -366,10 +496,10 @@ describe('the keys of the row, on their own', () => {
       surface: 'ios',
       latch: NO_LATCH,
       keysOff: false,
+      origin: () => ({ session: 'session', take: 1 }),
       onKey: () => undefined,
       control,
       stop: null,
-      thin: null,
       trayId: 'tray',
       onTray: () => undefined,
       tray: null
@@ -417,6 +547,8 @@ describe('the keys of the row, on their own', () => {
         key: escape,
         locks: { capsLock: false, numLock: false },
         held,
+        began: null,
+        now: { session: 'session', take: 1 },
         latch: NO_LATCH,
         setLatch: () => undefined,
         takeLatch: () => NO_LATCH,
@@ -430,5 +562,205 @@ describe('the keys of the row, on their own', () => {
     expect(reached).toEqual([])
     tap(true)
     expect(reached.map((input) => (input.kind === 'key' ? input.event : input.kind))).toEqual(['press', 'release'])
+  })
+
+  it('send nothing from a press that began under another control or another session, and the press and the release from one that began under this', () => {
+    const escape = ROW_KEYS.find((key) => key.id === 'esc')
+    if (escape === undefined) throw new Error('the row has no Escape key')
+    const now = { session: 'session', take: 2 }
+    const sent = (began: { readonly session: string; readonly take: number | null } | null): string[] => {
+      const reached: string[] = []
+      tapKey({
+        key: escape,
+        locks: { capsLock: false, numLock: false },
+        held: true,
+        began,
+        now,
+        latch: NO_LATCH,
+        setLatch: () => undefined,
+        takeLatch: () => NO_LATCH,
+        toProgram: (input) => {
+          reached.push(input.kind === 'key' ? input.event : input.kind)
+          return Promise.resolve()
+        }
+      })
+      return reached
+    }
+    expect(sent({ session: 'session', take: 1 }), 'the control was lost and taken again').toEqual([])
+    expect(sent({ session: 'session', take: null }), 'the press began where no control was held').toEqual([])
+    expect(sent({ session: 'other', take: 2 }), 'another session').toEqual([])
+    expect(sent({ session: 'session', take: 2 })).toEqual(['press', 'release'])
+    expect(sent(null), 'a tap that no pointer began').toEqual(['press', 'release'])
+  })
+
+  it('keep a modifier as it was when its press began under another control', () => {
+    const modifier = ROW_KEYS.find((key) => key.modifier === 'ctrl')
+    if (modifier === undefined) throw new Error('the row has no Control key')
+    const latches: unknown[] = []
+    tapKey({
+      key: modifier,
+      locks: { capsLock: false, numLock: false },
+      held: true,
+      began: { session: 'session', take: 1 },
+      now: { session: 'session', take: 2 },
+      latch: NO_LATCH,
+      setLatch: (next) => {
+        latches.push(next)
+      },
+      takeLatch: () => NO_LATCH,
+      toProgram: () => Promise.resolve()
+    })
+    expect(latches).toEqual([])
+  })
+
+  it('hand the handler what a press began under, read when the finger came down and not when it lifted', async () => {
+    let take = 1
+    const heard: Array<{ readonly id: string; readonly began: unknown }> = []
+    render(
+      <TerminalDock
+        surface="ios"
+        latch={NO_LATCH}
+        keysOff={false}
+        origin={() => ({ session: 'session', take })}
+        onKey={(key, _locks, began) => {
+          heard.push({ id: key.id, began })
+        }}
+        control={control}
+        stop={null}
+        trayId="tray"
+        trayOpen={false}
+        onTray={() => undefined}
+        tray={null}
+      />
+    )
+    const escape = document.querySelector<HTMLButtonElement>('[data-key="esc"]')
+    if (escape === null) throw new Error('the row has no Escape key')
+    fireEvent.pointerDown(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch' })
+    take = 2
+    fireEvent.pointerUp(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch' })
+    fireEvent.click(escape)
+    expect(heard).toEqual([{ id: 'esc', began: { session: 'session', take: 1 } }])
+    // A tap that no pointer began (a key of the keyboard) carries no origin, and a finger that lifted off the key
+    // leaves none behind for the next tap.
+    heard.length = 0
+    fireEvent.click(escape)
+    expect(heard).toEqual([{ id: 'esc', began: null }])
+    heard.length = 0
+    fireEvent.pointerDown(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch' })
+    fireEvent.pointerUp(escape, { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 500, clientY: 500 })
+    fireEvent.click(escape)
+    expect(heard).toEqual([{ id: 'esc', began: null }])
+  })
+})
+
+describe("the composer's facts in the terminal view when the host stops offering a send", () => {
+  const TIE = tieRefusals.ties.two_publishers.refusal
+  const TIE_NOTICE = `No package is bound to this agent. The host says ${TIE}.`
+
+  /**
+   * Opens the terminal view, sends once (its outcome left unconfirmed where `unconfirmed`), and has the host stop
+   * offering a send at the next read of the agent, which the host's return to the connection asks for.
+   */
+  async function sentThenWithdrawn(unconfirmed: boolean): Promise<void> {
+    let withdrawn = false
+    const { host, person } = await open((port) => ({
+      ...port,
+      sessionAgents: async (...args: Parameters<typeof port.sessionAgents>) => {
+        const read = await port.sessionAgents(...args)
+        if (!withdrawn) return read
+        const instances = read.instances.instances.map((each) => ({ ...each, plugin_id: null, refusal: TIE }))
+        return { ...read, instances: { ...read.instances, instances } }
+      }
+    }))
+    await onTerminal(person)
+    if (unconfirmed) host.controls.leaveNextSendUnconfirmed()
+    await person.type(await screen.findByLabelText('Message this session'), 'run the migration')
+    // Send took Stop's place when the view changed to the terminal: the press waits out the settle time of that change.
+    await afterSettleTime()
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByTestId('send-state')
+    withdrawn = true
+    act(() => {
+      host.controls.setConnected(false)
+    })
+    act(() => {
+      host.controls.setConnected(true)
+    })
+    // The field goes with the offer, as it did: what follows is what stays.
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Message this session')).toBeNull()
+    })
+  }
+
+  it('keeps the reason and the outcome of the send, and the control that opens the whole form', async () => {
+    await sentThenWithdrawn(false)
+    expect(screen.getByText(TIE_NOTICE)).toBeInTheDocument()
+    expect(screen.getByTestId('send-state')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-form')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+  })
+
+  it('keeps an outcome that nobody knows, with the action that belongs to it', async () => {
+    await sentThenWithdrawn(true)
+    expect(screen.getByTestId('send-state')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-send-anyway')).toBeInTheDocument()
+    expect(screen.getByTestId('composer-form')).toBeInTheDocument()
+  })
+})
+
+describe('the tray that a finger draws down', () => {
+  const control = {
+    id: 'control',
+    held: false,
+    asking: false,
+    disabled: false,
+    reason: null,
+    reasonId: 'control-reason',
+    onTake: () => undefined,
+    onRelease: () => undefined
+  }
+
+  /** Draws the open tray down by 200 px from its grip and lets the pointer go as `ending` says; returns what the tray did. */
+  function drawn(ending: 'pointerUp' | 'pointerCancel'): { readonly closed: boolean[]; readonly transform: string } {
+    // jsdom lays nothing out: the tray is 200 px high by hand, so that 200 px is far enough to close it.
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(200)
+    try {
+      const closed: boolean[] = []
+      render(
+        <TerminalDock
+          surface="ios"
+          latch={NO_LATCH}
+          keysOff={false}
+          origin={() => ({ session: 'session', take: 1 })}
+          onKey={() => undefined}
+          control={control}
+          stop={null}
+          trayId="tray"
+          trayOpen={true}
+          onTray={(open) => {
+            closed.push(!open)
+          }}
+          tray={null}
+        />
+      )
+      const grip = document.querySelector('.ms-tray-grab')
+      const tray = document.querySelector<HTMLElement>('.ms-tray')
+      if (grip === null || tray === null) throw new Error('the tray is not in the page')
+      fireEvent.pointerDown(grip, { pointerId: 1, isPrimary: true, clientY: 100 })
+      fireEvent.pointerMove(grip, { pointerId: 1, isPrimary: true, clientY: 300 })
+      expect(tray.style.transform, 'the tray follows the finger').toBe('translateY(200px)')
+      fireEvent[ending](grip, { pointerId: 1, isPrimary: true, clientY: 300 })
+      return { closed, transform: tray.style.transform }
+    } finally {
+      height.mockRestore()
+    }
+  }
+
+  it('closes at the release of a drag that far', () => {
+    expect(drawn('pointerUp')).toEqual({ closed: [true], transform: 'translateY(200px)' })
+  })
+
+  it('goes back to its place at a cancel of the same drag, and stays open', () => {
+    expect(drawn('pointerCancel')).toEqual({ closed: [], transform: '' })
   })
 })

@@ -17,6 +17,7 @@ import { receivedFailure } from '../../src/host/tauri'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
+import tieRefusals from '../../../../tests/fixtures/tie-refusals.json'
 import { anyFileInput } from './attach'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -29,7 +30,6 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
       sessionId={sessionId}
       surface="ios"
       lifecycle={lifecycle}
-      initialPane="semantic"
       connected={true}
       onBack={() => undefined}
     />
@@ -75,7 +75,7 @@ async function open(
       <Said />
     </AppProvider>
   )
-  await screen.findByText('Find why the reconnect test is flaky.')
+  await screen.findByText('Looking into why the reconnect test is flaky.')
   return host
 }
 
@@ -474,17 +474,103 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
     return person
   }
 
-  it('has no message field, keeps Stop with the terminal keys, and leaves Steer and Queue to the conversation', async () => {
-    await underTerminal()
+  it('has the composer in its short form where the host offers a send, keeps Stop with the terminal keys, and leaves Steer and Queue to the conversation', async () => {
+    const person = await underTerminal()
 
-    expect(screen.queryByLabelText('Message this session')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    const field = screen.getByLabelText('Message this session')
+    expect(field.closest('.ms-compose')).not.toBeNull()
+    expect(field.closest('.ms-dock')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show all of the composer' })).toHaveAttribute('aria-expanded', 'false')
+    // Send keeps its slot while a turn runs; Stop is the first item of the tray beside the keys.
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
     const stop = screen.getByRole('button', { name: 'Stop' })
     expect(stop).toBeEnabled()
     expect(stop.closest('.ms-dock')).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Queue' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'More ways to send' })).toBeNull()
+  })
+
+  it('keeps the files of the draft out of the short form, counts them on the opener, and holds their cards in the whole form', async () => {
+    const person = await underTerminal()
+    fireEvent.change(anyFileInput(), {
+      target: { files: [new File([new Uint8Array(12)], 'notes.pdf', { type: 'application/pdf' })] }
+    })
+
+    // The short form stands with no card and no path, and the opener says how many files the draft holds.
+    const opener = await screen.findByRole('button', { name: 'Show all of the composer. 1 file on the draft' })
+    expect(within(opener).getByText('1')).toBeInTheDocument()
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    expect(screen.queryByTestId('attachment-paths')).toBeNull()
+
+    // The whole form holds the card in the group above the field's line, the one box that scrolls; the composer that
+    // holds the field's line holds nothing else of it.
+    await person.click(opener)
+    const cards = await screen.findByTestId('draft-attachments')
+    expect(cards).toHaveTextContent('notes.pdf')
+    expect(cards.closest('.ms-above')).not.toBeNull()
+    expect(cards.closest('.ms-compose')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+
+    // Shut again, the cards go and the count comes back.
+    await person.click(screen.getByRole('button', { name: 'Show less of the composer' }))
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show all of the composer. 1 file on the draft' })).toBeInTheDocument()
+  })
+
+  it('keeps the opener with its count of files, and the cards in the whole form, where the host stops offering a send', async () => {
+    let withdrawn = false
+    const host = await open((port) => ({
+      ...port,
+      sessionAgents: async (...args: Parameters<typeof port.sessionAgents>) => {
+        const read = await port.sessionAgents(...args)
+        if (!withdrawn) return read
+        const instances = read.instances.instances.map((each) => ({
+          ...each,
+          plugin_id: null,
+          refusal: tieRefusals.ties.two_publishers.refusal
+        }))
+        return { ...read, instances: { ...read.instances, instances } }
+      }
+    }))
+    const person = userEvent.setup()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+    })
+    fireEvent.change(anyFileInput(), {
+      target: { files: [new File([new Uint8Array(12)], 'notes.pdf', { type: 'application/pdf' })] }
+    })
+    await screen.findByRole('button', { name: 'Show all of the composer. 1 file on the draft' })
+
+    // The host stops offering a send at the next read of the agent, which its return to the connection asks for.
+    withdrawn = true
+    act(() => {
+      host.controls.setConnected(false)
+    })
+    act(() => {
+      host.controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Message this session')).toBeNull()
+    })
+
+    // The field and Send are gone; the opener still says how many files the draft holds, and the whole form holds the cards.
+    const opener = screen.getByRole('button', { name: 'Show all of the composer. 1 file on the draft' })
+    expect(within(opener).getByText('1')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    await person.click(opener)
+    expect(await screen.findByTestId('draft-attachments')).toHaveTextContent('notes.pdf')
+    expect(screen.getByRole('button', { name: 'Remove notes.pdf from this draft' })).toBeInTheDocument()
+  })
+
+  it('names the opener plainly while the draft holds no file', async () => {
+    await underTerminal()
+    const opener = screen.getByRole('button', { name: 'Show all of the composer' })
+    expect(opener).not.toHaveAttribute('data-files')
+    expect(opener.querySelector('.ms-compose-count')).toBeNull()
   })
 
   it('interrupts the running turn from the terminal view', async () => {
@@ -497,7 +583,8 @@ describe("the composer under the phone's terminal (KR-REQ-13.12)", () => {
       }
     }))
 
-    await person.click((await reach('Stop')))
+    await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+    await person.click(await reach('Stop'))
 
     await waitFor(() => {
       expect(interrupted).toEqual(['turn-9'])
