@@ -1733,4 +1733,38 @@ fn the_state_of_an_installed_package_is_the_doctors_and_none_declared_where_it_h
         CommandIntegrationState::NotAdmitted
     );
     assert_eq!(state("claude-code", None), CommandIntegrationState::Unknown);
+
+    // The doctor reads the same packages under a configuration that names the ones it reports only
+    // where they are named: for one package in each state, the list's state is the doctor's.
+    let named = enabled(&["claude-code", "silent", "left"]);
+    let doctor = report(
+        Some(&reading),
+        std::slice::from_ref(&left),
+        &named,
+        &able(Vec::new()),
+    )
+    .reports;
+    for (name, expected) in [
+        ("claude-code", CommandIntegrationState::On),
+        ("gemini-cli", CommandIntegrationState::Off),
+        ("qoder-cli", CommandIntegrationState::NotGranted),
+        ("silent", CommandIntegrationState::NoneDeclared),
+        ("left", CommandIntegrationState::NotAdmitted),
+    ] {
+        let reported = doctor
+            .iter()
+            .find(|report| report.plugin_id == plugin(name).as_str())
+            .unwrap_or_else(|| panic!("the doctor reports {name}"));
+        assert_eq!(reported.state, expected, "the doctor's state of {name}");
+        assert_eq!(
+            state_of(
+                Some(&reading),
+                std::slice::from_ref(&left),
+                &named,
+                &plugin(name)
+            ),
+            reported.state,
+            "the list's state of {name} is not the doctor's"
+        );
+    }
 }

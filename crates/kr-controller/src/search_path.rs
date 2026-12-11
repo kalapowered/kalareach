@@ -173,10 +173,17 @@ mod tests {
 
     use super::*;
 
-    fn text(directories: &[&str]) -> Vec<String> {
+    /// The directory `name` below the root, in this platform's own absolute form: `/name` on Unix
+    /// and `C:\name` on Windows, short enough for the byte bound to hold 256 of them.
+    fn dir(name: &str) -> PathBuf {
+        PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }).join(name)
+    }
+
+    /// A report of `directories`, as the text the daemon is sent, in the order given.
+    fn text(directories: &[PathBuf]) -> Vec<String> {
         directories
             .iter()
-            .map(|directory| (*directory).to_owned())
+            .map(|directory| directory.display().to_string())
             .collect()
     }
 
@@ -185,7 +192,7 @@ mod tests {
         let path = SearchPath::new();
         let now = Instant::now();
         let kept = path
-            .report_at(&text(&["/opt/one", "/opt/two"]), now)
+            .report_at(&text(&[dir("one"), dir("two")]), now)
             .expect("kept");
         assert_eq!(
             kept,
@@ -194,12 +201,9 @@ mod tests {
                 dropped: 0
             }
         );
-        assert_eq!(
-            path.directories(),
-            vec![PathBuf::from("/opt/one"), PathBuf::from("/opt/two")]
-        );
-        path.report_at(&text(&["/opt/three"]), now).expect("kept");
-        assert_eq!(path.directories(), vec![PathBuf::from("/opt/three")]);
+        assert_eq!(path.directories(), vec![dir("one"), dir("two")]);
+        path.report_at(&text(&[dir("three")]), now).expect("kept");
+        assert_eq!(path.directories(), vec![dir("three")]);
     }
 
     #[test]
@@ -207,7 +211,12 @@ mod tests {
         let path = SearchPath::new();
         let kept = path
             .report_at(
-                &text(&["", "relative/bin", "./bin", "/opt/one"]),
+                &text(&[
+                    PathBuf::new(),
+                    PathBuf::from("relative/bin"),
+                    PathBuf::from("./bin"),
+                    dir("one"),
+                ]),
                 Instant::now(),
             )
             .expect("kept");
@@ -218,29 +227,50 @@ mod tests {
                 dropped: 3
             }
         );
-        assert_eq!(path.directories(), vec![PathBuf::from("/opt/one")]);
+        assert_eq!(path.directories(), vec![dir("one")]);
     }
 
     #[test]
     fn a_report_over_either_bound_is_refused_whole_and_the_record_stands() {
         let path = SearchPath::new();
         let now = Instant::now();
-        path.report_at(&text(&["/opt/one"]), now).expect("kept");
-        let many: Vec<String> = (0..=MAX_SEARCH_PATH_ENTRIES)
-            .map(|index| format!("/d{index}"))
-            .collect();
+        let entries = |count: usize| -> Vec<String> {
+            text(
+                &(0..count)
+                    .map(|index| dir(&format!("d{index}")))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        // One directory of exactly `bytes` bytes, in the platform's absolute form.
+        let of_bytes = |bytes: usize| -> Vec<String> {
+            let root = text(&[dir("")]).remove(0);
+            vec![format!("{root}{}", "a".repeat(bytes - root.len()))]
+        };
+        path.report_at(&text(&[dir("one")]), now).expect("kept");
+        let later = now + Duration::from_secs(3);
+        let held = path.view_at(later);
+
+        // A refusal leaves the directories and the record's facts as they were.
+        let many = entries(MAX_SEARCH_PATH_ENTRIES + 1);
         assert_eq!(path.report_at(&many, now), Err(Refused::TooManyEntries));
-        let long = vec![format!("/{}", "a".repeat(MAX_SEARCH_PATH_BYTES))];
+        assert_eq!(path.view_at(later), held, "an entry count over the bound");
+        let long = of_bytes(MAX_SEARCH_PATH_BYTES + 1);
         assert_eq!(path.report_at(&long, now), Err(Refused::TooManyBytes));
-        let at_the_bound: Vec<String> = (0..MAX_SEARCH_PATH_ENTRIES)
-            .map(|index| format!("/d{index}"))
-            .collect();
+        assert_eq!(path.view_at(later), held, "a byte count over the bound");
+
+        // The bounds themselves are kept: the entry bound and the exact byte limit.
+        let at_the_bound = entries(MAX_SEARCH_PATH_ENTRIES);
         assert!(path.report_at(&at_the_bound, now).is_ok());
         assert_eq!(path.directories().len(), MAX_SEARCH_PATH_ENTRIES);
-        // A refusal leaves the record the daemon held.
-        path.report_at(&text(&["/opt/one"]), now).expect("kept");
-        assert_eq!(path.report_at(&many, now), Err(Refused::TooManyEntries));
-        assert_eq!(path.directories(), vec![PathBuf::from("/opt/one")]);
+        let exact = of_bytes(MAX_SEARCH_PATH_BYTES);
+        assert_eq!(
+            path.report_at(&exact, now),
+            Ok(Kept {
+                kept: 1,
+                dropped: 0
+            })
+        );
+        assert_eq!(path.directories().len(), 1);
     }
 
     #[test]
@@ -249,13 +279,13 @@ mod tests {
         let now = Instant::now();
         assert!(!path.has_record());
         assert_eq!(path.view_at(now).1, None);
-        path.report_at(&text(&["/opt/one"]), now).expect("kept");
+        path.report_at(&text(&[dir("one")]), now).expect("kept");
         let later = now + Duration::from_secs(90);
         let (directories, record) = path.view_at(later);
         let record = record.expect("a record stands");
         assert_eq!(record.age_seconds, U64::new(90));
         assert_eq!(record.source, SearchPathSource::KrCommand);
-        assert_eq!(directories, vec![PathBuf::from("/opt/one")]);
+        assert_eq!(directories, vec![dir("one")]);
     }
 
     /// One view is the directories and the facts of ONE report: a second report replaces both, and
@@ -267,15 +297,12 @@ mod tests {
         let (own, none) = path.view_at(now);
         assert_eq!(none, None);
         assert_eq!(own, path.directories());
-        path.report_at(&text(&["/opt/one"]), now).expect("kept");
+        path.report_at(&text(&[dir("one")]), now).expect("kept");
         let later = now + Duration::from_secs(10);
-        path.report_at(&text(&["/opt/two", "/opt/three"]), later)
+        path.report_at(&text(&[dir("two"), dir("three")]), later)
             .expect("kept");
         let (directories, record) = path.view_at(later + Duration::from_secs(5));
-        assert_eq!(
-            directories,
-            vec![PathBuf::from("/opt/two"), PathBuf::from("/opt/three")]
-        );
+        assert_eq!(directories, vec![dir("two"), dir("three")]);
         assert_eq!(
             record.expect("a record stands").age_seconds,
             U64::new(5),
@@ -302,9 +329,9 @@ mod tests {
     fn a_clone_shares_the_record() {
         let path = SearchPath::new();
         let other = path.clone();
-        path.report_at(&text(&["/opt/one"]), Instant::now())
+        path.report_at(&text(&[dir("one")]), Instant::now())
             .expect("kept");
         assert!(other.has_record());
-        assert_eq!(other.directories(), vec![PathBuf::from("/opt/one")]);
+        assert_eq!(other.directories(), vec![dir("one")]);
     }
 }

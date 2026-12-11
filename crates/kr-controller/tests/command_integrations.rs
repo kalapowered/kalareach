@@ -30,7 +30,7 @@ use kr_protocol::identity::WorkerProfile;
 use kr_protocol::ids::{ActionId, BuildId, EnvironmentId, PluginId, SessionEpoch};
 use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
-use kr_protocol::scalars::Nullable;
+use kr_protocol::scalars::{Nullable, Uuid};
 use kr_protocol::session::{
     CommandIntegration, LaunchProfile, Presentation, SessionCreateParams, ShellMode,
 };
@@ -83,7 +83,6 @@ impl WorkerSupervisor for RendezvousSupervisor {
 
 /// A daemon whose environment has the Gemini CLI package installed, enabled and granted.
 struct Daemon {
-    _generation_home: tempfile::TempDir,
     client_endpoint: kr_ipc::paths::Endpoint,
     rendezvous_endpoint: kr_ipc::paths::Endpoint,
     environment_id: EnvironmentId,
@@ -91,7 +90,8 @@ struct Daemon {
     controller: Arc<Controller>,
     /// The hash of the installed package's manifest, as the signed index pins it.
     package_digest: String,
-    // Declared last: the directory is removed after every field above has let go of its files.
+    // Declared last: each directory is removed after every field above has let go of its files.
+    _generation_home: tempfile::TempDir,
     _temp: kr_ipc::testing::TempHost,
 }
 
@@ -124,6 +124,9 @@ enum Install<'a> {
     /// As `Granted`, and left disabled: the installation stands and holds its grant, and nothing
     /// switches it on.
     GrantedLeftDisabled(&'a [PluginCapability]),
+    /// As `Granted`, in another environment of the same catalogue: nothing is installed in the
+    /// daemon's own.
+    GrantedElsewhere(&'a [PluginCapability]),
     /// By the seed of a bundled generation, which grants nothing.
     Seeded,
 }
@@ -158,10 +161,12 @@ async fn daemon_of(
     // Granted: enrolled, synchronised and installed with the capabilities named, on the owner's
     // confirmation of this exact installation. Seeded: nothing is made here, and the daemon's own
     // seed installs the package once the daemon runs.
-    let (granted, switched_on) = match how {
-        Install::Granted(grant) => (Some(grant), true),
-        Install::GrantedLeftDisabled(grant) => (Some(grant), false),
-        Install::Seeded => (None, false),
+    let elsewhere = EnvironmentId::new(Uuid::from_bytes([0x0b; 16]));
+    let (granted, switched_on, installed_in) = match how {
+        Install::Granted(grant) => (Some(grant), true, environment_id),
+        Install::GrantedLeftDisabled(grant) => (Some(grant), false, environment_id),
+        Install::GrantedElsewhere(grant) => (Some(grant), true, elsewhere),
+        Install::Seeded => (None, false, environment_id),
     };
     let granted_digest = if let Some(grant) = granted {
         let mut catalogue = Catalogue::open(
@@ -198,7 +203,7 @@ async fn daemon_of(
         catalogue
             .install_with(
                 &id,
-                environment_id,
+                installed_in,
                 plugin,
                 &version,
                 digest,
@@ -210,7 +215,7 @@ async fn daemon_of(
             .expect("installed");
         if switched_on {
             catalogue
-                .set_enabled(environment_id, plugin, true)
+                .set_enabled(installed_in, plugin, true)
                 .await
                 .expect("enabled");
         }
@@ -658,6 +663,17 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
         &reported.join("codex"),
         "#!/bin/sh\nprintf '%s' '{\"m\":\"elevated\"}'\nexit 1\n",
     );
+    // A daemon that looked on its own `PATH` in place of the reported one would start the program
+    // that name finds there. The case therefore runs only where no program called `codex` stands on
+    // that `PATH`, so that none of this host's own can be started by it.
+    let own_path = std::env::var_os("PATH").unwrap_or_default();
+    let on_the_hosts_own_path = std::env::split_paths(&own_path)
+        .map(|directory| directory.join("codex"))
+        .find(|candidate| candidate.exists());
+    assert!(
+        on_the_hosts_own_path.is_none(),
+        "a program called codex stands on this host's own PATH: {on_the_hosts_own_path:?}"
+    );
     let search_path = daemon.controller.catalogue().search_path();
     let probe_of = |result: &kr_protocol::hostinfo::HostDoctorResult| {
         result
@@ -680,7 +696,20 @@ async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_
             .is_some_and(|path| path.ends_with("probe-reported-bin/codex")),
         "the probe runs the program in the reported directory: {named:?}"
     );
-    assert_ne!(named.state, LaunchProbeState::NoExecutable, "{named:?}");
+    // The daemon walks the folders above the program as this host's own user, up to the real root,
+    // and the walk has no parameter here: on a host whose temporary folder any account can write it
+    // does not vouch for the case's folder, and the probe is not read. What holds on every host:
+    // the probe either read the mode the program printed or read none and says why.
+    match named.state {
+        LaunchProbeState::Read => {
+            assert_eq!(named.mode.0.as_deref(), Some("elevated"), "{named:?}");
+        }
+        LaunchProbeState::NotRead => {
+            assert_eq!(named.mode.0, None, "{named:?}");
+            assert!(named.reason.0.is_some(), "no reason is given: {named:?}");
+        }
+        other => panic!("the probe came to {other:?}: {named:?}"),
+    }
 
     search_path
         .report_at(&[other.display().to_string()], std::time::Instant::now())
@@ -807,7 +836,7 @@ const INTEGRATION_GRANT: &[PluginCapability] = &[
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_07_45_the_list_of_agent_programs_says_the_grant_and_the_integration_of_an_installed_package_apart()
  {
-    use kr_protocol::agent_programs::AgentAdmission;
+    use kr_protocol::agent_programs::{AgentAdmission, ProgramLookup};
     use kr_protocol::hostinfo::CommandIntegrationState;
 
     for (what, how, enabled, grant_held, state) in [
@@ -855,7 +884,93 @@ async fn kr_req_07_45_the_list_of_agent_programs_says_the_grant_and_the_integrat
             answer.search_path.0, None,
             "{what}: no search path was reported: {answer:?}"
         );
+        // With none reported the host cannot say a program is not there: the daemon's own search
+        // path may find one, and otherwise the look is unknown.
+        assert_ne!(
+            package.program,
+            ProgramLookup::NotFound,
+            "{what}: {package:?}"
+        );
+
+        // The release this build carries of the package, which is not the installed one.
+        let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("the bundled generation");
+        let held = bundle
+            .packages()
+            .iter()
+            .find(|held| held.plugin_id == gemini())
+            .expect("the bundled generation holds the package");
+        assert!(package.in_this_build, "{what}: {package:?}");
+        assert_eq!(
+            package.build_catalogue_id.0.as_deref(),
+            Some(kr_plugin_catalogue::seed::OFFICIAL),
+            "{what}: {package:?}"
+        );
+        assert_eq!(
+            package.build_version.0,
+            Some(held.version.to_string()),
+            "{what}: {package:?}"
+        );
+        assert_eq!(
+            package.build_package_digest.0,
+            Some(held.manifest.digest.to_string()),
+            "{what}: {package:?}"
+        );
+
+        // A search path that names a folder with no program in it: now the package is not found.
+        let empty = daemon._temp.root().join("no-agent-programs-here");
+        std::fs::create_dir_all(&empty).expect("a directory");
+        daemon
+            .controller
+            .catalogue()
+            .search_path()
+            .report_at(&[empty.display().to_string()], std::time::Instant::now())
+            .expect("a report within the bounds is kept");
+        let reported = agent_programs(&daemon).await;
+        let package = reported
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == gemini())
+            .unwrap_or_else(|| panic!("{what}: the package is listed: {reported:?}"));
+        assert!(reported.search_path.0.is_some(), "{what}: {reported:?}");
+        assert_eq!(
+            package.program,
+            ProgramLookup::NotFound,
+            "{what}: {package:?}"
+        );
     }
+}
+
+/// KR-REQ-07.45: the list holds the installations of this daemon's own environment. A package that
+/// the catalogue holds installed, enabled and granted in another environment is not installed here:
+/// its row is the build's release of it, with no installation, no grant and no state of one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_45_the_list_of_agent_programs_holds_only_the_installations_of_this_environment()
+{
+    use kr_protocol::hostinfo::CommandIntegrationState;
+
+    let daemon = daemon_of(
+        &fixture::Shape::gemini_cli(&[]),
+        &gemini(),
+        Install::GrantedElsewhere(INTEGRATION_GRANT),
+        Some(&["kalareach/gemini-cli"][..]),
+    )
+    .await;
+    let answer = agent_programs(&daemon).await;
+    let package = answer
+        .packages
+        .iter()
+        .find(|package| package.plugin_id == gemini())
+        .unwrap_or_else(|| panic!("the package is listed: {answer:?}"));
+    assert!(
+        !package.installed && !package.enabled && package.in_this_build,
+        "an installation of another environment is listed as this one's: {package:?}"
+    );
+    assert!(!package.integration_grant_held, "{package:?}");
+    assert_eq!(
+        package.integration,
+        CommandIntegrationState::NotInstalled,
+        "{package:?}"
+    );
 }
 
 /// The revision of the configuration document that this daemon's registry records as accepted.

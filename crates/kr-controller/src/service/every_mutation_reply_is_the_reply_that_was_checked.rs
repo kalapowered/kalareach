@@ -353,6 +353,12 @@ fn params_for_a_route(
             })
             .expect("encodes"),
         ),
+        Method::HostSearchPathReport => Some(
+            ParamsValue::from_typed(&kr_protocol::agent_programs::HostSearchPathReportParams {
+                directories: vec![temp.root().display().to_string()],
+            })
+            .expect("encodes"),
+        ),
         Method::WorkflowInstall => Some(a_workflow_install(temp, controller).params),
         Method::EnvironmentCapabilitiesCheck => Some(capability_request(temp, None, None).params),
         _ => None,
@@ -408,7 +414,6 @@ const WITHOUT_A_FIXTURE: &[Method] = &[
     Method::SessionCreate,
     Method::SessionRename,
     Method::ShellLaunchCommandsSave,
-    Method::HostSearchPathReport,
     Method::AgentPromptSubmit,
     Method::AgentPromptQueue,
     Method::DraftUpdate,

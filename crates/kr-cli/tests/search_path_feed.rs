@@ -23,13 +23,13 @@ use kr_crypto::store::{StoreSelection, open_store_in};
 use kr_ipc::endpoint::Listener;
 use kr_ipc::verify::ControllerIdentity;
 use kr_protocol::agent_programs::MAX_SEARCH_PATH_ENTRIES;
+use kr_protocol::envelope::ControlFrame;
+use kr_protocol::frame::{FrameCodec, StreamKind};
 use kr_protocol::ids::BuildId;
+use kr_protocol::method::Method;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 mod support;
-
-/// The name the protocol gives the report, which stands in the bytes of the request that carries it.
-const REPORT_NAME: &str = "host.search_path.report";
 
 /// The directories every case's `PATH` ends with, so that nothing `kr` itself looks for is lost.
 const SYSTEM: &str = "/usr/bin:/bin";
@@ -54,8 +54,33 @@ impl WorkerSupervisor for NoWorkers {
     }
 }
 
-/// Carries one connection between `kr` and the daemon in both directions, and counts each chunk
-/// that `kr` sends which holds the name of the report.
+/// The first whole frame at the front of `held`: whether it is a request of the report, and how many
+/// bytes it takes. None where the bytes hold no whole frame yet.
+fn first_frame(held: &[u8]) -> Option<(bool, usize)> {
+    let (payload, used) = FrameCodec::new(StreamKind::Control).decode(held).ok()?;
+    let a_report = matches!(
+        kr_protocol::wire::decode::<ControlFrame>(payload, &StreamKind::Control.cbor_limits()),
+        Ok(ControlFrame::Mutation(mutation))
+            if mutation.method.method() == Some(Method::HostSearchPathReport)
+    );
+    Some((a_report, used))
+}
+
+/// Takes every whole frame off the front of `held`, the bytes `kr` has sent and the relay has not
+/// yet read as frames, and says how many of them are requests of the report. A frame that is
+/// not yet whole stays in `held`; a frame that is no request counts for nothing.
+fn reports_in(held: &mut Vec<u8>) -> usize {
+    let mut reports = 0;
+    while let Some((a_report, used)) = first_frame(held) {
+        reports += usize::from(a_report);
+        held.drain(..used);
+    }
+    reports
+}
+
+/// Carries one connection between `kr` and the daemon in both directions, and counts each request
+/// of the report that `kr` sends, read as a whole frame and not as a piece of the stream that holds
+/// the report's name.
 async fn carry(
     client: tokio::net::UnixStream,
     daemon: &Path,
@@ -66,17 +91,14 @@ async fn carry(
     let (mut from_server, mut to_server) = server.into_split();
     let up = tokio::spawn(async move {
         let mut buffer = vec![0_u8; 16 * 1024];
+        let mut held = Vec::new();
         loop {
             let read = match from_client.read(&mut buffer).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => read,
             };
-            if buffer[..read]
-                .windows(REPORT_NAME.len())
-                .any(|window| window == REPORT_NAME.as_bytes())
-            {
-                reports.fetch_add(1, Ordering::SeqCst);
-            }
+            held.extend_from_slice(&buffer[..read]);
+            reports.fetch_add(reports_in(&mut held), Ordering::SeqCst);
             if to_server.write_all(&buffer[..read]).await.is_err() {
                 break;
             }

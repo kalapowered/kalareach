@@ -74,16 +74,8 @@ impl Door {
     }
 
     /// The answer to a report that the daemon's own user sends on its local socket.
-    async fn send(&self, directories: &[&str]) -> ControlFrame {
-        self.send_as(
-            &self.actor_id,
-            None,
-            directories
-                .iter()
-                .map(|directory| (*directory).to_owned())
-                .collect(),
-        )
-        .await
+    async fn send(&self, directories: &[PathBuf]) -> ControlFrame {
+        self.send_as(&self.actor_id, None, text(directories)).await
     }
 
     /// The directories the daemon holds, which are the record's where one stands.
@@ -94,6 +86,20 @@ impl Door {
     fn has_a_record(&self) -> bool {
         self.controller.catalogue().search_path().has_record()
     }
+}
+
+/// The directory `name` below the root, in this platform's own absolute form: `/name` on Unix and
+/// `C:\name` on Windows.
+fn dir(name: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" }).join(name)
+}
+
+/// A report of `directories`, as the text the daemon is sent, in the order given.
+fn text(directories: &[PathBuf]) -> Vec<String> {
+    directories
+        .iter()
+        .map(|directory| directory.display().to_string())
+        .collect()
 }
 
 /// What a kept report answers, or a failure of the case where the daemon refused it.
@@ -133,58 +139,93 @@ async fn a_report_from_the_daemons_user_is_kept_and_a_second_report_replaces_the
     let door = Door::new().await;
     assert!(!door.has_a_record(), "a daemon starts with no record");
 
-    let first = kept(&door.send(&["/opt/one", "/opt/two"]).await);
+    let first = kept(&door.send(&[dir("one"), dir("two")]).await);
     assert_eq!((first.kept, first.dropped), (U64::new(2), U64::new(0)));
-    assert_eq!(
-        door.held(),
-        vec![PathBuf::from("/opt/one"), PathBuf::from("/opt/two")]
-    );
+    assert_eq!(door.held(), vec![dir("one"), dir("two")]);
 
-    let second = kept(&door.send(&["/opt/three"]).await);
+    let second = kept(&door.send(&[dir("three")]).await);
     assert_eq!((second.kept, second.dropped), (U64::new(1), U64::new(0)));
-    assert_eq!(door.held(), vec![PathBuf::from("/opt/three")]);
+    assert_eq!(door.held(), vec![dir("three")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_empty_or_relative_entry_is_dropped_at_the_door() {
     let door = Door::new().await;
-    let answered = kept(&door.send(&["", "relative/bin", "/opt/one"]).await);
+    let answered = kept(
+        &door
+            .send(&[PathBuf::new(), PathBuf::from("relative/bin"), dir("one")])
+            .await,
+    );
     assert_eq!(
         (answered.kept, answered.dropped),
         (U64::new(1), U64::new(2))
     );
-    assert_eq!(door.held(), vec![PathBuf::from("/opt/one")]);
+    assert_eq!(door.held(), vec![dir("one")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_report_over_a_bound_is_refused_whole_and_the_record_stands() {
     let door = Door::new().await;
-    kept(&door.send(&["/opt/one"]).await);
+    kept(&door.send(&[dir("one")]).await);
+    // The record's facts at a time well after it: the directories it holds and its age.
+    let facts = || {
+        door.controller
+            .catalogue()
+            .search_path()
+            .view_at(std::time::Instant::now() + std::time::Duration::from_secs(120))
+    };
+    let stood = facts();
 
-    let many: Vec<String> = (0..=MAX_SEARCH_PATH_ENTRIES)
-        .map(|index| format!("/d{index}"))
-        .collect();
-    let over_the_entries = door.send_as(&door.actor_id, None, many).await;
+    let entries = |count: usize| -> Vec<String> {
+        text(
+            &(0..count)
+                .map(|index| dir(&format!("d{index}")))
+                .collect::<Vec<_>>(),
+        )
+    };
+    // One directory of exactly `bytes` bytes, in the platform's absolute form.
+    let of_bytes = |bytes: usize| -> Vec<String> {
+        let root = text(&[dir("")]).remove(0);
+        vec![format!("{root}{}", "a".repeat(bytes - root.len()))]
+    };
+
+    let over_the_entries = door
+        .send_as(&door.actor_id, None, entries(MAX_SEARCH_PATH_ENTRIES + 1))
+        .await;
     let refused = refusal(&over_the_entries).expect("a report of too many directories is refused");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    assert_eq!(door.held(), vec![PathBuf::from("/opt/one")]);
+    assert_eq!(door.held(), vec![dir("one")]);
+    assert_eq!(facts(), stood, "an entry count over the bound");
 
-    let long = vec![format!("/{}", "a".repeat(MAX_SEARCH_PATH_BYTES))];
-    let over_the_bytes = door.send_as(&door.actor_id, None, long).await;
+    let over_the_bytes = door
+        .send_as(&door.actor_id, None, of_bytes(MAX_SEARCH_PATH_BYTES + 1))
+        .await;
     let refused = refusal(&over_the_bytes).expect("a report of too many bytes is refused");
     assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
-    assert_eq!(door.held(), vec![PathBuf::from("/opt/one")]);
+    assert_eq!(door.held(), vec![dir("one")]);
+    assert_eq!(facts(), stood, "a byte count over the bound");
 
-    // The control: a report at the entry bound is kept whole.
-    let at_the_bound: Vec<String> = (0..MAX_SEARCH_PATH_ENTRIES)
-        .map(|index| format!("/d{index}"))
-        .collect();
-    let answered = kept(&door.send_as(&door.actor_id, None, at_the_bound).await);
+    // The controls: a report at the entry bound and one of exactly the byte limit are kept whole.
+    let answered = kept(
+        &door
+            .send_as(&door.actor_id, None, entries(MAX_SEARCH_PATH_ENTRIES))
+            .await,
+    );
     assert_eq!(
         answered.kept,
         U64::new(u64::try_from(MAX_SEARCH_PATH_ENTRIES).expect("a small count"))
     );
     assert_eq!(door.held().len(), MAX_SEARCH_PATH_ENTRIES);
+    let answered = kept(
+        &door
+            .send_as(&door.actor_id, None, of_bytes(MAX_SEARCH_PATH_BYTES))
+            .await,
+    );
+    assert_eq!(
+        (answered.kept, answered.dropped),
+        (U64::new(1), U64::new(0))
+    );
+    assert_eq!(door.held().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -192,8 +233,8 @@ async fn a_report_writes_nothing_under_the_state_root() {
     let door = Door::new().await;
     let state = door.controller.paths.state_root().to_path_buf();
     let before = files_under(&state);
-    kept(&door.send(&["/opt/one", "/opt/two"]).await);
-    kept(&door.send(&["/opt/three"]).await);
+    kept(&door.send(&[dir("one"), dir("two")]).await);
+    kept(&door.send(&[dir("three")]).await);
     let after = files_under(&state);
     assert_eq!(
         before, after,
@@ -204,7 +245,7 @@ async fn a_report_writes_nothing_under_the_state_root() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_report_from_a_paired_device_or_a_process_bridge_is_refused_and_no_record_is_made() {
     let door = Door::new().await;
-    let directories = vec!["/opt/one".to_owned()];
+    let directories = text(&[dir("one")]);
 
     let from_a_device = door
         .send_as(
@@ -238,7 +279,7 @@ async fn a_report_from_a_paired_device_or_a_process_bridge_is_refused_and_no_rec
     assert!(!door.has_a_record());
 
     // The control: the daemon's own user, with no origin, is taken.
-    kept(&door.send(&["/opt/one"]).await);
+    kept(&door.send(&[dir("one")]).await);
     assert!(door.has_a_record());
 }
 
@@ -323,11 +364,7 @@ async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_a
  {
     let door = Door::new().await;
     let reported = door.temp.root().join("a-directory-the-person-reported");
-    kept(
-        &door
-            .send(&[reported.to_str().expect("a path that is text")])
-            .await,
-    );
+    kept(&door.send(std::slice::from_ref(&reported)).await);
     let answer = listed(
         &door
             .controller
@@ -343,6 +380,7 @@ async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_a
         kr_plugin_catalogue::SeedTrust::compiled().names_a_root()
     );
     assert!(!answer.packages.is_empty());
+    let first = reported.display().to_string();
     for package in &answer.packages {
         assert!(!package.installed && package.in_this_build, "{package:?}");
         assert_eq!(package.program, ProgramLookup::NotFound, "{package:?}");
@@ -350,10 +388,24 @@ async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_a
             package.build_catalogue_id.0.as_deref(),
             Some(kr_plugin_catalogue::seed::OFFICIAL)
         );
+        // A label is the package's own display name, and not the first directory reported.
+        let compiled = crate::catalogue::agent_programs::compiled_generation()
+            .iter()
+            .find(|compiled| compiled.plugin_id == package.plugin_id)
+            .unwrap_or_else(|| panic!("{} is in the compiled generation", package.plugin_id));
+        assert_eq!(
+            package.label,
+            compiled.manifest.display_name.as_str(),
+            "{package:?}"
+        );
+        assert!(
+            !package.label.contains(&first) && package.command.0.as_deref() != Some(first.as_str()),
+            "the first directory reported is in a label or a command: {package:?}"
+        );
     }
-    let text = serde_json::to_string(&answer).expect("encodes");
+    let encoded = serde_json::to_string(&answer).expect("encodes");
     assert!(
-        !text.contains(&door.temp.root().display().to_string()),
-        "the encoded answer names a path of the fixture: {text}"
+        !encoded.contains(&first) && !encoded.contains(&door.temp.root().display().to_string()),
+        "the encoded answer names a path of the fixture: {encoded}"
     );
 }

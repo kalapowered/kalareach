@@ -995,6 +995,23 @@ mod tests {
         assert!(!marker.exists(), "the look ran a program");
     }
 
+    /// The walk of this host judges a hit as the user the daemon runs as, stops at the root, and
+    /// trusts the administrators' group on a Mac and no group elsewhere.
+    #[test]
+    fn the_walk_of_this_host_is_this_users_and_stops_at_the_root() {
+        let walk = Walk::of_this_host().expect("a walk on Unix");
+        assert_eq!(walk.stop, PathBuf::from(kr_client::writers::ROOT));
+        assert_eq!(walk.uid, kr_ipc::paths::current_uid());
+        assert_eq!(
+            walk.trusted_group,
+            if cfg!(target_os = "macos") {
+                Some(kr_client::writers::ADMIN_GROUP)
+            } else {
+                None
+            }
+        );
+    }
+
     #[test]
     fn the_answer_for_the_compiled_generation_holds_no_path() {
         let text = serde_json::to_string(&the_compiled_generation_answered()).expect("encodes");
