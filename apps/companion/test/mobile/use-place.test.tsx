@@ -163,7 +163,7 @@ describe('the place of a reader in the stream, by the opening that it draws', ()
         <Drawn opening={opening} sends={sends} />
       </AppProvider>
     )
-    const view = render(tree('opening-a', []))
+    const view = render(tree('opening-a', [SENT]))
     // jsdom has no layout: the pane is given the measures that a layout would give it, and a scroll of the reader's.
     const pane = screen.getByTestId('pane')
     let top = 0
@@ -181,8 +181,10 @@ describe('the place of a reader in the stream, by the opening that it draws', ()
       pane.dispatchEvent(new Event('scroll'))
     })
     expect(top, 'the reader is kept where they scrolled to').toBe(AWAY)
-    // Another opening of the session and a message of the device's own, which settles the place: the mark does not go with it.
-    view.rerender(tree('opening-b', [SENT]))
+    // Kills the mutant that gives the hook `scope: session` alone (Stream.tsx), which leaves the mark standing across openings.
+    // Another opening of the session and no new send (the count stays one, so no send takes the reader to the end); the
+    // device's own row changes, which settles the place: the mark does not go with the opening.
+    view.rerender(tree('opening-b', [{ ...SENT, localId: 'sent-2' }]))
     expect(top, 'the next settle takes the reader to the end').toBe(SCROLL)
   })
 })
