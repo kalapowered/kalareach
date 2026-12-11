@@ -183,9 +183,9 @@ describe('the palette of starts', () => {
     }
   })
 
-  it('keeps_the_reason_of_an_unlit_reading_while_a_launch_is_pending', () => {
+  it('says_the_words_for_a_launch_in_progress_before_the_reason_of_an_unlit_reading_while_a_launch_is_pending', () => {
     draw(starts(false, SURFACE_WORDS.heldElsewhere), null, true)
-    expect(screen.getByTestId('palette-reason').textContent).toBe(SURFACE_WORDS.heldElsewhere)
+    expect(screen.getByTestId('palette-reason').textContent).toBe(UNVERIFIED_WORDS.launch_in_progress)
   })
 
   it('dims_the_starts_with_no_words_and_no_busy_mark_while_an_offer_is_armed', () => {

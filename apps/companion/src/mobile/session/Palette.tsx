@@ -66,10 +66,9 @@ export function Palette({
   const guard = useStartPress({ stands, live: lit, controlNumber: null, drawing, offers })
   const reasonId = useId()
   const size = Math.max(LEAST_TARGET, target)
-  // The starts' words: the reason that none is lit, or, where the reading lights them and a launch of this screen
-  // is pending, the surface's own sentence for a launch in progress.
-  const words =
-    state.kind !== 'starts' ? null : (state.words ?? (state.lit && flying ? UNVERIFIED_WORDS.launch_in_progress : null))
+  // The starts' words: while a launch of this screen is pending, the surface's own sentence for a launch in
+  // progress; otherwise the reason that none is lit.
+  const words = state.kind !== 'starts' ? null : flying ? UNVERIFIED_WORDS.launch_in_progress : state.words
   switch (state.kind) {
     case 'none':
     case 'waiting':
