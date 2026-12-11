@@ -198,7 +198,9 @@ fn a_build_names_a_signing_root_only_where_it_holds_a_key() {
 }
 
 /// The development lineage's key identifiers this repository commits are the ones the published
-/// phrase derives, and are disjoint from the production set.
+/// phrase derives, and are disjoint from the production set. A build with the tester feature embeds
+/// the tester bundle, whose twin below reads it.
+#[cfg(not(feature = "tester-trust"))]
 #[test]
 fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
     use aws_lc_rs::signature::Ed25519KeyPair;
@@ -230,6 +232,21 @@ fn the_committed_development_keys_are_the_ones_the_phrase_derives() {
             "a release trusts no development root"
         );
     }
+}
+
+/// The root that the embedded bundle of a build with the tester feature ships is the tester root:
+/// the build trusts it as the tester root and not as a development or production root, with or
+/// without debug assertions.
+#[cfg(feature = "tester-trust")]
+#[test]
+fn the_embedded_tester_root_is_the_one_the_build_trusts_as_the_tester_root() {
+    let bundle = SeedBundle::embedded().expect("the embedded tester bundle is whole");
+    let trust = SeedTrust::compiled();
+    assert_eq!(
+        trust.permit(bundle.highest_root()).expect("trusted"),
+        Permitted::Tester,
+        "the embedded root is trusted as the tester root"
+    );
 }
 
 /// A release trusts no bundled root until the production root exists: with this build's trust
@@ -486,7 +503,9 @@ async fn a_second_seed_changes_nothing() {
 }
 
 /// The bundle this build compiles in seeds a fresh store, on a build that trusts the development
-/// lineage, with every adapter's package installed.
+/// lineage, with every adapter's package installed. A build with the tester feature embeds the
+/// tester bundle, whose twin below seeds it.
+#[cfg(not(feature = "tester-trust"))]
 #[tokio::test]
 async fn the_committed_bundle_seeds_a_fresh_store() {
     let home = tempfile::tempdir().expect("a temporary directory");
@@ -516,6 +535,35 @@ async fn the_committed_bundle_seeds_a_fresh_store() {
             outcome.installed.is_empty(),
             "a release trusts no development root"
         );
+    }
+}
+
+/// The bundle that a build with the tester feature compiles in is the tester bundle: it seeds a
+/// fresh store under the compiled tester trust, with or without debug assertions, and each package
+/// is installed and enabled with nothing granted.
+#[cfg(feature = "tester-trust")]
+#[tokio::test]
+async fn the_embedded_tester_bundle_seeds_a_fresh_store() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut catalogue = offline(home.path());
+    let bundle = SeedBundle::embedded().expect("the embedded tester bundle is whole");
+
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert_eq!(
+        outcome.installed.len(),
+        bundle.packages().len(),
+        "{}",
+        outcome.report()
+    );
+    for package in bundle.packages() {
+        let installation = catalogue
+            .installation(environment(), &package.plugin_id)
+            .expect("records")
+            .expect("installed");
+        assert!(installation.enabled);
+        assert!(installation.grant.capabilities().is_empty());
     }
 }
 
@@ -2407,25 +2455,24 @@ async fn the_two_agents_seed_with_no_grant_named_trust() {
     }
 }
 
-/// The tester bundle that the repository commits, the one a build with the feature compiles in, is
-/// seeded under the trust that this build commits: the tester root's own key and the pin made from
-/// the bundle's index. It holds the two agents and no other package; each is installed, enabled,
+/// The bundle that a build with the feature embeds, the tester bundle, is seeded under the trust
+/// that this build commits: the tester root's own key and the pin made from the bundle's index. It
+/// holds the two agents and no other package; each is installed, enabled,
 /// with an empty grant, and what is effective for it is the three capabilities that the default
 /// ceiling holds and that it asks for, and nothing else; the capability for an upstream action, which
 /// both ask for and the ceiling does not hold, is not effective, after the seed, after a restart and
 /// after the refused grants. A later grant of the launch is refused as the install's rule, and the
-/// owner's confirmed install does grant it.
+/// owner's confirmed install does grant it. Under a pin that names one agent, the seed installs that
+/// agent and leaves the other out.
 #[cfg(feature = "tester-trust")]
 #[tokio::test]
 async fn the_committed_tester_bundle_seeds_both_agents_with_no_grant() {
-    let (lock, files) = support::committed_tester_bundle();
     let trust = SeedTrust::compiled();
     assert!(
         trust.tester().is_some(),
         "a build with the feature knows the tester set"
     );
-    let bundle = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
-        .expect("the committed tester bundle is whole");
+    let bundle = SeedBundle::embedded().expect("the embedded tester bundle is whole");
     let mut held: Vec<String> = bundle
         .packages()
         .iter()
@@ -2591,6 +2638,47 @@ async fn the_committed_tester_bundle_seeds_both_agents_with_no_grant() {
                 .expect("effective capabilities")
                 .contains(&launch),
             "{launch} is effective for {agent} after the confirmed install"
+        );
+    }
+
+    // The seed takes a package only where the build's pin names it: under a pin that names one of
+    // the two agents, that one is installed and the other is skipped and is not installed.
+    let compiled = trust.tester().expect("the tester set");
+    let kept = agents[0].clone();
+    let pin = kr_plugin_catalogue::tester::TesterPin::new(
+        compiled
+            .pin()
+            .packages()
+            .iter()
+            .filter(|package| package.plugin_id == kept)
+            .cloned()
+            .collect(),
+    );
+    let narrowed = SeedTrust::compiled().with_tester(kr_plugin_catalogue::tester::TesterSet::new(
+        compiled.keys().to_vec(),
+        compiled.threshold(),
+        pin,
+    ));
+    let (lock, files) = support::committed_tester_bundle();
+    let narrow_bundle = SeedBundle::from_files(lock.as_bytes(), files, narrowed.clone())
+        .expect("the committed tester bundle is whole");
+    let narrow_home = tempfile::tempdir().expect("a temporary directory");
+    let mut narrow = offline(narrow_home.path());
+    narrow.trust_as(narrowed);
+    let outcome = narrow.seed(&narrow_bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert_eq!(
+        outcome.installed,
+        vec![kept.clone()],
+        "only the agent that the pin names is installed"
+    );
+    for agent in agents.iter().filter(|agent| **agent != kept) {
+        assert!(
+            narrow
+                .installation(environment(), agent)
+                .expect("readable records")
+                .is_none(),
+            "{agent} is not installed under a pin that does not name it"
         );
     }
 }
@@ -2986,8 +3074,10 @@ async fn a_change_of_tester_root_disables_removes_and_never_carries_a_grant() {
     );
 }
 
-/// A build that has not been given a tester set trusts no tester root: nothing compiled here names
-/// one, with the feature or without it.
+/// A build without the feature trusts no tester root: nothing compiled here names one. A build
+/// with the feature compiles the tester set, which `the_compiled_set_holds_the_root_role_key_alone`
+/// shows.
+#[cfg(not(feature = "tester-trust"))]
 #[test]
 fn a_build_compiles_no_tester_key() {
     assert!(SeedTrust::compiled().tester().is_none());
