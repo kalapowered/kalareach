@@ -438,7 +438,10 @@ describe('the retained output (KR-REQ-13.15)', () => {
 /** What a session wrote when it repainted one line: a return and an erase, with nothing printed between. */
 const REPAINT = '\r\u001b[K'
 
-/** `count` repaints, which are four bytes each and read as no text and one line end. */
+/**
+ * `count` repaints: four bytes each, and no text. A run of them leaves one pending return, which the
+ * next printed character or line feed makes one line end.
+ */
 const repaints = (count: number) => REPAINT.repeat(count)
 
 let unlay: (() => void) | null = null
@@ -590,7 +593,10 @@ async function readLiveEnd(controls: ReturnType<typeof fakeHost>['controls'], as
   return olderReads(asked)
 }
 
-/** The output that a session wrote when it repainted one line over and over: 20,503 bytes, five pages and a bit. */
+/**
+ * The output of a session that wrote a return and an erase, with nothing printed between, 5,120
+ * times between a first line and a last: 20,503 bytes, five pages and a bit.
+ */
 const REPAINTED = `first line\r\n${repaints(5120)}last line\r\n`
 
 /** The callbacks of the size observers that a case has made, to call when it says a size changed. */

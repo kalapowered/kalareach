@@ -319,9 +319,10 @@ export function RetainedOutput({
   /**
    * Reads the page before the window's first. A read that fills a short view comes with its `fill`:
    * it is counted, it never lets a page go from the live end to make room, and it ends the reads
-   * that fill the view where it meets a stop: an answer that is empty, does not join the window or
-   * does not begin earlier than the window's first page, a window that changed under it, an
-   * opening that was replaced, or a request that failed.
+   * that fill the view where it meets a stop: an answer that is empty or does not join the window,
+   * a page the window has no room for, a first page of the window that is not the one it began at,
+   * an opening that was replaced, or a request that failed. A bound, the room or a spent budget,
+   * is the stop after which the reader is offered a read of their own.
    */
   const readOlder = useCallback(
     (fill?: Fill) =>

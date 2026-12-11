@@ -1,6 +1,7 @@
 /**
- * A session's retained output, read page by page in a browser: where the session repainted one line
- * over and over, where the text is short, and where an older page joins a line.
+ * A session's retained output, read page by page in a browser: where the session wrote a return and an
+ * erase, with nothing printed between, over and over (a repaint), where the text is short, and where
+ * an older page joins a line.
  *
  * The reader joins a run of returns into one line end, so many pages of repaints read as a few lines
  * of text. The view reads older pages by itself while its text does not fill it, within the bounds of
@@ -83,7 +84,7 @@ const afterFrames = (page: Page): Promise<void> =>
 
 const older = (page: Page) => page.getByRole('button', { name: 'Older output' })
 
-test.describe("a session's retained output of repainted lines", () => {
+test.describe("a session's retained output of returns and erases with nothing printed between", () => {
   test('is read back by the view itself until the top of the output is reached', async ({ page }) => {
     await page.goto('/harness.html')
     await page.waitForSelector('.app-shell')

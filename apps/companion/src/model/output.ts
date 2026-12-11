@@ -8,8 +8,8 @@
  * far end so it never holds more than its bound. It decodes the pages in order, so a character or
  * an escape sequence that a page boundary cuts in two is read whole, and it shows what the session
  * printed rather than what it asked a terminal to do: colours, titles, cursor moves and clipboard
- * writes are left out, a carriage return that is not part of a line end starts a new line, and
- * nothing is ever acted on.
+ * writes are left out, a carriage return that is not part of a line end starts a new line, and a run
+ * of them, with nothing printed between, starts one, and nothing is ever acted on.
  *
  * Where the host no longer keeps output, the page says so and the window keeps what it said.
  */
