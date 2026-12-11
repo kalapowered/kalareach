@@ -1405,20 +1405,41 @@ for (const screen of SCREENS) {
             const found = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
             return found !== null && element.contains(found)
           }
+          // The first words of a notice, at the top of the notices' own box: they lie inside the body's box, and a hit at their centre finds them.
+          const body = block.closest('.ms-body')
+          const firstWords = (notice: HTMLElement | null | undefined): boolean | null => {
+            if (notice === null || notice === undefined) return null
+            const walker = document.createTreeWalker(notice, NodeFilter.SHOW_TEXT, {
+              acceptNode: (node) => ((node.textContent ?? '').trim() === '' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT)
+            })
+            const text = walker.nextNode()
+            if (body === null || text === null) return false
+            body.scrollTop = 0
+            block.scrollTop += notice.getBoundingClientRect().top - block.getBoundingClientRect().top
+            const range = document.createRange()
+            range.setStart(text, 0)
+            range.setEnd(text, 1)
+            const word = range.getBoundingClientRect()
+            const room = body.getBoundingClientRect()
+            const found = document.elementFromPoint(word.left + word.width / 2, word.top + word.height / 2)
+            return word.top >= room.top && word.bottom <= room.bottom && found !== null && notice.contains(found)
+          }
           const offerBox = block.querySelector<HTMLElement>('[data-testid="approval-offer"]')
           const refusalBox = [...block.children].find((child): child is HTMLElement => child instanceof HTMLElement && child !== offerBox)
           const controls = [...block.querySelectorAll<HTMLElement>('button, a[href], [role="button"]')]
           return {
             above: at.bottom <= pane.getBoundingClientRect().top + 1,
             reached: hit !== null && block.contains(hit),
-            height: at.height,
+            offerWords: firstWords(offerBox),
+            refusalWords: firstWords(refusalBox),
             offerReached: offerBox === null ? null : reach(offerBox),
             refusalReached: refusalBox === undefined ? null : reach(refusalBox),
             controlsMissed: controls.filter((control) => !reach(control)).map((control) => control.textContent?.trim() ?? '')
           }
         }, place)
         expect(seen, `the notices exist at the scroll place ${String(place)}`).not.toBeNull()
-        expect(seen?.height ?? 0, 'the notices have a height').toBeGreaterThan(0)
+        expect(seen?.offerWords, `the first words of the approval’s notice lie inside the body and a hit at their centre finds them at the scroll place ${String(place)}`).toBe(true)
+        expect(seen?.refusalWords, `the first words of the refusal lie inside the body and a hit at their centre finds them at the scroll place ${String(place)}`).toBe(true)
         expect(seen?.above, `the notices lie above the list at the scroll place ${String(place)}`).toBe(true)
         expect(seen?.reached, `the notices are in view at the scroll place ${String(place)}`).toBe(true)
         expect(seen?.offerReached, `a touch at the middle of the approval’s notice reaches it at the scroll place ${String(place)}`).toBe(true)

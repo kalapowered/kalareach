@@ -796,7 +796,8 @@
 }
 
 .ms-body > .ms-switch,
-.ms-body > .ms-switch-room {
+.ms-body > .ms-switch-room,
+.ms-body > .ms-chat-notices {
   flex: none;
   min-inline-size: 0;
 }
