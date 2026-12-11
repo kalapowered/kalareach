@@ -1111,12 +1111,37 @@ describe('a close that left and of which nobody knows what became', () => {
     })
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
-    await screen.findByTestId('close-session-refusal')
+    const reason = await screen.findByTestId('close-session-refusal')
     expect(reads, 'one read as the sheet opened, one for the close').toBe(2)
+    // The sheet's own words for a close that was not done, and not the engine's ("Cannot read properties of undefined").
+    expect(reason.textContent).toBe('Not closed. Try again.')
     expect(closes).toHaveLength(0)
     expect(spoken).toEqual([])
     expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
     expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
     expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('says the sheet’s own words where the read of the session throws before the call, and not the throw’s', async () => {
+    const { closes } = draw({ read: () => Promise.reject(new Error('socket hang up')) })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toBe('Not closed. Try again.')
+    expect(closes).toHaveLength(0)
+  })
+
+  it('says the host’s own words where the read of the session is refused through the boundary before the call', async () => {
+    const { closes } = draw({
+      read: () =>
+        Promise.reject(
+          new FakeHostError('PERMISSION_DENIED', 'This device may not read that session.', 'pair_again').toPayload()
+        )
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    expect(reason.textContent).toBe('This device may not read that session. Pair this device with the host again.')
+    expect(closes).toHaveLength(0)
   })
 })

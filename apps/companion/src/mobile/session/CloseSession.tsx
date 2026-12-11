@@ -293,6 +293,10 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           // whether it is the computer's own answer and whether the request had left the phone.
           const hostsWord = cameThroughBoundary(failure) && !leavesOutcomeUnknown(failure)
           if (attempt.sent && !hostsWord) leftUnknown()
+          // Nothing was sent, and the failure is not the boundary's: a throw of the page's own code (a read
+          // that holds no session, a subject that could not be made). The sheet says it in its own words,
+          // and never in an engine's.
+          else if (!attempt.sent && !cameThroughBoundary(failure)) notClosed(NOT_CLOSED_WORDS)
           else notClosed(failureMessage(failure), failureWords(failure))
         }
       )
