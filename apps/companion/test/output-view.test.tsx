@@ -985,6 +985,13 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(asked).toHaveLength(3)
   })
 
+  /**
+   * Opens `token` on the stand-in host, as a screen's own opening does. The host refuses a read that
+   * carries an opening it does not hold, so a case that reads under one starts it here first.
+   */
+  const openedOnHost = (port: HostPort, token: string) =>
+    port.openSession({ sessionId: SESSION_BUILD, grantId: null, opening: token })
+
   /** A view of the build session's output under the opening `token`, which the store knows. */
   const underOpening = (port: HostPort, token: string) => (
     <AppProvider port={port}>
@@ -1003,6 +1010,7 @@ describe('the view reading older pages by itself while its text does not fill it
     laidOut()
     const { port, asked, controls, release } = holding(3)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openedOnHost(port, 'one')
     const { rerender } = render(underOpening(port, 'one'))
     act(() => {
       captured?.begin(SESSION_BUILD, 'one', null, 0)
@@ -1010,6 +1018,8 @@ describe('the view reading older pages by itself while its text does not fill it
     await waitFor(() => {
       expect(asked).toHaveLength(3)
     })
+    // The screen's store moves to the second opening; the host stays on the first, so that the read
+    // that is out still answers and only the view's own stop keeps it from asking again.
     act(() => {
       captured?.begin(SESSION_BUILD, 'two', null, 0)
     })
@@ -1026,6 +1036,7 @@ describe('the view reading older pages by itself while its text does not fill it
     laidOut()
     const { port, asked, openings, controls, release } = holding(3, 100)
     controls.records.appendOutput(SESSION_BUILD, REPAINTED)
+    await openedOnHost(port, 'one')
     const { rerender } = render(underOpening(port, 'one'))
     act(() => {
       captured?.begin(SESSION_BUILD, 'one', null, 0)
@@ -1033,6 +1044,8 @@ describe('the view reading older pages by itself while its text does not fill it
     await waitFor(() => {
       expect(asked).toHaveLength(3)
     })
+    // The screen's store moves to the second opening; the host stays on the first, so that the read
+    // that is out still answers, and answers short, and only the view's own stop ends the page.
     act(() => {
       captured?.begin(SESSION_BUILD, 'two', null, 0)
     })
