@@ -171,8 +171,10 @@ fn tree_of(files: &[(&str, Vec<u8>)]) -> tempfile::TempDir {
     tree
 }
 
-fn refused_with(result: kr_release::Result<()>) -> String {
-    result.expect_err("a refusal").to_string()
+macro_rules! refused {
+    ($result:expr) => {
+        $result.expect_err("a refusal").to_string()
+    };
 }
 
 /// A production tree holds none of the tester catalogue root's key identifiers: one in a program is
@@ -211,7 +213,7 @@ fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
             ("bin/kr-worker", program),
             ("share/notice.txt", notice),
         ]);
-        let refused = refused_with(held(tree.path()));
+        let refused = refused!(held(tree.path()));
         assert!(refused.contains(planted_in), "{refused}");
         assert!(refused.contains(&format!("holds {count}")), "{refused}");
         for identifier in &identifiers {
@@ -238,7 +240,7 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
     ]);
     held(built.path(), Cut::Tester)
         .expect("the control: a controller built with the tester catalogue root");
-    let refused = refused_with(held(built.path(), Cut::Production));
+    let refused = refused!(held(built.path(), Cut::Production));
     assert!(refused.contains("bin/kr-controller"), "{refused}");
 
     let moved = tree_of(&[
@@ -246,7 +248,7 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         ("bin/kr-controller", plain()),
         ("share/notice.txt", plain()),
     ]);
-    let refused = refused_with(held(moved.path(), Cut::Tester));
+    let refused = refused!(held(moved.path(), Cut::Tester));
     assert!(
         refused.contains("bin/kr-controller holds 0 of the tester catalogue root's 2"),
         "{refused}"
@@ -256,14 +258,14 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         ("bin/kr", plain()),
         ("bin/kr-controller", holding(&both[..1])),
     ]);
-    let refused = refused_with(held(short.path(), Cut::Tester));
+    let refused = refused!(held(short.path(), Cut::Tester));
     assert!(
         refused.contains("holds 1 of the tester catalogue root's 2"),
         "{refused}"
     );
 
     let none = tree_of(&[("bin/kr", plain())]);
-    let refused = refused_with(held(none.path(), Cut::Tester));
+    let refused = refused!(held(none.path(), Cut::Tester));
     assert!(
         refused.contains("carries no bin/kr-controller"),
         "{refused}"
@@ -290,7 +292,7 @@ fn a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_ki
         (not_text.path(), "is not text"),
     ] {
         for cut in [Cut::Production, Cut::Tester] {
-            let refused = refused_with(guard::held(tree.path(), checkout, cut, LINUX));
+            let refused = refused!(guard::held(tree.path(), checkout, cut, LINUX));
             assert!(refused.contains(said), "{cut:?}: {refused}");
         }
     }
@@ -344,7 +346,7 @@ fn a_tree_sealed_under_the_other_kinds_root_is_refused() {
         guard::channel(tree.path(), checkout.path(), cut)
             .unwrap_or_else(|refused| panic!("{cut:?} under a root no channel commits: {refused}"));
         let tree = sealed_under(other);
-        let refused = refused_with(guard::channel(tree.path(), checkout.path(), cut));
+        let refused = refused!(guard::channel(tree.path(), checkout.path(), cut));
         assert!(refused.contains(other_channel), "{cut:?}: {refused}");
         assert!(refused.contains(cut.name()), "{cut:?}: {refused}");
         assert!(!refused.contains(other.as_str()), "a value is shown");
@@ -359,7 +361,7 @@ fn a_tree_sealed_under_the_other_kinds_root_is_refused() {
     );
     let windows = Cut::of(tester_only.path(), WINDOWS).expect("a production cut");
     let tree = sealed_under(&tester_root);
-    let refused = refused_with(guard::channel(tree.path(), tester_only.path(), windows));
+    let refused = refused!(guard::channel(tree.path(), tester_only.path(), windows));
     assert!(refused.contains("tester-channel"), "{refused}");
 }
 
