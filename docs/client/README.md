@@ -1097,6 +1097,21 @@ superseded is answered `listed` with nothing changed. The host's `machine-listin
 `kr doctor` says the last result the service confirmed for the sign-in the host holds now, and no
 more; before that sign-in's first answer it does not apply.
 
+The three routes of `services::machines` carry the account's token in two ways. The list and the
+remove carry the token and no signature. A publish carries the token and the host's signature over
+its body. The service's metadata document, which names the scopes the service offers, is read with
+no credential at all. Every path, name, bound and shape of those three routes is in one file of the
+module, `wire`. The metadata document's address is the one address of the contract that is not
+there: `services::account` reads it, and `wire` takes from it only the list of offered scopes.
+
+A queue of revocations that holds one entry naming a client this build does not know cannot be
+read, and the error does not say which entry it is. While the queue cannot be read, recovery, a
+send, a sign-out and a sign-in that replaces another all fail with a storage error, and nothing is
+sent or changed. In an application a token is still handed out from the stored grant, and a refresh
+that the service refuses with a token left over fails too, because that token needs the queue. The
+computer's host settles the queue before it hands out any token, so on a computer every use of the
+account stops until the queue can be read.
+
 `SignedInAccount` signs in as one of three clients, `Mobile`, `Desktop` and `Host`, and revokes a
 grant as the client the grant was issued to. While a sign-out has asked for the account's lock and
 has not finished with it, a call that would start a token refresh is refused with

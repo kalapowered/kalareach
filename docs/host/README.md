@@ -823,6 +823,13 @@ refresh, all behind the one gate; a refresh that a request outside a call (a pre
 making when the change began is waited for as well. A start that meets the gate waits at most the
 sum of those deadlines.
 
+The revocations a sign-in leaves queued are kept in the host's secure store. A queue that holds one
+entry naming a client this build does not know cannot be read, and the error does not say which
+entry it is. The host settles that queue before it hands out any token, so while the queue cannot
+be read every request for a token is refused as a storage failure, and with it every use of the
+account on this computer. A sign-out and a sign-in that replaces another fail with a storage error,
+and nothing is sent or changed.
+
 A phone that is lost during a call never stops it, and its call does not keep `kr account sign-in`
 and `sign-out` refused for good. A call is over when its own deadline passes, and when the managed
 service says it no longer holds the call open: `GET /api/voice/sessions/current` answers, in the
