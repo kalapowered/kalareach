@@ -40,8 +40,8 @@
 
 /*
  * What the stack draws is one box inside it, so that the live region (a sibling of this box) stays outside what
- * is inert where the stack has no height. The gap between the stack and the body is the end of this box's own
- * content: where the stack has no height it has no content in view and the gap goes with it.
+ * is inert where the stack has no room. The gap between the stack and the body is the end of this box's own
+ * content: where the stack has no room it has no content in view and the gap goes with it.
  */
 .ms-banners-notices {
   display: flex;

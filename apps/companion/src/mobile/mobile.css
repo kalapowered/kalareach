@@ -754,7 +754,7 @@
 /*
  * A stack with nothing to show stays in the page with its live region but is out of the flow, as the status row's
  * empty line is: it takes no height and no gap, and its words are still announced when they come. A stack that the
- * layout leaves no height is in the flow and draws nothing (BannerStack makes it inert).
+ * layout leaves no room is in the flow and draws nothing (BannerStack makes its notices inert).
  */
 .m-session > .ms-notices > .ms-banners[data-count='0'] {
   position: absolute;

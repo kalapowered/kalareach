@@ -2096,8 +2096,8 @@ export function MobileSession({
         </div>
       ) : null}
         {pane === 'semantic' && (approvalNotice !== null || (read !== null && read.refusal !== null)) ? (
-          // What the conversation must never lose from sight stands here, above the list that scrolls, so that the
-          // stream opening at its end and moving as it grows can never carry it away.
+          // The approval's notice and the refusal of the read stand here, above the list and outside its scroller, so that
+          // the stream opening at its end and moving as it grows does not carry them away.
           <div className="ms-chat-notices" data-testid="chat-notices">
             {approvalNotice === null ? null : (
               <ApprovalOffer

@@ -11,7 +11,7 @@
  * change is announced once, through a status region that is always there, so a screen reader hears
  * it however the banner arrives. The region is drawn in the place that the stack of notices keeps for
  * it, outside the part of the stack that the closed row hides and that is inert where the stack has no
- * height: a region inside that part would say nothing there, and no other region says these words.
+ * room: a region inside that part would say nothing there, and no other region says these words.
  * Focus stays where it is, unless the control it is on has just been turned off: then it
  * moves to the banner, so a keyboard or screen-reader user is not left on nothing.
  */

@@ -25,18 +25,20 @@
  * page whatever it shows, that says each notice once as it arrives, the ones the closed row hides too, and
  * its actions are there as soon as the stack is opened. A standing notice (the end of an opening) says its
  * words from a status region of its own that the stack keeps beside that region, outside the box that the
- * closed row hides and that is inert at no height.
+ * closed row hides and that is inert where the stack has no room.
  *
  * The stack stands in the session's flow above the body, and the layout gives it its share (mobile.css):
  * its content's height, and no more than half of the session or what the foot, the group above it and
  * the body's least height leave. No code here measures that share. What does not fit scrolls inside the
  * stack, with a soft edge where more stands beyond; it rests at its top, so the title of the notice that
  * stands first is in view, and it goes back to its top when a notice comes or changes. Where the layout
- * leaves it less than one whole closed row it shows nothing and has no tab stop, and its notices and controls are
- * inert, while its live region, which stands outside them, still speaks.
+ * leaves it no room it shows nothing and has no tab stop, and its notices and controls are inert and not
+ * drawn, while its live region, which stands outside them, still speaks. The stack has room where its
+ * box is as tall as the line that it compares: the closed row where the stack is closed, and where it is
+ * open the height of its control where one stands, else nothing.
  *
  * What the stack's own box says is written where the box changes, not through a state that commits a
- * frame late: its role, its name and its tab stop (only where it has a height and a range to scroll),
+ * frame late: its role, its name and its tab stop (only where it has room and a range to scroll),
  * the soft edges and their size, and the inert part.
  */
 
@@ -115,7 +117,8 @@ export function BannerStack({
     let shown = ''
     let counted: number | null = null
     let held: Element | null = null
-    // A control in the inert part is not drawn, whatever boxes it has.
+    // A control inside an inert part is not drawn, whatever boxes it has. Where the stack's own box has no rectangles (a
+    // page with no layout, or a part that is not displayed) no control has a box to read, and every control counts as drawn.
     const drawn = (each: Element) =>
       each.closest('[inert]') === null && (each.getClientRects().length > 0 || outer.getClientRects().length === 0)
     // Whether a control can still take the focus: it is in the page and drawn, and the stack's own box only while it is a region.
@@ -133,11 +136,13 @@ export function BannerStack({
       return Math.max(...foot) + gapUnder()
     }
     const settleBox = () => {
-      // A page with no layout (a test's) has no box to read: nothing is then said to be without height.
+      // A box with no rectangles (a page with no layout, as a test's; a part that is not displayed) has no height to read:
+      // nothing is then said to have no room.
       const shows = outer.getClientRects().length > 0
       const height = shows ? outer.getBoundingClientRect().height : 0
-      // The stack has room where its box holds one whole closed row: the row as it is drawn where the stack is closed, and
-      // where a notice stands whole (the row is not drawn then) the height of its control, which is a target tall at least.
+      // The line that the box is compared with: the closed row, as it is drawn where the stack is closed; where it is open
+      // (the row is not drawn then) the height of the control where one stands, a target tall at least, else zero. The stack
+      // has room where its box is as tall as that line, and tall at least by the tolerance.
       const row = outer.hasAttribute('data-open')
         ? (outer.querySelector('.ms-banners-toggle')?.getBoundingClientRect().height ?? 0)
         : inner.getBoundingClientRect().height - gapUnder()
@@ -150,7 +155,7 @@ export function BannerStack({
       const range = room && outer.hasAttribute('data-open') ? outer.scrollHeight - outer.clientHeight : 0
       const region = range > TOLERANCE
       // The open form that scrolls is reached by the keyboard and has a name; the closed row never scrolls, a box
-      // that holds all its notices is neither, and a box that has no height is not a place for the focus.
+      // that holds all its notices is neither, and a box that has no room is not a place for the focus.
       if (region) {
         outer.setAttribute('role', 'region')
         outer.setAttribute('aria-label', 'Notices')

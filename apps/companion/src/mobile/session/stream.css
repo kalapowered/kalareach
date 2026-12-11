@@ -8,9 +8,8 @@
  */
 
 /*
- * What the conversation must keep in sight stands in the body, under the switch row and above the list: the
- * approval's notice and the refusal of the read. The notices stack stands above the body, so the block carries
- * its own space under it.
+ * The approval's notice and the refusal of the read stand in the body, under the switch row and above the list, outside
+ * the list's own scroller. The notices stack stands above the body, so the block carries its own space under it.
  */
 .ms-chat-notices {
   display: flex;
