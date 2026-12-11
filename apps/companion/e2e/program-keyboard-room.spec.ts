@@ -61,8 +61,10 @@ interface Room {
   readonly switchRow: Edges & { readonly height: number }
   readonly frame: Edges
   readonly chat: Edges & { readonly left: number; readonly right: number }
-  /** The notices stack's height, which holds the space under it (0 where the layout leaves it none), and the view's floor. */
+  /** The notices stack's height, which holds the space under it (0 where the layout leaves it none), the height of its control, whether its notices are drawn, and the view's floor. */
   readonly notices: number
+  readonly control: number
+  readonly drawn: boolean
   readonly floor: number
   /** The terminal's surface inside its border. */
   readonly surface: Edges
@@ -197,6 +199,8 @@ function readRoom(page: Page): Promise<Room> {
             chat: { top: tabBox.top, bottom: tabBox.bottom, left: tabBox.left, right: tabBox.right },
             // The stack's box: the gap under it is the end of its own content, so it is in this height.
             notices: noticeSlot === null ? 0 : noticeSlot.getBoundingClientRect().height,
+            control: noticeSlot?.querySelector('.ms-banners-toggle')?.getBoundingClientRect().height ?? 0,
+            drawn: noticeSlot !== null && getComputedStyle(noticeSlot.querySelector('.ms-banners-notices') ?? noticeSlot).visibility !== 'hidden',
             floor: probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)'),
             surface: {
               top: surfaceBox.top + px(surfaceStyle.borderTopWidth),
@@ -399,6 +403,13 @@ for (const surface of ['ios', 'android'] as const) {
         expect
           .soft(shown.height, `${fig(shown.height)} px of the cell's ${fig(tall)} px show inside the terminal's surface`)
           .toBeGreaterThanOrEqual(tall - HALF)
+        // The notices stack is not drawn or it holds its whole control: a strip of it is neither.
+        expect
+          .soft(
+            room.notices === 0 || room.notices >= room.control - HALF || !room.drawn,
+            `the notices stack is ${fig(room.notices)} px tall and draws its notices, under its control's ${fig(room.control)} px`
+          )
+          .toBe(true)
         // Where the notices stack shows (its height is above nothing) the cell is whole all the same: the stack is a row
         // above the body and takes nothing of the cell's room.
         if (room.notices > HALF) {

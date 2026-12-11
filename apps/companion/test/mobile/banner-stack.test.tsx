@@ -233,13 +233,20 @@ describe('the closed row draws the first notice alone, and the control shows onl
 
 /**
  * The geometry that a page with no layout lacks, for the stack alone: the height of its box, how tall the notices
- * are, and how tall its control is, which adds to the stack's scroll height while it stands. A box with a height is
- * drawn; a page without layout has no box to read.
+ * are, and how tall one closed row is. The control is that tall and adds it to the stack's scroll height while it
+ * stands, and the box that draws the notices is that tall where the stack is closed. A box with a height is drawn; a
+ * page without layout has no box to read.
  */
-function lay(height: number, content: number, control = 0): void {
+function lay(height: number, content: number, row = 0): void {
   const stack = (element: Element): boolean => element.classList.contains('ms-banners')
   const rect = (element: Element): DOMRect => {
-    const own = stack(element) ? height : element.classList.contains('ms-banners-list') ? content : 0
+    const own = stack(element)
+      ? height
+      : element.classList.contains('ms-banners-list')
+        ? content
+        : element.classList.contains('ms-banners-toggle') || element.classList.contains('ms-banners-notices')
+          ? row
+          : 0
     return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: own, width: 0, height: own, toJSON: () => ({}) }
   }
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
@@ -252,7 +259,7 @@ function lay(height: number, content: number, control = 0): void {
     return stack(this) ? height : 0
   })
   vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-    return stack(this) ? content + (this.querySelector('.ms-banners-toggle') === null ? 0 : control) : 0
+    return stack(this) ? content + (this.querySelector('.ms-banners-toggle') === null ? 0 : row) : 0
   })
 }
 
@@ -340,6 +347,22 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
     expect(stack().hasAttribute('tabindex')).toBe(false)
   })
 
+  const toggle = () => document.querySelector('.ms-banners-toggle')
+
+  it('is the no-room form, closed, where its box holds less than one whole closed row', async () => {
+    lay(30, 120, 44)
+    render(<Notices />)
+    await waitFor(() => {
+      expect(toggle()).not.toBeNull()
+    })
+    expect(drawn().hasAttribute('inert')).toBe(true)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
+    // A box that holds the whole row shows it.
+    lay(44, 120, 44)
+    fireEvent.scroll(stack())
+    expect(drawn().hasAttribute('inert')).toBe(false)
+  })
+
   function Single(): ReactNode {
     return (
       <BannerStack>
@@ -358,6 +381,21 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
     expect(stack().getAttribute('aria-label')).toBe('Notices')
     expect(stack().getAttribute('tabindex')).toBe('0')
     expect(stack().hasAttribute('data-below')).toBe(true)
+  })
+
+  it('is the no-room form, whole, where its box holds less than one whole closed row, though its notice is taller than the box', async () => {
+    lay(30, 120, 44)
+    render(<Single />)
+    await waitFor(() => {
+      expect(toggle()).not.toBeNull()
+    })
+    expect(drawn().hasAttribute('inert')).toBe(true)
+    expect(stack().hasAttribute('role')).toBe(false)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
+    lay(44, 120, 44)
+    fireEvent.scroll(stack())
+    expect(drawn().hasAttribute('inert')).toBe(false)
+    expect(stack().getAttribute('role')).toBe('region')
   })
 
   it('has no Less and is no region where its one notice fits its box', async () => {

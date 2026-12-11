@@ -52,6 +52,11 @@
   padding-block-end: var(--session-gap, 0px);
 }
 
+/* Where the stack has no room its notices are inert, and nothing of them is drawn, whatever height the box has. */
+.ms-banners-notices[inert] {
+  visibility: hidden;
+}
+
 /*
  * No bar is drawn over the notices, as in the conversation's pane. Where the person asked for forced colours
  * or more contrast the soft edge is not drawn (below), and the system's own bar shows in its place: the cut

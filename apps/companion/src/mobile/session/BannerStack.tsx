@@ -44,7 +44,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { AnnouncementScope } from '../../components/announcements'
 import { StandingStatusPlace } from '../../components/StandingBanner'
 
-/** How far the content may run past the box before there is a range to scroll, and how little height is none: a rounding is neither. */
+/** How far the content may run past the box before there is a range to scroll, and how little height is none where no row stands: a rounding is neither. */
 const TOLERANCE = 1
 
 /** Whether a notice has anything to show: words, or a control. A region that is only read out shows nothing. */
@@ -111,6 +111,8 @@ export function BannerStack({
     let counted: number | null = null
     let held: Element | null = null
     const drawn = (each: Element) => each.getClientRects().length > 0 || outer.getClientRects().length === 0
+    // The gap under the notices is the end of the box that draws them.
+    const gapUnder = () => parseFloat(getComputedStyle(inner).paddingBlockEnd) || 0
     // What the notices need, without the stack's control: the foot of the lowest of the notice of lost contact and the
     // list, with the gap under them. The control would add its own height to the overflow that keeps it.
     const needs = () => {
@@ -118,13 +120,18 @@ export function BannerStack({
       const foot = [outer.querySelector('.ms-banners-lead'), element].map((each) =>
         each === null ? 0 : each.getBoundingClientRect().bottom - origin
       )
-      return Math.max(...foot) + (parseFloat(getComputedStyle(inner).paddingBlockEnd) || 0)
+      return Math.max(...foot) + gapUnder()
     }
     const settleBox = () => {
       // A page with no layout (a test's) has no box to read: nothing is then said to be without height.
       const shows = outer.getClientRects().length > 0
       const height = shows ? outer.getBoundingClientRect().height : 0
-      const room = shows && height >= TOLERANCE
+      // The stack has room where its box holds one whole closed row: the row as it is drawn where the stack is closed, and
+      // where a notice stands whole (the row is not drawn then) the height of its control, which is a target tall at least.
+      const row = outer.hasAttribute('data-open')
+        ? (outer.querySelector('.ms-banners-toggle')?.getBoundingClientRect().height ?? 0)
+        : inner.getBoundingClientRect().height - gapUnder()
+      const room = shows && height >= Math.max(row, TOLERANCE)
       inner.toggleAttribute('inert', shows && !room)
       setOverflows(shows && needs() - outer.clientHeight > TOLERANCE)
       const range = room && outer.hasAttribute('data-open') ? outer.scrollHeight - outer.clientHeight : 0
