@@ -45,24 +45,59 @@ pub const UNSERVED_METADATA_URL: &str = "https://tester-catalogue.invalid/metada
 /// Where the enrolment of the tester catalogue says its targets are, under the same reserved name.
 pub const UNSERVED_TARGETS_URL: &str = "https://tester-catalogue.invalid/targets/";
 
-/// The root key identifiers a build with the feature trusts as the tester root. Empty until the
-/// tester root exists; a build without the feature has no such list.
-#[cfg(feature = "tester-trust")]
-const TESTER_ROOT_KEYS: &[&str] = &[];
-
-/// The signatures of those keys a tester root has to carry.
-#[cfg(feature = "tester-trust")]
-const TESTER_ROOT_THRESHOLD: u64 = 1;
-
 /// What a build with the feature knows of the tester catalogue, or nothing.
+///
+/// The root key identifiers and their threshold are the generated trust file's. The pin reads one
+/// source: the entries of the tester bundle's signed index, by [`TesterPin::from_index`], which is
+/// the index the bundle serves, so the pin cannot name a package or a build record that the index
+/// does not hold. The bundle's lock has to name exactly those entries, each at the index's version
+/// and manifest digest. Where it does not, where the index has no entry or where the file names no
+/// key, the build trusts nothing.
 #[cfg(feature = "tester-trust")]
 pub(crate) fn compiled() -> Option<TesterSet> {
-    let keys: Vec<String> = TESTER_ROOT_KEYS
+    let index = crate::bundled_files_tester::FILES
         .iter()
-        .map(|key| (*key).to_owned())
-        .collect();
-    (!keys.is_empty())
-        .then(|| TesterSet::new(keys, TESTER_ROOT_THRESHOLD, TesterPin::new(Vec::new())))
+        .find(|(path, _)| *path == "targets/index.json")
+        .map(|(_, bytes)| *bytes)?;
+    pinned_set(
+        crate::seed_trust_tester::TESTER_ROOT_KEYS,
+        crate::seed_trust_tester::TESTER_ROOT_THRESHOLD,
+        crate::bundled_files_tester::LOCK,
+        index,
+    )
+}
+
+/// The set that `keys` and `threshold` name, with the pin of the entries of `index`, where the
+/// bundle's `lock` names exactly the index's entries and no other package; otherwise nothing.
+#[cfg(feature = "tester-trust")]
+fn pinned_set(keys: &[&str], threshold: u64, lock: &[u8], index: &[u8]) -> Option<TesterSet> {
+    if keys.is_empty() {
+        return None;
+    }
+    let lock =
+        kr_plugin_sdk::bundle::BundleLock::from_slice(lock, "the tester bundle's lock").ok()?;
+    let index: CatalogueIndex = serde_json::from_slice(index).ok()?;
+    let entries_are_locked = index.entries.iter().all(|entry| {
+        lock.package(&entry.plugin_id).is_some_and(|package| {
+            package.version == entry.version && package.manifest.digest == entry.manifest_digest
+        })
+    });
+    let locked_are_entries = lock.packages.iter().all(|package| {
+        index
+            .find(&package.plugin_id, &package.version)
+            .is_some_and(|entry| entry.manifest_digest == package.manifest.digest)
+    });
+    (!index.entries.is_empty()
+        && entries_are_locked
+        && locked_are_entries
+        && lock.packages.len() == index.entries.len())
+    .then(|| {
+        TesterSet::new(
+            keys.iter().map(|key| (*key).to_owned()).collect(),
+            threshold,
+            TesterPin::from_index(&index),
+        )
+    })
 }
 
 /// What a build without the feature knows of the tester catalogue: nothing.
@@ -550,19 +585,133 @@ pub(crate) fn refusal(what: &str) -> CatalogueError {
 
 #[cfg(all(test, feature = "tester-trust"))]
 mod tests {
-    use super::compiled;
+    use super::{CatalogueIndex, TesterPin, compiled, pinned_set};
+
+    /// The bytes of the index that the tester bundle compiled in carries.
+    fn compiled_index() -> &'static [u8] {
+        crate::bundled_files_tester::FILES
+            .iter()
+            .find(|(path, _)| *path == "targets/index.json")
+            .map(|(_, bytes)| *bytes)
+            .expect("the tester bundle carries its index")
+    }
+
+    /// The tester bundle's lock with `edit` applied to its document.
+    fn edited_lock(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+        let mut document: serde_json::Value =
+            serde_json::from_slice(crate::bundled_files_tester::LOCK)
+                .expect("the compiled lock is a document");
+        edit(&mut document);
+        serde_json::to_vec(&document).expect("a document renders")
+    }
 
     /// A cut that compiles tester keys compiles the pin of the packages they may sign with them: a
-    /// set with keys and no packages refuses every tester package. This holds while no key is
-    /// compiled, and fails the day a cut adds keys without the pin.
+    /// set with keys and no packages refuses every tester package.
     #[test]
     fn a_compiled_tester_set_with_keys_names_the_packages_its_root_may_sign() {
-        if let Some(set) = compiled() {
-            assert!(!set.keys().is_empty());
-            assert!(
-                !set.pin().packages().is_empty(),
-                "the compiled keys come with the compiled pin"
-            );
-        }
+        let set = compiled().expect("a build with the feature compiles a tester set");
+        assert!(!set.keys().is_empty());
+        assert!(
+            !set.pin().packages().is_empty(),
+            "the compiled keys come with the compiled pin"
+        );
+    }
+
+    /// The set stands only where the tester bundle's lock names exactly the entries of its index,
+    /// each at the index's version and manifest digest, and the pin is made from those entries. A
+    /// lock that lacks an entry's package, names one that the index does not hold, or differs in a
+    /// version or a digest, an index with no entry, and a file that names no key all give nothing.
+    #[test]
+    fn a_lock_that_does_not_name_exactly_the_entries_of_the_index_makes_the_build_trust_nothing() {
+        let keys = crate::seed_trust_tester::TESTER_ROOT_KEYS;
+        let threshold = crate::seed_trust_tester::TESTER_ROOT_THRESHOLD;
+        let lock = crate::bundled_files_tester::LOCK;
+        let index = compiled_index();
+        let entries: CatalogueIndex =
+            serde_json::from_slice(index).expect("the compiled index is readable");
+
+        let whole = pinned_set(keys, threshold, lock, index);
+        assert!(
+            whole.is_some(),
+            "the control: the compiled lock and index make a set"
+        );
+        let whole = whole.expect("a set");
+        assert_eq!(
+            whole.pin(),
+            &TesterPin::from_index(&entries),
+            "the pin is made from the entries of the index"
+        );
+        assert_eq!(
+            whole.keys().len(),
+            keys.len(),
+            "the set holds the file's keys"
+        );
+        assert_eq!(
+            whole.threshold(),
+            threshold,
+            "the set holds the file's threshold"
+        );
+
+        let without_a_package = edited_lock(|lock| {
+            lock["packages"]
+                .as_array_mut()
+                .expect("the lock's packages")
+                .pop();
+        });
+        assert!(
+            pinned_set(keys, threshold, &without_a_package, index).is_none(),
+            "a lock that lacks the package of an entry makes the build trust nothing"
+        );
+        let with_another_package = edited_lock(|lock| {
+            let packages = lock["packages"]
+                .as_array_mut()
+                .expect("the lock's packages");
+            let mut other = packages[0].clone();
+            other["plugin_id"] = "kalareach/other".into();
+            packages.push(other);
+        });
+        assert!(
+            pinned_set(keys, threshold, &with_another_package, index).is_none(),
+            "a lock that names a package the index does not hold makes the build trust nothing"
+        );
+        let another_version = edited_lock(|lock| {
+            lock["packages"][0]["version"] = "9.9.9".into();
+        });
+        assert!(
+            pinned_set(keys, threshold, &another_version, index).is_none(),
+            "a lock at another version than the index's makes the build trust nothing"
+        );
+        let another_digest = edited_lock(|lock| {
+            let first = lock["packages"][0]["manifest"]["digest"].clone();
+            lock["packages"][1]["manifest"]["digest"] = first;
+        });
+        assert!(
+            pinned_set(keys, threshold, &another_digest, index).is_none(),
+            "a lock at another manifest digest than the index's makes the build trust nothing"
+        );
+        assert!(
+            pinned_set(keys, threshold, b"{}", index).is_none(),
+            "a lock that cannot be read makes the build trust nothing"
+        );
+        assert!(
+            pinned_set(keys, threshold, lock, b"{}").is_none(),
+            "an index that cannot be read makes the build trust nothing"
+        );
+        assert!(
+            pinned_set(&[], threshold, lock, index).is_none(),
+            "a file that names no key makes the build trust nothing"
+        );
+
+        let mut empty: serde_json::Value =
+            serde_json::from_slice(index).expect("the compiled index is a document");
+        empty["entries"] = serde_json::Value::Array(Vec::new());
+        let empty = serde_json::to_vec(&empty).expect("a document renders");
+        let unlocked = edited_lock(|lock| {
+            lock["packages"] = serde_json::Value::Array(Vec::new());
+        });
+        assert!(
+            pinned_set(keys, threshold, &unlocked, &empty).is_none(),
+            "an index with no entry pins nothing, so the build trusts nothing"
+        );
     }
 }
