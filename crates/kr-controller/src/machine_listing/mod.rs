@@ -25,26 +25,25 @@
 //! scopes. A sign-in that only gains its address or its name is the same one, and is not tried
 //! again. Two tries are at least [`MIN_ASK_GAP`] apart, whatever woke the keeper. What follows an
 //! answer is [`next_after`]'s table: nothing until the sign-in's standing changes after an answer
-//! that lists or removes the computer, so no timer runs after a success and nothing beats like a
-//! heartbeat; another try
-//! after [`STANDING_RETRY`] when the account is full, when the request failed or was cut, and when
-//! the service says the person must sign in; another after [`MIN_ASK_GAP`] when a sign-out
-//! cancelled the try; and nothing when the sign-in was not given the scope, the service does not
-//! offer it, or the configuration the daemon started with names no account service that this host
-//! signs in at (the daemon reads it once, when it starts).
+//! that lists or removes the computer, so that no listing request is made on a timer after a
+//! success; another try after [`STANDING_RETRY`] when the account is full, when the request failed
+//! or was cut, and when the service says the person must sign in; another after [`MIN_ASK_GAP`]
+//! when a sign-out cancelled the try; and nothing when the sign-in was not given the scope, the
+//! service does not offer it, or the configuration the daemon started with names no account
+//! service that this host signs in at (the daemon reads it once, when it starts).
 //!
 //! A look reads the sign-ins the host holds or owes an ending for, lets go of the rows of the
 //! others, and makes a try when one is due. The keeper looks at its start, after what an earlier
 //! run left has been settled, so that the endings it reads are the ones the service has not taken;
-//! when what matters for a listing changes in the account's state (whether a sign-in stands, which
-//! one it is, and its scopes); when the queue of endings lets one go because the service took it;
-//! and at its timers. It looks at nothing else: not at a state that is published again with the
-//! same value, and not at an address or a name that arrives later for the same sign-in. A try is
-//! not followed by a look of its own. A look that could not read what is held does not start the
-//! next one, and its wait ends within [`STANDING_RETRY`]; a look that read it adds no timer. Its
-//! timers are the ones named above: [`STANDING_RETRY`], [`MIN_ASK_GAP`], and the rest of the gap
-//! when a change comes inside it. What the keeper does not cover, and does not build, is named at
-//! its loop.
+//! when the standing changes (which sign-in stands, and its scopes); when the account's change
+//! gate falls, which is the end of the person's own sign-in or sign-out; every
+//! [`STANDING_RETRY`], in every state; and at the time that the answer of a try asks for. It
+//! looks at nothing else: not at a state that is published again with the same value, and not at
+//! an address or a name that arrives later for the same sign-in. A try is not followed by a look
+//! of its own. So a change of standing and the end of a sign-in or a sign-out are seen at once, and
+//! everything else, such as an ending that the service took or a store that could not be read, is
+//! seen within one [`STANDING_RETRY`] of a daemon that runs. The loop's comment says the whole
+//! law and what it does not cover.
 //!
 //! # What it keeps
 //!

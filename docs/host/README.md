@@ -622,18 +622,18 @@ five minutes, so that removing a computer in an app takes effect without a resta
 not wait for a request. It refuses a token that would start a refresh, and a refresh that has begun
 runs on; the daemon then asks again after a minute, if a sign-in is still held.
 
-The daemon looks at the sign-ins it holds or owes an ending for at its start, when the sign-in it
-holds changes (which one it is, or its scopes) and when the service takes an ending that was owed,
-and at the timers above; a look that could not read what is held is made again within five minutes.
-After a success nothing beats like a heartbeat. A few changes reach the daemon late, and the
-daemon does not look for them: a write to the secret store that takes effect and still reports a
-failure publishes no state, and a publish whose own read fails sends nothing, so the daemon sees
-such a change at the next state that differs, at a timer it has, or at its next start; an ending
-that leaves the queue by its age, or because the queue holds sixteen others, gives no signal; a
-look has no time limit of its own, because it waits for the account's lock and for the recovery
-that the daemon makes when it starts; and a store that cannot be read reads as no sign-in, so the
-daemon looks again within five minutes and then asks anew, which is one more request after an
-outage.
+The daemon looks at the sign-ins it holds or owes an ending for at its start; when the sign-in it
+holds changes, which is which one it is or its scopes; when the person's own sign-in or sign-out
+ends; every five minutes, in every state; and at the time that the answer of a request asks for. It
+looks at nothing else. A change of the sign-in and the end of a sign-in or a sign-out are seen at
+once. Everything else is seen within five minutes of a daemon that runs: an ending that the service
+took, an entry that left the queue by its age or because the queue holds sixteen others, a write to
+the secret store that took effect and still reported a failure, a publish whose own read failed,
+and a store that could not be read. No listing request is made on a timer after a success: the
+five minutes only make the daemon look, and they count the time that the daemon runs. While the
+recovery that the daemon makes when it starts has not succeeded, each look runs it once, so the
+owed revocations go to the service again every five minutes and at a change of the sign-in. A look
+has no time limit of its own, because it waits for the account's lock and for that recovery.
 
 The daemon writes down each request in a file called `machine-listing.sqlite3` in its state
 directory, before the request leaves. For each sign-in the file holds the service, when the first
