@@ -4,7 +4,7 @@
 //! of the account can read and a host adds itself to. The list is a directory a service keeps, and
 //! the service is not trusted: nothing here is evidence that a device may reach a computer, and no
 //! other module reads an entry as one. An answer that is not exactly what this module reads is
-//! refused whole ([`wire`] holds every form and bound), and no entry of it is shown.
+//! refused whole (`wire` holds every form and bound), and no entry of it is shown.
 
 mod wire;
 
