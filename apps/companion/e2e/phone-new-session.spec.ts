@@ -13,6 +13,8 @@ import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
 
+import { SETTLE_MS } from '../src/mobile/session/settle'
+
 import { screenshotPath } from './evidence'
 import { expectGivingWay, overrunning, roomSums } from './layout'
 
@@ -24,8 +26,17 @@ const SIZES = [
   { name: 'the largest text at 320 by 568', width: 320, height: 568, scale: LARGEST }
 ] as const
 
-type Size = (typeof SIZES)[number]
+/** A phone's window and its text: `scale` is the factor on the text, or null for the default. */
+interface Size {
+  readonly name: string
+  readonly width: number
+  readonly height: number
+  readonly scale: number | null
+}
 type Surface = keyof typeof TARGETS
+
+/** The window where the row of agent starts is weighed with text at 200 per cent: 320 by 720, which is not a short window. */
+const TWICE: Size = { name: 'text at 200 per cent at 320 by 720', width: 320, height: 720, scale: 2 }
 
 /** Opens the sessions place of the phone at `size`, with the text scaled where the size says so. */
 async function openPlace(page: Page, surface: Surface, size: Size): Promise<void> {
@@ -90,6 +101,23 @@ async function openSheet(page: Page): Promise<void> {
   await page.getByTestId('new-session-control').click()
   await expect(page.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
   await settled(page)
+}
+
+/**
+ * Starts a session from the sheet, as a person does, where the host serves the new session no conversation: the
+ * terminal shows and the phone holds control, with nothing pressed after Start. The host offers `agents` agents, or
+ * all of them with null.
+ */
+async function startSession(page: Page, surface: Surface, size: Size, agents: number | null): Promise<void> {
+  await openPlace(page, surface, size)
+  await page.evaluate((count) => {
+    window.krTestHost?.withDefaultShell('managed', 'default')
+    window.krTestHost?.offerAgents(count)
+  }, agents)
+  await openSheet(page)
+  await page.getByRole('button', { name: 'Start' }).click()
+  await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
 }
 
 for (const surface of ['ios', 'android'] as const) {
@@ -294,18 +322,9 @@ for (const surface of ['ios', 'android'] as const) {
     test(`opens a started session on its terminal with control taken and both agents reached, ${size.name}, ${surface}`, async ({
       page
     }) => {
-      await openPlace(page, surface, size)
-      await page.evaluate(() => {
-        window.krTestHost?.withDefaultShell('managed', 'default')
-        window.krTestHost?.offerAgents(2)
-      })
-      await openSheet(page)
-      await page.getByRole('button', { name: 'Start' }).click()
-
       // Nothing is pressed after Start: the terminal shows, the switch says the phone has control,
       // and the row of agents stands at the ready prompt.
-      await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
-      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      await startSession(page, surface, size, 2)
       // A session started here has no composer field (the host serves it no conversation), so it has nothing to
       // count the lines of and is not in the low-room state at any size: the row, which gives way first in low
       // room, stands at the largest text as at the default.
@@ -326,7 +345,66 @@ for (const surface of ['ios', 'android'] as const) {
       )
       expect(takes, 'control was taken once, by the screen').toBe(1)
     })
+
+    // The launch cases where the row IS drawn at the largest text: a started session has no composer field, so it is
+    // never in the low-room state and the row stands. A row that comes where nothing of it stood takes no press for
+    // its settle time, so each case waits that time out once the controls are live.
+    test(`launches once from a press on the row and the row goes, ${size.name}, ${surface}`, async ({ page }) => {
+      await startSession(page, surface, size, 2)
+      const row = page.getByRole('group', { name: 'Start an agent' })
+      const chip = row.getByRole('button', { name: 'Start Claude Code' })
+      await expect(chip).toBeEnabled()
+      await page.waitForTimeout(SETTLE_MS + 100)
+      await chip.click()
+      await expect(row).toHaveCount(0)
+      const launches = await page.evaluate(() => window.krTestHost?.launches.map((launch) => launch.command) ?? [])
+      expect(launches).toEqual([{ arguments: ['claude'] }])
+    })
+
+    test(`leaves the focus on the terminal's own keyboard after a launch pressed from the keyboard, ${size.name}, ${surface}`, async ({
+      page
+    }) => {
+      await startSession(page, surface, size, 2)
+      const row = page.getByRole('group', { name: 'Start an agent' })
+      const chip = row.getByRole('button', { name: 'Start Claude Code' })
+      await expect(chip).toBeEnabled()
+      await page.waitForTimeout(SETTLE_MS + 100)
+      await chip.focus()
+      await page.keyboard.press('Enter')
+      await expect(row).toHaveCount(0)
+      await expect(page.getByRole('textbox', { name: 'Type to the program' })).toBeFocused()
+    })
   }
+
+  // The row's edge at 200 per cent text: where the row holds more than it shows, its edge cuts one control part way,
+  // so that a part of the next one is in sight and a part is out of it, never a clean cut at a control's end. The
+  // session has no composer field, so 320 by 720 is not its low-room state and the row stands.
+  test(`shows that more agents follow at the row's edge at 320 by 720 with text at 200 per cent, ${surface}`, async ({
+    page
+  }) => {
+    await startSession(page, surface, TWICE, null)
+    await expect(page.locator('.m-session')).not.toHaveAttribute('data-low-room')
+    const row = page.getByRole('group', { name: 'Start an agent' })
+    await expect(row).toBeVisible()
+    await expect(row.getByRole('button').first()).toBeEnabled()
+    const read = await row.evaluate((node) => ({
+      scrolls: node.scrollWidth > node.clientWidth + 1,
+      scrolled: node.scrollLeft,
+      edge: node.getBoundingClientRect().right,
+      controls: Array.from(node.querySelectorAll('button')).map((child) => {
+        const box = child.getBoundingClientRect()
+        return { left: Math.round(box.left), right: Math.round(box.right) }
+      })
+    }))
+    console.log(
+      `AGENT-ROW ${test.info().project.name}, ${surface}, 320x720, text at 200%: edge ${Math.round(read.edge)}, controls ${JSON.stringify(read.controls)}`
+    )
+    expect(read.scrolls, 'the controls are wider than the row').toBe(true)
+    expect(read.scrolled, 'the row is at its start').toBe(0)
+    // At least 12 px of the control in sight and 12 px of it out of sight, either side of the edge.
+    const cut = read.controls.filter((box) => box.left <= read.edge - 12 && box.right >= read.edge + 12)
+    expect(cut, 'the controls the row’s edge cuts part way').toHaveLength(1)
+  })
 
   test(`takes no control by itself in a session opened from the list, ${surface}`, async ({ page }) => {
     await openPlace(page, surface, SIZES[0])

@@ -2723,8 +2723,54 @@ test.describe('how the host presents a raw view', () => {
         // covered stays a fault of the page, which the hit test finds.
         await atRest(page, page.getByRole('tab', { name: 'Chat' }), 'the Chat tab')
         await expectChatInReach(page, target, where.height - where.covered)
+        // And back: the chat draws its switch at every height. The tap is made at once, while the page may still be
+        // moving the row (the keyboard going down): a press that begins on the tab and is lifted where it began
+        // chooses it, wherever the row has gone by the lift.
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       })
     }
+  }
+
+  // KR-REQ-13.12: a press of the Chat tab never scrolls the page from under its own press. With the keyboard up,
+  // the tab takes the focus when it is pressed, and the page stays where it was until the finger lifts, so the
+  // press ends on the tab and changes the view.
+  for (const surface of ['ios', 'android'] as const) {
+    test(`a press of the Chat tab leaves the page where it was, with the keyboard up on ${surface}`, async ({ page }) => {
+      await withTextSize(page, '312%')
+      await page.setViewportSize({ width: 320, height: 720 })
+      await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+      // A keyboard stands only for a text field: here the program's own, once the person has taken control.
+      await takeControl(page)
+      await page.getByLabel('Type to the program').focus()
+      await keyboard(page, 260)
+      const tab = page.getByRole('tab', { name: 'Chat' })
+      await atRest(page, tab, 'the Chat tab')
+      const box = await tab.boundingBox()
+      expect(box, 'the tab is drawn').not.toBeNull()
+      const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+      const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+      const found = await page.evaluate(
+        ([px, py]) => (document.elementFromPoint(px, py)?.closest('[role="tab"]')?.textContent ?? '').trim() === 'Chat',
+        [x, y] as const
+      )
+      expect(found, 'a hit test at the centre of the tab finds it').toBe(true)
+      const placeOfPage = () =>
+        page.evaluate(() => ({
+          main: document.querySelector('.m-main')?.scrollTop ?? null,
+          document: document.scrollingElement?.scrollTop ?? null
+        }))
+      const before = await placeOfPage()
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      expect(await placeOfPage(), 'where the page is scrolled to while the tab is held down').toEqual(before)
+      await page.mouse.up()
+      await expect(tab).toHaveAttribute('aria-selected', 'true')
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    })
   }
 
   // KR-REQ-13.12: a press on a tab that moves between the press and the lift (a mouse's, which a click
