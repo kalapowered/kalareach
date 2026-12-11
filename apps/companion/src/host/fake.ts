@@ -164,7 +164,8 @@ import {
   ScriptedLaunchCommands,
   ScriptedLaunching,
   type InstalledLaunch,
-  type LaunchScenario
+  type LaunchScenario,
+  type LinkState
 } from './fake-launch'
 import { EVERY_RIGHT, ScriptedRecords } from './fake-state'
 import { ScriptedQuestions, type FakeQuestions } from './fake-questions'
@@ -678,15 +679,19 @@ export interface FakeHostControls {
   launchScenario(scenario: LaunchScenario): void
   /**
    * Has the computer's own window hold the session's input until a view of the phone takes it: a link that does not
-   * control the program reads the input as held elsewhere, and the view that takes control reads it as held here.
-   * False has nobody hold it, which is the default.
+   * control the program reads the input as held elsewhere, with a verified prompt or, where `verified` is false, with
+   * one the reader has proved no fence for. The take ends the hold: after the phone gives control back nobody holds the
+   * input, until this is called again. False has nobody hold it, which is the default.
    */
-  computerHoldsInput(on: boolean): void
+  computerHoldsInput(on: boolean, verified?: boolean): void
   /**
    * Has a view that holds the input read no verified prompt (the recorded answer for no fence, with the input held
-   * here) until it is set false, as the reader answers for a moment after a take.
+   * here) until it is set false. Without it, the first reading after each take says so and the readings after it are
+   * verified, as the reader answers for a moment after a take.
    */
   holdFence(on: boolean): void
+  /** How many readings of the host said that a view holds the input and has no verified prompt. */
+  readonly launchUnprovedReads: number
   /**
    * Has the host refuse every launch a view holding the input presses, as the reader does when it
    * could not hold the launch (`EDITOR_BUSY`) or could not say what became of it
@@ -3286,6 +3291,8 @@ export function fakeHost(
       const refusal = sizeRefusal(args.columns, args.rows)
       if (refusal !== null) return refused('INVALID_ARGUMENT', refusal)
       const size = { columns: args.columns, rows: args.rows }
+      // What this view's own link has read: the host follows it from one read to the next, to say when the view took the input.
+      const link: LinkState = { held: false }
       const view = fakeTerminalView(
         sessionId,
         size,
@@ -3301,7 +3308,7 @@ export function fakeHost(
           read: (controls) =>
             reading('launchSurface', () => {
               requireConnection()
-              return launching.read(sessionId, controls, stockShellOf(sessionId))
+              return launching.read(sessionId, controls, stockShellOf(sessionId), link)
             }),
           // The host acts on a launch when it arrives; a held one is answered later.
           press: (controls, press) =>
@@ -4526,11 +4533,15 @@ export function fakeHost(
     launchScenario(scenario) {
       launching.scenario = scenario
     },
-    computerHoldsInput(on) {
+    computerHoldsInput(on, verified = true) {
       launching.computerHolds = on
+      launching.computerUnverified = on && !verified
     },
     holdFence(on) {
       launching.fenceHeld = on
+    },
+    get launchUnprovedReads() {
+      return launching.unprovedReads
     },
     refuseLaunches(code, message) {
       launching.refusal = code === null ? null : { code, message }
