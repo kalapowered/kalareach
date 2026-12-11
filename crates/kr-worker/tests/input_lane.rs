@@ -267,16 +267,17 @@ impl Lane {
 
 /// Waits until `condition` holds, which the case says by `what` when it does not within `bound`.
 /// The bound decides nothing but how long a case that is wrong takes to say so.
+///
+/// The wait uses no timer of the case's runtime. A case that holds one of the worker's locks at a
+/// stop until `condition` holds is let go by this wait alone, and the runtime's threads that turn
+/// its timers can all be threads that wait for the held lock. The thread that runs the case reads
+/// the condition a millisecond apart, and the case's other tasks run between the reads.
 async fn until(what: &str, bound: Duration, mut condition: impl FnMut() -> bool) {
-    if tokio::time::timeout(bound, async {
-        while !condition() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .is_err()
-    {
-        panic!("{what}: not so after {bound:?}");
+    let started = std::time::Instant::now();
+    while !condition() {
+        assert!(started.elapsed() < bound, "{what}: not so after {bound:?}");
+        std::thread::sleep(Duration::from_millis(1));
+        tokio::task::yield_now().await;
     }
 }
 
@@ -2099,7 +2100,7 @@ fn a_lane_bind_that_holds_the_domain_does_not_deadlock_with_a_view_build() {
             stage.at("the build of the launch view to find the input domain held");
             until(
                 "the build of the launch view found the input domain held",
-                WAIT,
+                Duration::from_secs(20),
                 || rig.service.view_domain_waits() > before,
             )
             .await;
