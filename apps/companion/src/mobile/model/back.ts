@@ -30,13 +30,6 @@ export interface Place {
   readonly where?: Where
   /** The pane the session opens on, where the way into it names one. */
   readonly pane?: 'terminal'
-  /**
-   * Set on the one opening that follows this phone's own applied start of a session with no window
-   * of the computer's own. The session screen takes control once for it, and tells the shell when it
-   * has spent the mark; the shell then takes it out of this place and out of every place it keeps.
-   * It lives in memory with the place: no other way into a session sets it.
-   */
-  readonly startedHere?: boolean
   readonly settings?: boolean
   /** The voice screen, over the sessions list: opened from it, and left the way a session is. */
   readonly voice?: boolean

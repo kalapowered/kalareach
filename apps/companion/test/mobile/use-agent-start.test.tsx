@@ -31,12 +31,17 @@ function reading(name: keyof typeof recorded): LaunchSurfaceReading {
   return { state: 'served', surface: structuredClone(recorded[name]) } as unknown as LaunchSurfaceReading
 }
 
-/** What the row says on the terminal view's link: live where `live`, with the reading it was decided from. */
+/**
+ * What the row says on the terminal view's link: live where `live`, with the reading it was decided from.
+ * A reading of none is the terminal view's own read of a surface that nobody holds, unless a case asks for
+ * no read at all (`unread`): the take waits for a read, and most cases are about what comes after it.
+ */
 function chipsOf(
   start: LaunchChipsState['start'],
   live: boolean,
   read: LaunchSurfaceReading | null,
-  offers: readonly LaunchOffer[] = OFFERS
+  offers: readonly LaunchOffer[] = OFFERS,
+  readOne = true
 ): LaunchChipsState {
   return {
     drawing: live
@@ -44,8 +49,8 @@ function chipsOf(
       : { kind: 'absent', because: 'prompt' },
     place: null,
     lit: live,
-    reading: read,
-    started: false,
+    reading: read ?? (readOne ? reading('free_no_fence') : null),
+    flying: false,
     start
   } as unknown as LaunchChipsState
 }
@@ -56,7 +61,6 @@ function screen(given: Partial<AgentStartInput> = {}) {
     takeControl: vi.fn(),
     showTerminal: vi.fn(),
     say: vi.fn(),
-    spent: vi.fn(),
     start: vi.fn((): boolean => true)
   }
   let current: AgentStartInput = {
@@ -70,8 +74,6 @@ function screen(given: Partial<AgentStartInput> = {}) {
     chips: chipsOf(calls.start, false, null),
     takeControl: calls.takeControl,
     showTerminal: calls.showTerminal,
-    startedHere: false,
-    onStartSpent: calls.spent,
     say: calls.say,
     ...given
   }
@@ -276,14 +278,19 @@ describe('a start that cannot be made', () => {
     expect(view.hook.result.current.armed).toBeNull()
   })
 
-  it('says_the_reason_where_the_offer_is_gone_from_the_row', () => {
+  it('says_nothing_where_the_offer_is_gone_from_the_row_and_the_drawing_has_no_reason_of_its_own', () => {
     const view = screen()
     view.press(FIRST)
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.set({ chips: chipsOf(view.calls.start, true, reading('verified_held_here'), [SECOND]) })
     expect(view.calls.start).not.toHaveBeenCalled()
-    expect(view.calls.say).toHaveBeenCalledTimes(1)
+    expect(view.calls.say).not.toHaveBeenCalled()
     expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('says_the_prompt_has_not_been_checked_only_where_no_reading_stands', () => {
+    expect(unmadeWords(null, true, true)).toBe(UNVERIFIED_WORDS.no_fence)
+    expect(unmadeWords(reading('verified_held_here'), true, true)).toBeNull()
   })
 
   it('stays_armed_where_the_view_has_a_launch_in_flight_and_makes_it_after', () => {
@@ -301,42 +308,82 @@ describe('a start that cannot be made', () => {
   })
 })
 
-describe('the mark of a session that this phone started', () => {
-  it('is_not_spent_by_opening_on_the_conversation', () => {
-    const view = screen({ startedHere: true })
-    expect(view.calls.spent).not.toHaveBeenCalled()
-    view.set({ pane: 'semantic' })
-    view.set({ pane: 'semantic', control: null })
-    expect(view.calls.spent).not.toHaveBeenCalled()
-  })
-
-  it('is_spent_once_at_the_first_press', () => {
-    const view = screen({ startedHere: true })
-    view.press(FIRST)
-    expect(view.calls.spent).toHaveBeenCalledTimes(1)
-    view.set({ pane: 'terminal', control: CONTROLLING })
-    view.row(true)
-    expect(view.calls.spent).toHaveBeenCalledTimes(1)
-  })
-
-  it('is_not_told_where_the_session_carried_none', () => {
-    const view = screen({ startedHere: false })
+describe('the take waits for the terminal view’s own read', () => {
+  it('takes_nothing_before_the_view_has_read_the_surface', () => {
+    const view = screen()
     view.press()
-    expect(view.calls.spent).not.toHaveBeenCalled()
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, null, OFFERS, false) })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    view.row(false, reading('free_no_fence'))
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
   })
 
-  it('runs_out_ten_seconds_after_the_first_drawing_with_no_press', () => {
-    const view = screen({ startedHere: true })
-    act(() => {
-      vi.advanceTimersByTime(ARMED_LIFE_MS)
+  it('ends_the_start_with_no_take_and_no_launch_where_the_read_says_another_holds_the_input', () => {
+    const view = screen()
+    view.press()
+    view.set({
+      pane: 'terminal',
+      control: WATCHING,
+      chips: chipsOf(view.calls.start, false, reading('verified_held_elsewhere'))
     })
-    expect(view.calls.spent).toHaveBeenCalledTimes(1)
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+    expect(view.calls.say).toHaveBeenCalledTimes(1)
+    expect(view.calls.say).toHaveBeenCalledWith(SURFACE_WORDS.heldElsewhere, 'danger')
   })
 
-  it('is_spent_where_the_screen_goes', async () => {
-    const view = screen({ startedHere: true })
-    view.hook.unmount()
-    await Promise.resolve()
-    expect(view.calls.spent).toHaveBeenCalledTimes(1)
+  it('says_the_holder_whatever_the_editor_state_is', () => {
+    expect(unmadeWords(reading('launch_in_progress'), true, true)).toBe(SURFACE_WORDS.heldElsewhere)
+  })
+
+  it('ends_the_start_where_the_read_says_the_surface_is_not_served', () => {
+    const view = screen()
+    view.press()
+    view.set({
+      pane: 'terminal',
+      control: WATCHING,
+      chips: chipsOf(view.calls.start, false, { state: 'not_served' })
+    })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.say).toHaveBeenCalledWith(SURFACE_WORDS.notServed, 'danger')
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+})
+
+describe('the launch is the pressed offer, whole', () => {
+  it('makes_no_launch_where_the_row_offers_the_same_agent_with_another_command', () => {
+    const view = screen()
+    view.press(FIRST)
+    view.set({ pane: 'terminal', control: CONTROLLING })
+    const changed = { ...FIRST, command: { arguments: ['another'] } } as unknown as LaunchOffer
+    view.set({ chips: chipsOf(view.calls.start, true, reading('verified_held_here'), [changed, SECOND]) })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+    // The row has no reason of its own for it: nothing is said, since the starts that stand say what is offered.
+    expect(view.calls.say).not.toHaveBeenCalled()
+  })
+})
+
+describe('a press while a launch of the screen is pending', () => {
+  it('arms_nothing_and_shows_nothing', () => {
+    const view = screen({ chips: { ...chipsOf(vi.fn(() => true), false, null), flying: true } })
+    expect(view.press()).toBe(false)
+    expect(view.hook.result.current.armed).toBeNull()
+    expect(view.calls.showTerminal).not.toHaveBeenCalled()
+  })
+})
+
+describe('after the launch', () => {
+  it('tells_the_screen_once_so_that_the_focus_goes_to_the_programs_keyboard', () => {
+    const launched = vi.fn()
+    const view = screen({ onLaunched: launched })
+    view.press()
+    view.set({ pane: 'terminal', control: CONTROLLING })
+    expect(launched).not.toHaveBeenCalled()
+    view.row(true)
+    expect(launched).toHaveBeenCalledTimes(1)
+    view.row(true)
+    expect(launched).toHaveBeenCalledTimes(1)
   })
 })

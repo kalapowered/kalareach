@@ -132,7 +132,7 @@ import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
 import { Palette } from '../session/Palette'
-import { CONVERSATION_READY_WORDS, NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
+import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
 import { useLaunchChips } from '../session/useLaunchChips'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
@@ -230,8 +230,6 @@ export function MobileSession({
   connected,
   lostSince = null,
   initialPane,
-  startedHere = false,
-  onStartSpent,
   where,
   onOpenKept,
   onBack
@@ -248,18 +246,6 @@ export function MobileSession({
    * the conversation shows first (see `view.ts`).
    */
   readonly initialPane?: 'terminal'
-  /**
-   * Whether this opening is the one that follows this phone's own applied start. The mark is spent at
-   * the first press of an agent's start in the conversation, which takes control where nobody holds the
-   * input (see `useAgentStart`). It is read at the first drawing only.
-   */
-  readonly startedHere?: boolean
-  /**
-   * Told once, when the screen has spent that mark: at the first press of an agent's start, when the
-   * screen leaves, or ten seconds after the first drawing. The route that holds the mark takes it out,
-   * so that a place restored later opens without it.
-   */
-  readonly onStartSpent?: () => void
   /** Opens the list of kept drafts, where the shell has one. */
   readonly onOpenKept?: () => void
   /** Goes back to the place the session was opened from; a session opened by its address or started here leads to Sessions. */
@@ -304,8 +290,9 @@ export function MobileSession({
     { token: gate.token, running: gate.running, over },
     `${session.agent.instance ?? ''}|${session.agent.binding?.binding_revision ?? ''}`
   )
-  const settled =
-    over || (served.settled && (served.served === 'served' || agentRead || served.waited))
+  // Both reads of the visit must have answered (or waited out their bound): a conversation that was served
+  // earlier on this screen does not settle the visit before the agent's read of it has.
+  const settled = over || (served.settled && (agentRead || served.waited))
   const {
     view,
     output,
@@ -1048,11 +1035,20 @@ export function MobileSession({
 
   // The switch's slot, where the focus of an armed start's show is put.
   const switchRef = useRef<HTMLDivElement | null>(null)
-  // An armed start shows the terminal by the switch's own path and the focus goes where the switch's act leaves
-  // it: on its Terminal tab. The start's own button goes with the conversation, and the focus would be lost.
-  const showTerminalForStart = () => {
+  // A start of the palette, and the palette's own act, show the terminal by the switch's own path and the focus
+  // goes where the switch's act leaves it: on its Terminal tab. The control that held it goes with the
+  // conversation, and the focus would be lost.
+  const showTerminalOnTab = () => {
     showTerminal()
     focusViewTab(switchRef.current, 'terminal')
+  }
+  // After the armed start's launch the focus goes where the person turns to the program next, as the row's
+  // press leaves it: the terminal's own keyboard.
+  const focusProgram = () => {
+    switchRef.current
+      ?.closest<HTMLElement>('.m-session')
+      ?.querySelector<HTMLElement>('[data-program-keyboard]')
+      ?.focus()
   }
 
   // The row of agent starts in the terminal's foot, read on the terminal view's own link.
@@ -1068,10 +1064,21 @@ export function MobileSession({
     connected: connected === true
   })
   // The conversation's palette of agent starts, read on the session's own link while it is wanted. A start
-  // pressed there is made by the terminal: one owner arms it, shows the terminal, takes control and makes
-  // the launch on the view's link, and owns the mark of a session that this phone started.
+  // pressed there is made by the terminal: one owner arms it, shows the terminal, takes control only where
+  // the terminal view's own read says that nobody holds the input, and makes the launch on the view's link.
   const paletteWanted = pane === 'semantic' && settled && !over && !bound && liveScreen !== false
-  const paletteRead = useCallback(() => port.launchSurface({ session_id: sessionId }), [port, sessionId])
+  // Each visit of the conversation where the palette is wanted is a new one, counted while drawing so that no
+  // drawing of a visit holds the answer of an older one.
+  const [visit, setVisit] = useState({ wanted: false, number: 0 })
+  if (visit.wanted !== paletteWanted) {
+    setVisit({ wanted: paletteWanted, number: visit.number + (paletteWanted ? 1 : 0) })
+  }
+  // What a read answers belongs to the function that made it: a new function for each visit means that no
+  // start is lit before that visit's own answer has arrived.
+  const paletteRead = useMemo(() => {
+    const read = (): ReturnType<typeof port.launchSurface> => port.launchSurface({ session_id: sessionId })
+    return Object.assign(read, { visit: visit.number })
+  }, [port, sessionId, visit.number])
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
   const start = useAgentStart({
     pane,
@@ -1083,9 +1090,8 @@ export function MobileSession({
     inputsSubmitted: inputs.rendered.submitted,
     chips,
     takeControl,
-    showTerminal: showTerminalForStart,
-    startedHere,
-    onStartSpent,
+    showTerminal: showTerminalOnTab,
+    onLaunched: focusProgram,
     say
   })
   const palette = paletteOf({
@@ -1772,10 +1778,7 @@ export function MobileSession({
           ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
           presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
           unsent: typingToProgram ? unsent : null,
-          waiting: waitingWords,
-          // An agent started from this screen can be asked its questions here before it is ready; the view does
-          // not change by itself, and the line offers the conversation once it is served.
-          conversation: chips.started && bound && served.served === 'served' ? CONVERSATION_READY_WORDS : null
+          waiting: waitingWords
         })
   // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
   // share) the line stands at the foot of the body, in the same place for the person.
@@ -1855,16 +1858,6 @@ export function MobileSession({
             onClick={showConversation}
           >
             {said.words}
-          </button>
-        ) : said.tier === 'conversation' ? (
-          // One control, as the held message's line is: the words and the switch's own act for the conversation.
-          <button
-            type="button"
-            className="ms-thin-line ms-thin-link"
-            data-testid="terminal-conversation"
-            onClick={showConversation}
-          >
-            {said.words} Chat
           </button>
         ) : (
           <span
@@ -2149,11 +2142,12 @@ export function MobileSession({
               <Palette
                 state={palette}
                 armed={start.armed}
+                flying={chips.flying}
                 target={target}
                 onStart={(offer) => {
                   start.press(offer)
                 }}
-                onTerminal={showTerminal}
+                onTerminal={showTerminalOnTab}
               />
             }
             // Before the first answer the conversation is being read, which is not the same as

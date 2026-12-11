@@ -2,23 +2,27 @@
  * The one owner of an agent start that is pressed in the conversation and made in the terminal.
  *
  * The host takes a launch only from the link that holds the terminal's input, and that link lives only
- * while the terminal view shows. A press of a start in the palette therefore arms that one offer, shows
- * the terminal, takes control where this phone may and does not have it, and makes the same launch on
- * the terminal view's own link when that link's read says the row is live: one launch for one press. No
- * view is kept open under the conversation, and no launch is made that needs no control. The offer is
- * armed for ten seconds, the bound that the take of a session this phone started has always had; one
- * that cannot be made in that time says the surface's reason and makes no launch. Leaving the terminal,
- * the end of the view or of the opening, a refused take and the person's own input disarm it.
+ * while the terminal view shows. A press of a start in the palette therefore arms that one offer and shows
+ * the terminal. The terminal view then reads the launch surface on its own link, and only where that read
+ * says that nobody holds the input does the armed start take control; where it says that another holds
+ * it, the start ends with no take and no launch, in the holder's words. Once control is held and the row
+ * stands, the start makes the same launch on that link: one launch for one press, and only where the row
+ * still offers the same agent with the same complete command. The palette's own read (the session link's,
+ * made before the press) can be old and decides only whether a start is lit; it never decides a take.
  *
- * A press never takes the input from another holder and arms nothing there: the palette dims its starts and
- * names the holder, and the person takes control by the terminal's own act.
+ * The take itself is not conditional on the lease: the one round trip between the terminal view's read
+ * and the host's acquire is not closed, since the read carries no epoch for the take to quote. A holder
+ * that comes in that interval loses its input to the take, as it does where the person turns the switch
+ * on.
  *
- * The mark of a session that this phone started (its one take of control at the opening) is spent at the
- * first press, so that opening on the conversation does not spend it. The mark ends too ten seconds after
- * the first drawing and when the screen goes.
+ * No view is kept open under the conversation, and no launch is made that needs no control. The offer is
+ * armed for ten seconds; one that cannot be made in that time says the surface's reason, where it has
+ * one, and makes no launch. Leaving the terminal, the end of the view or of the opening, a refused take
+ * and the person's own input disarm it. While a launch of this screen is pending (the flight that the row
+ * and the palette share), no press arms anything.
  *
- * One hook owns the armed offer and the flight for the palette and the row: the flight itself is the row's
- * (`useLaunchChips`), which this hook is given, since two instances would each have a guard of their own.
+ * One hook owns the armed offer for the palette; the flight itself is the row's (`useLaunchChips`),
+ * which this hook is given, since two instances would each have a guard of their own.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -28,7 +32,7 @@ import type { LaunchOffer } from '../../model/launch'
 import { unmadeWords } from './palette-rules'
 import type { LaunchChipsState } from './useLaunchChips'
 
-/** How long a start stays armed, and how long the mark of a started session stays, from their beginning. */
+/** How long a start stays armed, from its press. */
 export const ARMED_LIFE_MS = 10_000
 
 /** What the controller is given by the session screen. */
@@ -53,10 +57,8 @@ export interface AgentStartInput {
   readonly takeControl: () => void
   /** Shows the terminal. */
   readonly showTerminal: () => void
-  /** Whether this phone just started the session with no window of the computer's own. */
-  readonly startedHere: boolean
-  /** Told once when the mark is spent. */
-  readonly onStartSpent?: () => void
+  /** Told once when the armed start has begun its launch: the focus goes to the program's keyboard. */
+  readonly onLaunched?: () => void
   /** Says a passing message. */
   readonly say: (words: string, tone: 'danger') => void
 }
@@ -65,7 +67,7 @@ export interface AgentStartInput {
 export interface AgentStart {
   /** The plugin of the offer that is armed, or null. */
   readonly armed: string | null
-  /** Presses a start of the palette. Whether it armed one: a press while one is armed arms none. */
+  /** Presses a start of the palette. Whether it armed one: a press while one is armed, or while a launch is pending, arms none. */
   readonly press: (offer: LaunchOffer) => boolean
 }
 
@@ -75,31 +77,9 @@ interface Armed {
   readonly deadline: number
 }
 
-/** Owns the mark and the armed offer of one session screen. */
+/** Owns the armed offer of one session screen. */
 export function useAgentStart(input: AgentStartInput): AgentStart {
-  const { pane, over, viewEnded, control, canControl, inputsSubmitted, chips, takeControl, startedHere, onStartSpent, say } = input
-
-  // The mark: spent once, by the first press, by its time, or by the screen's going.
-  const mark = useRef(startedHere)
-  const spendMark = useCallback(() => {
-    if (!mark.current) return
-    mark.current = false
-    onStartSpent?.()
-  }, [onStartSpent])
-  const screenOpen = useRef(false)
-  useEffect(() => {
-    screenOpen.current = true
-    const timer = mark.current ? window.setTimeout(spendMark, ARMED_LIFE_MS) : null
-    return () => {
-      screenOpen.current = false
-      if (timer !== null) window.clearTimeout(timer)
-      // A development rehearsal of this cleanup runs the effect again at once, and the screen stays; a
-      // screen that has gone is told as soon as the commit is over.
-      queueMicrotask(() => {
-        if (!screenOpen.current) spendMark()
-      })
-    }
-  }, [spendMark])
+  const { pane, over, viewEnded, control, canControl, inputsSubmitted, chips, takeControl, say } = input
 
   const [armed, setArmed] = useState<Armed | null>(null)
   // The same fact for a second press in the same event, before the state has been drawn.
@@ -119,26 +99,23 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     latest.current = input
   })
 
-  const press = useCallback(
-    (offer: LaunchOffer): boolean => {
-      if (armedNow.current !== null) return false
-      const next: Armed = { offer, deadline: Date.now() + ARMED_LIFE_MS }
-      armedNow.current = next
-      seen.current = false
-      took.current = false
-      baseline.current = null
-      setArmed(next)
-      spendMark()
-      latest.current.showTerminal()
-      return true
-    },
-    [spendMark]
-  )
+  const press = useCallback((offer: LaunchOffer): boolean => {
+    if (armedNow.current !== null || latest.current.chips.flying) return false
+    const next: Armed = { offer, deadline: Date.now() + ARMED_LIFE_MS }
+    armedNow.current = next
+    seen.current = false
+    took.current = false
+    baseline.current = null
+    setArmed(next)
+    latest.current.showTerminal()
+    return true
+  }, [])
 
-  // Says, in the surface's own words, that an armed offer made no launch.
+  // Says, in the surface's own words, that an armed offer made no launch, where the surface has words for it.
   const sayUnmade = useCallback(() => {
     const now = latest.current
-    say(unmadeWords(now.chips.reading, now.canControl, now.connected), 'danger')
+    const words = unmadeWords(now.chips.reading, now.canControl, now.connected)
+    if (words !== null) say(words, 'danger')
   }, [say])
 
   // The bound: an offer that has not been made in time says why and makes no launch.
@@ -176,6 +153,12 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
           // This device may not type: the view's own status line says so, and there is nothing to start.
           return 'spent'
         } else if (control.state === 'watching') {
+          // The take waits for a read on the terminal view's own link, made after the press: control is taken
+          // only where that read says that nobody holds the input. Another holder ends the start with no take.
+          const reading = chips.reading
+          if (reading === null) return 'wait'
+          if (reading.state === 'served' && reading.surface.input === 'held_here') return 'wait'
+          if (reading.state !== 'served' || reading.surface.input !== 'free') return 'unmade'
           took.current = true
           takeControl()
           return 'wait'
@@ -187,9 +170,12 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
         return 'spent'
       }
       if (control.state !== 'controlling' || chips.drawing.kind !== 'row' || !chips.lit) return 'wait'
+      // The row's offer must be the one that was pressed: the same agent with the same complete command.
       const offer = chips.drawing.offers.find((each) => each.plugin_id === armed.offer.plugin_id)
-      if (offer === undefined) return 'unmade'
-      return chips.start(offer) ? 'spent' : 'wait'
+      if (offer === undefined || JSON.stringify(offer.command) !== JSON.stringify(armed.offer.command)) return 'unmade'
+      if (!chips.start(offer)) return 'wait'
+      latest.current.onLaunched?.()
+      return 'spent'
     })()
     if (verdict === 'wait') return
     if (verdict === 'unmade') sayUnmade()

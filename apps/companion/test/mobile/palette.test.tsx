@@ -45,24 +45,36 @@ function activate(target: Element): void {
 
 /** The starts of the two offers, lit or not, with the words that say why where they are not. */
 function starts(lit: boolean, words: string | null = null): PaletteState {
-  return { kind: 'starts', offers: OFFERS, lit, words, act: false }
+  return { kind: 'starts', offers: OFFERS, lit, words, act: false, prompt: { generation: '7', revision: '3' } }
 }
 
 const STARTS = starts(true)
 
+/** A finger at the origin of a page with no layout, which stands on every control. */
+const FINGER = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 } as const
+
+/** An event of `type` dated on the case's clock, as the press's begin is read from the event's own stamp. */
+function dated(type: string, init: PointerEventInit = {}): Event {
+  const event = type.startsWith('pointer')
+    ? new PointerEvent(type, { bubbles: true, cancelable: true, ...FINGER, ...init })
+    : new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+  Object.defineProperty(event, 'timeStamp', { value: clock })
+  return event
+}
+
 /** Draws the palette with the screen's calls as spies. */
-function draw(state: PaletteState, armed: string | null = null) {
+function draw(state: PaletteState, armed: string | null = null, flying = false) {
   const onStart = vi.fn()
   const onTerminal = vi.fn()
-  const tree = (next: PaletteState, busy: string | null) => (
-    <Palette state={next} armed={busy} target={44} onStart={onStart} onTerminal={onTerminal} />
+  const tree = (next: PaletteState, busy: string | null, pending: boolean) => (
+    <Palette state={next} armed={busy} flying={pending} target={44} onStart={onStart} onTerminal={onTerminal} />
   )
-  const view = render(tree(state, armed))
+  const view = render(tree(state, armed, flying))
   return {
     onStart,
     onTerminal,
-    redraw: (next: PaletteState, busy: string | null = null) => {
-      view.rerender(tree(next, busy))
+    redraw: (next: PaletteState, busy: string | null = null, pending = false) => {
+      view.rerender(tree(next, busy, pending))
     }
   }
 }
@@ -100,14 +112,62 @@ describe('the palette of starts', () => {
     expect(screen.getByTestId('palette-reason').textContent).toBe('This device can look but not start.')
   })
 
-  it('takes_no_press_while_an_offer_is_armed_and_marks_it_busy', () => {
+  it('takes_no_press_while_an_offer_is_armed', () => {
     const view = draw(STARTS, FIRST.plugin_id)
     settle()
     const first = screen.getByRole('button', { name: chipName(FIRST) })
-    expect(first.getAttribute('aria-busy')).toBe('true')
+    expect((first as HTMLButtonElement).disabled).toBe(true)
     activate(first)
     activate(screen.getByRole('button', { name: chipName(SECOND) }))
     expect(view.onStart).not.toHaveBeenCalled()
+  })
+
+  it('takes_no_press_while_a_launch_of_the_screen_is_pending_and_dims_the_starts_like_the_row', () => {
+    const view = draw(STARTS, null, true)
+    settle()
+    const first = screen.getByRole('button', { name: chipName(FIRST) })
+    expect((first as HTMLButtonElement).disabled).toBe(true)
+    activate(first)
+    expect(view.onStart).not.toHaveBeenCalled()
+    // The flight ends and the starts are lit again; a press that comes after the settle time is taken.
+    view.redraw(STARTS, null, false)
+    settle()
+    activate(screen.getByRole('button', { name: chipName(FIRST) }))
+    expect(view.onStart).toHaveBeenCalledTimes(1)
+  })
+
+  it('commits_nothing_for_a_pointer_press_that_began_live_and_met_a_dimmed_interval_before_its_release', () => {
+    const view = draw(STARTS)
+    settle()
+    const first = screen.getByRole('button', { name: chipName(FIRST) })
+    fireEvent(first, dated('pointerdown'))
+    // The starts are dimmed for a moment and lit again under the same finger.
+    view.redraw(starts(false, SURFACE_WORDS.heldElsewhere))
+    view.redraw(STARTS)
+    const again = screen.getByRole('button', { name: chipName(FIRST) })
+    fireEvent(again, dated('pointerup'))
+    fireEvent(again, dated('click', { detail: 1 }))
+    expect(view.onStart).not.toHaveBeenCalled()
+  })
+
+  it('commits_nothing_for_a_press_that_meets_another_prompt_at_its_release', () => {
+    const view = draw(STARTS)
+    settle()
+    fireEvent(screen.getByRole('button', { name: chipName(FIRST) }), dated('pointerdown'))
+    view.redraw({ ...(STARTS as Extract<PaletteState, { kind: 'starts' }>), prompt: { generation: '8', revision: '3' } })
+    const again = screen.getByRole('button', { name: chipName(FIRST) })
+    fireEvent(again, dated('pointerup'))
+    fireEvent(again, dated('click', { detail: 1 }))
+    expect(view.onStart).not.toHaveBeenCalled()
+  })
+
+  it('links_the_reason_to_the_dimmed_starts_with_aria_describedby', () => {
+    draw(starts(false, SURFACE_WORDS.heldElsewhere))
+    const reason = screen.getByTestId('palette-reason')
+    const first = screen.getByRole('button', { name: chipName(FIRST) })
+    expect(reason.id).not.toBe('')
+    expect(first.getAttribute('aria-describedby')).toBe(reason.id)
+    expect(first.hasAttribute('aria-busy')).toBe(false)
   })
 
   it('takes_a_press_again_when_the_palette_is_lit_after_being_dimmed_and_has_stood_the_settle_time', () => {

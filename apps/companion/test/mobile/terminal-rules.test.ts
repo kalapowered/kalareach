@@ -18,8 +18,7 @@ const NOTHING: StatusFacts = {
   ended: null,
   presentation: null,
   unsent: null,
-  waiting: null,
-  conversation: null
+  waiting: null
 }
 
 describe('the status line', () => {
@@ -36,8 +35,7 @@ describe('the status line', () => {
       ended: 'ended',
       presentation: 'presentation',
       unsent: 'unsent',
-      waiting: 'waiting',
-      conversation: 'conversation'
+      waiting: 'waiting'
     }
     // Each fact in turn stops holding, in the order it is read: the next one is then the line.
     expect(statusLineOf(all)?.tier).toBe('lost')
@@ -48,11 +46,7 @@ describe('the status line', () => {
     expect(statusLineOf(rest)?.tier).toBe('unsent')
     expect(statusLineOf({ ...rest, unsent: null })?.tier).toBe('waiting')
     expect(statusLineOf({ ...rest, unsent: null, waiting: null })?.tier).toBe('presentation')
-    // The offer of the conversation only advises: it stands below every other fact.
-    expect(statusLineOf({ ...rest, unsent: null, waiting: null, presentation: null })?.tier).toBe('conversation')
-    expect(statusLineOf({ ...NOTHING, conversation: 'The conversation is ready.' })?.words).toBe(
-      'The conversation is ready.'
-    )
+    expect(statusLineOf({ ...rest, unsent: null, waiting: null, presentation: null })).toBeNull()
   })
 
   it('puts input that was not sent above the presentation and above a held message', () => {

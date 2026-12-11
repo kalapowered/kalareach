@@ -54,18 +54,6 @@ import './mobile.css'
 const TABS: readonly Tab[] = ['attention', 'sessions', 'hosts', 'account']
 
 /**
- * The place without the mark of a start, and without it in every place it keeps to come back to.
- * The place itself is returned where it held no mark.
- */
-function withoutStartMark(place: Place): Place {
-  const from = place.from === undefined ? undefined : withoutStartMark(place.from)
-  if (place.startedHere !== true && from === place.from) return place
-  return from === undefined
-    ? { ...place, startedHere: false }
-    : { ...place, startedHere: false, from }
-}
-
-/**
  * Where an address says to open.
  *
  * A notification about one session has to open that session, so the address the system hands the
@@ -264,21 +252,10 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       from: { ...current, from: undefined }
     }))
   }, [])
-  // A start names no view: the session opens on the conversation. Only a start with no window of the
-  // computer's own carries the mark, which the screen spends at the first press of an agent's start:
-  // where a window opens, its program takes the input at its own attach, and the keyboard stays with
-  // it until the person's press of the switch takes it. A caller that does not say that a window
-  // stayed closed gets no mark.
-  const openStarted = useCallback((sessionId: string, windowOpened = true) => {
-    setPlace(
-      windowOpened
-        ? { tab: 'sessions', sessionId }
-        : { tab: 'sessions', sessionId, startedHere: true }
-    )
-  }, [])
-  // The session screen has spent the mark of its start: no place that comes back later carries it.
-  const spendStart = useCallback(() => {
-    setPlace(withoutStartMark)
+  // A start names no view and carries nothing: the session opens on the conversation like every session,
+  // and the first press of an agent's start takes control by the same rule as every press.
+  const openStarted = useCallback((sessionId: string) => {
+    setPlace({ tab: 'sessions', sessionId })
   }, [])
   const openSession = useCallback((sessionId: string, grantId?: string | null, where?: Where) => {
     setPlace((current) => ({
@@ -430,8 +407,6 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               sessionId={place.sessionId}
               grantId={place.grantId ?? null}
               initialPane={place.pane}
-              startedHere={place.startedHere === true}
-              onStartSpent={spendStart}
               where={place.where}
               surface={resolved}
               lifecycle={lifecycle}

@@ -182,10 +182,29 @@ describe('the surfaces own reason where no start can be made now', () => {
   })
 
   it('gives_no_act_for_a_reason_that_passes_by_itself', () => {
-    expect(paletteOf({ ...NO_AGENT, reading: reading('launch_in_progress') })).toMatchObject({
+    // Nobody holds the input here, so the editor's own reason is the one that stands.
+    expect(paletteOf({ ...NO_AGENT, reading: reading('launch_in_progress', { input: 'free' }) })).toMatchObject({
       kind: 'starts',
       lit: false,
       words: UNVERIFIED_WORDS.launch_in_progress,
+      act: false
+    })
+  })
+
+  it('tells_the_holder_before_the_editors_state_and_offers_the_terminal_act_with_it', () => {
+    // The recorded reading says that another connection holds the input and that a launch is in progress.
+    expect(paletteOf({ ...NO_AGENT, reading: reading('launch_in_progress') })).toMatchObject({
+      kind: 'starts',
+      lit: false,
+      words: SURFACE_WORDS.heldElsewhere,
+      act: true
+    })
+  })
+
+  it('tells_the_share_without_the_live_screen_before_the_binding', () => {
+    expect(paletteOf({ ...NO_AGENT, bound: true, served: 'absent', liveScreen: false })).toEqual({
+      kind: 'reason',
+      words: NO_LIVE_SCREEN_WORDS,
       act: false
     })
   })

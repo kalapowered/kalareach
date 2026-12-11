@@ -61,8 +61,8 @@ export interface LaunchChipsState {
   readonly lit: boolean
   /** The reading the row was decided from, or null where none stands that a launch has not outdated. */
   readonly reading: LaunchSurfaceReading | null
-  /** Whether a launch of this screen has been installed: an agent was started from it. */
-  readonly started: boolean
+  /** Whether a launch of this screen is pending: the one flight that the row and the palette share. */
+  readonly flying: boolean
   /** Presses a launch of `offer` at the prompt the row was drawn from, once. Whether a launch began. */
   readonly start: (offer: LaunchOffer) => boolean
 }
@@ -97,7 +97,6 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   }, [controlState, again])
 
   const [inFlight, setInFlight] = useState(false)
-  const [started, setStarted] = useState(false)
   const pressing = useRef(false)
   // The newest read started when the last launch settled: no read numbered no higher says anything
   // of what the launch found.
@@ -129,10 +128,7 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
           expected_prompt_generation: drawn.promptGeneration,
           expected_buffer_revision: drawn.bufferRevision
         })
-        .then(() => {
-          setStarted(true)
-          finish()
-        }, (failure: unknown) => {
+        .then(finish, (failure: unknown) => {
           // A launch the host could not confirm is never called refused, whether the host says so
           // by the code or by the retry category of its code.
           const code = failureCode(failure)
@@ -148,5 +144,5 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
     [launch, drawn, newest, again, say]
   )
 
-  return { drawing: drawn, place, lit: connected && !dark, reading: readSince ? reading : null, started, start }
+  return { drawing: drawn, place, lit: connected && !dark, reading: readSince ? reading : null, flying: inFlight, start }
 }
