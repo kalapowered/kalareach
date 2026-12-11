@@ -142,11 +142,14 @@ describe('the first run’s pages that a person can cancel', () => {
     })
   }
 
-  it.each([
-    ['the wait for an approval', { state: AWAITING }, 'Type this value on your computer'],
-    ['the reconnection', { state: RECONNECTING }, 'Type this value on your computer'],
-    ['a pasted invitation', PASTED, 'Pair with this code?']
-  ] as const)('stops %s on a Back, as its own control does, and the next Back leaves', async (_page, change, title) => {
+  /** Each page that ends with a stop of its own: the page, its state, its heading and its stop control. */
+  const PAGES = [
+    ['the wait for an approval', { state: AWAITING }, 'Type this value on your computer', 'stop-waiting'],
+    ['the reconnection', { state: RECONNECTING }, 'Type this value on your computer', 'stop-waiting'],
+    ['a pasted invitation', PASTED, 'Pair with this code?', 'cancel-invitation']
+  ] as const
+
+  it.each(PAGES)('stops %s on a Back, as its own control does, and the next Back leaves', async (_page, change, title) => {
     const controls = await startFirstRun()
     attempt(controls, change)
     await screen.findByRole('heading', { name: title })
@@ -178,6 +181,41 @@ describe('the first run’s pages that a person can cancel', () => {
     expect(controls.stops.count).toBe(1)
     expect(controls.appLeft.count).toBe(0)
   })
+
+  it.each(PAGES)(
+    'asks for %s’s stop anew on a Back once the computer has refused it, and never leaves',
+    async (_page, change, title, stopTestId) => {
+      const controls = await startFirstRun()
+      attempt(controls, change)
+      await screen.findByRole('heading', { name: title })
+      const stopControl = screen.getByTestId(stopTestId)
+      const held = controls.holdStop()
+
+      // The stop is out: a second Back asks for nothing more, and leaves nothing.
+      pressBack(controls)
+      expect(controls.stops.count).toBe(1)
+      expect(stopControl).toHaveAttribute('aria-disabled', 'true')
+      pressBack(controls)
+      expect(controls.stops.count).toBe(1)
+      expect(controls.appLeft.count).toBe(0)
+
+      // The computer refuses it: the page stays, its control works again, and the next Back asks anew.
+      await act(async () => {
+        held.refuse('The computer did not answer.')
+        await Promise.resolve()
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId(stopTestId)).toHaveAttribute('aria-disabled', 'false')
+      })
+      expect(screen.getByRole('heading', { name: title })).toBeInTheDocument()
+      expect(controls.appLeft.count).toBe(0)
+
+      pressBack(controls)
+      expect(controls.stops.count).toBe(2)
+      expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+      expect(controls.appLeft.count).toBe(0)
+    }
+  )
 })
 
 describe('the Computers place’s question about forgetting a computer', () => {

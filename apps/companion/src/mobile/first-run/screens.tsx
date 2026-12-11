@@ -25,6 +25,7 @@ import { useApp } from '../../app/state'
 import { failureMessage, type HostRow } from '../../host/port'
 import { usePairingModel, type PairingModel } from '../../pairing/PairingFlow'
 import { SetupGuideAddress } from '../../pairing/SetupGuideAddress'
+import { usePairingStopBack } from '../../pairing/stopBack'
 import { VerificationValue } from '../../pairing/VerificationValue'
 import {
   actionLabel,
@@ -161,9 +162,9 @@ export function PairScreens({
 
   // The wait for the computer's approval and the reconnection after the link was lost each end with
   // the page's own Stop waiting control, so the platform's Back is that control: it asks for the stop,
-  // and a Back that comes while a stop is out asks for nothing more.
+  // and a Back that comes while a stop is out asks for nothing more. The held confirmation has no item.
   const stoppable = !holding && (state.state === 'awaiting_approval' || state.state === 'reconnecting')
-  useBackItem(BACK_LAYER.page, stoppable, model.stopWaiting)
+  usePairingStopBack(stoppable, model.stopWords !== '', model.stopWaiting)
 
   const status = (
     <p className="visually-hidden" role="status" aria-live="polite">
@@ -534,7 +535,7 @@ function PastedScreen({ model }: { readonly model: PairingModel }): ReactNode {
   }
   // The platform's Back is the page's own Cancel, and Escape's: the invitation is not used, and a Back
   // that comes while the stop is out asks for nothing more.
-  useBackItem(BACK_LAYER.page, true, cancel)
+  usePairingStopBack(true, model.stopWords !== '', cancel)
   return (
     <Page
       title="Pair with this code?"
