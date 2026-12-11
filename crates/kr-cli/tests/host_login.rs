@@ -67,6 +67,8 @@ case "$verb" in
     exit 0 ;;
   daemon-reload) exit 0 ;;
   is-enabled)
+    # The presence of this file makes the manager give no answer at all: it prints no state.
+    if [ -f "@UNASKED@" ]; then echo "Failed to connect to the user manager" >&2; exit 1; fi
     # The presence of this file makes the manager say that nothing is enabled, whatever an enable
     # call did.
     if [ -f "@NOTENABLED@" ]; then echo disabled; exit 1; fi
@@ -165,7 +167,8 @@ impl World {
                 .replace("@LOGIND@", &world.logind.display().to_string())
                 .replace("@HALF@", &world.half.display().to_string())
                 .replace("@GATE@", &world.gate().display().to_string())
-                .replace("@NOTENABLED@", &world.not_enabled().display().to_string());
+                .replace("@NOTENABLED@", &world.not_enabled().display().to_string())
+                .replace("@UNASKED@", &world.unasked().display().to_string());
             let file = world.tools.join(name);
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
@@ -358,6 +361,11 @@ impl World {
     /// The file whose presence makes the stand-in manager say that no unit is enabled.
     fn not_enabled(&self) -> PathBuf {
         self.host.root().join("enable-has-no-effect")
+    }
+
+    /// The file whose presence makes the stand-in manager give no answer to `is-enabled`.
+    fn unasked(&self) -> PathBuf {
+        self.host.root().join("manager-gives-no-answer")
     }
 
     fn marker(&self) -> PathBuf {
@@ -1093,6 +1101,46 @@ fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_recor
         world.called("systemctl is-enabled") >= 2,
         "{:?}",
         world.calls()
+    );
+}
+
+#[test]
+fn the_inspection_of_a_manager_that_gives_no_answer_says_null_with_the_reason_and_never_false() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let boot = world.kr(&["host", "startup", "--set", "service", "--boot"], &[]);
+    assert!(boot.success, "{}", boot.said);
+    fs::write(world.unasked(), "").expect("the marker");
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    let json = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&json.said);
+    assert!(
+        said.contains("\"boot_enabled\":null"),
+        "a manager that did not answer is not \"not enabled\": {}",
+        json.said
+    );
+    assert!(
+        !said.contains("\"boot_enabled_unread\":null")
+            && said.contains("\"boot_enabled_unread\":\""),
+        "the reason stands beside the member: {}",
+        json.said
+    );
+    let told = world.kr(&["host", "startup"], &[]);
+    assert!(
+        told.said
+            .contains("could not read whether the host starts at boot"),
+        "the plain words say that it could not read: {}",
+        told.said
+    );
+    // The manager answers again: the member is a plain boolean, and the reason is null.
+    fs::remove_file(world.unasked()).expect("the marker goes");
+    let again = compact(&world.kr(&["host", "startup", "--json"], &[]).said);
+    assert!(
+        again.contains("\"boot_enabled\":true") && again.contains("\"boot_enabled_unread\":null"),
+        "{again}"
     );
 }
 

@@ -1009,9 +1009,10 @@ pub struct Inspection {
     pub recorded: bool,
     /// Whether the recorded unit carries the boot choice.
     pub boot: bool,
-    /// Whether the manager, asked now, says that the unit is enabled. Only asked where the boot
-    /// choice is recorded: a record alone says what was chosen, not what the manager holds.
-    pub boot_enabled: bool,
+    /// Whether the manager, asked now, says that the unit is enabled, or why it could not be asked.
+    /// Only asked where the boot choice is recorded: a record alone says what was chosen, not what
+    /// the manager holds. A manager that did not answer is no "not enabled".
+    pub boot_enabled: std::result::Result<bool, Shown>,
     /// Whether the host's keys record, read now, no longer names the owner-only directory: a later
     /// first start chose the keyring. A boot unit then cannot open the keys before someone signs
     /// in. Only asked where the boot choice is recorded.
@@ -1033,7 +1034,13 @@ impl Inspection {
             .with("recorded", self.recorded);
         if self.boot {
             document.set("boot", true);
-            document.set("boot_enabled", self.boot_enabled);
+            // `boot_enabled` is null where the manager could not be asked, with the reason beside
+            // it, as the definition says why it could not be established.
+            document.set("boot_enabled", self.boot_enabled.as_ref().ok().copied());
+            document.set(
+                "boot_enabled_unread",
+                self.boot_enabled.as_ref().err().cloned(),
+            );
             document.set("boot_keys_moved", self.boot_keys_moved);
         }
         document
@@ -1054,16 +1061,21 @@ impl Inspection {
             .state
             .trouble(&self.said)
             .unwrap_or_else(|| shown!("defined in {}, which matches what kr wrote", self.said));
-        let boot = match (self.boot, self.boot_enabled) {
-            (true, true) => {
-                " It is enabled, so the user's service manager starts it when that manager starts."
-            }
-            (true, false) => {
+        let boot = match (self.boot, &self.boot_enabled) {
+            (true, Ok(true)) => Shown::said(
+                " It is enabled, so the user's service manager starts it when that manager starts.",
+            ),
+            (true, Ok(false)) => Shown::said(
                 " The boot start is chosen, but the manager does not say that the unit is enabled, \
                  so nothing starts it when the manager starts; kr host startup --set service \
-                 --boot enables it."
-            }
-            (false, _) => "",
+                 --boot enables it.",
+            ),
+            (true, Err(why)) => shown!(
+                " The boot start is chosen, but kr could not read whether the unit is enabled, so \
+                 it could not read whether the host starts at boot: {}",
+                *why
+            ),
+            (false, _) => Shown::said(""),
         };
         let keys = if self.boot && self.boot_keys_moved {
             " The record of where the host keeps its keys no longer names the owner-only directory, \
@@ -1116,11 +1128,12 @@ pub fn inspect(
     let said = Place::recorded(&path, Some(&expected.path), environment).said();
     // The manager is asked, once and within its bound, where the record has the boot choice.
     #[cfg(target_os = "linux")]
-    let boot_enabled = record
-        .as_ref()
-        .is_some_and(|record| record.boots() && platform::enabled(record));
+    let boot_enabled: std::result::Result<bool, Shown> = match record.as_ref() {
+        Some(record) if record.boots() => platform::enabled_read(record),
+        _ => Ok(false),
+    };
     #[cfg(not(target_os = "linux"))]
-    let boot_enabled = false;
+    let boot_enabled: std::result::Result<bool, Shown> = Ok(false);
     Some(Ok(Inspection {
         manager: record.as_ref().map_or(manager, |record| record.manager),
         label: label(environment),
@@ -3290,19 +3303,37 @@ mod platform {
         .map(|_| ())
     }
 
-    /// Whether the user manager says that the unit the record names is enabled: one bounded call,
-    /// and a manager that does not answer, or does not say `enabled`, is not taken to be enabled.
-    pub(super) fn enabled(record: &Record) -> bool {
-        enabled_unit(&record.target(), &record.target_said())
+    /// Whether the user manager says that the unit the record names is enabled: one bounded call.
+    /// A manager that answers that the unit is not enabled gives `Ok(false)`; a manager that does
+    /// not answer, or says something that is no state of a unit, gives why.
+    pub(super) fn enabled_read(record: &Record) -> std::result::Result<bool, Shown> {
+        enabled_unit_read(&record.target(), &record.target_said())
     }
 
-    /// [`enabled`] for the unit that `target` names, which `said` says as a sentence does.
+    /// [`enabled_read`] for the unit that `target` names, which `said` says as a sentence does.
+    pub(super) fn enabled_unit_read(
+        target: &str,
+        said: &Shown,
+    ) -> std::result::Result<bool, Shown> {
+        let asked = shown!("systemctl --user is-enabled {}", *said);
+        let output = systemctl(&["is-enabled", target], &asked)?;
+        let answer = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if output.status.success() {
+            return Ok(answer == "enabled");
+        }
+        // The command ends with a failure for a unit that is not enabled, and says the state of
+        // the unit on its output: that is an answer. Anything else is no answer.
+        match answer.as_str() {
+            "disabled" | "masked" | "masked-runtime" | "linked" | "linked-runtime" | "bad"
+            | "not-found" => Ok(false),
+            _ => Err(refused(&asked, &output)),
+        }
+    }
+
+    /// [`enabled_unit_read`], with a manager that does not answer taken as not enabled: for the
+    /// caller that only asks whether to enable the unit.
     pub(super) fn enabled_unit(target: &str, said: &Shown) -> bool {
-        succeeded(
-            &["is-enabled", target],
-            &shown!("systemctl --user is-enabled {}", *said),
-        )
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "enabled")
+        enabled_unit_read(target, said).unwrap_or(false)
     }
 
     /// Has the user manager read its units again, after the link [`enable`] made was removed. The
