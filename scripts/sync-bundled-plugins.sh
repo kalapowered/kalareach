@@ -7,6 +7,8 @@
 #   scripts/sync-bundled-plugins.sh --generate       write the two Rust files from the bundle
 #   scripts/sync-bundled-plugins.sh --verify --release
 #                                                    also require a root a release trusts
+#   scripts/sync-bundled-plugins.sh --flavour tester ...
+#                                                    the same, for the tester bundle (see below)
 #
 # KalaReach ships a catalogue generation with the host, so a fresh installation has the adapters'
 # packages to match, present and activate before any repository is reachable. `bundled-plugins/`
@@ -38,6 +40,19 @@
 # embedded index, runs the release scan's checks over every file, and regenerates the
 # two Rust files and reports any difference. It reaches no network, runs no build and needs no
 # plugin repository: this repository, `bash` and `python3` are the whole of what it wants.
+#
+# The tester flavour (`--flavour tester`) makes and checks a second bundle for the build that
+# trusts the tester catalogue's root: the generation `snapshots/tester`, the packages of the two
+# agents (each version taken from the generation's index), `bundled-plugins-tester/`,
+# `bundled-plugins-tester.lock`, and the two generated files `seed_trust_tester.rs` (the root
+# role's key identifiers of the highest root and its threshold) and `bundled_files_tester.rs`.
+# Its checks differ from the development flavour's in four ways. The root keys have to be none of
+# the development set's and none of the production set's, and, where `--tester-roots FILE` names a
+# list of the tester roots, every root key has to stand in it; at the copy that list is the one
+# the pinned commit carries (`tester-roots.txt`), and each root key has to stand in it. The
+# index lists the two agents' identifiers and no other. A release does not trust a tester
+# bundle, so `--release` refuses it. The development flavour is what it was: the same defaults and
+# the same output.
 
 set -euo pipefail
 
@@ -57,6 +72,15 @@ bundled_packages=(
     "kalareach/opencode@0.2.1"
     "kalareach/opencode-attach@0.1.1"
     "kalareach/qoder-cli@0.5.0"
+)
+
+# The tester flavour's generation and packages. Only the two agents' identifiers are named: each
+# version is the one the generation's index carries for the identifier, and an index that lists any
+# other identifier is refused.
+tester_generation_path="snapshots/tester"
+tester_packages=(
+    "kalareach/claude-code"
+    "kalareach/codex"
 )
 
 # The repository the generation is published from. The lock records it beside the commit, which is
@@ -94,10 +118,12 @@ generate_only=false
 release=false
 plugins="${KALAREACH_PLUGINS:-}"
 pinned_commit=""
-bundle_root="$root/bundled-plugins"
-lock_file="$root/bundled-plugins.lock"
-trust_out="$root/crates/kr-plugin-catalogue/src/seed_trust.rs"
-files_out="$root/crates/kr-plugin-catalogue/src/bundled_files.rs"
+flavour="development"
+tester_roots=""
+bundle_root=""
+lock_file=""
+trust_out=""
+files_out=""
 
 usage() {
     cat <<'USAGE'
@@ -107,7 +133,11 @@ usage: sync-bundled-plugins.sh [options]
   --generate            write the generated Rust files from the bundle on disk and the constants
                         above, and fetch nothing
   --release             with --verify: also require a root a release trusts
-  --plugins DIR         the plugin repository checkout to copy from (default: the
+  --flavour NAME        development (the default) or tester: which bundle to make or check; the
+                        defaults of the four paths below follow it
+  --tester-roots FILE   with --verify and --flavour tester: the list of the tester roots that
+                        every root key has to stand in (the copy reads the pinned commit's own)
+  --plugins DIR        the plugin repository checkout to copy from (default: the
                         kalareach-plugins checkout beside this one, or $KALAREACH_PLUGINS)
   --commit SHA          the commit that checkout must be at (default: the lock's)
   --bundle-root DIR     the bundle directory (default: bundled-plugins)
@@ -123,6 +153,8 @@ while [ "$#" -gt 0 ]; do
         --verify) verify_only=true ;;
         --generate) generate_only=true ;;
         --release) release=true ;;
+        --flavour) flavour="${2:?--flavour needs development or tester}"; shift ;;
+        --tester-roots) tester_roots="${2:?--tester-roots needs a file}"; shift ;;
         --plugins) plugins="${2:?--plugins needs a directory}"; shift ;;
         --commit) pinned_commit="${2:?--commit needs a commit}"; shift ;;
         --bundle-root) bundle_root="${2:?--bundle-root needs a directory}"; shift ;;
@@ -144,6 +176,33 @@ command -v python3 >/dev/null 2>&1 ||
     fail "python3 is needed to read the signed metadata and to digest the payloads"
 [ "$release" = false ] || [ "$verify_only" = true ] || fail "--release belongs to --verify"
 [ "$generate_only" = false ] || [ "$verify_only" = false ] || fail "--generate and --verify are two runs"
+
+# The flavour decides the generation, the packages and the defaults of the four paths. A path that
+# was given stays.
+case "$flavour" in
+    development)
+        default_bundle="bundled-plugins"
+        default_lock="bundled-plugins.lock"
+        default_trust="seed_trust.rs"
+        default_files="bundled_files.rs"
+        ;;
+    tester)
+        generation_path="$tester_generation_path"
+        bundled_packages=("${tester_packages[@]}")
+        default_bundle="bundled-plugins-tester"
+        default_lock="bundled-plugins-tester.lock"
+        default_trust="seed_trust_tester.rs"
+        default_files="bundled_files_tester.rs"
+        ;;
+    *) fail "--flavour is development or tester, not $flavour" ;;
+esac
+: "${bundle_root:=$root/$default_bundle}"
+: "${lock_file:=$root/$default_lock}"
+: "${trust_out:=$root/crates/kr-plugin-catalogue/src/$default_trust}"
+: "${files_out:=$root/crates/kr-plugin-catalogue/src/$default_files}"
+[ -z "$tester_roots" ] || [ "$flavour" = tester ] || fail "--tester-roots belongs to the tester flavour"
+[ -z "$tester_roots" ] || [ "$verify_only" = true ] ||
+    fail "--tester-roots belongs to --verify: a copy reads the list that the pinned commit carries"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/sync-bundled-plugins.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
@@ -172,6 +231,21 @@ WINDOWS_DEVICES = {
 LOCK_VERSION = 2
 INDEX = "targets/index.json"
 METADATA_FILES = ["root.json", "snapshot.json", "targets.json", "timestamp.json"]
+
+# What each flavour is called where the host compiles it in: its lock, its bundle directory (both
+# named from the repository root) and the command that writes its generated files.
+FLAVOURS = {
+    "development": ("bundled-plugins.lock", "bundled-plugins", "scripts/sync-bundled-plugins.sh"),
+    "tester": (
+        "bundled-plugins-tester.lock",
+        "bundled-plugins-tester",
+        "scripts/sync-bundled-plugins.sh --flavour tester",
+    ),
+}
+
+# The list of the tester roots is the public record of their key identifiers: one identifier of 64
+# lowercase hexadecimal digits on a line, blank lines and comment lines beside them.
+MAX_ROOTS_LIST_BYTES = 1024 * 1024
 
 
 def fail(message):
@@ -308,14 +382,32 @@ def render_trust(release_keys, threshold, development_keys, metadata_url, target
     )
 
 
-def render_files(paths):
+def render_tester_trust(root_keys, threshold):
+    """The tester set a build with the feature trusts: the root role's key identifiers of the highest
+    root the bundle ships, and the signatures that root needs."""
+    body = "".join(f'    "{key}",\n' for key in root_keys)
+    return (
+        "//! The trust of the tester set, and nothing else a build commits.\n"
+        "//!\n"
+        "//! Generated by `scripts/sync-bundled-plugins.sh --flavour tester`; run it to change it.\n"
+        "\n"
+        "/// The root key identifiers a build with the feature trusts as the tester root: the root\n"
+        "/// role's own keys of the highest root the tester bundle ships.\n"
+        f"pub const TESTER_ROOT_KEYS: &[&str] = &[\n{body}];\n"
+        "\n"
+        "/// The signatures of those keys a tester root has to carry.\n"
+        f"pub const TESTER_ROOT_THRESHOLD: u64 = {threshold};\n"
+    )
+
+
+def render_files(paths, flavour="development"):
     """The table of bundled files, named from the repository root by the names the host knows them
     by, so a bundle checked where it was copied to renders the same."""
-    lock_relative, bundle_relative = "bundled-plugins.lock", "bundled-plugins"
+    lock_relative, bundle_relative, command = FLAVOURS[flavour]
     lines = [
         "//! The bundled generation, compiled in.\n",
         "//!\n",
-        "//! Generated by `scripts/sync-bundled-plugins.sh`; run it to change what is bundled.\n",
+        f"//! Generated by `{command}`; run it to change what is bundled.\n",
         "\n",
         "/// The lock that names every file below.\n",
         "pub const LOCK: &[u8] = include_bytes!(concat!(\n",
@@ -413,6 +505,46 @@ def numbered_roots(declared):
         if match:
             roots[int(match.group(1))] = path
     return roots
+
+
+def read_tester_roots(path, label, development_keys):
+    """The key identifiers of the list of the tester roots at `path`, with the line each stands on.
+
+    The list is read from a regular file only (a link, a folder or a pipe at its path refuses), and
+    as the signing pipeline reads it: printable ASCII, tabs and line feeds, and a carriage return
+    only directly before a line feed; a line is blank, or a comment (the first character that is not
+    white space is `#`), or exactly one identifier of 64 lowercase hexadecimal digits with nothing
+    else on the line. Any other byte or line refuses the whole list and names its line, so a list
+    that cannot be read never reads as a list of fewer roots. A list that names a development key
+    refuses too. No message says an identifier."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError as error:
+        fail(f"{label} {path} cannot be read: {error}")
+    with os.fdopen(descriptor, "rb", closefd=True) as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            fail(f"{label} {path} is not a regular file")
+        content = handle.read(MAX_ROOTS_LIST_BYTES + 1)
+    if len(content) > MAX_ROOTS_LIST_BYTES:
+        fail(f"{label} {path} is over {MAX_ROOTS_LIST_BYTES} bytes")
+    lines = content.split(b"\n")
+    found = {}
+    for number, line in enumerate(lines, start=1):
+        if line.endswith(b"\r") and number < len(lines):
+            line = line[:-1]
+        for column, byte in enumerate(line, start=1):
+            if byte != 9 and not 32 <= byte <= 126:
+                fail(f"{label} {path} holds a byte that is not allowed, at line {number} column {column}")
+        text = line.decode("ascii")
+        stripped = text.strip(" \t")
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.fullmatch(r"[0-9a-f]{64}", text) is None:
+            fail(f"{label} {path} line {number} is neither blank, a comment nor one identifier")
+        if text in development_keys:
+            fail(f"{label} {path} line {number} names a key of the development set")
+        found.setdefault(text, number)
+    return found
 PY
 
 # Reads the lock and a bundle directory, recomputes every digest and length, and reports drift.
@@ -439,7 +571,8 @@ check_bundle() {
         "$official_metadata_url" "$official_targets_url" "$production_root_threshold" \
         "$max_index_bytes" "$max_index_entries" \
         "$(printf '%s,' "${production_root_keys[@]+"${production_root_keys[@]}"}")" \
-        "$(printf '%s,' "${development_root_public_keys[@]}")" <<'PY'
+        "$(printf '%s,' "${development_root_public_keys[@]}")" \
+        "$flavour" "$tester_roots" "$(printf '%s,' "${tester_packages[@]}")" <<'PY'
 import importlib.util
 import json
 import os
@@ -451,10 +584,17 @@ from bundle import *  # noqa: F401,F403 - the program above
     lock_path, bundle_root, strictness, generated, release_only, trust_out, files_out,
     repository_root, metadata_url, targets_url, production_threshold,
     max_index_bytes, max_index_entries, production_keys, development_public_keys,
-) = sys.argv[1:16]
+    flavour, tester_roots_file, tester_ids,
+) = sys.argv[1:19]
 production_keys = [key for key in production_keys.split(",") if key]
 development_keys = sorted(key_id(key) for key in development_public_keys.split(",") if key)
+tester_ids = sorted(identifier for identifier in tester_ids.split(",") if identifier)
 max_index_bytes, max_index_entries = int(max_index_bytes), int(max_index_entries)
+# The tester flavour's list of the tester roots, where one is named: every root key of the bundle has
+# to stand in it.
+tester_roots = None
+if tester_roots_file:
+    tester_roots = read_tester_roots(tester_roots_file, "the list of the tester roots", development_keys)
 
 lock = read_lock(lock_path)
 problems = []
@@ -468,6 +608,9 @@ except OSError as error:
 declared, found = declared_files(lock)
 problems.extend(found)
 problems.extend(folded_collisions(declared))
+# A release trusts no tester bundle: a check made for a release fails closed for this flavour.
+if release_only == "true" and flavour == "tester":
+    problems.append("a release trusts no tester bundle, so --release refuses it")
 
 contents = {}
 try:
@@ -560,7 +703,25 @@ if root_document is not None:
         except (ValueError, KeyError, TypeError) as error:
             problems.append(f"{path} is not a root document: {error}")
             continue
-        if not keys or not (
+        if flavour == "tester":
+            # The tester bundle's roots are none of the development set's, which anybody can derive,
+            # and none of the production set's; where a list of the tester roots is at hand, each
+            # root key stands in it.
+            if not keys:
+                problems.append(f"{path} names no root key")
+            elif any(key in development_keys for key in keys):
+                problems.append(
+                    f"{path} names a key of the development set, which a tester bundle never trusts"
+                )
+            elif any(key in production_keys for key in keys):
+                problems.append(
+                    f"{path} names a production key, which a tester bundle never trusts"
+                )
+            elif tester_roots is not None and any(key not in tester_roots for key in keys):
+                problems.append(
+                    f"{path} names a root key that the list of the tester roots does not hold"
+                )
+        elif not keys or not (
             all(key in development_keys for key in keys)
             or (production_keys and all(key in production_keys for key in keys))
         ):
@@ -575,7 +736,7 @@ if root_document is not None:
             < int(production_threshold)
         ):
             problems.append(f"{path} does not meet the production threshold")
-    if release_only == "true":
+    if release_only == "true" and flavour != "tester":
         if not production_keys:
             problems.append("a release trusts no root yet: the production set is empty")
         elif any(key not in production_keys for key in root_role):
@@ -602,6 +763,21 @@ if index_content is not None:
                 f" and the lock names generation {lock['source']['generation']}"
                 f" built at {lock['source']['produced_at']}"
             )
+        if flavour == "tester":
+            # The tester catalogue carries the two agents' packages and no other: the index lists
+            # one entry for each, and the lock names those two.
+            outside = {entry["plugin_id"] for entry in index["entries"]} - set(tester_ids)
+            if outside:
+                problems.append(
+                    f"{INDEX} lists {len(outside)} package identifier(s) outside the two agents'"
+                )
+            if len(index["entries"]) != len(tester_ids):
+                problems.append(
+                    f"{INDEX} lists {len(index['entries'])} entries, and a tester bundle carries"
+                    " one for each of the two agents"
+                )
+            if sorted(package["plugin_id"] for package in lock["packages"]) != tester_ids:
+                problems.append("the lock names other packages than the two agents'")
         for package in lock["packages"]:
             entry = next(
                 (
@@ -641,12 +817,21 @@ if release_scan is not None:
 
 # What the host compiles in and the trust it commits, regenerated and compared.
 if generated == "true":
-    wanted = {
-        trust_out: render_trust(
-            production_keys, production_threshold, development_keys, metadata_url, targets_url
-        ),
-        files_out: render_files(set(declared)),
-    }
+    if flavour == "tester":
+        top_role = (root_document or {}).get("roles", {}).get("root", {})
+        wanted = {
+            trust_out: render_tester_trust(
+                sorted(top_role.get("keyids", [])), top_role.get("threshold", 1)
+            ),
+            files_out: render_files(set(declared), flavour),
+        }
+    else:
+        wanted = {
+            trust_out: render_trust(
+                production_keys, production_threshold, development_keys, metadata_url, targets_url
+            ),
+            files_out: render_files(set(declared)),
+        }
     for path, text in wanted.items():
         try:
             with open(path, encoding="utf-8") as handle:
@@ -683,7 +868,7 @@ PYTHONPATH="$work" python3 - \
     "$lock_file" "$bundle_root" "$root" "$trust_out" "$files_out" \
     "$official_metadata_url" "$official_targets_url" "$production_root_threshold" \
     "$(printf '%s,' "${production_root_keys[@]+"${production_root_keys[@]}"}")" \
-    "$(printf '%s,' "${development_root_public_keys[@]}")" <<'PY'
+    "$(printf '%s,' "${development_root_public_keys[@]}")" "$flavour" <<'PY'
 import os
 import sys
 
@@ -693,15 +878,38 @@ lock_path, bundle_root, repository_root, trust_out, files_out = sys.argv[1:6]
 metadata_url, targets_url, threshold = sys.argv[6:9]
 production_keys = [key for key in sys.argv[9].split(",") if key]
 development_keys = sorted(key_id(key) for key in sys.argv[10].split(",") if key)
+flavour = sys.argv[11]
 
 lock = read_lock(lock_path)
 declared, problems = declared_files(lock)
 if problems:
     fail("; ".join(problems))
-outputs = {
-    trust_out: render_trust(production_keys, threshold, development_keys, metadata_url, targets_url),
-    files_out: render_files(set(declared)),
-}
+if flavour == "tester":
+    # The tester set is the root role of the highest root the bundle ships, read from the bundle's
+    # own bytes at the digest the lock names.
+    root_path = f"metadata/{lock['trust_root']['version']}.root.json"
+    root_entry = next((entry for entry in lock["metadata"] if entry["path"] == root_path), None)
+    if root_entry is None:
+        fail(f"the lock names no {root_path}")
+    bundle_fd = open_directory(bundle_root)
+    try:
+        root_bytes, problem = read_bounded(bundle_fd, root_path, int(root_entry["size_bytes"]))
+    finally:
+        os.close(bundle_fd)
+    if problem is not None:
+        fail(problem)
+    if sha256(root_bytes) != lock["trust_root"]["digest"]:
+        fail(f"{root_path} is not the root the lock names")
+    top_role = json.loads(root_bytes)["signed"]["roles"]["root"]
+    outputs = {
+        trust_out: render_tester_trust(sorted(top_role["keyids"]), top_role["threshold"]),
+        files_out: render_files(set(declared), flavour),
+    }
+else:
+    outputs = {
+        trust_out: render_trust(production_keys, threshold, development_keys, metadata_url, targets_url),
+        files_out: render_files(set(declared)),
+    }
 for path, text in outputs.items():
     pending = f"{path}.{os.getpid()}.pending"
     with open(pending, "w", encoding="utf-8") as handle:
@@ -838,6 +1046,14 @@ mkdir "$staged_bundle" "$export_root"
 git -C "$plugins" archive --format=tar "$pinned_commit" | tar -x -f - -C "$export_root"
 [ -d "$generation" ] || fail "the export of $pinned_commit carries no $generation_path"
 
+# A tester bundle is checked against the list of the tester roots that the pinned commit carries:
+# every root key of the generation has to stand in it, and the list is the one record of them.
+if [ "$flavour" = tester ]; then
+    tester_roots="$export_root/tester-roots.txt"
+    [ -f "$tester_roots" ] ||
+        fail "the export of $pinned_commit carries no tester-roots.txt to check the roots against"
+fi
+
 # A generation number names one index: a host that holds a number refuses other bytes under it. So
 # a lock is not replaced by one for the same number over an index whose digest is not the one the
 # lock records; the plugin repository publishes the change as the next number. This needs only the
@@ -933,7 +1149,7 @@ PYTHONPATH="$work" python3 - \
     "$export_root" "$generation_path" "$staged_bundle" "$staged_lock" \
     "$plugins_repository" "$pinned_commit" \
     "$max_package_bytes" "$max_package_files" "$max_manifest_bytes" \
-    "${bundled_packages[@]}" <<'PY'
+    "$flavour" "${bundled_packages[@]}" <<'PY'
 import json
 import os
 import sys
@@ -943,7 +1159,10 @@ from bundle import *  # noqa: F401,F403 - the program above
 export_root, generation_path, staged_bundle, lock_path = sys.argv[1:5]
 repository, commit = sys.argv[5:7]
 max_package_bytes, max_package_files, max_manifest_bytes = (int(value) for value in sys.argv[7:10])
-wanted = [spec.split("@", 1) for spec in sys.argv[10:]]
+flavour = sys.argv[10]
+# A package is named by identifier and version; the tester flavour names the identifier alone, and
+# the version is the one the generation's index carries for it.
+wanted = [(spec.partition("@")[0], spec.partition("@")[2] or None) for spec in sys.argv[11:]]
 
 problems = []
 descent = [open_directory(export_root)]
@@ -1029,8 +1248,18 @@ try:
     )
     lock_metadata.sort(key=lambda entry: entry["path"])
 
+    if flavour == "tester":
+        outside = {entry["plugin_id"] for entry in index["entries"]} - {name for name, _ in wanted}
+        if outside:
+            fail(f"the index lists {len(outside)} package identifier(s) outside the two agents'")
+
     lock_packages = []
     for plugin_id, version in wanted:
+        if version is None:
+            named = [entry for entry in index["entries"] if entry["plugin_id"] == plugin_id]
+            if len(named) != 1:
+                fail(f"the index carries {len(named)} entries for {plugin_id}, and a tester bundle takes one")
+            version = named[0]["version"]
         entry = next(
             (
                 candidate
@@ -1182,7 +1411,7 @@ rename_path "$staged_lock" "$pending_lock"
 if [ -e "$bundle_root" ]; then
     [ -f "$lock_file" ] ||
         fail "$bundle_root is there and no lock describes it; move it aside to replace it"
-    check_bundle "$lock_file" "$bundle_root" lenient false false >/dev/null 2>&1 ||
+    tester_roots="" check_bundle "$lock_file" "$bundle_root" lenient false false >/dev/null 2>&1 ||
         fail "$bundle_root is not what $lock_file describes; move it aside to replace it"
     rename_path "$bundle_root" "$retiring"
 fi
