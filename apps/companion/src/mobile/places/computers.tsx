@@ -25,7 +25,7 @@ import { Banner, Button } from '../../components/ui'
 import { HostMark } from '../../components/HostMark'
 import { RemoveListed } from '../../components/RemoveListed'
 import { useListedComputers } from '../../components/useListedComputers'
-import { LISTED_IN_ACCOUNT, listedOn } from '../../model/account'
+import { LISTED_IN_ACCOUNT, listedDay } from '../../model/account'
 import { PairingFlow } from '../../pairing/PairingFlow'
 import { accountName } from '../../views/account-name'
 import { useOtherHosts } from '../model/hosts-inbox'
@@ -270,7 +270,7 @@ export function MobileHosts({
     const details = `computer-details-${host.reference}`
     const forget = forgets.get(host.reference)
     const listing = listedRowOf(inAccount, host, paired)
-    const listingDay = listing === null ? null : listedOn(listing.listed_at_ms, now)
+    const listingDay = listing === null ? null : listedDay(listing.listed_at_ms, now)
     // Only the account's entry dims while its remove is out: the card, its name, its state, Use and
     // Forget stay as they are, because the remove leaves the pairing and its sessions alone.
     const entryRemoving =

@@ -137,16 +137,21 @@ export function listedRowWords(platform: string, device: AccountDevice): string 
  * no day and this never throws: the line is left out, and the screen stays.
  */
 export function listedOn(listedAtMs: number, nowMs: number): string | null {
+  const day = listedDay(listedAtMs, nowMs)
+  return day === null ? null : `Listed on ${day}`
+}
+
+/** The day alone, where a line of its own would say more than its place does: the same rule as `listedOn`. */
+export function listedDay(listedAtMs: number, nowMs: number): string | null {
   const listed = new Date(listedAtMs)
   if (Number.isNaN(listed.getTime())) return null
   const thisYear = listed.getFullYear() === new Date(nowMs).getFullYear()
   try {
-    const day = new Intl.DateTimeFormat(undefined, {
+    return new Intl.DateTimeFormat(undefined, {
       day: 'numeric',
       month: 'long',
       ...(thisYear ? {} : { year: 'numeric' })
     }).format(listed)
-    return `Listed on ${day}`
   } catch {
     return null
   }

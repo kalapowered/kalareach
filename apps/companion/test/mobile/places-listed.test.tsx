@@ -133,8 +133,13 @@ describe('the computers the account lists, on a phone', () => {
     const user = userEvent.setup()
     await user.click(await screen.findByTestId('computer-details-toggle'))
     const row = await screen.findByTestId('host-listed')
-    expect(row).toHaveTextContent('Listed in your account')
-    expect(row).toHaveTextContent('Listed on')
+    // The label says what the value is, so the value is the day alone.
+    const expected = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long' }).format(
+      THIRD_OF_DECEMBER
+    )
+    expect(row.querySelector('dt')?.textContent).toBe('Listed in your account')
+    expect(row.querySelector('dd')?.textContent).toBe(expected)
+    expect(row).not.toHaveTextContent('Listed on')
     expect(screen.getByTestId('remove-listed')).toBeInTheDocument()
     expect(screen.queryByTestId('listed-section')).toBeNull()
   })
