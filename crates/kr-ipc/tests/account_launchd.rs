@@ -164,27 +164,73 @@ fn holds(path: &str, needle: &str) -> bool {
         .any(|window| window == needle.as_bytes())
 }
 
-/// The key identifiers that the generated trust file of the tester set holds: each a literal of 64
-/// lowercase hexadecimal digits between double quotes, and nothing else the file says. A file with
-/// none is a failure and never a pass, since a search with nothing to look for finds nothing in
-/// every program.
+/// The key identifiers that the generated trust file of the tester set holds: the elements of the
+/// array of its one constant `TESTER_ROOT_KEYS`, each a literal of exactly 64 lowercase
+/// hexadecimal digits between double quotes. Nothing of a comment is read, and nothing outside the
+/// array. An element that is not such a literal is an error, and so is an array with none: a
+/// search with nothing to look for finds nothing in every program, so a file that names no
+/// identifier never passes. No message says an identifier or an element, only where it stands.
 fn tester_identifiers(text: &str) -> Result<Vec<String>, String> {
-    let found: Vec<String> = text
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .filter(|literal| {
-            literal.len() == 64
-                && literal
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        })
-        .map(str::to_owned)
-        .collect();
-    if found.is_empty() {
-        return Err("the file holds no literal of 64 lowercase hexadecimal digits".to_owned());
+    // The file without its line comments: a `//` that stands outside a literal ends its line.
+    let mut code = String::new();
+    for line in text.lines() {
+        let mut quoted = false;
+        let mut previous = ' ';
+        for character in line.chars() {
+            if character == '"' {
+                quoted = !quoted;
+            }
+            if !quoted && character == '/' && previous == '/' {
+                code.pop();
+                break;
+            }
+            code.push(character);
+            previous = character;
+        }
+        code.push('\n');
     }
-    Ok(found)
+    if code.matches("TESTER_ROOT_KEYS").count() != 1 {
+        return Err("the file does not name TESTER_ROOT_KEYS exactly once".to_owned());
+    }
+    let declaration = "pub const TESTER_ROOT_KEYS: &[&str] = &[";
+    let Some(start) = code.find(declaration) else {
+        return Err("TESTER_ROOT_KEYS is not declared as an array of strings".to_owned());
+    };
+    let rest = &code[start + declaration.len()..];
+    let Some(end) = rest.find(']') else {
+        return Err("the array of TESTER_ROOT_KEYS does not end".to_owned());
+    };
+    let mut elements: Vec<&str> = rest[..end].split(',').map(str::trim).collect();
+    // A trailing comma leaves one empty piece after the last element.
+    if elements.last() == Some(&"") {
+        elements.pop();
+    }
+    let mut identifiers = Vec::new();
+    for (index, element) in elements.iter().enumerate() {
+        let literal = element
+            .strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'));
+        match literal {
+            Some(digits)
+                if digits.len() == 64
+                    && digits
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                identifiers.push(digits.to_owned());
+            }
+            _ => {
+                return Err(format!(
+                    "element {} of TESTER_ROOT_KEYS is not a literal of 64 lowercase hexadecimal digits",
+                    index + 1
+                ));
+            }
+        }
+    }
+    if identifiers.is_empty() {
+        return Err("TESTER_ROOT_KEYS holds no identifier".to_owned());
+    }
+    Ok(identifiers)
 }
 
 /// The root of the tester catalogue is in the programs built with the tester set and in no program
@@ -229,9 +275,30 @@ fn place_program(folder: &Path, name: &str, bytes: &[u8]) -> String {
     path.to_str().expect("a path of text").to_owned()
 }
 
-/// The reader of the generated trust file takes the literals of 64 lowercase hexadecimal digits
-/// between double quotes and nothing else: not a literal of 63 or 65 digits, of capital digits or
-/// of other characters, and not an identifier that stands in a comment; a file with none fails.
+/// What the check of the tester root says where it fails, or nothing where it passes. A case
+/// compares that message: a panic of another kind, such as a program that cannot be read, is no
+/// failure of the check, and the assertion that a case makes stands in the case's own body.
+fn failure_of(identifiers: &[String], held: &[String], shipped: &[String]) -> Option<String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        the_tester_root_is_in_the_tester_build_only(identifiers, held, shipped);
+    }))
+    .err()
+    .map(|payload| {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// The reader of the generated trust file takes the elements of the array of the one constant, and
+/// nothing outside it: not a literal of another constant, whatever its digits; a file with no
+/// element, no such constant or the constant twice fails.
 #[test]
 fn the_tester_identifiers_are_the_64_digit_literals_of_the_generated_file() {
     let first = "ab".repeat(32);
@@ -251,6 +318,84 @@ fn the_tester_identifiers_are_the_64_digit_literals_of_the_generated_file() {
     assert_eq!(tester_identifiers(&text), Ok(vec![first, second]));
     assert!(tester_identifiers("pub const TESTER_ROOT_KEYS: &[&str] = &[];\n").is_err());
     assert!(tester_identifiers("").is_err());
+    let twice =
+        "pub const TESTER_ROOT_KEYS: &[&str] = &[];\npub const TESTER_ROOT_KEYS: &[&str] = &[];\n";
+    assert!(tester_identifiers(twice).is_err());
+    let unended = format!(
+        "pub const TESTER_ROOT_KEYS: &[&str] = &[\n    \"{}\",\n",
+        "ab".repeat(32)
+    );
+    assert!(tester_identifiers(&unended).is_err());
+}
+
+/// The reader takes nothing from a comment: an identifier in a comment above the constant, beside
+/// an element or between two is not read, and a file whose only identifier stands in a comment
+/// names none and fails.
+#[test]
+fn the_tester_identifiers_take_nothing_from_a_comment() {
+    let (good, commented) = ("ab".repeat(32), "01".repeat(32));
+    let text = [
+        format!("/// \"{commented}\""),
+        "pub const TESTER_ROOT_KEYS: &[&str] = &[".to_owned(),
+        format!("    // \"{commented}\","),
+        format!("    \"{good}\", // \"{commented}\""),
+        "];".to_owned(),
+    ]
+    .join("\n");
+    assert_eq!(tester_identifiers(&text), Ok(vec![good]));
+
+    let only_in_a_comment =
+        format!("pub const TESTER_ROOT_KEYS: &[&str] = &[\n    // \"{commented}\",\n];\n");
+    assert!(tester_identifiers(&only_in_a_comment).is_err());
+}
+
+/// An element of the array that is not an identifier is an error, wherever it stands: a bad one
+/// beside a good one fails the file and does not drop out of it. Each message says which element
+/// and never says what it holds.
+#[test]
+fn an_element_that_is_not_an_identifier_is_an_error() {
+    let good = "ab".repeat(32);
+    let array = |elements: &[String]| {
+        let body: String = elements
+            .iter()
+            .map(|element| format!("    {element},\n"))
+            .collect();
+        format!("pub const TESTER_ROOT_KEYS: &[&str] = &[\n{body}];\n")
+    };
+    let literal = |digits: &str| format!("\"{digits}\"");
+    assert_eq!(
+        tester_identifiers(&array(&[literal(&good)])),
+        Ok(vec![good.clone()]),
+        "the control: one good element"
+    );
+    let bad = [
+        literal(&"AB".repeat(32)),
+        literal(&"a".repeat(63)),
+        literal(&"a".repeat(65)),
+        literal(&"xy".repeat(32)),
+        "OTHER".to_owned(),
+        String::new(),
+    ];
+    for element in &bad {
+        let after = tester_identifiers(&array(&[literal(&good), element.clone()]));
+        assert_eq!(
+            after,
+            Err(
+                "element 2 of TESTER_ROOT_KEYS is not a literal of 64 lowercase hexadecimal digits"
+                    .to_owned()
+            ),
+            "a bad element after a good one is an error"
+        );
+        let before = tester_identifiers(&array(&[element.clone(), literal(&good)]));
+        assert_eq!(
+            before,
+            Err(
+                "element 1 of TESTER_ROOT_KEYS is not a literal of 64 lowercase hexadecimal digits"
+                    .to_owned()
+            ),
+            "a bad element before a good one is an error"
+        );
+    }
 }
 
 /// The check passes where the program built with the tester set holds each identifier and the
@@ -265,7 +410,11 @@ fn the_tester_root_check_passes_where_the_tester_build_alone_holds_it() {
         format!("code {} between {} code", identifiers[0], identifiers[1]).as_bytes(),
     );
     let shipped = place_program(folder.path(), "shipped", b"code that names no identifier");
-    the_tester_root_is_in_the_tester_build_only(&identifiers, &[tester], &[shipped]);
+    assert_eq!(
+        failure_of(&identifiers, &[tester], &[shipped]),
+        None,
+        "the tester build holds both identifiers and the shipped program none"
+    );
 }
 
 /// The check fails where it cannot find what it looks for or where it finds it in the wrong
@@ -273,8 +422,6 @@ fn the_tester_root_check_passes_where_the_tester_build_alone_holds_it() {
 /// holds one, no identifier to look for, and no program of one kind.
 #[test]
 fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_shipped_program() {
-    use std::panic::{AssertUnwindSafe, catch_unwind};
-
     let folder = kr_ipc::testing::PrivateTempDir::create();
     let identifiers = vec!["ab".repeat(32), "01".repeat(32)];
     let both = format!("code {} between {} code", identifiers[0], identifiers[1]);
@@ -289,35 +436,42 @@ fn the_tester_root_check_fails_where_the_search_cannot_find_it_or_finds_it_in_a_
         "holds-none",
         b"code that names none",
     )];
-    let fails = |identifiers: &[String], held: &[String], shipped: &[String]| {
-        catch_unwind(AssertUnwindSafe(|| {
-            the_tester_root_is_in_the_tester_build_only(identifiers, held, shipped);
-        }))
-        .is_err()
-    };
+    let said = failure_of;
 
-    assert!(
-        !fails(&identifiers, &holds_both, &holds_none),
+    assert_eq!(
+        said(&identifiers, &holds_both, &holds_none),
+        None,
         "the control: the tester build holds both and the shipped program none"
     );
-    assert!(
-        fails(&identifiers, &holds_one, &holds_none),
+    assert_eq!(
+        said(&identifiers, &holds_one, &holds_none),
+        Some(format!(
+            "{} is built with the tester set and lacks an identifier of the tester root, so the search cannot find one",
+            holds_one[0]
+        )),
         "a tester build that lacks one identifier fails the search"
     );
-    assert!(
-        fails(&identifiers, &holds_both, &holds_one),
+    assert_eq!(
+        said(&identifiers, &holds_both, &holds_one),
+        Some(format!(
+            "{} is a shipped program and holds an identifier of the tester root",
+            holds_one[0]
+        )),
         "a shipped program that holds one identifier fails the check"
     );
-    assert!(
-        fails(&[], &holds_both, &holds_none),
+    assert_eq!(
+        said(&[], &holds_both, &holds_none).as_deref(),
+        Some("the tester root names the identifiers to look for"),
         "no identifier to look for fails the check"
     );
-    assert!(
-        fails(&identifiers, &[], &holds_none),
+    assert_eq!(
+        said(&identifiers, &[], &holds_none).as_deref(),
+        Some("programs of both kinds are named"),
         "no program built with the tester set fails the check"
     );
-    assert!(
-        fails(&identifiers, &holds_both, &[]),
+    assert_eq!(
+        said(&identifiers, &holds_both, &[]).as_deref(),
+        Some("programs of both kinds are named"),
         "no shipped program fails the check"
     );
 }
