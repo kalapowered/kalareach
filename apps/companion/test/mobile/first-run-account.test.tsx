@@ -341,6 +341,27 @@ describe('every state of the screen has one line and one way on, and Back', () =
       expect(screen.queryByTestId('account-who')).toBeNull()
     }
   )
+
+  it('(9) says a sign-out that did not go while the list is read, keeps the account and Sign out, and keeps the line when the list is drawn', async () => {
+    const said = 'KalaReach could not remove the sign-in from this phone. Try again.'
+    const { controls } = start({ ...SIGNED_IN, name: 'Sam' })
+    controls.account.holdMachines()
+    controls.account.failSignOut()
+    const user = await open()
+    await screen.findByTestId('account-computers-loading')
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    const line = await screen.findByTestId('account-note')
+    expect(line.textContent).toBe(said)
+    expect(line.getAttribute('role')).toBe('status')
+    expect(screen.getByTestId('account-who').textContent).toBe('Sam')
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    act(() => {
+      controls.account.answerMachines(0, listing([ROW]))
+    })
+    await heading('Listed in your account')
+    expect(screen.getByTestId('account-note').textContent).toBe(said)
+    expect(screen.getByTestId('account-who').textContent).toBe('Sam')
+  })
 })
 
 describe('an invitation or a native state that arrives while the list shows', () => {

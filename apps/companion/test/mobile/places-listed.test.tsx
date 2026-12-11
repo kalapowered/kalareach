@@ -339,13 +339,16 @@ describe('removing a listed computer from the account’s list', () => {
     expect(screen.getByTestId('listed-card')).toBeInTheDocument()
   })
 
-  it('says nothing, and draws no card, when the fresh list no longer holds the row that did not go', async () => {
+  it('says nothing, draws no card and moves the focus to the place when the fresh list no longer holds the row that did not go', async () => {
     const { port, controls } = fakeHost()
     signedInWith(controls, listing([OTHER]))
     controls.account.holdRemoval()
     const user = await opened(port)
     await user.click(await screen.findByTestId('remove-listed'))
     await user.click(await screen.findByTestId('remove-listed-confirm'))
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('remove-listed'))
+    })
     // The service no longer lists it by the time the list is read again.
     controls.account.setMachines(listing([]))
     act(() => {
@@ -355,9 +358,12 @@ describe('removing a listed computer from the account’s list', () => {
       expect(screen.queryByTestId('listed-section')).toBeNull()
     })
     expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+    await waitFor(() => {
+      expect(document.activeElement).toBe(document.querySelector('.pl-place'))
+    })
   })
 
-  it('dims a paired card while its remove is out, and says it did not go when the row still stands', async () => {
+  it('dims only the account’s entry of a paired card while its remove is out, and says it did not go when the row still stands', async () => {
     const { port, controls } = fakeHost()
     signedInWith(controls, listing([OF_STUDIO]))
     controls.account.holdRemoval()
@@ -367,7 +373,12 @@ describe('removing a listed computer from the account’s list', () => {
     await user.click(await screen.findByTestId('remove-listed'))
     await user.click(await screen.findByTestId('remove-listed-confirm'))
     const card = screen.getByTestId('computer-details').closest('li')
-    expect(card?.getAttribute('data-removing')).toBe('true')
+    // The card, its name, its state, Use and Forget keep their strength: pairings and sessions go on.
+    expect(card?.getAttribute('data-removing')).toBeNull()
+    const entry = screen.getByTestId('host-listed')
+    const block = screen.getByTestId('host-listed-remove')
+    expect(entry.getAttribute('data-removing')).toBe('true')
+    expect(block.getAttribute('data-removing')).toBe('true')
     expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
     act(() => {
       controls.account.answerRemoval(0, { state: 'failed' })
@@ -376,6 +387,8 @@ describe('removing a listed computer from the account’s list', () => {
     expect(line.textContent).toBe('Could not remove it.')
     expect(within(screen.getByTestId('computer-details')).getByTestId('remove-listed')).toBeInTheDocument()
     expect(card?.getAttribute('data-removing')).toBeNull()
+    expect(entry.getAttribute('data-removing')).toBeNull()
+    expect(block.getAttribute('data-removing')).toBeNull()
   })
 })
 

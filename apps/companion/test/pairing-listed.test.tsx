@@ -380,11 +380,14 @@ describe('what a computer says after a remove that did not go', () => {
     expect(screen.getByTestId('remove-listed')).toHaveAttribute('aria-disabled', 'false')
   })
 
-  it('says nothing and draws no row when the fresh list no longer holds it', async () => {
+  it('says nothing, draws no row and moves the focus to the screen’s heading when the fresh list no longer holds it', async () => {
     const { port, controls } = fakeHost()
     controls.account.setRemoval({ state: 'failed' })
     await startHeld(controls, port, [OTHER])
     await removeOnly(controls)
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('remove-listed'))
+    })
     act(() => {
       controls.account.answerMachines(1, listing([]))
     })
@@ -392,6 +395,28 @@ describe('what a computer says after a remove that did not go', () => {
       expect(screen.queryByTestId('listed-section')).toBeNull()
     })
     expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+    await waitFor(() => {
+      expect(document.activeElement).toBe(document.getElementById('pairing-entry'))
+    })
+  })
+
+  it('leaves the focus where it stands when it is not in the row that the fresh list takes away', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'failed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    elsewhere.focus()
+    expect(document.activeElement).toBe(elsewhere)
+    act(() => {
+      controls.account.answerMachines(1, listing([]))
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
   })
 
   it('says nothing after a row that was not listed, whose fresh list does not hold it', async () => {
