@@ -655,6 +655,7 @@ async fn scene_replacing(
         Arc::new(NoCarrier),
         Arc::new(|_| {}),
         deletion,
+        Arc::new(companion_tauri::machines::Undescribed),
     ));
     let platform = ScriptedCalls::new();
     let data = tempfile::tempdir().expect("a directory");

@@ -362,6 +362,19 @@ impl Offering for ManagedAccountService {
     }
 }
 
+/// A service whose description of itself cannot be read: the read always fails.
+///
+/// A sign-in then asks for no scope that joins a request only where the service offers it, and a
+/// read of the account's computers says that it could not be done.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Undescribed;
+
+impl Offering for Undescribed {
+    fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+        Box::pin(async { OfferedScopes::from_metadata(b"") })
+    }
+}
+
 /// The account's computers: reading the list, guarding it, and removing a row by its reference.
 pub struct Machines {
     service: Arc<dyn MachineService>,
@@ -834,15 +847,6 @@ mod tests {
         }
     }
 
-    /// A service whose description of itself cannot be read.
-    struct Unreadable;
-
-    impl Offering for Unreadable {
-        fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
-            Box::pin(async { OfferedScopes::from_metadata(b"not a document") })
-        }
-    }
-
     /// The computers of an account at a service that `offering` describes, over `standin`.
     fn machines_with(standin: &Arc<Standin>, offering: Arc<dyn Offering>) -> Machines {
         Machines::new(service_over(standin), offering, "https://reach.kala.to").expect("a key")
@@ -1041,7 +1045,7 @@ mod tests {
             ),
             (
                 "the service's description cannot be read",
-                Arc::new(Unreadable) as Arc<dyn Offering>,
+                Arc::new(Undescribed) as Arc<dyn Offering>,
                 &*with,
                 MachinesView::CouldNotRead,
             ),

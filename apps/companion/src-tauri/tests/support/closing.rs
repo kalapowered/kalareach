@@ -165,6 +165,7 @@ async fn closed_account_with(origin: &str, service_http: Arc<Closing>) -> Arc<Ac
         Arc::new(NoBrowser),
         Arc::new(|_| {}),
         deletion,
+        Arc::new(companion_tauri::machines::Undescribed),
     ));
     assert_eq!(
         account.deletion().confirm("12345678", &[], &NotYet).await,

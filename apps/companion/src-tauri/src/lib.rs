@@ -383,9 +383,10 @@ fn build_account(
     )
     .map_err(|error| error.to_string())?;
     let http = Arc::new(http);
-    let service: Arc<dyn AccountService> = Arc::new(ManagedAccountService::new(
+    let managed = Arc::new(ManagedAccountService::new(
         Arc::clone(&http) as Arc<dyn AccountHttp>
     ));
+    let service: Arc<dyn AccountService> = Arc::clone(&managed) as Arc<dyn AccountService>;
     let store = companion_platform::secrets::open(app).map_err(|error| error.to_string())?;
     // A queue an earlier release kept names no client: its requests went out as the client that
     // release was. That client need not stay the client of a request, though today the two are the
@@ -445,6 +446,7 @@ fn build_account(
             let _ = emitter.emit(account::ACCOUNT_EVENT, view);
         }),
         deletion,
+        managed as Arc<dyn machines::Offering>,
     )))
 }
 

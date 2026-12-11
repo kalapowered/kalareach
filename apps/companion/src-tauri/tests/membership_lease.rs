@@ -957,6 +957,7 @@ async fn signed_in_phone(
         Arc::new(NoCarrier),
         Arc::new(|_| {}),
         deletion,
+        Arc::new(companion_tauri::machines::Undescribed),
     ));
     let desk = {
         let account = Arc::clone(&account);

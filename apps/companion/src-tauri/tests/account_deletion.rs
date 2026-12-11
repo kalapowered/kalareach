@@ -260,6 +260,7 @@ async fn rig_over(store: Arc<dyn SecretStore>, wire: Arc<Wire>) -> Rig {
         Arc::new(Present),
         Arc::new(move |view| published.lock().expect("views").push(view.clone())),
         deletion,
+        Arc::new(companion_tauri::machines::Undescribed),
     ));
     Rig {
         account,

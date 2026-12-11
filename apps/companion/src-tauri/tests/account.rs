@@ -21,13 +21,16 @@ use companion_tauri::account::carrier::{
     Boxed, Browser, Carrier, Ending, Loopback, Plan, Reply, Unavailable,
 };
 use companion_tauri::account::{Account, AccountSlot, AccountView};
+use companion_tauri::machines::{Offering, Undescribed};
 use kr_client::services::ServiceFuture;
 use kr_client::services::account::{
     ACCOUNT_ORIGIN, AUTHORIZE_PATH, AccountIdentity, AccountService, AccountToken, AccountUsage,
     AuthorisationGrant, Carrier as Delivery, Client, Exchanged, ISSUER, IssuedGrant,
-    PendingAuthorisation, RECOVERY_BACKUP_SCOPES, RELYING_PARTY_ID, REQUESTED_SCOPES, Redirect,
-    RefreshToken, Refreshed, SignedInAccount, StoredGrant, code_challenge,
+    MACHINE_LIST_SCOPE, MACHINE_PUBLISH_SCOPE, PendingAuthorisation, RECOVERY_BACKUP_SCOPES,
+    RELYING_PARTY_ID, REQUESTED_SCOPES, Redirect, RefreshToken, Refreshed, SignedInAccount,
+    StoredGrant, code_challenge,
 };
+use kr_client::services::machines::OfferedScopes;
 use kr_crypto::store::{MemoryStore, SecretStore};
 use kr_loopback::Listener;
 use tauri::Url;
@@ -235,6 +238,7 @@ fn account(
         carrier,
         exchanges,
         views,
+        Arc::new(Undescribed),
     )
 }
 
@@ -244,6 +248,7 @@ fn account_in(
     carrier: Arc<dyn Carrier>,
     exchanges: &Arc<Exchanges>,
     views: &Arc<Mutex<Vec<AccountView>>>,
+    offering: Arc<dyn Offering>,
 ) -> Arc<Account> {
     let service: Arc<dyn AccountService> = Arc::new(Stub {
         exchanges: Arc::clone(exchanges),
@@ -260,16 +265,40 @@ fn account_in(
         carrier,
         Arc::new(move |view| published.lock().expect("the record").push(view.clone())),
         deletion,
+        offering,
     ))
+}
+
+/// What the service says it offers: the scopes `scopes` name.
+struct Offers(Vec<&'static str>);
+
+impl Offering for Offers {
+    fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+        let document = serde_json::json!({ "scopes_supported": self.0 }).to_string();
+        Box::pin(async move { OfferedScopes::from_metadata(document.as_bytes()) })
+    }
 }
 
 /// What one sign-in handed the browser, what the service was asked, and what the page was told.
 fn hand_off(client: Client, redirect: Redirect) {
-    hand_off_asking(client, redirect, "account_sign_in", &REQUESTED_SCOPES);
+    hand_off_asking(
+        client,
+        redirect,
+        "account_sign_in",
+        Arc::new(Undescribed),
+        &REQUESTED_SCOPES,
+    );
 }
 
-/// What the sign-in `command` handed the browser, asking for `scopes`, and what followed.
-fn hand_off_asking(client: Client, redirect: Redirect, command: &str, scopes: &[&str]) {
+/// What the sign-in `command` handed the browser, asking for `scopes` where the service is
+/// described by `offering`, and what followed.
+fn hand_off_asking(
+    client: Client,
+    redirect: Redirect,
+    command: &str,
+    offering: Arc<dyn Offering>,
+    scopes: &[&str],
+) {
     let opened = Arc::new(Mutex::new(Vec::new()));
     let exchanges = Arc::new(Exchanges::default());
     let views = Arc::new(Mutex::new(Vec::new()));
@@ -298,7 +327,14 @@ fn hand_off_asking(client: Client, redirect: Redirect, command: &str, scopes: &[
             opened: Arc::clone(&opened),
         }),
     };
-    let account = account(client, carrier, &exchanges, &views);
+    let account = account_in(
+        Arc::new(MemoryStore::new()),
+        client,
+        carrier,
+        &exchanges,
+        &views,
+        offering,
+    );
     let answer = invoke(Arc::clone(&account), command);
 
     // Exactly one address reached the browser: the authorisation endpoint on the fixed origin,
@@ -361,7 +397,72 @@ fn signing_in_for_recovery_asks_for_the_right_to_write_backup_storage() {
         Client::Desktop,
         Redirect::Loopback,
         "account_sign_in_for_recovery",
+        Arc::new(Undescribed),
         &RECOVERY_BACKUP_SCOPES,
+    );
+}
+
+/// `own`, and after them the scope that lists the account's computers.
+fn with_list(own: &[&'static str]) -> Vec<&'static str> {
+    let mut scopes = own.to_vec();
+    scopes.push(MACHINE_LIST_SCOPE);
+    scopes
+}
+
+/// KR-REQ-17.19: where the service offers the scope that lists the account's computers, the
+/// application's sign-in asks for it after its own scopes, and so does a sign-in for recovery.
+#[test]
+fn a_sign_in_asks_to_list_the_computers_where_the_service_offers_it() {
+    let offers = || Arc::new(Offers(vec!["openid", MACHINE_LIST_SCOPE])) as Arc<dyn Offering>;
+    hand_off_asking(
+        Client::Desktop,
+        Redirect::Loopback,
+        "account_sign_in",
+        offers(),
+        &with_list(&REQUESTED_SCOPES),
+    );
+    hand_off_asking(
+        Client::Desktop,
+        Redirect::Loopback,
+        "account_sign_in_for_recovery",
+        offers(),
+        &with_list(&RECOVERY_BACKUP_SCOPES),
+    );
+    hand_off_asking(
+        Client::Mobile,
+        Redirect::AppLink,
+        "account_sign_in",
+        offers(),
+        &with_list(&REQUESTED_SCOPES),
+    );
+}
+
+/// KR-REQ-17.19: a service that does not offer the scope, or whose description cannot be read, is
+/// not asked for it, and a scope that only a host asks for is never asked for by the application,
+/// whatever the service offers.
+#[test]
+fn a_sign_in_never_asks_for_a_scope_the_service_does_not_offer_or_one_only_a_host_asks_for() {
+    for offering in [
+        Arc::new(Offers(vec!["openid", "profile"])) as Arc<dyn Offering>,
+        Arc::new(Undescribed) as Arc<dyn Offering>,
+        Arc::new(Offers(vec![MACHINE_PUBLISH_SCOPE])) as Arc<dyn Offering>,
+    ] {
+        hand_off_asking(
+            Client::Desktop,
+            Redirect::Loopback,
+            "account_sign_in",
+            offering,
+            &REQUESTED_SCOPES,
+        );
+    }
+    // Offered with the scope that lists the computers, the publish scope is still not asked for.
+    let both = Arc::new(Offers(vec![MACHINE_PUBLISH_SCOPE, MACHINE_LIST_SCOPE]));
+    hand_off_asking(
+        Client::Desktop,
+        Redirect::Loopback,
+        "account_sign_in",
+        both,
+        &with_list(&REQUESTED_SCOPES),
     );
 }
 
@@ -470,6 +571,7 @@ fn a_sign_out_the_store_refuses_says_so_beside_the_signed_in_account() {
         carrier,
         &exchanges,
         &views,
+        Arc::new(Undescribed),
     );
     let signed_in = invoke(Arc::clone(&account), "account_sign_in");
     assert_eq!(signed_in["state"], "signed_in", "{signed_in}");
@@ -534,6 +636,7 @@ fn the_account_view_carries_the_mark_and_an_unreadable_status_is_not_a_sign_out(
         carrier,
         &exchanges,
         &views,
+        Arc::new(Undescribed),
     );
     let signed_in = invoke(Arc::clone(&account), "account_sign_in");
     assert_eq!(signed_in["state"], "signed_in", "{signed_in}");

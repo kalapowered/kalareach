@@ -22,14 +22,17 @@ use std::sync::{Arc, Mutex};
 use kr_client::services::account::deletion::ManagedAccountDeletion;
 use kr_client::services::account::{
     AccountService, AccountStatus, AccountUsage, Answer, AnswerFault, AuthorisationGrant,
-    AuthorisationRequest, BACKUP_WRITE_SCOPE, Commit, Exchanged, GrantUsage, IdentityRead,
-    PendingAuthorisation, SignedInAccount, USAGE_SCOPE, UsageResource,
+    AuthorisationRequest, BACKUP_WRITE_SCOPE, Commit, Exchanged, GrantUsage, IDENTITY_SCOPES,
+    IdentityRead, MACHINE_LIST_SCOPE, PendingAuthorisation, RECOVERY_BACKUP_SCOPES,
+    REQUESTED_SCOPES, SignedInAccount, USAGE_SCOPE, UsageResource,
 };
+use kr_client::services::machines::OfferedScopes;
 use kr_protocol::service::GatewayOrigin;
 use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::error::CommandError;
+use crate::machines::Offering;
 use carrier::{Carrier, Ending, Unavailable};
 
 /// The event the backend publishes the account's view on when it changes by itself.
@@ -172,6 +175,28 @@ enum Asking {
     Recovery,
 }
 
+/// The scopes this application names beyond the ones every sign-in asks for, which join a request
+/// only where the service's own description offers them: the one that lists the account's
+/// computers. A service that has not been given a scope refuses a request that asks for it.
+const NAMED_WHERE_OFFERED: [&str; 1] = [MACHINE_LIST_SCOPE];
+
+/// What a sign-in of the kind `asking` asks for beside the identity scopes, given what the service
+/// offers: the kind's own resources, then each scope this application names that the service
+/// offers. A service whose description could not be read offers none.
+fn resources(asking: Asking, offered: Option<&OfferedScopes>) -> Vec<&'static str> {
+    let own: &[&'static str] = match asking {
+        Asking::Application => &REQUESTED_SCOPES,
+        Asking::Recovery => &RECOVERY_BACKUP_SCOPES,
+    };
+    let mut resources = own[IDENTITY_SCOPES.len()..].to_vec();
+    resources.extend(
+        NAMED_WHERE_OFFERED
+            .into_iter()
+            .filter(|scope| offered.is_some_and(|offered| offered.offers(scope))),
+    );
+    resources
+}
+
 /// What the signed-in account allows this device to do with the account's backup storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Standing {
@@ -194,11 +219,14 @@ pub struct Account {
     emit: Emit,
     /// Deleting the account, which ends the stored sign-in itself once the account is closed.
     deletion: Arc<ManagedAccountDeletion>,
+    /// What the service says it offers, read when a sign-in or a read of the computers needs it.
+    offering: Arc<dyn Offering>,
 }
 
 impl Account {
     /// The account kept by `signed_in`, exchanging through `service` at `origin`, carried by
-    /// `carrier`, and deleted through `deletion`.
+    /// `carrier`, deleted through `deletion`, and told by `offering` which scopes the service
+    /// offers.
     #[must_use]
     pub fn new(
         signed_in: Arc<SignedInAccount>,
@@ -207,6 +235,7 @@ impl Account {
         carrier: Arc<dyn Carrier>,
         emit: Emit,
         deletion: Arc<ManagedAccountDeletion>,
+        offering: Arc<dyn Offering>,
     ) -> Self {
         Self {
             signed_in,
@@ -217,7 +246,14 @@ impl Account {
             outcome: Mutex::new(None),
             emit,
             deletion,
+            offering,
         }
+    }
+
+    /// What tells which scopes the service offers.
+    #[must_use]
+    pub fn offering(&self) -> Arc<dyn Offering> {
+        Arc::clone(&self.offering)
     }
 
     /// Deleting the account.
@@ -394,10 +430,14 @@ impl Account {
             return self.view().await;
         };
         let client = self.signed_in.client();
-        let request = match asking {
-            Asking::Application => AuthorisationRequest::new(client, plan.redirect),
-            Asking::Recovery => AuthorisationRequest::with_recovery_backup(client, plan.redirect),
-        };
+        // A description that could not be read offers nothing: the sign-in goes on without the
+        // scopes that need it.
+        let offered = self.offering.offered().await.ok();
+        let request = AuthorisationRequest::asking(
+            client,
+            plan.redirect,
+            &resources(asking, offered.as_ref()),
+        );
         let Ok(request) = request else {
             self.set_phase(Phase::Idle);
             self.set_outcome(Some(Outcome::BrowserFailed));

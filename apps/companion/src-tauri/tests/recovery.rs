@@ -148,6 +148,7 @@ async fn account_named(
         Arc::new(NoBrowser),
         Arc::new(|_| {}),
         deletion,
+        Arc::new(companion_tauri::machines::Undescribed),
     ))
 }
 
