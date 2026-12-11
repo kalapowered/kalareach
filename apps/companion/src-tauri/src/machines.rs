@@ -221,14 +221,24 @@ struct Latest {
     rows: HashMap<String, ListingId>,
 }
 
+/// What [`Listed`] holds: how many reads have started, and the rows that the read which started
+/// last has kept. One lock holds both, so a read finds out whether it started last and replaces the
+/// rows in one step.
+struct Store {
+    started: u64,
+    latest: Option<Latest>,
+}
+
 /// The rows of the latest read of the account's computers, kept under their references.
 ///
 /// The key that makes a reference is made when this is, so a reference means nothing in another run
-/// and the page cannot make one. A read replaces the rows of the one before it: a reference of an
-/// earlier read that the latest read does not name again is not found.
+/// and the page cannot make one. A read takes a number when it starts, and only the read that
+/// started last may replace or clear the rows: it replaces the rows of the one before it, and a
+/// reference of an earlier read that it does not name again is not found. A read that started
+/// earlier and ends later, a failure too, changes nothing that is kept.
 pub struct Listed {
     key: SymmetricKey,
-    latest: Mutex<Option<Latest>>,
+    store: Mutex<Store>,
 }
 
 impl Listed {
@@ -241,8 +251,19 @@ impl Listed {
         Ok(Self {
             key: SymmetricKey::random()
                 .map_err(|error| CommandError::local_failure(error.to_string()))?,
-            latest: Mutex::new(None),
+            store: Mutex::new(Store {
+                started: 0,
+                latest: None,
+            }),
         })
+    }
+
+    /// Starts a read and gives its number. The read that has the highest number is the only one
+    /// that may [`Self::keep`] or [`Self::clear`] rows.
+    pub fn begin(&self) -> u64 {
+        let mut store = self.store.lock().expect("the rows lock is not poisoned");
+        store.started = store.started.saturating_add(1);
+        store.started
     }
 
     /// The reference of the row of the computer `host_key`, listed as `listing`, read by the
@@ -272,9 +293,16 @@ impl Listed {
             .collect()
     }
 
-    /// Keeps `kept`, read by the sign-in `generation` from the service at `origin`, as the latest
-    /// rows, and gives the page its view of them.
-    pub fn keep(&self, origin: &str, generation: &str, kept: Vec<Kept>) -> Vec<ListedRow> {
+    /// Keeps `kept`, read by the sign-in `generation` from the service at `origin` by the read
+    /// numbered `read`, as the latest rows, and gives the page its view of them. A read that did
+    /// not start last gives the same view and keeps nothing.
+    pub fn keep(
+        &self,
+        read: u64,
+        origin: &str,
+        generation: &str,
+        kept: Vec<Kept>,
+    ) -> Vec<ListedRow> {
         let mut rows = HashMap::with_capacity(kept.len());
         let page = kept
             .into_iter()
@@ -290,24 +318,30 @@ impl Listed {
                 }
             })
             .collect();
-        *self.latest.lock().expect("the rows lock is not poisoned") = Some(Latest {
-            generation: generation.to_owned(),
-            rows,
-        });
+        let mut store = self.store.lock().expect("the rows lock is not poisoned");
+        if store.started == read {
+            store.latest = Some(Latest {
+                generation: generation.to_owned(),
+                rows,
+            });
+        }
         page
     }
 
-    /// Forgets every row: the latest read showed none.
-    pub fn clear(&self) {
-        *self.latest.lock().expect("the rows lock is not poisoned") = None;
+    /// Forgets every row, when the read numbered `read` started last: that read showed none.
+    pub fn clear(&self, read: u64) {
+        let mut store = self.store.lock().expect("the rows lock is not poisoned");
+        if store.started == read {
+            store.latest = None;
+        }
     }
 
     /// The listing and the sign-in's generation of the row `reference` names, when the latest read
     /// has such a row.
     #[must_use]
     pub fn find(&self, reference: &str) -> Option<(ListingId, String)> {
-        let latest = self.latest.lock().expect("the rows lock is not poisoned");
-        let latest = latest.as_ref()?;
+        let store = self.store.lock().expect("the rows lock is not poisoned");
+        let latest = store.latest.as_ref()?;
         let listing = latest.rows.get(reference)?;
         Some((listing.clone(), latest.generation.clone()))
     }
@@ -315,9 +349,10 @@ impl Listed {
     /// Forgets the row `reference` names: it was removed.
     pub fn forget(&self, reference: &str) {
         if let Some(latest) = self
-            .latest
+            .store
             .lock()
             .expect("the rows lock is not poisoned")
+            .latest
             .as_mut()
         {
             latest.rows.remove(reference);
@@ -444,29 +479,36 @@ impl Machines {
 
     /// Reads the account's computers with the sign-in `account` holds, applies the guard against
     /// `pairings`, and keeps the rows that stayed for a remove.
+    ///
+    /// A read takes a number when it starts. Only the read that started last replaces or clears the
+    /// kept rows: where two reads overlap, the one that ends later changes nothing that is kept if
+    /// it started earlier, whether it ends with a list or with a failure.
     pub async fn read(&self, account: &SignedInAccount, pairings: &[Pairing]) -> MachinesView {
+        let read = self.listed.begin();
         let offered = self.offering.offered().await;
         match account.machines(&*self.service, offered).await {
             Ok(MachinesRead::Listed(listed)) => match guard(&listed.list, pairings) {
                 Some(kept) => MachinesView::Listed {
-                    rows: self.listed.keep(&self.origin, &listed.generation, kept),
+                    rows: self
+                        .listed
+                        .keep(read, &self.origin, &listed.generation, kept),
                     generation: listed.generation,
                 },
                 None => {
-                    self.listed.clear();
+                    self.listed.clear(read);
                     MachinesView::CouldNotRead
                 }
             },
             Ok(MachinesRead::NoScope) => {
-                self.listed.clear();
+                self.listed.clear(read);
                 MachinesView::NoScope
             }
             Ok(MachinesRead::NotOffered) => {
-                self.listed.clear();
+                self.listed.clear(read);
                 MachinesView::NotOffered
             }
             Err(error) => {
-                self.listed.clear();
+                self.listed.clear(read);
                 if error.code() == ErrorCode::HostNotConfigured {
                     MachinesView::SignedOut
                 } else {
@@ -505,6 +547,7 @@ impl Machines {
 mod tests {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use kr_client::error::Result;
     use kr_client::services::NullService;
@@ -944,15 +987,20 @@ mod tests {
         }
     }
 
+    /// What the page is told of `kept`, read by a read that starts now and is the last.
+    fn told(listed: &Listed, origin: &str, generation: &str, kept: Vec<Kept>) -> Vec<ListedRow> {
+        listed.keep(listed.begin(), origin, generation, kept)
+    }
+
     #[tokio::test]
     async fn a_reference_is_the_same_for_one_listing_and_changes_with_each_part_of_it() {
         let list = read(&[row(1, 11, "macos"), row(2, 12, "linux")]).await;
         let kept = guard(&list, &[]).expect("a list within the bound");
         let listed = Listed::new().expect("a key");
-        let first = listed.keep("https://a.example", "gen-1", kept.clone());
+        let first = told(&listed, "https://a.example", "gen-1", kept.clone());
         assert_eq!(
             first,
-            listed.keep("https://a.example", "gen-1", kept.clone())
+            told(&listed, "https://a.example", "gen-1", kept.clone())
         );
         assert_ne!(first[0].reference, first[1].reference);
         assert_eq!(first[0].reference.len(), 2 * REFERENCE_BYTES);
@@ -970,25 +1018,28 @@ mod tests {
         for (name, changed) in [
             (
                 "sign-in",
-                listed.keep("https://a.example", "gen-2", kept.clone()),
+                told(&listed, "https://a.example", "gen-2", kept.clone()),
             ),
             (
                 "service",
-                listed.keep("https://b.example", "gen-1", kept.clone()),
+                told(&listed, "https://b.example", "gen-1", kept.clone()),
             ),
             (
                 "listing",
-                listed.keep("https://a.example", "gen-1", another_listing),
+                told(&listed, "https://a.example", "gen-1", another_listing),
             ),
             (
                 "key",
-                listed.keep("https://a.example", "gen-1", another_key),
+                told(&listed, "https://a.example", "gen-1", another_key),
             ),
             (
                 "process",
-                Listed::new()
-                    .expect("a key")
-                    .keep("https://a.example", "gen-1", kept.clone()),
+                told(
+                    &Listed::new().expect("a key"),
+                    "https://a.example",
+                    "gen-1",
+                    kept.clone(),
+                ),
             ),
         ] {
             assert_ne!(changed[0].reference, first[0].reference, "{name}");
@@ -999,9 +1050,12 @@ mod tests {
     async fn the_page_is_told_of_a_row_with_no_key_and_no_identifier() {
         let list = read(&[row(1, 11, "macos")]).await;
         let kept = guard(&list, &[Pairing::new(key(1), endpoint(11))]).expect("a list");
-        let rows = Listed::new()
-            .expect("a key")
-            .keep("https://a.example", "gen-1", kept);
+        let rows = told(
+            &Listed::new().expect("a key"),
+            "https://a.example",
+            "gen-1",
+            kept,
+        );
         let told = serde_json::to_value(&rows).expect("json");
         let members: Vec<&str> = told[0]
             .as_object()
@@ -1191,6 +1245,123 @@ mod tests {
             RemovalView::NotListed
         );
         assert_eq!(standin.requests(), 5, "the five reads alone");
+    }
+
+    /// A description of the service whose first call waits until it is let go, so a read that
+    /// starts first is held where a read that starts later passes.
+    struct HoldsFirst {
+        calls: AtomicUsize,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    impl HoldsFirst {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                entered: tokio::sync::Notify::new(),
+                release: tokio::sync::Notify::new(),
+            })
+        }
+    }
+
+    impl Offering for HoldsFirst {
+        fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+            let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
+            let document =
+                serde_json::json!({ "scopes_supported": [MACHINE_LIST_SCOPE] }).to_string();
+            Box::pin(async move {
+                if first {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                OfferedScopes::from_metadata(document.as_bytes())
+            })
+        }
+    }
+
+    /// Two reads of one holder that overlap: the first starts and is held, the second starts and
+    /// runs to its end, and then the first is let go. The service gets the second read's request
+    /// first. Gives the holder, then what the first and the second read told.
+    async fn two_overlapping_reads(
+        first_answer: String,
+        second_answer: String,
+    ) -> (Machines, MachinesView, MachinesView) {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[second_answer, first_answer]);
+        let hold = HoldsFirst::new();
+        let machines = machines_with(&standin, Arc::clone(&hold) as Arc<dyn Offering>);
+        let first = machines.read(&account, &[]);
+        let second = async {
+            hold.entered.notified().await;
+            let told = machines.read(&account, &[]).await;
+            hold.release.notify_one();
+            told
+        };
+        let (first, second) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(first, second)
+        })
+        .await
+        .expect("both reads end");
+        (machines, first, second)
+    }
+
+    /// The rows a read told, whatever else it said.
+    fn rows_told(view: MachinesView) -> Vec<ListedRow> {
+        match view {
+            MachinesView::Listed { rows, .. } => rows,
+            other => panic!("a list: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_that_started_earlier_and_fails_later_clears_nothing() {
+        let (machines, first, second) =
+            two_overlapping_reads("not a list".to_owned(), list_answer(&[row(2, 12, "linux")]))
+                .await;
+        assert_eq!(first, MachinesView::CouldNotRead);
+        let rows = rows_told(second);
+        assert!(
+            machines.listed.find(&rows[0].reference).is_some(),
+            "the rows of the read that started last stay"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_that_started_earlier_and_ends_later_keeps_nothing_of_its_list() {
+        let (machines, first, second) = two_overlapping_reads(
+            list_answer(&[row(1, 11, "macos")]),
+            list_answer(&[row(2, 12, "linux")]),
+        )
+        .await;
+        let earlier = rows_told(first);
+        let later = rows_told(second);
+        assert_ne!(earlier[0].reference, later[0].reference);
+        assert!(machines.listed.find(&later[0].reference).is_some());
+        assert!(
+            machines.listed.find(&earlier[0].reference).is_none(),
+            "the list of the read that started first does not replace the later one"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_read_that_started_last_replaces_and_clears_the_kept_rows() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[
+            list_answer(&[row(1, 11, "macos")]),
+            list_answer(&[row(2, 12, "linux")]),
+            "not a list".to_owned(),
+        ]);
+        let machines = machines_over(&standin);
+        let one = rows_of(&machines, &account).await;
+        let two = rows_of(&machines, &account).await;
+        assert!(machines.listed.find(&one[0].reference).is_none());
+        assert!(machines.listed.find(&two[0].reference).is_some());
+        assert_eq!(
+            machines.read(&account, &[]).await,
+            MachinesView::CouldNotRead
+        );
+        assert!(machines.listed.find(&two[0].reference).is_none());
     }
 
     #[tokio::test]
