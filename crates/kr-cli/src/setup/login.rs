@@ -7,14 +7,13 @@
 //! read is acted on or said, and one that could not be read is said as such and changes nothing.
 
 use kr_client::shown;
-use kr_client::shown::Shown;
 use serde::Deserialize;
 
 use super::course::Go;
-use super::plan::{Outcome, Step};
+use super::plan::{Outcome, Step, Words, named};
 use super::steps::{
-    Call, Environment, Ran, Setting, Surface, Unread, act, left_off, run_action, unread,
-    unread_because, unread_further, without_the_host,
+    Call, Environment, Ran, Setting, Surface, Unread, act, left_off, left_off_both, run_action,
+    unread, unread_because, unread_further, without_the_host,
 };
 use crate::linger::End;
 use crate::service_manager::State;
@@ -117,14 +116,16 @@ impl Boot {
     }
 
     /// Whether the boot start is chosen and enabled, and its file needs the install and nothing else
-    /// (the writer's remedy for `outdated`, `earlier` and `unrecorded`).
+    /// (the writer's remedy for `outdated` and `earlier`). An `unrecorded` file is not one: the
+    /// install reads it as foreign and refuses, so it is the person's to put right.
+    ///
+    /// A boot start that is off, where the record says that setup set it up before, is 'left off'
+    /// whatever the definition's word is: a person's choice is not undone, and the install that
+    /// this would run is not made.
     fn to_cure(&self) -> bool {
         self.chosen
             && self.enabled
-            && matches!(
-                self.definition,
-                Some(State::Outdated | State::Earlier | State::Unrecorded)
-            )
+            && matches!(self.definition, Some(State::Outdated | State::Earlier))
     }
 
     /// Whether the work of the boot start is absent: the record's choice is gone, the manager does
@@ -137,14 +138,23 @@ impl Boot {
 
 /// What a definition's file in the states that the writer cures only by the person's hand needs,
 /// by the writer's own words (`service_manager::State::trouble`).
-const fn by_hand(state: State) -> Option<&'static str> {
+fn by_hand(state: State) -> Option<Words> {
     match state {
-        State::Changed => Some(
-            "the boot start's service definition was changed after kr wrote it; restore it or remove it, then run `kr host startup --set service --boot`",
-        ),
-        State::Foreign => Some(
-            "a service definition that kr did not write stands where the boot start's belongs; remove it, then run `kr host startup --set service --boot`",
-        ),
+        State::Changed => Some(named!(
+            "the boot start's service definition was changed after kr wrote it; restore it or remove it, then run `{}`; `{}` says more",
+            Call::StartupBoot.retry(),
+            Call::StartupShow.shows()
+        )),
+        State::Foreign => Some(named!(
+            "a service definition that kr did not write stands where the boot start's belongs; remove it, then run `{}`; `{}` says more",
+            Call::StartupBoot.retry(),
+            Call::StartupShow.shows()
+        )),
+        State::Unrecorded => Some(named!(
+            "the boot start's service definition is what kr writes, and kr has no record of writing it; remove it, then run `{}`; `{}` says more",
+            Call::StartupBoot.retry(),
+            Call::StartupShow.shows()
+        )),
         _ => None,
     }
 }
@@ -280,8 +290,6 @@ pub(super) fn login_item(at: &Setting<'_>, go: Go) -> Outcome {
         Err(why) => return unread_because(&Call::LoginItemStatus, &why, surface),
     };
     let status = Call::LoginItemStatus.shows();
-    let words =
-        |sentence: &'static str| Outcome::Pending(shown!("{}; `{}` says more", sentence, status));
     match state {
         LoginState::Installed => Outcome::AlreadyDone,
         // An item that an earlier setup made and that is gone now, where an identity is recorded,
@@ -295,18 +303,23 @@ pub(super) fn login_item(at: &Setting<'_>, go: Go) -> Outcome {
         LoginState::None | LoginState::Gone | LoginState::Unrecorded => {
             act(surface, &Call::LoginItemInstall, go)
         }
-        LoginState::Changed => words(
-            "the login item's file was changed after kr wrote it, so it is no longer kr's to replace or remove",
-        ),
-        LoginState::Foreign => {
-            words("a login item file that kr did not write stands there, and kr leaves it as it is")
-        }
-        LoginState::Outdated => words(
-            "the login item is as kr wrote it, but this kr writes it differently now: `kr host login-item remove` takes it out, then `kr host login-item install` writes this one",
-        ),
+        LoginState::Changed => Outcome::Pending(named!(
+            "the login item's file was changed after kr wrote it, so it is no longer kr's to replace or remove; `{}` says more",
+            status
+        )),
+        LoginState::Foreign => Outcome::Pending(named!(
+            "a login item file that kr did not write stands there, and kr leaves it as it is; `{}` says more",
+            status
+        )),
+        LoginState::Outdated => Outcome::Pending(named!(
+            "the login item is as kr wrote it, but this kr writes it differently now: `{}` takes it out, then `{}` writes this one; `{}` says more",
+            "kr host login-item remove",
+            Call::LoginItemInstall.retry(),
+            status
+        )),
         // The writer makes no promise about the remedy of this state; setup names the status
         // command alone.
-        LoginState::Elsewhere => Outcome::Pending(shown!(
+        LoginState::Elsewhere => Outcome::Pending(named!(
             "the recorded login item is elsewhere. Run `{}`",
             status
         )),
@@ -357,21 +370,22 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
     if !boot.manager {
         return Outcome::NotNeeded;
     }
+    // The writer refuses the boot install until the host has chosen where it keeps its keys: that
+    // is read before any repair, and the step waits for the host as every step that needs it does.
+    if boot.keys.as_deref() == Some("not_chosen") {
+        return Outcome::Blocked(Words::host_waiting());
+    }
     // A boot unit whose keys moved cannot open them when the system starts, whatever else stands or
     // is absent: no install runs that cannot cure it.
     if boot.keys_moved {
-        return Outcome::Pending(shown!(
+        return Outcome::Pending(named!(
             "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
             "kr host startup --set service"
         ));
     }
     // A file that only the person's hand cures gets no install.
-    if let Some(sentence) = boot.definition.and_then(by_hand) {
-        return Outcome::Pending(shown!(
-            "{}; `{}` says more",
-            sentence,
-            Call::StartupShow.shows()
-        ));
+    if let Some(words) = boot.definition.and_then(by_hand) {
+        return Outcome::Pending(words);
     }
     // The pair is one decision on two reads, both made before either half changes: a read that
     // failed ends the pair, and nothing was changed.
@@ -389,7 +403,13 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
     };
     // The record is history, and the reads of this step are the evidence.
     if at.before.holds(Step::Boot) && boot.absent() {
-        return left_off(Call::StartupBoot.retry());
+        // The boot command alone does not turn lingering on: where both halves are off, the line
+        // names each half's command, in the order that sets the pair up again.
+        return if linger == Some(Lingering::Off) {
+            left_off_both(Call::StartupBoot.retry(), Call::LingerEnable.retry())
+        } else {
+            left_off(Call::StartupBoot.retry())
+        };
     }
     if at.before.holds(Step::Linger) && linger == Some(Lingering::Off) {
         return left_off(Call::LingerEnable.retry());
@@ -406,18 +426,31 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
         Some("directory") => act(surface, &Call::StartupBoot, go),
         // A keyring opens only while the person is signed in, so the host cannot start at boot.
         Some("keyring") => Outcome::NotNeeded,
-        Some("not_chosen") => Outcome::Pending(Shown::said(
-            "the host's first start left no record of where it keeps its keys; start the host \
-             (`kr host restart`), then run `kr setup` again",
-        )),
         _ => unread(&Call::StartupShow),
     }
+}
+
+/// Turns lingering on after a boot start, where it is off, and says what this run changed where it
+/// did not finish: a boot start that this run installed is said once, before lingering's own line.
+/// Where both halves succeed, the one sentence of the success stays.
+pub(super) fn lingering(at: &Setting<'_>, go: Go) -> Outcome {
+    let outcome = turn_lingering_on(at, go);
+    let boot_made = at
+        .results
+        .iter()
+        .any(|(step, came)| *step == Step::Boot && matches!(came, Outcome::Done));
+    if boot_made && outcome.unfinished() {
+        at.surface.say(&kr_client::shown::Shown::said(
+            "The boot start is installed.",
+        ));
+    }
+    outcome
 }
 
 /// Turns lingering on after a boot start, where it is off. It follows what the boot step came to in
 /// this run: a pair that was left off stays off, and a boot start that does not stand needs no
 /// lingering.
-pub(super) fn lingering(at: &Setting<'_>, go: Go) -> Outcome {
+fn turn_lingering_on(at: &Setting<'_>, go: Go) -> Outcome {
     let (host, surface) = (at.host, at.surface);
     let boot = at
         .results
@@ -448,29 +481,34 @@ pub(super) fn lingering(at: &Setting<'_>, go: Go) -> Outcome {
     match enable_end(&run_action(surface, &Call::LingerEnable, go)) {
         Some(End::TurnedOnAndRecorded) => Outcome::Done,
         Some(End::AlreadyOn) => Outcome::AlreadyDone,
-        Some(End::RefusedBySystem) => Outcome::Pending(shown!(
+        Some(End::RefusedBySystem) => Outcome::Pending(named!(
             "the system refused: ask an administrator to run `sudo loginctl enable-linger {}`, \
-             then run `kr setup` again",
-            uid
+             then run `{}` again",
+            uid;
+            "kr setup"
         )),
-        Some(End::TakenBackRecord) => Outcome::Failed(Shown::said(
+        Some(End::TakenBackRecord) => Outcome::Failed(named!(
             "lingering was turned on and then off again, because kr host linger could not write \
-             the record that it turned it on; `kr host linger --enable` shows why",
+             the record that it turned it on; `{}` shows why",
+            Call::LingerEnable.retry()
         )),
-        Some(End::TakenBackUnreadable) => Outcome::Failed(Shown::said(
+        Some(End::TakenBackUnreadable) => Outcome::Failed(named!(
             "lingering was turned on and then off again, because the system did not say whether \
-             it is on; `kr host linger` shows the setting",
+             it is on; `{}` shows the setting",
+            Call::LingerStatus.shows()
         )),
-        Some(End::TakingBackFailed) => Outcome::Failed(shown!(
+        Some(End::TakingBackFailed) => Outcome::Failed(Words::plain(shown!(
             "lingering may be on with no record that kr host linger turned it on; to see it, run \
              `loginctl show-user {} --property=Linger`, and to turn it off, run `loginctl \
              disable-linger {}`",
             uid,
             uid
-        )),
-        None => Outcome::Failed(Shown::said(
-            "setup could not read what `kr host linger --enable` did, so it does not know \
-             whether lingering changed; `kr host linger` shows the setting",
+        ))),
+        None => Outcome::Failed(named!(
+            "setup could not read what `{}` did, so it does not know whether lingering changed; \
+             `{}` shows the setting",
+            Call::LingerEnable.retry(),
+            Call::LingerStatus.shows()
         )),
     }
 }
@@ -551,6 +589,7 @@ pub(super) fn keep_awake(at: &Setting<'_>, go: Go) -> Outcome {
 
 #[cfg(test)]
 mod tests {
+    use kr_client::shown::Shown;
     use kr_protocol::hostinfo::configuration;
     use kr_protocol::hostinfo::export::Sentence;
 

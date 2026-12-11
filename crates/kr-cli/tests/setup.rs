@@ -18,6 +18,7 @@ use clap::Parser as _;
 use kr_cli::cli::{Cli, SetupArguments};
 use kr_cli::error::CliError;
 use kr_cli::report::Completion;
+use kr_cli::setup::OPENING_PROMPT;
 use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted, next_commands};
@@ -1658,7 +1659,10 @@ fn boot_is_offered_only_where_the_record_names_the_directory() {
         let started = stand.calls().contains(&Call::StartupBoot);
         assert_eq!(started, offered, "{fact:?}: {:?}", stand.calls());
         assert_eq!(
-            matches!(boot, Outcome::Pending(_) | Outcome::CouldNotRead(_)),
+            matches!(
+                boot,
+                Outcome::Pending(_) | Outcome::Blocked(_) | Outcome::CouldNotRead(_)
+            ),
             pending,
             "{fact:?}: {boot:?}"
         );
@@ -3028,7 +3032,8 @@ fn the_service_granting_fewer_rights_is_said_only_after_this_runs_sign_in_on_a_h
             &[
                 "kr host restart",
                 "kr account sign-in",
-                "the service did not grant this account a relay",
+                "If that does not help",
+                "`kr account show` says what was granted",
             ]
         ),
         "{words}"
@@ -3920,29 +3925,33 @@ fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
 
 #[test]
 fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
-    // The rule that picks the command, from the outcomes of a run of the steps: the sign-in only
-    // where it can work next, `kr account show` where its state is not known, the host's restart
-    // where the host is not running and the step's own first fix where it cannot; a step that the
-    // person skipped adds none. The step's own words stay on its own line.
+    // The closing's list is made from the commands that the outcomes carry, in the steps' order,
+    // each once, and from nothing else: every command that the account step's own outcome carries
+    // stands in the list once, and the step's own words stay on its own line.
     let world = World::new();
     let mut own_words: BTreeMap<&str, String> = BTreeMap::new();
+    let mut lists: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (name, closes, plan, stand, edit) in account_runs() {
         let host = world.with_everything();
         edit(&stand);
         let results = execute(&host, &plan, &stand, &mut Record::default());
         let next = next_commands(&results);
         let once = |command: &str| next.iter().filter(|one| **one == command).count();
+        let account = outcome(&results, Step::Account);
+        if account.unfinished() {
+            for command in account.words().map_or(&[][..], |words| words.next()) {
+                assert_eq!(once(command), 1, "{name}: {next:?}");
+            }
+        }
         match closes {
             Closes::SignInSentence => {
                 assert_eq!(once(SIGN_IN_COMMAND), 1, "{name}: {next:?}");
             }
             Closes::NotKnown => {
                 assert_eq!(once("kr account show"), 1, "{name}: {next:?}");
-                assert_eq!(once(SIGN_IN_COMMAND), 0, "{name}: {next:?}");
-                let unread = outcome(&results, Step::Account);
                 assert!(
-                    matches!(unread, Outcome::CouldNotRead(_)),
-                    "{name}: {unread:?}"
+                    matches!(account, Outcome::CouldNotRead(_) | Outcome::Pending(_)),
+                    "{name}: {account:?}"
                 );
             }
             Closes::Nothing => {
@@ -3950,22 +3959,21 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                 assert_eq!(once("kr account show"), 0, "{name}: {next:?}");
             }
             Closes::FirstFix => {
-                let blocked = outcome(&results, Step::Account);
                 assert!(
-                    matches!(blocked, Outcome::Blocked(_)),
-                    "{name}: {blocked:?}"
+                    matches!(account, Outcome::Blocked(_)),
+                    "{name}: {account:?}"
                 );
-                assert_eq!(once(SIGN_IN_COMMAND), 0, "{name}: {next:?}");
                 // The host that does not run shares one entry with every step that waits for it;
-                // any other first fix names the status of the account.
+                // any other first fix carries the commands of its own words.
                 let waits_for_the_host = once("kr host restart") == 1 && once("kr setup") == 1;
                 assert!(
                     waits_for_the_host || once("kr account show") == 1,
                     "{name}: {next:?}"
                 );
-                own_words.insert(name, blocked.detail().expect("words").to_string());
+                own_words.insert(name, account.detail().expect("words").to_string());
             }
         }
+        lists.insert(name, next);
     }
     // The call that says it: the closing words that `run_steps` prints for each end of the step.
     let printed = closing_words_of_each_run();
@@ -3987,6 +3995,12 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                 .filter(|line| line.ends_with(text) && line.starts_with(Step::Account.title()))
                 .count()
         };
+        // The printed list is the list of the outcomes' own commands, line for line.
+        let expected = &lists[name];
+        match heading {
+            Some(at) => assert_eq!(&words[at + 1..], expected.as_slice(), "{name}: {words:?}"),
+            None => assert!(expected.is_empty(), "{name}: {words:?}"),
+        }
         match closes {
             Closes::SignInSentence => {
                 assert_eq!(
@@ -4001,7 +4015,6 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                     1,
                     "{name} lists that it is not known, once: {words:?}"
                 );
-                assert_eq!(listed(SIGN_IN_COMMAND), 0, "{name}: {words:?}");
             }
             Closes::Nothing => {
                 assert_eq!(listed(SIGN_IN_COMMAND), 0, "{name}: {words:?}");
@@ -4018,7 +4031,6 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                     0,
                     "{name} does not repeat them in the closing: {words:?}"
                 );
-                assert_eq!(listed(SIGN_IN_COMMAND), 0, "{name}: {words:?}");
             }
         }
     }
@@ -4601,8 +4613,8 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
     assert_eq!(fs::read(&file).expect("the record"), before);
 }
 
-/// The prompt that the opening ends with, the line that heads its list and the line under it.
-const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup later.";
+/// The line that heads the opening's list and the line under it; the prompt that it ends with is
+/// the product's own constant.
 const OPENING_HEADING: &str = "Where it can, KalaReach setup will:";
 const OPENING_SKIPS: &str = "It skips what is done already, and what was turned off.";
 const AGENTS_LINE: &str = "  - connect Claude Code and Codex where they are installed (adds KalaReach's hooks to their settings)";
@@ -6193,11 +6205,26 @@ fn a_status_answer_that_lacks_a_needed_field_could_not_be_read_and_nothing_is_ch
         for document in documents {
             let world = World::new();
             let host = world.with_everything();
+            // The agents' scene is one in which no agent is completed by this run: the other
+            // agent is connected already, so only the status that cannot be read stands.
             let stand = Stand::new().replying(retry, document);
+            let stand = if step == Step::Agents {
+                stand.already(&["codex"])
+            } else {
+                stand
+            };
             let results = run_yes(&host, &stand);
             let found = outcome(&results, step);
             assert!(
                 matches!(found, Outcome::CouldNotRead(_)),
+                "{} with {document}: {found:?}",
+                step.id()
+            );
+            // Nothing was changed by this run, and the words say exactly that.
+            assert!(
+                found
+                    .detail()
+                    .is_some_and(|words| words.as_str().starts_with("nothing was changed")),
                 "{} with {document}: {found:?}",
                 step.id()
             );
@@ -6209,6 +6236,44 @@ fn a_status_answer_that_lacks_a_needed_field_could_not_be_read_and_nothing_is_ch
             assert!(!changed, "{} with {document}", step.id());
         }
     }
+}
+
+#[test]
+fn an_agent_connected_by_this_run_beside_one_whose_status_could_not_be_read_is_partly_done() {
+    let world = World::new();
+    let host = world.with_everything();
+    // Claude Code's status cannot be read; Codex is not connected, so this run connects it.
+    let stand = Stand::new().replying("kr skill install --agent claude-code --scope user", "{}");
+    let mut record = Record::default();
+    let results = execute(&host, &asking(), &stand, &mut record);
+    let found = outcome(&results, Step::Agents);
+    assert!(matches!(found, Outcome::PartlyDone(_)), "{found:?}");
+    assert!(
+        stand
+            .actions()
+            .iter()
+            .any(|call| matches!(call, Call::SkillInstall(Agent::Codex))),
+        "{:?}",
+        stand.actions()
+    );
+    assert!(
+        !stand
+            .actions()
+            .iter()
+            .any(|call| matches!(call, Call::SkillInstall(Agent::ClaudeCode))),
+        "{:?}",
+        stand.actions()
+    );
+    // The step line says only its word: each agent's own line said the rest.
+    assert!(found.detail().is_none(), "{found:?}");
+    // The agent that this run connected is in the record, and the other's status command is in the
+    // list.
+    assert!(record.holds(Step::Agents));
+    assert!(
+        next_commands(&results).contains(&"kr skill status --agent claude-code --scope user"),
+        "{:?}",
+        next_commands(&results)
+    );
 }
 
 #[test]

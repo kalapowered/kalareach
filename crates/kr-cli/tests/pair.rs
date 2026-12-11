@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kr_cli::setup::{OPENING_PROMPT, OPENING_STOPPED};
 use kr_ipc::client::LocalClient;
 use kr_ipc::endpoint::Listener;
 use kr_ipc::testing::started_environment::{StartedEnvironment, USER_MANAGER_VARIABLES};
@@ -1246,11 +1247,9 @@ async fn answer_the_first_request_late(
     while reader.read_message::<ControlFrame>().await.is_ok() {}
 }
 
-/// The opening's prompt, which `kr setup` shows last before it waits for the person.
-const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
-
-/// What `kr setup` says where the person stops at its opening.
-const NOTHING_CHANGED: &str = "Nothing was changed.";
+/// What `kr setup` says where the person stops at its opening, and the opening's prompt, which it
+/// shows last before it waits for the person: both are the product's own constants.
+const NOTHING_CHANGED: &str = OPENING_STOPPED;
 
 /// The key that ends the input of a terminal, and the key that interrupts its program.
 const END_OF_INPUT: u8 = 0x04;

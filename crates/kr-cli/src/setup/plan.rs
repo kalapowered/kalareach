@@ -115,6 +115,119 @@ impl Step {
     }
 }
 
+/// What an outcome says, and the commands that go with it. The closing's list is made from the
+/// commands alone: an outcome whose words name commands carries those commands, in the order that
+/// the words name them. The one way to make words that name commands is [`named!`], which makes the
+/// text and the list from the same expressions.
+#[derive(Clone, Debug)]
+pub struct Words {
+    /// What the step line says after the outcome's word, where it says anything: a step whose own
+    /// lines said it has none.
+    text: Option<Shown>,
+    /// What to run next, in the order of the words.
+    next: Vec<&'static str>,
+    /// Whether the step changed something before it ended as it did.
+    changed: bool,
+}
+
+impl Words {
+    /// Words that name no command to run.
+    #[must_use]
+    pub const fn plain(text: Shown) -> Self {
+        Self {
+            text: Some(text),
+            next: Vec::new(),
+            changed: false,
+        }
+    }
+
+    /// The words that [`named!`] made, with the commands that they name.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn made(text: Shown, next: &[&'static str]) -> Self {
+        Self {
+            text: Some(text),
+            next: next.to_vec(),
+            changed: false,
+        }
+    }
+
+    /// The outcome of a step whose lines each said their own words and commands: the step line adds
+    /// `text`, where it adds any, and the commands are those that the lines named.
+    #[must_use]
+    pub const fn of_lines(text: Option<Shown>, next: Vec<&'static str>) -> Self {
+        Self {
+            text,
+            next,
+            changed: false,
+        }
+    }
+
+    /// The words of a step that needs a running host and has none: the host's restart, then the
+    /// setup again.
+    #[must_use]
+    pub fn host_waiting() -> Self {
+        Self {
+            text: Some(Shown::said(NEEDS_A_HOST)),
+            next: vec!["kr host restart", "kr setup"],
+            changed: false,
+        }
+    }
+
+    /// These words for a step that changed something before it ended as it did.
+    #[must_use]
+    pub const fn after_a_change(mut self) -> Self {
+        self.changed = true;
+        self
+    }
+
+    /// What the step line says after the outcome's word.
+    #[must_use]
+    pub const fn text(&self) -> Option<&Shown> {
+        self.text.as_ref()
+    }
+
+    /// What to run next, in the order of the words.
+    #[must_use]
+    pub fn next(&self) -> &[&'static str] {
+        &self.next
+    }
+
+    /// Whether the step changed something before it ended as it did.
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        self.changed
+    }
+}
+
+impl std::fmt::Display for Words {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.text {
+            Some(text) => std::fmt::Display::fmt(text, formatter),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Makes the words of an outcome that names commands: the text, by [`kr_client::shown!`], and the
+/// list of what to run next, from the same expressions, in the order that the text names them. With
+/// a `;` the values before it fill the first holes of the template and are not commands.
+macro_rules! named {
+    ($template:literal, $($value:expr),+ ; $($command:expr),+ $(,)?) => {
+        $crate::setup::plan::Words::made(
+            ::kr_client::shown!($template, $($value,)+ $($command),+),
+            &[$($command),+],
+        )
+    };
+    ($template:literal $(, $command:expr)+ $(,)?) => {
+        $crate::setup::plan::Words::made(
+            ::kr_client::shown!($template $(, $command)+),
+            &[$($command),+],
+        )
+    };
+}
+pub(crate) use named;
+
 /// What one step came to.
 #[derive(Clone, Debug)]
 pub enum Outcome {
@@ -133,21 +246,22 @@ pub enum Outcome {
     Kept,
     /// An earlier setup made this work and it is absent now: the run leaves it off. The words say
     /// what to run to make it again.
-    LeftOff(Shown),
+    LeftOff(Words),
     /// The state could not be read, so nothing was changed. The words say what to run.
-    CouldNotRead(Shown),
-    /// A part of the step was done, and another part could not be read (one agent was connected and
-    /// the other's status could not be read): the run took the step, so the record and the notice
-    /// follow it, and 'ready' does not stand. The words say what to run for the other part.
-    PartlyDone(Shown),
+    CouldNotRead(Words),
+    /// A part of the step was done, and another part could not be read or finish (one agent was
+    /// connected and the other's status could not be read): the run took the step, so the record
+    /// and the notice follow it, and 'ready' does not stand. The commands are those for the other
+    /// part.
+    PartlyDone(Words),
     /// The step could not finish yet, and says what to run later. The run still succeeds.
-    Pending(Shown),
+    Pending(Words),
     /// The step could not finish, and something else must be put right first: the words name that
     /// first step. The run still succeeds, and what the step's own command would do next fails
     /// until the first step is done.
-    Blocked(Shown),
+    Blocked(Words),
     /// The step failed. The run fails.
-    Failed(Shown),
+    Failed(Words),
     /// The run refused to start, and nothing was changed.
     Refused(Shown),
 }
@@ -172,18 +286,29 @@ impl Outcome {
         }
     }
 
+    /// The words of the outcome, with the commands that go with them, where it has any.
+    #[must_use]
+    pub const fn words(&self) -> Option<&Words> {
+        match self {
+            Self::LeftOff(words)
+            | Self::CouldNotRead(words)
+            | Self::PartlyDone(words)
+            | Self::Pending(words)
+            | Self::Blocked(words)
+            | Self::Failed(words) => Some(words),
+            _ => None,
+        }
+    }
+
     /// What the outcome adds to its word, where it adds anything.
     #[must_use]
     pub const fn detail(&self) -> Option<&Shown> {
         match self {
-            Self::LeftOff(detail)
-            | Self::CouldNotRead(detail)
-            | Self::PartlyDone(detail)
-            | Self::Pending(detail)
-            | Self::Blocked(detail)
-            | Self::Failed(detail)
-            | Self::Refused(detail) => Some(detail),
-            _ => None,
+            Self::Refused(reason) => Some(reason),
+            _ => match self.words() {
+                Some(words) => words.text(),
+                None => None,
+            },
         }
     }
 
@@ -198,75 +323,45 @@ impl Outcome {
     pub const fn holds(&self) -> bool {
         matches!(self, Self::Done | Self::AlreadyDone)
     }
-}
 
-/// The commands that show what a step's read says: the ones that a step names where it could not
-/// read its state.
-const STATUS_COMMANDS: [&str; 10] = [
-    "kr shell status",
-    "kr host startup",
-    "kr host network",
-    "kr skill status --agent claude-code --scope user",
-    "kr skill status --agent codex --scope user",
-    "kr device list",
-    "kr account show",
-    "kr host power",
-    "kr host login-item status",
-    "kr host linger",
-];
-
-/// The status command that a step names after its words "Run `", where its read could not be made:
-/// every such line is made by one function of the steps (`unread`), so the words have one form.
-fn status_command_of(words: &Shown) -> Option<&'static str> {
-    let text = words.as_str();
-    let rest = text.get(text.find("Run `")? + "Run `".len()..)?;
-    let named = rest.get(..rest.find('`')?)?;
-    STATUS_COMMANDS
-        .into_iter()
-        .find(|command| *command == named)
-}
-
-/// What a step that is not finished leaves the person to run, in the order that it should be run: the
-/// commands of ONE entry of the closing's list. A step that the person skipped, or that found
-/// nothing to do, leaves none; a step that waits for the host leaves the host's restart and then
-/// the setup again; a step whose words say how to put it right by hand leaves none.
-fn next_of(step: Step, outcome: &Outcome) -> Vec<&'static str> {
-    let said = |commands: &[&'static str]| commands.to_vec();
-    match outcome {
-        Outcome::Blocked(words) if words.as_str() == NEEDS_A_HOST => {
-            said(&["kr host restart", "kr setup"])
+    /// Whether the step changed something, whatever it came to in the end: a step that wrote one
+    /// file and failed at the second changed something.
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        match self {
+            Self::Done | Self::PartlyDone(_) => true,
+            _ => match self.words() {
+                Some(words) => words.changed(),
+                None => false,
+            },
         }
-        Outcome::CouldNotRead(words) | Outcome::PartlyDone(words) => {
-            let mut commands: Vec<&'static str> = status_command_of(words).into_iter().collect();
-            if step == Step::Pair {
-                commands.push("kr pair");
-            }
-            commands
-        }
-        Outcome::Failed(_) if step == Step::Pair => said(&["kr pair"]),
-        Outcome::Pending(_) | Outcome::Blocked(_) => match (step, outcome) {
-            (Step::Network, _) => said(&["kr host network --join"]),
-            (Step::Login, _) => said(&["kr host login-item status"]),
-            (Step::Boot, _) => said(&["kr host startup"]),
-            (Step::Linger, _) => said(&["kr setup"]),
-            (Step::Account, Outcome::Pending(_)) => said(&["kr account sign-in"]),
-            (Step::Account, _) => said(&["kr account show"]),
-            (Step::Pair, _) => said(&["kr pair"]),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
+    }
+
+    /// Whether the step is left unfinished: it could not finish, could not read its state, or failed.
+    /// A step that was skipped, kept, left off or not applicable is not.
+    #[must_use]
+    pub const fn unfinished(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending(_)
+                | Self::Blocked(_)
+                | Self::CouldNotRead(_)
+                | Self::PartlyDone(_)
+                | Self::Failed(_)
+        )
     }
 }
 
-/// The closing's list of what to run: each unfinished step's next command, in the steps' order, a
-/// command that several steps share once.
+/// The closing's list of what to run: the commands of each unfinished step's outcome, in the steps'
+/// order, a command that several steps share once. It reads the outcomes' own commands and nothing
+/// else: a step that was left off, skipped or kept adds none.
 #[must_use]
 pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<&'static str> {
     let mut list: Vec<&'static str> = Vec::new();
-    for (step, outcome) in results {
-        for command in next_of(*step, outcome) {
-            if !list.contains(&command) {
-                list.push(command);
+    for (_, outcome) in results.iter().filter(|(_, outcome)| outcome.unfinished()) {
+        for command in outcome.words().map_or(&[][..], Words::next) {
+            if !list.contains(command) {
+                list.push(*command);
             }
         }
     }
@@ -276,12 +371,12 @@ pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<&'static str> {
 /// Whether a step of this run changed something: only then does the run keep a record. Named limit:
 /// work that setup finds done enters the record only in a run where another step is done. The check
 /// changes nothing, so it never counts, and a step that found its work done, or that was skipped
-/// or left pending, ran nothing.
+/// or left pending, ran nothing. A step counts whatever it came to in the end.
 #[must_use]
 pub fn acted(results: &[(Step, Outcome)]) -> bool {
-    results.iter().any(|(step, outcome)| {
-        *step != Step::Check && matches!(outcome, Outcome::Done | Outcome::PartlyDone(_))
-    })
+    results
+        .iter()
+        .any(|(step, outcome)| *step != Step::Check && outcome.changed())
 }
 
 /// Whether the run took a step: a step other than the check changed something, or failed. A step
@@ -539,15 +634,23 @@ impl Record {
             .is_some_and(|word| STANDING.contains(&word.as_str()))
     }
 
-    /// Notes what a step came to: a step whose work stands is recorded, and one that came to
-    /// anything else keeps the record it had. The check changes nothing, so it leaves nothing to
-    /// keep.
+    /// Notes what a step came to: a step whose work stands is recorded, and so is a step that
+    /// changed something and did not finish (it stands as `done`: the part that it made is there).
+    /// One that came to anything else keeps the record it had. The check changes nothing, so it
+    /// leaves nothing to keep.
     pub fn note(&mut self, step: Step, outcome: &Outcome) {
-        if outcome.holds() && step != Step::Check {
-            self.version = Self::VERSION;
-            self.steps
-                .insert(step.id().to_owned(), outcome.word().to_owned());
+        if step == Step::Check {
+            return;
         }
+        let word = if outcome.holds() {
+            outcome.word()
+        } else if outcome.changed() {
+            STANDING[0]
+        } else {
+            return;
+        };
+        self.version = Self::VERSION;
+        self.steps.insert(step.id().to_owned(), word.to_owned());
     }
 }
 

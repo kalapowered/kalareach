@@ -18,7 +18,7 @@ const HEADING: &str = "Where it can, KalaReach setup will:";
 const SKIPS: &str = "It skips what is done already, and what was turned off.";
 
 /// The question: the one that a run in a terminal asks, and the way out.
-const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup later.";
+pub const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup later.";
 
 /// What setup says when the person stops at the opening, or when the opening cannot be answered. It
 /// speaks of setup's own changes: what every command of this program does at its start is not

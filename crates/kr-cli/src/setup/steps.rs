@@ -20,7 +20,7 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 
 use super::course::{Course, Go};
-use super::plan::{Outcome, Plan, Record, Step};
+use super::plan::{Outcome, Plan, Record, Step, Words, named};
 use super::start::Machine;
 use super::{login, path, start};
 use crate::account::no_display_sentence;
@@ -486,7 +486,7 @@ impl Unread {
 /// The outcome of a step whose state could not be read: it does nothing, and names the command that
 /// shows the state, never the command that would change it.
 pub(super) fn unread(call: &Call) -> Outcome {
-    Outcome::CouldNotRead(shown!(
+    Outcome::CouldNotRead(named!(
         "nothing was changed. Run `{}` to see why",
         call.shows()
     ))
@@ -503,7 +503,7 @@ pub(super) fn unread_because(call: &Call, why: &Unread, surface: &dyn Surface) -
 /// changed in this run: the words say that nothing FURTHER was changed.
 pub(super) fn unread_further(call: &Call, why: &Unread, surface: &dyn Surface) -> Outcome {
     why.show(surface);
-    Outcome::CouldNotRead(shown!(
+    Outcome::CouldNotRead(named!(
         "nothing further was changed. Run `{}` to see why",
         call.shows()
     ))
@@ -562,6 +562,9 @@ fn say_the_end_of(
             outcome.word(),
             detail.clone()
         ));
+    } else if outcome.words().is_some() {
+        // A step whose own lines said it all: its name and its word.
+        surface.say(&shown!("{}: {}", step.title(), outcome.word()));
     }
 }
 
@@ -594,7 +597,7 @@ pub(super) fn act(surface: &dyn Surface, call: &Call, go: Go) -> Outcome {
     if run_action(surface, call, go).ok {
         Outcome::Done
     } else {
-        Outcome::Failed(shown!(
+        Outcome::Failed(named!(
             "`{}` did not finish: run it yourself to see why",
             call.retry()
         ))
@@ -753,7 +756,7 @@ pub(super) const NEEDS_A_HOST: &str = "it needs a running host";
 pub(super) fn without_the_host(at: &Setting<'_>) -> Option<Outcome> {
     match hosting(at.surface, at.results) {
         Hosting::Runs => None,
-        Hosting::NotStarted | Hosting::Unknown => Some(Outcome::Blocked(Shown::said(NEEDS_A_HOST))),
+        Hosting::NotStarted | Hosting::Unknown => Some(Outcome::Blocked(Words::host_waiting())),
     }
 }
 
@@ -761,9 +764,19 @@ pub(super) fn without_the_host(at: &Setting<'_>) -> Option<Outcome> {
 /// it off, and names the command that sets it up again. No sentence says who made the work or who
 /// turned it off.
 pub(super) fn left_off(command: &'static str) -> Outcome {
-    Outcome::LeftOff(shown!(
+    Outcome::LeftOff(named!(
         "it was set up before and is off now. Run `{}` to set it up again",
         command
+    ))
+}
+
+/// The words of a pair that was set up before and is off in both halves now: each half's command, in
+/// the order that sets the pair up again. The boot command alone does not turn lingering on.
+pub(super) fn left_off_both(first: &'static str, second: &'static str) -> Outcome {
+    Outcome::LeftOff(named!(
+        "it was set up before and is off now. Run `{}`, then `{}`, to set it up again",
+        first,
+        second
     ))
 }
 
@@ -818,7 +831,10 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
     let (host, surface) = (at.host, at.surface);
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
-        return Outcome::Pending(by_hand(&host.kr_directory, host.shell.as_deref()));
+        return Outcome::Pending(Words::plain(by_hand(
+            &host.kr_directory,
+            host.shell.as_deref(),
+        )));
     };
     // The files decide, and never the search path of this terminal: it can be set for this one
     // shell, and a new terminal reads the files.
@@ -827,8 +843,8 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
         match path::held(profile, &host.home, &host.kr_directory) {
             Ok(path::Held::Yes) => {}
             Ok(path::Held::No) => missing.push(profile),
-            Ok(path::Held::Another(words)) => return Outcome::Pending(words),
-            Err(reason) => return Outcome::Failed(reason),
+            Ok(path::Held::Another(words)) => return Outcome::Pending(Words::plain(words)),
+            Err(reason) => return Outcome::Failed(Words::plain(reason)),
         }
     }
     let here: Vec<PathBuf> = files.iter().map(|profile| profile.file.clone()).collect();
@@ -858,10 +874,10 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
         at.before.holds(Step::Path) && at.before.path_files.contains(&profile.file)
     });
     if missing.is_empty() {
-        return Outcome::LeftOff(shown!(
+        return Outcome::LeftOff(Words::plain(shown!(
             "it was set up before and is off now. Put {} first on your search path yourself to set it up again",
             Shown::root(&host.kr_directory)
-        ));
+        )));
     }
     let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
     // Each file has its own result, and the record is brought up to date after each write: the files
@@ -893,7 +909,13 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
                     "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
                 ));
-                return Outcome::Failed(reason);
+                let words = Words::plain(reason);
+                // A file that this run wrote stands, whatever the next one came to.
+                return Outcome::Failed(if written.is_empty() {
+                    words
+                } else {
+                    words.after_a_change()
+                });
             }
         }
     }
@@ -944,14 +966,7 @@ fn start_is_to_choose(surface: &dyn Surface) -> Result<bool, (Outcome, Unread)> 
     let chosen = match &surface.identity() {
         Environment::Absent => None,
         Environment::Unreadable(reason) => {
-            return Err((
-                Outcome::CouldNotRead(shown!(
-                    "whether a start is chosen is not known ({}), so nothing was changed. Run `{}` to see why",
-                    reason.clone(),
-                    Call::StartupShow.shows()
-                )),
-                Unread::default(),
-            ));
+            return Err((unread(&Call::StartupShow), Unread::saying(reason.as_str())));
         }
         Environment::Recorded => {
             let ran = surface.invoke(&Call::StartupShow);
@@ -996,7 +1011,7 @@ fn join_network(at: &Setting<'_>, go: Go) -> Outcome {
     if run_action(surface, &Call::NetworkJoin, go).ok {
         Outcome::Done
     } else {
-        Outcome::Pending(shown!(
+        Outcome::Pending(named!(
             "network join did not finish. Run `{}`",
             Call::NetworkJoin.retry()
         ))
@@ -1040,8 +1055,10 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         return outcome;
     }
     let mut connected = 0_u32;
-    let mut failed = None;
-    let mut unread_call = None;
+    let mut failed = false;
+    let mut not_read = false;
+    // What each agent's own line told the person to run, in the agents' order.
+    let mut next: Vec<&'static str> = Vec::new();
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             continue;
@@ -1052,18 +1069,26 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
                 // Each agent has its own result: a read that failed shows what it wrote on its
                 // errors and says its own line.
                 why.show(surface);
+                let status = Call::SkillStatus(agent).shows();
                 surface.say(&shown!(
                     "{}: could not read. Run `{}` to see why",
                     agent.label(),
-                    Call::SkillStatus(agent).shows()
+                    status
                 ));
-                unread_call.get_or_insert(Call::SkillStatus(agent));
+                next.push(status);
+                not_read = true;
                 continue;
             }
             Connected::No => {}
         }
         match act(surface, &Call::SkillInstall(agent), go) {
-            Outcome::Failed(reason) => failed = Some(reason),
+            Outcome::Failed(words) => {
+                if let Some(text) = words.text() {
+                    surface.say(text);
+                }
+                next.extend(words.next());
+                failed = true;
+            }
             _ => {
                 // Codex runs the hooks only after the person has opened it once and trusted them.
                 surface.say(&Shown::said(match agent {
@@ -1074,19 +1099,17 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
             }
         }
     }
-    // Each agent said its own result above; the step ends as the worst of them.
-    if let Some(reason) = failed {
-        Outcome::Failed(reason)
-    } else if let Some(call) = unread_call {
+    // Each agent said its own result above, with its own command; the step line repeats neither.
+    // An agent that was connected counts as an act, whatever the others came to (the record and
+    // the notice follow it).
+    if failed || not_read {
+        let words = |text| Words::of_lines(text, next);
         if connected > 0 {
-            // An agent was connected above: that part counts as an act (the record and the notice
-            // follow it), and the words never say that nothing was changed.
-            Outcome::PartlyDone(shown!(
-                "nothing further was changed. Run `{}` to see why",
-                call.shows()
-            ))
+            Outcome::PartlyDone(words(None))
+        } else if failed {
+            Outcome::Failed(words(None))
         } else {
-            unread(&call)
+            Outcome::CouldNotRead(words(Some(Shown::said("nothing was changed"))))
         }
     } else if connected > 0 {
         Outcome::Done
@@ -1182,7 +1205,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
     let (host, plan, surface) = (at.host, at.plan, at.surface);
     let later = || {
-        Outcome::Pending(shown!(
+        Outcome::Pending(named!(
             "run `{}` when you are ready to pair your phone",
             Call::Pair.retry()
         ))
@@ -1211,19 +1234,19 @@ fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
         Ok(Paired::Yes) => return Outcome::AlreadyDone,
         Ok(Paired::Ended) => {
             // A phone whose access has ended starts no pairing by itself: the person decides.
-            return Outcome::Pending(shown!(
+            return Outcome::Pending(named!(
                 "a paired phone's access has ended. Run `{}`",
                 Call::Pair.retry()
             ));
         }
         Ok(Paired::No) => {}
         Err(why) => {
-            // The first owner's invitation never starts on a list that was not read.
+            // The first owner's invitation never starts on a list that was not read, and the line
+            // names the command that shows why, never the pairing.
             why.show(surface);
-            return Outcome::CouldNotRead(shown!(
-                "which devices are paired is not known, so no pairing was started. Run `{}` to see why, then `{}`",
-                Call::DeviceList.shows(),
-                Call::Pair.retry()
+            return Outcome::CouldNotRead(named!(
+                "no pairing was started. Run `{}` to see why",
+                Call::DeviceList.shows()
             ));
         }
     }
@@ -1243,14 +1266,15 @@ fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
         // Nothing was paired, by the person's own choice or because the invitation ended.
         later()
     } else if is(CliError::PAIRING_NOT_KNOWN) {
-        Outcome::Failed(shown!(
-            "`{}` could not tell whether your phone was paired, so it may be: run `kr device list` \
-             to look, and `{}` to pair again",
+        Outcome::Failed(named!(
+            "`{}` could not tell whether your phone was paired, so it may be: run `{}` to look, \
+             and `{}` to pair again",
             Call::Pair.retry(),
+            Call::DeviceList.shows(),
             Call::Pair.retry()
         ))
     } else {
-        Outcome::Failed(shown!(
+        Outcome::Failed(named!(
             "`{}` did not finish: run it yourself to pair",
             Call::Pair.retry()
         ))
@@ -1417,9 +1441,10 @@ fn without_the_relay_right(
 /// The words of a step that found the account signed in and presented nowhere. The sign-in is no
 /// next act: the configuration comes first.
 fn withheld() -> Outcome {
-    Outcome::Blocked(shown!(
+    Outcome::Blocked(named!(
         "this computer is signed in, but it presents no account while its configuration is as it \
-         is; `kr account show` says why"
+         is; `{}` says why",
+        Call::AccountShow.shows()
     ))
 }
 
@@ -1428,11 +1453,12 @@ fn withheld() -> Outcome {
 /// host reads its configuration when it starts, so it restarts first, and then signs in again. The
 /// last sentence is for a person who did both already, so that the remedy does not go round.
 fn no_relay_right() -> Outcome {
-    Outcome::Blocked(shown!(
+    Outcome::Blocked(named!(
         "this computer is signed in, but the account lacks the relay's right. Run `{}`, then `{}`. \
-         If that does not help, `kr account show` says what was granted",
+         If that does not help, `{}` says what was granted",
         Call::Restart.retry(),
-        Call::AccountSignIn.retry()
+        Call::AccountSignIn.retry(),
+        Call::AccountShow.shows()
     ))
 }
 
@@ -1440,9 +1466,10 @@ fn no_relay_right() -> Outcome {
 /// that this run started asked for it with the configuration as it stands: the service gave
 /// fewer rights than the host asked for.
 fn fewer_rights() -> Outcome {
-    Outcome::Blocked(Shown::said(
+    Outcome::Blocked(named!(
         "this computer is signed in, but the service granted fewer rights than this host asked \
-         for; `kr account show` says which it granted",
+         for; `{}` says which it granted",
+        Call::AccountShow.shows()
     ))
 }
 
@@ -1450,7 +1477,7 @@ fn fewer_rights() -> Outcome {
 /// relay: the daemon asks for the relay's right only for the account service, so the join comes
 /// first, and a join never replaces a setting that the configuration holds.
 fn names_no_relay() -> Outcome {
-    Outcome::Blocked(shown!(
+    Outcome::Blocked(named!(
         "this computer is signed in, but this host names no relay. Run `{}`, `{}`, then `{}`",
         Call::NetworkJoin.retry(),
         Call::Restart.retry(),
@@ -1461,21 +1488,23 @@ fn names_no_relay() -> Outcome {
 /// The words of a step that found the account signed in without the relay's right, and could not
 /// read the host's network configuration to say why. The computer is signed in first.
 fn network_unread() -> Outcome {
-    Outcome::Blocked(shown!(
+    Outcome::Blocked(named!(
         "this computer is signed in; setup could not read this host's network configuration, so \
-         it cannot say why the relay will not serve it. `{}` shows the configuration, and `kr \
-         account show` says which rights the account holds",
-        Call::NetworkShow.retry()
+         it cannot say why the relay will not serve it. `{}` shows the configuration, and `{}` \
+         says which rights the account holds",
+        Call::NetworkShow.retry(),
+        Call::AccountShow.shows()
     ))
 }
 
 /// The words of a step that found the host's configuration letting it sign in nowhere: the
 /// configuration comes first, and a sign-in fails until it is put right.
 fn unavailable() -> Outcome {
-    Outcome::Blocked(shown!(
-        "this host's configuration lets it sign in nowhere; `kr account show` says why. If the \
+    Outcome::Blocked(named!(
+        "this host's configuration lets it sign in nowhere; `{}` says why. If the \
          configuration was changed after the host started, run `{}` so that the host reads it \
          again. Run `{}` when that is put right",
+        Call::AccountShow.shows(),
         Call::Restart.retry(),
         Call::AccountSignIn.retry()
     ))
@@ -1485,43 +1514,49 @@ fn unavailable() -> Outcome {
 /// closing sentence of the run names it. What the phone can still do without an account is said in
 /// words that hold for every configuration of the host.
 fn not_finished() -> Outcome {
-    Outcome::Pending(Shown::said(
-        "the sign-in ended with no account; `kr account show` says how it ended. Without an \
-         account your phone reaches this computer only over a direct connection, when both are on \
-         the same network",
+    Outcome::Pending(named!(
+        "the sign-in ended with no account; `{}` says how it ended. Run `{}` to sign in again. \
+         Without an account your phone reaches this computer only over a direct connection, when \
+         both are on the same network",
+        Call::AccountShow.shows(),
+        Call::AccountSignIn.retry()
     ))
 }
 
 /// The words of a sign-in that still waits for the browser: the browser is the next act.
 fn waiting_for_the_browser() -> Outcome {
-    Outcome::Blocked(shown!(
-        "the sign-in still waits for the browser: finish it there. `kr account show` says where it \
-         stands, and `{}` starts it again",
+    Outcome::Blocked(named!(
+        "the sign-in still waits for the browser: finish it there. `{}` says where it stands, and \
+         `{}` starts it again",
+        Call::AccountShow.shows(),
         Call::AccountSignIn.retry()
     ))
 }
 
 /// The words of a sign-in that the host is finishing: the next act is to look again.
 fn finishing() -> Outcome {
-    Outcome::Blocked(Shown::said(
-        "the host is finishing the sign-in now; `kr account show` says when it is done",
+    Outcome::Blocked(named!(
+        "the host is finishing the sign-in now; `{}` says when it is done",
+        Call::AccountShow.shows()
     ))
 }
 
 /// The words of a read that no daemon answered, after a sign-in was started: where the sign-in
 /// stands is not known, and the daemon comes first.
 fn no_answer() -> Outcome {
-    Outcome::Blocked(shown!(
+    Outcome::Blocked(named!(
         "the host's daemon did not answer, so setup cannot tell where the sign-in stands. Run \
-         `{}`, then `kr account show`",
-        Call::Restart.retry()
+         `{}`, then `{}`",
+        Call::Restart.retry(),
+        Call::AccountShow.shows()
     ))
 }
 
 /// The words of a read whose answer is not the command's document, after a sign-in was started.
 fn not_readable() -> Outcome {
-    Outcome::Pending(Shown::said(
-        "setup could not read where the sign-in stands; `kr account show` says where it stands",
+    Outcome::Pending(named!(
+        "setup could not read where the sign-in stands; `{}` says where it stands",
+        Call::AccountShow.shows()
     ))
 }
 
@@ -1537,11 +1572,12 @@ const SIGN_IN_LEAST_READ: Duration = Duration::from_secs(1);
 /// failed, was ended at its limit, or said something that is not its document. Nobody can reach
 /// that sign-in, so setup does not wait for it. The one way on is a sign-in that starts afresh and
 /// prints its own address, and then setup again.
-fn no_address() -> Shown {
-    shown!(
-        "A sign-in is open, but setup has no address for it. Run `{}` for a new one, then `kr setup` \
+fn no_address() -> Words {
+    named!(
+        "A sign-in is open, but setup has no address for it. Run `{}` for a new one, then `{}` \
          again.",
-        Call::AccountSignIn.retry()
+        Call::AccountSignIn.retry(),
+        "kr setup"
     )
 }
 
@@ -1561,7 +1597,7 @@ const SIGN_IN_GOES_ON: &str = "Setup goes on when you are signed in, or after te
 fn account(at: &Setting<'_>, go: Option<Go>) -> Outcome {
     let (host, plan, surface, results) = (at.host, at.plan, at.surface, at.results);
     let later = || {
-        Outcome::Pending(shown!(
+        Outcome::Pending(named!(
             "run `{}` when you want your phone to reach this computer from another network",
             Call::AccountSignIn.retry()
         ))
@@ -1702,9 +1738,7 @@ fn wait_for_the_sign_in(
         // A sign-in that waits for the browser, with no address that setup can give, is never waited
         // for: nobody can finish it, so the one way on is said at once.
         if !reachable && reading == Standing::Waiting {
-            let words = no_address();
-            surface.say(&words);
-            return Outcome::Pending(words);
+            return Outcome::Pending(no_address());
         }
         let open = is_open(reading);
         if open && !said {

@@ -37,6 +37,7 @@ use crate::terminal::ControllingTerminal;
 
 use self::course::{Course, Go};
 use self::opening::Opened;
+pub use self::opening::{PROMPT as OPENING_PROMPT, STOPPED as OPENING_STOPPED};
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
 
@@ -368,10 +369,9 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &Recorded) {
     }
 }
 
-/// The lines a run ends with, in the order they are said. A run that is ready ends with the one
-/// thing to do next: type `kr` in a terminal. The sign-in and the pairing are the person's own acts
-/// and may come later, so a run that waits for only those is ready too. After the steps' lines the
-/// closing lists each unfinished step's next command once.
+/// The lines a run ends with, in the order they are said: EITHER the one thing to do next, type
+/// `kr` in a terminal, where no step is unfinished, OR `Not done yet. Run:` and the list of what to
+/// run, which is made from the commands that the outcomes carry and from nothing else.
 fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown> {
     let refused = results
         .iter()
@@ -379,25 +379,6 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
     if refused {
         return Vec::new();
     }
-    let failed = results
-        .iter()
-        .filter(|(_, outcome)| outcome.fails())
-        .count();
-    // A step that is not done, or whose state could not be read, takes 'ready' away. The sign-in and
-    // the pairing are the person's own acts and may come later: they are named below instead.
-    let pending = results
-        .iter()
-        .filter(|(step, outcome)| {
-            !matches!(step, Step::Account | Step::Pair)
-                && matches!(
-                    outcome,
-                    Outcome::Pending(_)
-                        | Outcome::Blocked(_)
-                        | Outcome::CouldNotRead(_)
-                        | Outcome::PartlyDone(_)
-                )
-        })
-        .count();
     let mut words = vec![Shown::said("")];
     // What could not be kept is said before anything that says the run is done.
     let unrecorded = if let Recorded::Failed(reason) = recorded {
@@ -409,25 +390,15 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
     if let Recorded::Written(Some(note)) = recorded {
         words.push(note.clone());
     }
-    let ready = failed == 0 && pending == 0 && !unrecorded;
-    if failed > 0 {
-        words.push(shown!(
-            "{} step(s) failed. Run `kr setup` again after you fix what each one says.",
-            failed
-        ));
-    } else if ready {
-        words.push(Shown::said(
-            "KalaReach is ready. Type kr to start a session.",
-        ));
-    }
-    // Each unfinished step's next command, once, in the steps' order. The sign-in and the pairing
-    // are listed here too, and do not take 'ready' away.
+    let unfinished = results.iter().any(|(_, outcome)| outcome.unfinished());
     let next = plan::next_commands(results);
     if !next.is_empty() {
         words.push(Shown::said("Not done yet. Run:"));
         words.extend(next.into_iter().map(Shown::said));
-    } else if pending > 0 {
-        words.push(Shown::said("Not done yet."));
+    } else if !unfinished && !unrecorded {
+        words.push(Shown::said(
+            "KalaReach is ready. Type kr to start a session.",
+        ));
     }
     words
 }
@@ -1061,6 +1032,7 @@ mod reading {
 mod closing {
     use kr_client::shown::Shown;
 
+    use super::plan::{Words, named};
     use super::{Outcome, Recorded, Step, closing_words, report};
 
     /// The words of a run that kept its record, one string for each line.
@@ -1084,24 +1056,24 @@ mod closing {
         }
     }
 
-    /// A run whose sign-in or pairing is left for later is ready: those are the person's own acts.
-    /// The closing lists each next command once, after the ready line.
+    /// A run whose sign-in or pairing is not done is not ready: the closing is the list of what to
+    /// run, made from the commands that the outcomes carry, once each.
     #[test]
-    fn a_sign_in_that_did_not_finish_leaves_the_run_ready_and_lists_the_sign_in() {
+    fn a_sign_in_and_a_pairing_that_are_not_done_take_ready_away_and_are_listed() {
         let results = vec![
             (Step::Check, Outcome::Done),
-            (Step::Account, Outcome::Pending(Shown::said("later"))),
-            (Step::Pair, Outcome::Pending(Shown::said("later"))),
+            (
+                Step::Account,
+                Outcome::Pending(named!("run `{}` later", "kr account sign-in")),
+            ),
+            (
+                Step::Pair,
+                Outcome::Pending(named!("run `{}` later", "kr pair")),
+            ),
         ];
         assert_eq!(
             said(&results),
-            [
-                "",
-                "KalaReach is ready. Type kr to start a session.",
-                "Not done yet. Run:",
-                "kr account sign-in",
-                "kr pair"
-            ]
+            ["", "Not done yet. Run:", "kr account sign-in", "kr pair"]
         );
     }
 
@@ -1109,7 +1081,7 @@ mod closing {
     /// and a command that several steps share stands once. A skipped step has no entry.
     #[test]
     fn the_steps_that_wait_for_the_host_share_one_entry_and_a_skipped_step_has_none() {
-        let waits = || Outcome::Blocked(Shown::said(super::steps::NEEDS_A_HOST));
+        let waits = || Outcome::Blocked(Words::host_waiting());
         let results = vec![
             (Step::Power, waits()),
             (Step::Agents, waits()),
@@ -1132,8 +1104,8 @@ mod closing {
     #[test]
     fn only_a_step_that_is_not_done_or_could_not_read_takes_ready_away() {
         for step in [
-            Outcome::Pending(Shown::said("later")),
-            Outcome::CouldNotRead(Shown::said("why")),
+            Outcome::Pending(Words::plain(Shown::said("later"))),
+            Outcome::CouldNotRead(Words::plain(Shown::said("why"))),
         ] {
             let said = said(&[(Step::Check, Outcome::Done), (Step::Power, step)]);
             assert!(
@@ -1144,7 +1116,7 @@ mod closing {
         for step in [
             Outcome::Skipped,
             Outcome::Kept,
-            Outcome::LeftOff(Shown::said("off")),
+            Outcome::LeftOff(Words::plain(Shown::said("off"))),
             Outcome::NotNeeded,
             Outcome::AlreadyDone,
         ] {
@@ -1161,8 +1133,8 @@ mod closing {
     #[test]
     fn a_run_that_is_not_ready_does_not_say_so() {
         for step in [
-            Outcome::Failed(Shown::said("it failed")),
-            Outcome::Pending(Shown::said("later")),
+            Outcome::Failed(Words::plain(Shown::said("it failed"))),
+            Outcome::Pending(Words::plain(Shown::said("later"))),
         ] {
             let said = said(&[(Step::Check, Outcome::Done), (Step::Start, step)]);
             assert!(
