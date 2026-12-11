@@ -433,6 +433,10 @@ impl Account {
             self.publish().await;
             return self.view().await;
         };
+        // The first state goes out before anything is asked of the service: the read of the
+        // service's description below can take as long as its bound, and 'Signing in' with Cancel
+        // must not wait for it.
+        self.publish().await;
         let client = self.signed_in.client();
         // A description that could not be read offers nothing: the sign-in goes on without the
         // scopes that need it.
@@ -450,7 +454,6 @@ impl Account {
         };
         let url = request.url();
         let mut pending = PendingAuthorisation::new(request);
-        self.publish().await;
 
         let ending = self
             .carrier

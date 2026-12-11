@@ -14,8 +14,9 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use companion_tauri::account::carrier::{
     Boxed, Browser, Carrier, Ending, Loopback, Plan, Reply, Unavailable,
@@ -478,36 +479,39 @@ fn an_older_iphone_hands_the_ceremony_to_the_session_answered_on_the_private_sch
     hand_off(Client::Mobile, Redirect::PrivateUse);
 }
 
+/// A browser that stays open until the person cancels.
+struct Waiting;
+
+impl Carrier for Waiting {
+    fn plan(&self) -> Boxed<'_, Result<Plan, Unavailable>> {
+        Box::pin(async {
+            Ok(Plan {
+                redirect: Redirect::AppLink,
+            })
+        })
+    }
+
+    fn carry<'a>(
+        &'a self,
+        _plan: &'a Plan,
+        _url: String,
+        _pending: &'a mut PendingAuthorisation,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Boxed<'a, Ending> {
+        Box::pin(async move {
+            while !*cancel.borrow() {
+                if cancel.changed().await.is_err() {
+                    break;
+                }
+            }
+            Ending::Cancelled
+        })
+    }
+}
+
 /// A sign-in the person cancels while the browser is open changes nothing.
 #[test]
 fn a_cancelled_sign_in_changes_nothing() {
-    struct Waiting;
-    impl Carrier for Waiting {
-        fn plan(&self) -> Boxed<'_, Result<Plan, Unavailable>> {
-            Box::pin(async {
-                Ok(Plan {
-                    redirect: Redirect::AppLink,
-                })
-            })
-        }
-
-        fn carry<'a>(
-            &'a self,
-            _plan: &'a Plan,
-            _url: String,
-            _pending: &'a mut PendingAuthorisation,
-            mut cancel: tokio::sync::watch::Receiver<bool>,
-        ) -> Boxed<'a, Ending> {
-            Box::pin(async move {
-                while !*cancel.borrow() {
-                    if cancel.changed().await.is_err() {
-                        break;
-                    }
-                }
-                Ending::Cancelled
-            })
-        }
-    }
     let exchanges = Arc::new(Exchanges::default());
     let views = Arc::new(Mutex::new(Vec::new()));
     let account = account(Client::Mobile, Arc::new(Waiting), &exchanges, &views);
@@ -527,6 +531,75 @@ fn a_cancelled_sign_in_changes_nothing() {
     assert_eq!(answer["state"], "signed_out");
     assert_eq!(answer["outcome"], "cancelled");
     assert!(exchanges.0.lock().expect("the record").is_empty());
+}
+
+/// A description of the service that is asked for and not given until it is let go.
+#[derive(Default)]
+struct Held {
+    asked: AtomicBool,
+    release: tokio::sync::Notify,
+}
+
+impl Offering for Held {
+    fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+        Box::pin(async move {
+            self.asked.store(true, Ordering::SeqCst);
+            self.release.notified().await;
+            OfferedScopes::from_metadata(b"")
+        })
+    }
+}
+
+/// The sign-in shows its first state, 'Signing in' with Cancel, before it asks the service anything:
+/// a service that is slow to describe itself holds neither back.
+#[test]
+fn a_sign_in_shows_its_first_state_before_the_service_is_asked_anything() {
+    let held = Arc::new(Held::default());
+    let exchanges = Arc::new(Exchanges::default());
+    let views = Arc::new(Mutex::new(Vec::new()));
+    let account = account_in(
+        Arc::new(MemoryStore::new()),
+        Client::Mobile,
+        Arc::new(Waiting),
+        &exchanges,
+        &views,
+        Arc::clone(&held) as Arc<dyn Offering>,
+    );
+    let signing_in = {
+        let account = Arc::clone(&account);
+        std::thread::spawn(move || invoke(account, "account_sign_in"))
+    };
+    let began = Instant::now();
+    let mut first_state_out = false;
+    while began.elapsed() < Duration::from_secs(20) {
+        first_state_out = views
+            .lock()
+            .expect("the record")
+            .contains(&AccountView::BrowserOpen);
+        if first_state_out {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Where the first state is out, the service's description was still being waited for, since
+    // nothing here has let it go: the state did not wait for it.
+    let still_held = !signing_in.is_finished();
+    held.release.notify_one();
+    account.cancel();
+    let answer = signing_in.join().expect("the sign-in settles");
+    assert!(
+        first_state_out,
+        "the first state was not published while the service's description was held"
+    );
+    assert!(
+        still_held,
+        "the sign-in ended while its description was held"
+    );
+    assert!(
+        held.asked.load(Ordering::SeqCst),
+        "the description was asked for"
+    );
+    assert_eq!(answer["outcome"], "cancelled", "{answer}");
 }
 
 /// A store that keeps and reads items but cannot remove one.
