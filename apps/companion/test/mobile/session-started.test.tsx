@@ -20,7 +20,7 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
-import { SURFACE_WORDS } from '../../src/model/launch'
+import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
 import { READING_WORDS } from '../../src/mobile/session/palette-rules'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
@@ -388,6 +388,77 @@ describe('the conversation of a session with no agent', () => {
     expect(lit).toHaveLength(0)
     reads.release()
     await litPalette()
+  })
+
+  it('says_the_holder_and_offers_the_terminal_act_whatever_the_editors_state_where_this_device_may_type', async () => {
+    const { port, controls } = fakeHost()
+    // One reading says that the editor is not at a prompt and that another connection holds the input.
+    controls.launchScenario('not_at_prompt')
+    const both: HostPort = {
+      ...port,
+      launchSurface: async (params) => {
+        const read = await port.launchSurface(params)
+        return read.state === 'served' ? { ...read, surface: { ...read.surface, input: 'held_elsewhere' } } : read
+      }
+    }
+    openShellSession(both, controls)
+    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    await screen.findByText(HOLDER, {}, WAIT)
+    // The holder is what the person can do something about: its words stand, the editor's own words do not, and the
+    // act that shows the terminal is offered with them.
+    expect(screen.queryByText(UNVERIFIED_WORDS.not_at_prompt)).toBeNull()
+    for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Terminal' })).toBeEnabled()
+  })
+
+  it('lights_no_start_after_an_agent_ends_before_that_visits_own_read_arrives_and_then_follows_it', async () => {
+    const { port, controls } = fakeHost()
+    const listed = port.sessionAgents.bind(port)
+    let ended = false
+    // The host's list of the session's agents once the agent that was started has ended: its history stays.
+    const wrapped: HostPort = {
+      ...port,
+      sessionAgents: async (sessionId, opening) => {
+        const found = await listed(sessionId, opening)
+        if (!ended) return found
+        const instances = found.instances.instances.map((each) => ({ ...each, ended_at: each.started_at }))
+        return { ...found, instances: { ...found.instances, instances } }
+      }
+    }
+    const sessionId = openShellSession(wrapped, controls)
+    // The first visit's read said that nobody holds the input, and its starts are lit.
+    await litPalette()
+    // An agent starts in the session: the palette goes while the agent is bound.
+    controls.records.restartAgent(sessionId)
+    act(() => {
+      controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('palette')).toBeNull()
+    }, WAIT)
+    // The agent ends while the computer takes the input, and the next read of the palette is held on its way.
+    const reads = controls.hold('launchSurface')
+    controls.computerHoldsInput(true)
+    ended = true
+    act(() => {
+      controls.setConnected(true)
+    })
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    await quiet(300)
+    // The old reading says free; none of it is drawn before the read of this visit has arrived.
+    const lit = screen
+      .queryAllByRole('button', { name: /^Start / })
+      .filter((start) => !start.hasAttribute('disabled'))
+    expect(lit).toHaveLength(0)
+    reads.release()
+    // The visit's own read says that another holds the input: the starts follow it, dimmed, with the holder named.
+    await screen.findByText(HOLDER, {}, WAIT)
+    const group = screen.getByRole('group', { name: 'Start an agent' })
+    for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
   })
 
   it('leaves_the_focus_where_the_person_put_it_while_the_start_waited_for_control', async () => {

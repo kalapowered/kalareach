@@ -14,13 +14,26 @@ import userEvent from '@testing-library/user-event'
 
 import { AppProvider, useSession } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import type { HostPort } from '../../src/host/port'
+import type { HostPort, SessionStanding } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { IN_TERMINAL_WORDS, NO_LIVE_SCREEN_WORDS } from '../../src/mobile/session/palette-rules'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 import type { ReactNode } from 'react'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+
+/** The standing of a share that holds the view and the input and not the live screen. */
+const SHARE_WITHOUT_LIVE_SCREEN: SessionStanding = {
+  state: 'open',
+  via: 'share',
+  grant_id: SHARE,
+  actions: ['session.view', 'terminal.input'],
+  includes_live_screen: false,
+  history_from_ms: null,
+  ends_at_ms: null
+}
 
 afterEach(() => {
   cleanup()
@@ -28,15 +41,18 @@ afterEach(() => {
 
 function OnSession({
   initialPane,
-  sessionId = SESSION_MAIN
+  sessionId = SESSION_MAIN,
+  grantId = null
 }: {
   readonly initialPane?: 'terminal'
   readonly sessionId?: string
+  readonly grantId?: string | null
 }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
       sessionId={sessionId}
+      grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
       connected={true}
@@ -260,6 +276,39 @@ describe('the view the phone session screen opens on', () => {
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     })
+  })
+
+  it('says_that_the_share_has_no_live_screen_and_not_that_the_agent_shows_in_terminal_where_an_agent_is_bound', async () => {
+    const { port, controls } = fakeHost()
+    controls.standings.answerOpens(SESSION_MAIN, SHARE_WITHOUT_LIVE_SCREEN)
+    controls.records.setConversation(SESSION_MAIN, 'absent')
+    render(
+      <AppProvider port={port}>
+        <OnSession grantId={SHARE} />
+      </AppProvider>
+    )
+    await screen.findByTestId('mobile-conversation')
+    // An agent is bound and no conversation is served. Where the terminal can be shown the line says that the agent
+    // shows there; where the share holds no live screen the terminal is not there, so no line sends the person to it.
+    expect(await screen.findByTestId('palette-reason', {}, { timeout: 8000 })).toHaveTextContent(NO_LIVE_SCREEN_WORDS)
+    expect(document.body).not.toHaveTextContent(IN_TERMINAL_WORDS)
+    expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+  })
+
+  it('says_that_the_share_has_no_live_screen_before_the_palette_is_read_where_no_agent_is_bound', async () => {
+    const { port, controls } = fakeHost()
+    const shell = await aShell(port, controls)
+    controls.standings.answerOpens(shell, SHARE_WITHOUT_LIVE_SCREEN)
+    controls.records.setConversation(shell, 'absent')
+    // The palette's read never answers: the line of the share does not wait for it.
+    controls.hold('launchSurface')
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={shell} grantId={SHARE} />
+      </AppProvider>
+    )
+    expect(await screen.findByTestId('palette-reason', {}, { timeout: 8000 })).toHaveTextContent(NO_LIVE_SCREEN_WORDS)
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
   })
 
   it('opens_on_the_chat_at_a_first_visit_as_it_does_at_a_later_one', async () => {
