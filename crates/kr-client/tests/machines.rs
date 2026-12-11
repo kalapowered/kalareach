@@ -711,6 +711,46 @@ async fn a_transport_that_fails_on_the_list_is_a_service_not_available_now() {
     }
 }
 
+/// The faults that a count of members, a length or a set of characters alone does not catch are in
+/// the vectors, and each is refused whole by the rule that is its own: a member renamed with the
+/// count right (an index by the missing name would stop the program), an identifier of the right
+/// length with its hyphens in the wrong places, and a key of the right length that ends in padding.
+#[tokio::test]
+async fn a_renamed_member_a_misplaced_hyphen_and_padding_at_the_right_length_are_refused() {
+    let vectors = vectors();
+    let refused = vectors["list"]["refused"].as_array().expect("refused");
+    for (needle, least) in [
+        ("with the right count of members", 4),
+        ("a listing identifier of 36 ", 4),
+        ("characters that ends in padding", 2),
+    ] {
+        let found: Vec<&serde_json::Value> = refused
+            .iter()
+            .filter(|case| text_of(case, "name").contains(needle))
+            .collect();
+        assert!(
+            found.len() >= least,
+            "{needle}: the vectors hold {} of them",
+            found.len()
+        );
+        for case in found {
+            let name = text_of(case, "name");
+            let standin = Standin::answering(&[(200, &envelope(text_of(case, "data")))]);
+            ask_the_list(&standin).await.expect_err(name);
+        }
+    }
+    let renamed = vectors["publish"]["refused"]
+        .as_array()
+        .expect("refused")
+        .iter()
+        .find(|case| text_of(case, "name").contains("the right count of members"))
+        .expect("a publish answer with a renamed member");
+    let standin = Standin::answering(&[(200, &envelope(text_of(renamed, "data")))]);
+    ask("publish", &standin)
+        .await
+        .expect_err("a publish answer with a renamed member");
+}
+
 /* ---- The publish ----------------------------------------------------------------------------- */
 
 /// The request that one of the publish vectors holds the body of.
