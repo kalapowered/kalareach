@@ -31,7 +31,7 @@ import {
 } from 'react'
 
 import { CommitButton, Sheet } from '../../components/ui'
-import { madeBy, useLongPress } from './long-press'
+import { useLongPress } from './long-press'
 import { CLICK_WAIT_MS, SETTLE_MS } from './settle'
 
 /** One action of the composer, as the caller decides it. */
@@ -61,8 +61,10 @@ export type Role = 'send' | 'stop'
  * began, and by what. The screen holds ONE record and hands it down, so a press that began in an earlier
  * mount (another session was shown under the finger) is found by the present one, and commits nothing.
  * A pointer press belongs to its own pointer: only that pointer's release or cancel ends it. `ended` says
- * that the press has just ended on this control, so the click that follows is its click; a click that
- * finds no such record begins when it comes. An ended press that gets no click is dropped (see the record).
+ * that the press has just ended on this control, so the click that follows is its click, whatever pointer
+ * that click names; a pointer's click that finds no such record commits nothing, and a click with no pointer
+ * (a key, an assistive tool) that finds none begins when it comes. An ended press that gets no click is
+ * dropped (see the record).
  */
 export interface Press {
   readonly mount: string
@@ -70,8 +72,6 @@ export interface Press {
   readonly began: number
   readonly by: 'pointer' | 'key'
   readonly pointer: number
-  /** The kind of the pointer (`touch`, `pen`, `mouse`); empty for a key. */
-  readonly type: string
   readonly ended: boolean
 }
 
@@ -325,21 +325,15 @@ export function SendControl({
     pressed.write(null)
     // The first click that a long press makes belongs to the press, which opened the sheet or was cancelled.
     if (press.swallowClick(event.nativeEvent)) return
-    // A click is the click of a recorded press only where the record says that its press has ended on this
-    // control (the record still stands: no pointer or key has begun since, and the click wait has not passed) and
-    // the click is that press's own: the same pointer where the engine names one. One tap of a finger is clicked in
-    // the finger's name by Chromium, but by WebKit in the name of the mouse (type mouse, id 1, where the finger is
-    // type touch, id 2): the engine's compatibility click. A real mouse's click always follows that mouse's own
-    // `pointerdown`, which writes a record of its own over a finger's, so a click that names the mouse where a
-    // finger's press stands ended is that finger's click (`madeBy`). Another touch pointer or a pen is not.
-    const counted =
-      held !== null && held.ended && (held.by === 'key' || madeBy(event.nativeEvent, held.pointer, held.type))
-        ? held
-        : null
-    // A click that a pointer made (its `detail` is above zero) commits only with the press it ends. A press that began
-    // while the control was off recorded nothing, and where the control turns on before the release the click is no
-    // activation of the person's own: it would send or stop under a finger that aimed at something else. An
-    // activation with no pointer (a key, an assistive tool: `detail` zero) is the person's own and begins when it comes.
+    // A click that a pointer made (its `detail` is above zero) is the click of the press whose end the record holds,
+    // whatever pointer the click names: the order of events ties them, since the click follows the release at once and
+    // the record goes with it. Engines and libraries name a pointer's click in different ways, so the name decides
+    // nothing. A key's record is judged as itself. An activation with no pointer (a key, an assistive tool: `detail`
+    // zero) is the person's own: it begins when it comes and reads no pointer's record.
+    const counted = held !== null && held.ended && (held.by === 'key' || event.detail > 0) ? held : null
+    // A pointer's click with no press behind it commits nothing, and says nothing: a press that began while the
+    // control was off recorded nothing, and where the control turns on before the release the click would send or
+    // stop under a finger that aimed at something else.
     if (counted === null && event.detail > 0) return
     // The click of a press that began in an earlier mount (a session shown under the finger) commits nothing in
     // this one, and says nothing: a press that never ended refused nothing here.
@@ -411,7 +405,6 @@ export function SendControl({
               began: performance.now(),
               by: 'pointer',
               pointer: event.pointerId,
-              type: event.pointerType,
               ended: false
             })
           }
@@ -429,7 +422,6 @@ export function SendControl({
               began: performance.now(),
               by: 'key',
               pointer: -1,
-              type: '',
               ended: event.key === 'Enter'
             })
           }
