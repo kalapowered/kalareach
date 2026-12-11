@@ -254,6 +254,10 @@ enum Ended {
     Cleared,
     /// The task ended and the records refused to clear what it stored.
     Refused(CommandError),
+    /// The task ended, the stop is not proved: the stored attempt was not marked as stopped and
+    /// what it stored could not be cleared, so a later start may take the attempt up. The words
+    /// are the store's own.
+    NotProved(CommandError),
     /// The task ended but the owner stopped before it knew whether the clear was done.
     Unconfirmed,
     /// The owner stopped before the task was known to have ended.
@@ -323,18 +327,26 @@ impl Ending {
         // does the same two steps. A mark that failed takes the same two steps with the attempt
         // that the call read: a clear with no write of what was seen would leave the pairing to
         // the next decision.
+        //
+        // The stop is protected where the mark is durable or the file is durably absent: a clear
+        // that then fails leaves a file that a later start ends. Where it is not, a clear that
+        // fails leaves a stop that is not proved.
+        let protected = matches!(stopped, StopOutcome::Marked(_) | StopOutcome::Absent);
         self.outcome = Some(match stopped {
             StopOutcome::Marked(key)
             | StopOutcome::NotProved {
                 attempt: Some(key), ..
             } => match self.device.see_stopped(&key) {
-                Ok(()) => cleared(self.device.pairing.hosts.clear_stopped_attempt_of(&key)),
+                Ok(()) => cleared(
+                    self.device.pairing.hosts.clear_stopped_attempt_of(&key),
+                    protected,
+                ),
                 Err(refusal) => Ended::Refused(refusal),
             },
             StopOutcome::Absent | StopOutcome::NotProved { attempt: None, .. } => {
-                self.clear_unnamed(false)
+                self.clear_unnamed(false, protected)
             }
-            StopOutcome::Unreadable(_) => self.clear_unnamed(true),
+            StopOutcome::Unreadable(_) => self.clear_unnamed(true, protected),
         });
         self.device.progress.send_replace(AttemptState::Idle);
         let device = Arc::clone(&self.device);
@@ -352,11 +364,11 @@ impl Ending {
     /// pairing is seen before the file is cleared: no decision then takes up a pairing that the
     /// person stopped. A write that fails ends the step with the file in place, as for an attempt
     /// that is named.
-    fn clear_unnamed(&self, unreadable: bool) -> Ended {
+    fn clear_unnamed(&self, unreadable: bool, protected: bool) -> Ended {
         if unreadable && let Err(refusal) = self.device.see_every_listed() {
             return Ended::Refused(refusal);
         }
-        cleared(self.device.pairing.hosts.clear_attempt())
+        cleared(self.device.pairing.hosts.clear_attempt(), protected)
     }
 }
 
@@ -604,11 +616,13 @@ impl UseWrite {
 /// Runs the work it is given once, under a lock that the application holds.
 type Gate = Box<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
-/// What an attempt's clear came to, as a stop tells it.
-fn cleared(result: std::result::Result<(), PairingFailure>) -> Ended {
+/// What an attempt's clear came to, as a stop tells it: a clear that failed after a stop that is
+/// not protected leaves a stop that is not proved.
+fn cleared(result: std::result::Result<(), PairingFailure>, protected: bool) -> Ended {
     match result {
         Ok(()) => Ended::Cleared,
-        Err(failure) => Ended::Refused(failed(&failure)),
+        Err(failure) if protected => Ended::Refused(failed(&failure)),
+        Err(failure) => Ended::NotProved(failed(&failure)),
     }
 }
 
@@ -1847,7 +1861,7 @@ impl Device {
             .map(|told| (*told).clone());
         match told {
             Ok(Some(Ended::Cleared)) => Ok(()),
-            Ok(Some(Ended::Refused(refusal))) => Err(refusal),
+            Ok(Some(Ended::Refused(refusal) | Ended::NotProved(refusal))) => Err(refusal),
             Ok(Some(Ended::Unconfirmed)) => Err(CommandError::local_failure(UNCONFIRMED)),
             Ok(Some(Ended::Unended) | None) | Err(_) => Err(CommandError::local_failure(UNENDED)),
         }
@@ -1900,6 +1914,9 @@ impl Device {
                 "Could not forget yet: a pairing is still stopping. Try again.",
             )),
             Ok(Ok(Some(Ended::Cleared | Ended::Refused(_) | Ended::Unconfirmed))) => Ok(order),
+            // A stop that is not proved leaves an attempt that a later start may take up: the
+            // forget does not go on over it.
+            Ok(Ok(Some(Ended::NotProved(refusal)))) => Err(refusal),
             Ok(Ok(Some(Ended::Unended) | None) | Err(_)) => {
                 Err(CommandError::local_failure(UNENDED))
             }

@@ -2499,7 +2499,9 @@ async fn a_launch_before_the_owner_has_marked_takes_the_attempt_up() {
 }
 
 /// A mark that the store refuses, before it writes or at the flush after it, does not hold the
-/// stop back: the owner goes on and clears the file, and the stop answers `Ok`.
+/// stop back: the owner goes on and clears the file. Where the removal can be flushed the stop
+/// answers `Ok`; where no flush works the removal is not proved, and the stop answers a failure
+/// all the same, with the file cleared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_whose_mark_is_refused_still_ends_the_attempt_and_clears_the_file() {
     for refused_flush in [false, true] {
@@ -2511,11 +2513,15 @@ async fn a_stop_whose_mark_is_refused_still_ends_the_attempt_and_clears_the_file
         let _refused_flush =
             refused_flush.then(|| kr_flush::testing::refuse_flushes_of(hosts.directory()));
 
-        assert_eq!(
-            stopped(device).await,
-            Ok(()),
-            "a refused flush: {refused_flush}"
-        );
+        let answer = stopped(device).await;
+        if refused_flush {
+            assert!(
+                answer.is_err(),
+                "a removal that no flush proves is not an `Ok` stop: {answer:?}"
+            );
+        } else {
+            assert_eq!(answer, Ok(()), "a refused mark");
+        }
         assert!(
             matches!(hosts.waiting_attempt(), Ok(None)),
             "the owner cleared the file, a refused flush: {refused_flush}"
