@@ -3,8 +3,9 @@
  *
  * The session's own bar carries one control, `Session actions`, that opens a sheet with one
  * action for now: `Close session`. The action asks first, since it ends the session's terminal on the
- * computer and stops a program that runs in it. The host decides: an applied close leads back to the
- * list of sessions with a message in passing; a refusal is said in the sheet, which stays. Where the
+ * computer and stops a program that runs in it. The host decides: an applied close leads where Back
+ * leads, to the place the session was opened from (a session opened by its address or started here
+ * leads to Sessions), with a message in passing; a refusal is said in the sheet, which stays. Where the
  * person left the sheet before the host answered, each outcome is one message in passing: nothing is
  * written into the sheet, it is not closed again if it was opened anew, and nothing leads anywhere.
  */
@@ -75,7 +76,7 @@ interface CloseSessionProps {
   readonly holdsClose: boolean
   /** The size of a target on this platform, in points. */
   readonly target: number
-  /** Leads back to the list of sessions, once a close is applied. */
+  /** Leads where Back leads (the place the session was opened from, or Sessions), once a close is applied. */
   readonly onClosed: () => void
 }
 
