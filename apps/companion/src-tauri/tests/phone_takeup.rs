@@ -970,11 +970,11 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
 }
 
 /// A forget whose first write renamed the file into place and then failed to flush its folder
-/// removes nothing, and the file goes back to the choice it held, so a restart takes up the host that
-/// the person kept. The put-back's own flush is refused too here, and the words say so. Once the
-/// flush can be made the forget goes through.
+/// removes no record and does not write the file again: the file stands as the write left it, with
+/// no host in use and the host still listed, and the failure says that the file was written. Once
+/// the flush can be made the forget goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_forget_whose_first_write_fails_at_the_flush_puts_the_earlier_choice_back() {
+async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_stands() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let phone = unpaired_phone_controlled(&host, &LinkControl::new());
@@ -1005,19 +1005,34 @@ async fn a_forget_whose_first_write_fails_at_the_flush_puts_the_earlier_choice_b
     assert!(
         refused["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not forget the host")
-                && words.contains("could not be put back")),
-        "the refusal says why and that the file was not made durable: {refused}"
+            .is_some_and(|words| words.contains("the file was written")
+                && !words.contains("could not forget the host")
+                && !words.contains("put back")),
+        "the refusal says that the file was written and not proved: {refused}"
     );
-    assert_eq!(
-        companion.device().use_read(),
-        kept,
-        "the file holds the choice it held"
+    assert!(
+        matches!(
+            (&kept, companion.device().use_read()),
+            (UseRead::State(before), UseRead::State(held))
+                if held.in_use.is_none() && before.seen.is_subset(&held.seen)
+        ),
+        "the file stands as the write left it: no host in use, every pairing seen"
     );
     assert_eq!(
         in_use(companion),
-        Some(declared_by(&host)),
-        "the host stays listed and in use"
+        None,
+        "no host is in use, as the file stands"
+    );
+    assert_eq!(
+        companion
+            .device()
+            .pairing()
+            .hosts
+            .list()
+            .expect("the records")
+            .len(),
+        1,
+        "the host stays listed"
     );
 
     companion
@@ -1028,11 +1043,11 @@ async fn a_forget_whose_first_write_fails_at_the_flush_puts_the_earlier_choice_b
 }
 
 /// A choice by hand whose write renamed the file into place and then failed to flush its folder is
-/// not made, and the file goes back to the choice it held, so a restart takes up the host that was
-/// in use. The put-back's own flush is refused too here, and the words say so. Once the flush can
-/// be made the choice is kept.
+/// refused, and the file is not written again: it stands as the write left it, with the new choice,
+/// and the failure says that the file was written and not proved. Once the flush can be made the
+/// choice is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_choice_by_hand_whose_write_fails_at_the_flush_puts_the_earlier_choice_back() {
+async fn a_choice_by_hand_whose_write_fails_at_the_flush_leaves_the_file_as_it_stands() {
     let owner = DeviceKeys::generate().expect("keys");
     let first = Host::start(&owner).await;
     let second = Host::start(&owner).await;
@@ -1061,19 +1076,26 @@ async fn a_choice_by_hand_whose_write_fails_at_the_flush_puts_the_earlier_choice
     assert!(
         refused["message"]
             .as_str()
-            .is_some_and(|words| words.contains("could not keep its choice of host")
-                && words.contains("could not be put back")),
-        "the refusal says why and that the file was not made durable: {refused}"
+            .is_some_and(|words| words.contains("the file was written")
+                && !words.contains("could not keep its choice of host")
+                && !words.contains("put back")),
+        "the refusal says that the file was written and not proved: {refused}"
     );
-    assert_eq!(
-        companion.device().use_read(),
-        kept,
-        "the file holds the choice it held"
+    let chosen = companion
+        .device()
+        .host_by_reference(&reference)
+        .expect("the second host is listed");
+    assert!(
+        matches!(
+            companion.device().use_read(),
+            UseRead::State(held) if held.in_use == Some(Mark::of(&PairingId::of(&chosen)))
+        ),
+        "the file stands as the write left it: it names the second host"
     );
     assert_eq!(
         in_use(companion),
-        Some(declared_by(&first)),
-        "the first host stays in use"
+        Some(declared_by(&second)),
+        "what is remembered follows the file"
     );
 
     companion
@@ -1176,67 +1198,6 @@ async fn a_choice_by_hand_whose_flush_fails_over_an_unreadable_file_is_remembere
         Some(PairingId::of(&record)),
         "the remembered choice is the file's"
     );
-    waiting.release();
-    host.stop().await;
-}
-
-/// A forget that is refused, whose put-back of the choice fails before its rename, leaves the
-/// remembered choice as the file that stands holds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_forget_whose_put_back_fails_before_its_rename_is_remembered_as_the_file_holds_it() {
-    let owner = DeviceKeys::generate().expect("keys");
-    let host = Host::start(&owner).await;
-    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
-    let companion = &phone.companion;
-    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
-    assert_eq!(
-        until_in_use(companion, TAKEN_WITHIN).await,
-        Some(declared_by(&host)),
-        "the pairing is taken up"
-    );
-    until_no_choice_is_under_way(companion).await;
-
-    let state = companion.app.state::<companion_tauri::AppState>();
-    let waiting = state.hold_the_choice_at(ChoicePoint::BeforeGate);
-    let device = companion.device();
-    let hosts = &device.pairing().hosts;
-    let first_write = hosts.hold_act_if();
-    let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
-    let reference = reference_for(companion, &host);
-    let forgetting = companion.start_call("hosts_forget", json!({ "reference": reference }));
-    assert!(
-        tokio::task::block_in_place(|| first_write.wait_reached(TAKEN_WITHIN)),
-        "the first write of the choice is reached"
-    );
-    let put_back = hosts.hold_act_if();
-    first_write.release();
-    assert!(
-        tokio::task::block_in_place(|| put_back.wait_reached(TAKEN_WITHIN)),
-        "the put-back of the choice is reached"
-    );
-    let blocked = phone.data.path().join("command-host.new");
-    std::fs::create_dir(&blocked).expect("the staged file's place is taken");
-    put_back.release();
-    tokio::time::timeout(TAKEN_WITHIN, forgetting)
-        .await
-        .expect("the forget ends")
-        .expect("the call ends")
-        .expect_err("the forget is refused");
-    drop(refused_flush);
-
-    assert!(
-        matches!(
-            companion.device().use_read(),
-            UseRead::State(held) if held.in_use.is_none()
-        ),
-        "the file that stands holds no choice"
-    );
-    assert_eq!(
-        companion.device().remembered_in_use(),
-        None,
-        "the remembered choice is the file's"
-    );
-    std::fs::remove_dir(&blocked).expect("the place is free");
     waiting.release();
     host.stop().await;
 }

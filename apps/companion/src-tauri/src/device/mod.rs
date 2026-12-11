@@ -597,10 +597,11 @@ impl UseWrite {
     }
 
     /// The refusal for a write that renamed the new file into place and then failed to make its
-    /// name durable.
-    fn failed_in_place(self, error: &impl std::fmt::Display) -> CommandError {
-        self.failed(&format!(
-            "{error}; the file was written, and a power loss may bring back the earlier one"
+    /// name durable: the file was written and is not proved, so these words do not say that the
+    /// file could not be changed, whatever the kind of write.
+    fn failed_in_place(error: &impl std::fmt::Display) -> CommandError {
+        CommandError::local_failure(format!(
+            "this computer could not prove that its saved choice of host is kept: {error}; the file was written, and a power loss may bring back the earlier one"
         ))
     }
 }
@@ -614,26 +615,6 @@ fn cleared(result: std::result::Result<(), PairingFailure>) -> Ended {
         Ok(()) => Ended::Cleared,
         Err(failure) => Ended::Refused(failed(&failure)),
     }
-}
-
-/// What a refused forget or choice answers once the file that keeps the host in use was to be put
-/// back as it was. A file that could not be put back is told, in the log and in the answer: it holds
-/// what the forget or the choice wrote, and the host that stays in use is not the one it names.
-fn told_if_not_put_back(mut refusal: CommandError, put_back: Result<bool>) -> CommandError {
-    let words = match put_back {
-        Ok(true) => return refusal,
-        Ok(false) => "the list of computers changed while it was put back".to_owned(),
-        Err(error) => error.message,
-    };
-    tracing::warn!(
-        %words,
-        "the file that keeps the host in use could not be put back after a change of it was refused"
-    );
-    refusal.message = format!(
-        "{}; and the saved choice of host could not be put back: {words}",
-        refusal.message
-    );
-    refusal
 }
 
 /// What an attempt is refused with while the file that keeps the host in use is not on disk.
@@ -1129,21 +1110,6 @@ impl Device {
         }
     }
 
-    /// Remembers the choice as the file that keeps the host in use holds it now, read with the list
-    /// of pairings: where either cannot be read the choice is not known, and `told` says why.
-    fn remember_what_stands(&self, told: &str) {
-        let now = match usefile::read(&self.use_file) {
-            UseRead::State(state) => match self.pairing.hosts.list() {
-                Ok(listed) => InUse::of(state.in_use.and_then(|mark| listed_as(&listed, mark))),
-                Err(_) => InUse::Unknown(told.to_owned()),
-            },
-            UseRead::Absent | UseRead::Old(_) | UseRead::Invalid(_) | UseRead::Unreadable(_) => {
-                InUse::Unknown(told.to_owned())
-            }
-        };
-        self.remember(now);
-    }
-
     /// Writes `state` as the file that keeps the host in use, only while the records still list
     /// exactly the pairings of `listed`, in that order, and remembers `in_use` as the pairing it
     /// names. The check and the write are made under the records' writer lock, so no record is
@@ -1205,7 +1171,7 @@ impl Device {
                 // The new file stands, and what the device remembers follows the file.
                 self.remember_in_use(in_use);
                 Err(UseWriteFailed {
-                    refusal: for_what.failed_in_place(&error),
+                    refusal: UseWrite::failed_in_place(&error),
                     in_place: true,
                 })
             }
@@ -1414,19 +1380,18 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the choice could not be kept, and then it is not made: a
-    /// choice the next run would not find is not one this run reports. A write that renamed the new
-    /// file into place and then failed to flush its folder leaves the new file there: where the
-    /// earlier file held a state it is put back, and a file that cannot be put back is told in the
-    /// failure; the remembered choice is then read from the file that stands.
+    /// Returns a local failure when the choice could not be kept, and then it is not made. A write
+    /// that renamed the new file into place and then failed to flush its folder is written and not
+    /// proved: it leaves the new file there, as it stands, and the failure says so. The earlier
+    /// file is not written again.
     pub fn use_host(&self, host: &PairedHost) -> Result<()> {
         let id = PairingId::of(host);
         // The pairings seen so far stay seen, and every listed pairing joins them: a choice in
         // force is never replaced by a pairing that was owed. A file that cannot be used is
         // replaced, which is its repair.
-        let (earlier, mut state) = match usefile::read(&self.use_file) {
-            UseRead::State(state) => (Some(state.clone()), state),
-            _ => (None, usefile::UseState::default()),
+        let mut state = match usefile::read(&self.use_file) {
+            UseRead::State(state) => state,
+            _ => usefile::UseState::default(),
         };
         let listed = self
             .pairing
@@ -1439,28 +1404,18 @@ impl Device {
                 .iter()
                 .map(|each| usefile::Mark::of(&PairingId::of(each))),
         );
-        if let Err(failure) = usefile::write(&self.use_file, &state) {
-            if !failure.in_place {
-                return Err(UseWrite::Choice.failed(&failure));
-            }
-            let refusal = UseWrite::Choice.failed_in_place(&failure);
-            let refusal = match earlier {
-                Some(earlier) => told_if_not_put_back(
-                    refusal,
-                    usefile::write(&self.use_file, &earlier)
-                        .map(|()| true)
-                        .map_err(|put_back| UseWrite::Choice.failed(&put_back)),
-                ),
-                None => refusal,
-            };
-            self.remember_what_stands(&refusal.message);
-            return Err(refusal);
+        let written = usefile::write(&self.use_file, &state);
+        if let Err(failure) = &written
+            && !failure.in_place
+        {
+            return Err(UseWrite::Choice.failed(failure));
         }
-        // The file is a state on disk now, which is all that a migration makes of it.
+        // The file is a state on disk now, which is all that a migration makes of it, and the
+        // device remembers the pairing that it names.
         *lock(&self.unmigrated) = None;
         *lock(&self.in_use) = InUse::Pairing(id);
         (self.changed)();
-        Ok(())
+        written.map_err(|failure| UseWrite::failed_in_place(&failure))
     }
 
     /// Whether this computer holds a record of being paired with `host`.
@@ -1520,11 +1475,11 @@ impl Device {
     /// # Errors
     ///
     /// Returns a local failure when the file could not be read or written or the records could not
-    /// be changed, and then nothing is removed and the host stays in use. A first write whose folder
-    /// could not be flushed after the rename leaves the new file in place: it is put back as it is
-    /// when the records refuse, and a file that cannot be put back is told in the failure. A write
-    /// of the records that failed before its rename is such a refusal too, whether or not the host
-    /// was listed.
+    /// be changed, and then no record is removed and the host stays listed. The first write is not
+    /// taken back: where it was made, the file stands as it left it, with no host in use where the
+    /// host was. A first write whose folder could not be flushed after the rename is written and
+    /// not proved. A write of the records that failed before its rename is such a refusal too,
+    /// whether or not the host was listed.
     pub fn forget_host(&self, host: DeviceId) -> Result<Option<CommandError>> {
         let listed = self
             .pairing
@@ -1565,7 +1520,7 @@ impl Device {
         let kept_in_use = if was_in_use { None } else { cached };
         // Whether the file holds `first` now: a first write that failed before the rename left it
         // as it was, and one that failed after the rename left the new file in place.
-        let mut written = false;
+        let mut first_stands = true;
         let mut refusal = None;
         if readable && first == before {
             // The file holds this state already, and an earlier write of it may have renamed it into
@@ -1576,14 +1531,14 @@ impl Device {
             }
         } else {
             match self.write_use_checked(&listed, &first, kept_in_use, UseWrite::Forget) {
-                Ok(true) => written = true,
+                Ok(true) => {}
                 Ok(false) => {
                     return Err(CommandError::refused(
                         "the list of computers changed while this one was forgotten: try again",
                     ));
                 }
                 Err(failure) => {
-                    written = failure.in_place;
+                    first_stands = failure.in_place;
                     refusal = Some(failure.refusal);
                 }
             }
@@ -1619,16 +1574,11 @@ impl Device {
             };
         }
         if let Some(refusal) = refusal {
-            // Nothing is removed, so the file goes back to what it held and the host stays in use.
-            let refusal = if written && readable {
-                told_if_not_put_back(
-                    refusal,
-                    self.write_use_if(&listed, &before, cached, UseWrite::Forget),
-                )
-            } else {
-                refusal
-            };
-            self.remember_what_stands(&refusal.message);
+            // No record is removed, and the file is not written again: it stands as the first
+            // write left it, and what the device remembers follows it.
+            if first_stands {
+                self.remember_in_use(kept_in_use);
+            }
             return Err(refusal);
         }
         if let Some(words) = not_known {
@@ -2098,44 +2048,5 @@ impl Device {
         // The attempt does not wait for it.
         self.resumed();
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A refused forget answers as it was refused while the file was put back, and says so when it
-    /// was not put back, whether the write failed or the list of computers had changed.
-    #[test]
-    fn a_refused_forget_tells_a_file_that_was_not_put_back() {
-        let refused =
-            CommandError::refused("this computer's pairing with that host changed: try again");
-        assert_eq!(
-            told_if_not_put_back(refused.clone(), Ok(true)),
-            refused,
-            "a file that was put back adds nothing"
-        );
-
-        let failed = told_if_not_put_back(
-            refused.clone(),
-            Err(UseWrite::Forget.failed(&"the folder is full")),
-        );
-        assert!(
-            failed.message.starts_with(&refused.message)
-                && failed.message.contains("could not be put back")
-                && failed.message.contains("the folder is full"),
-            "the write's failure is told: {}",
-            failed.message
-        );
-
-        let changed = told_if_not_put_back(refused.clone(), Ok(false));
-        assert!(
-            changed.message.starts_with(&refused.message)
-                && changed.message.contains("could not be put back")
-                && changed.message.contains("the list of computers changed"),
-            "a list that changed is told: {}",
-            changed.message
-        );
     }
 }
