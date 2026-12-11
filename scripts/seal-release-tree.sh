@@ -15,10 +15,15 @@
 #   2. `kr-release manifest`, `check` and `sign`: the manifest is made from the tree, the tree is
 #      held to what a release is, and the manifest is signed by each key;
 #   3. `kr-release verify` over the signed tree against <root.json>, as a host does;
-#   4. the tree is scanned for a private key;
-#   5. the tree is packed into <out>/<top directory>.tar.gz with no extended attributes, and
+#   4. `kr-release channel`: the root the release carries is not the root committed for the other
+#      kind's channel (a root that no channel commits, a run's own, is not judged);
+#   5. the tree is scanned for a private key;
+#   6. the tree is packed into <out>/<top directory>.tar.gz with no extended attributes, and
 #      <out>/SHA256SUMS names that one archive;
-#   6. the archive is checked the way a host stages one, and scanned for a private key.
+#   7. the archive is checked the way a host stages one, and scanned for a private key.
+#
+# `check` and `sign` also hold the tree to the kind of release its checkout makes: a production tree
+# holds no key identifier of the tester catalogue root, and a tester tree's controller holds them.
 #
 # The release workflows run it with a root and keys that the run made, to prove the path in every
 # run, and with the channel's own root and keys when a release is sealed. The script reads no
@@ -102,6 +107,7 @@ if ! cmp -s "$tree/share/update-root.json" "$root"; then
     echo "seal-release-tree: the root the release carries is not the root given" >&2
     exit 1
 fi
+"$kr_release" channel --tree "$tree" --checkout "$checkout" --target "$target"
 python3 -I "$here/check-release-secrets.py" scan "$tree"
 
 mkdir -p "$out"
