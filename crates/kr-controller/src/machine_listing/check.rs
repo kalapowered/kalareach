@@ -17,23 +17,26 @@ use crate::relay_leases::STANDING_RETRY;
 /// The identifier the check is published under.
 const ID: &str = "machine-listing";
 
-/// What the check examines.
-const TITLE: &str = "This computer is listed in your account";
+/// What the check examines: what the service last answered, and not what the account's list holds.
+const TITLE: &str = "Your account's list: the service's last answer";
 
 /// A day, in milliseconds.
 const DAY_MS: u64 = 86_400_000;
 
 /// A host with no account service to sign in at, or whose route to it is closed.
-const NO_SERVICE: &str =
-    "This computer reaches no account service, so it lists itself in no account.";
+const NO_SERVICE: &str = "This computer reaches no account service, so it does not list itself.";
 
 /// A host that holds no sign-in.
-const NOT_SIGNED_IN: &str =
-    "This computer is not signed in to an account, so it lists itself in none.";
+const NOT_SIGNED_IN: &str = "This computer is not signed in, so it does not list itself.";
+
+/// Said after [`NOT_SIGNED_IN`] while a row of the record remains: an ending of a sign-in waits to
+/// be told to the service.
+const ENDING_NOT_TOLD: &str = "The service is not told of the last sign-out yet. Until then this \
+                               computer can stay on your account's list.";
 
 /// A service whose offered list does not name the scope that lists computers.
-const NOT_OFFERED: &str =
-    "The account service does not list computers, so this computer is listed in no account.";
+const NOT_OFFERED: &str = "The account service does not offer a list of computers, so this \
+                           computer does not list itself.";
 
 /// A sign-in that has no answer from the service yet, or only an older sign-in's.
 const NO_ANSWER: &str = "This computer has no answer from the service about its listing yet.";
@@ -54,8 +57,8 @@ const SIGN_IN_REFUSED: &str =
 const NO_SCOPE: &str = "Not listed: the sign-in does not list this computer. Sign in again.";
 
 /// The check for this computer's listing, from the sign-in the host holds now (none when it is
-/// signed out), what the keeper has seen in this run, the record's row of that sign-in, and the
-/// time.
+/// signed out), what the keeper has seen in this run, the record's row of that sign-in, whether a
+/// row of the record remains while no sign-in is held, and the time.
 ///
 /// What the keeper saw counts only where it is of the sign-in held now. Otherwise the row of that
 /// sign-in speaks, which is how a restart is read. A row of another sign-in is never passed in.
@@ -64,10 +67,24 @@ pub fn check(
     present: Option<&str>,
     observed: &Observed,
     row: Option<&Row>,
+    ending_waits: bool,
     now_ms: u64,
 ) -> DoctorCheck {
     let Some(present) = present else {
-        return not_applicable(NOT_SIGNED_IN);
+        return if ending_waits {
+            DoctorCheck::new(
+                ID,
+                TITLE,
+                DoctorStatus::NotApplicable,
+                Sentence::new()
+                    .stated(NOT_SIGNED_IN)
+                    .stated(" ")
+                    .stated(ENDING_NOT_TOLD),
+                None,
+            )
+        } else {
+            not_applicable(NOT_SIGNED_IN)
+        };
     };
     let answer = if observed.sign_in.as_deref() == Some(present) {
         observed.last
@@ -160,6 +177,16 @@ mod tests {
 
     const NOW: u64 = 1_790_000_000_000;
 
+    /// The check of a host that has no row waiting for an ending to be told.
+    fn check(
+        present: Option<&str>,
+        observed: &Observed,
+        row: Option<&Row>,
+        now_ms: u64,
+    ) -> DoctorCheck {
+        super::check(present, observed, row, false, now_ms)
+    }
+
     fn row(last_result: Option<Confirmed>, accepted_ago_ms: Option<u64>) -> Row {
         Row {
             sign_in: "now".to_owned(),
@@ -189,7 +216,10 @@ mod tests {
 
     fn says(check: &DoctorCheck, status: DoctorStatus, words: &str) {
         assert_eq!(check.id(), "machine-listing");
-        assert_eq!(check.title(), "This computer is listed in your account");
+        assert_eq!(
+            check.title(),
+            "Your account's list: the service's last answer"
+        );
         assert_eq!(check.status, status);
         assert_eq!(check.detail(), words);
         assert_eq!(check.remedy(), None);
@@ -337,8 +367,8 @@ mod tests {
         says(
             &check,
             DoctorStatus::NotApplicable,
-            "The account service does not list computers, so this computer is listed in no \
-             account.",
+            "The account service does not offer a list of computers, so this computer does not \
+             list itself.",
         );
     }
 
@@ -348,7 +378,18 @@ mod tests {
         says(
             &check,
             DoctorStatus::NotApplicable,
-            "This computer is not signed in to an account, so it lists itself in none.",
+            "This computer is not signed in, so it does not list itself.",
+        );
+    }
+
+    #[test]
+    fn a_host_with_no_sign_in_that_owes_an_ending_says_the_service_is_not_told_yet() {
+        let check = super::check(None, &seen("earlier", Answer::Listed), None, true, NOW);
+        says(
+            &check,
+            DoctorStatus::NotApplicable,
+            "This computer is not signed in, so it does not list itself. The service is not told \
+             of the last sign-out yet. Until then this computer can stay on your account's list.",
         );
     }
 
@@ -357,7 +398,7 @@ mod tests {
         says(
             &unconfigured_check(),
             DoctorStatus::NotApplicable,
-            "This computer reaches no account service, so it lists itself in no account.",
+            "This computer reaches no account service, so it does not list itself.",
         );
     }
 

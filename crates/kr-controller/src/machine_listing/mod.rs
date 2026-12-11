@@ -24,8 +24,8 @@
 //! the computer, so no timer runs after a success and nothing beats like a heartbeat; another try
 //! after [`STANDING_RETRY`] when the account is full, when the request failed or was cut, and when
 //! the service says the person must sign in; another after [`MIN_ASK_GAP`] when a sign-out
-//! cancelled the try; and nothing when the sign-in was not given the scope or the service does not
-//! offer it.
+//! cancelled the try or the configuration no longer names an account service; and nothing when the
+//! sign-in was not given the scope or the service does not offer it.
 //!
 //! # What it keeps
 //!
@@ -92,8 +92,8 @@ pub enum Answer {
     Failed,
     /// The service says the person has to sign this computer in again.
     SignInRefused,
-    /// A sign-out began and refused a token that would have started a refresh: the try has no
-    /// result.
+    /// A sign-out began and refused a token that would have started a refresh, or the
+    /// configuration no longer names an account service: the try has no result.
     Cancelled,
     /// The sign-in was not given the scope that lists this computer, and the service offers it.
     NoScope,
@@ -354,8 +354,10 @@ impl Shared {
     /// What a token that could not be had comes to.
     async fn after_no_token(&self, error: &ClientError) -> Answer {
         match error.code() {
-            // The leaving signal of a sign-out, or a change of the account under way.
-            ErrorCode::ResourceUnavailable => Answer::Cancelled,
+            // The leaving signal of a sign-out, a change of the account under way, or a
+            // configuration that no longer names an account service: the try has no result, and
+            // the record of the sign-in that is held still speaks.
+            ErrorCode::ResourceUnavailable | ErrorCode::HostNotConfigured => Answer::Cancelled,
             // The sign-in was not given the scope: the person mends it by signing in again, unless
             // the service has no such scope to give.
             ErrorCode::PermissionDenied => match self.account.offers_publish().await {
@@ -363,8 +365,6 @@ impl Shared {
                 Ok(false) => Answer::NotOffered,
                 Err(_) => Answer::Failed,
             },
-            // No account is signed in here, or this is not the account service.
-            ErrorCode::HostNotConfigured => Answer::NotOffered,
             _ => Answer::Failed,
         }
     }
@@ -481,7 +481,16 @@ impl Keeper {
         let present = mark.sign_in();
         // A record that cannot be read gives no row, and the check then has no answer to report.
         let row = present.and_then(|sign_in| self.shared.record.row_of(sign_in).ok().flatten());
-        check::check(present, &self.shared.observed(), row.as_ref(), now_ms)
+        // A row that remains while no sign-in is held is one whose ending the service is not told of.
+        let ending_waits =
+            present.is_none() && self.shared.record.first_sent_ms().ok().flatten().is_some();
+        check::check(
+            present,
+            &self.shared.observed(),
+            row.as_ref(),
+            ending_waits,
+            now_ms,
+        )
     }
 
     /// What `kr doctor` says of a host that has no keeper: its document names no managed service,

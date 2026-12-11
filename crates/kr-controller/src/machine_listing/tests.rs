@@ -1104,7 +1104,58 @@ async fn the_check_of_a_host_signed_out_is_not_applicable() {
     assert_eq!(check.status, DoctorStatus::NotApplicable);
     assert_eq!(
         check.detail(),
-        "This computer is not signed in to an account, so it lists itself in none."
+        "This computer is not signed in, so it does not list itself."
+    );
+}
+
+#[tokio::test]
+async fn the_check_of_a_host_signed_out_says_that_the_service_is_not_told_of_the_sign_out_yet() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("owed", "https://account.example", 1000)
+        .expect("a row");
+    let account = Account::holding(GrantMark::signed_out());
+    account.owes_an_ending_for("owed");
+    let rig = rig_with(account, Vec::new(), directory, record);
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::NotApplicable);
+    assert_eq!(
+        check.detail(),
+        "This computer is not signed in, so it does not list itself. The service is not told of \
+         the last sign-out yet. Until then this computer can stay on your account's list."
+    );
+}
+
+#[tokio::test]
+async fn a_configuration_that_names_no_account_service_leaves_the_record_to_speak() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("one", "https://account.example", 1000)
+        .expect("a row");
+    record
+        .confirmed("one", Confirmed::Listed, 1000)
+        .expect("a result");
+    let rig = rig_with(
+        Account::holding(GrantMark::of_sign_in("one")),
+        Vec::new(),
+        directory,
+        record,
+    );
+    // The managed origins were taken out of the configuration under the sign-in that is kept.
+    rig.account
+        .refuses_the_next_token(refused(ErrorCode::HostNotConfigured, None));
+    rig.run();
+    let (asked, _release) = within("a timed wait", rig.timer.next_wait()).await;
+    assert_eq!(asked, MIN_ASK_GAP, "the try has no result and asks again");
+    assert_eq!(rig.service.publishes(), 0);
+    assert_eq!(rig.keeper.observed(), Observed::default());
+    let check = rig.keeper.doctor_check(1000);
+    assert_eq!(check.status, DoctorStatus::Ok);
+    assert_eq!(
+        check.detail(),
+        "Listed in your account. The service last accepted this computer's listing today."
     );
 }
 
