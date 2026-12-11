@@ -66,7 +66,7 @@ export type Role = 'send' | 'stop'
  * A pointer press belongs to its own pointer: only that pointer's release or cancel ends it. `ended` says
  * that the press has just ended on this control, so the click that follows is its click, whatever pointer
  * that click names; a pointer's click that finds no such record commits nothing, and a click with no pointer
- * (a key, an assistive tool) that finds none begins when it comes. An ended press that gets no click is
+ * (a key, an assistive tool) that finds none begins at its own stamp. An ended press that gets no click is
  * dropped (see the record).
  */
 export interface Press {
@@ -206,10 +206,11 @@ export function SendControl({
   // and so is the control that takes the place at a later change: a second tap of a double tap that crosses
   // either is dropped. One kind of drawing has no settle: a letter that the person wrote in the field, which is
   // their own act (a 'y' and a tap on Send send). It makes the Send that it brings ready from the change, and it
-  // brings a Send that has stood since the mount ready from the letter, never earlier than the letter and never
-  // for a press that is already down. A Send that took the place at a later change keeps its settle through a
-  // letter, and Send appearing because a draft or a file arrived from elsewhere settles as any other change
-  // does, so a press meant for Stop sends no text that the person did not write here.
+  // brings a Send that has stood since the mount ready from the letter or from its own time, whichever is
+  // earlier (the smaller of the two), and never for a press that is already down. A Send that took the place at a
+  // later change keeps its settle through a letter, and Send appearing because a draft or a file arrived from
+  // elsewhere settles as any other change does, so a press meant for Stop sends no text that the person did not
+  // write here.
   const [mounted] = useState(() => performance.now())
   const readyFrom = useRef(mounted + SETTLE_MS)
   // One number for this mount. It grows at each change of role and at each change from live to off, so a
@@ -353,7 +354,7 @@ export function SendControl({
     // A click that a pointer made (its `detail` is above zero) is the click of the press whose end the record holds,
     // whatever pointer the click names: the order of events ties them, since the click follows the release at once and
     // the record goes with it. Engines and libraries name a pointer's click in different ways, so the name decides
-    // nothing. A key with its own record is judged by that record. An activation with no pointer (a key, an
+    // nothing. A key with its own record is judged by that record. An activation with no pointer and no key record (an
     // assistive tool: `detail` zero) is the person's own: it begins at its own stamp and reads no pointer's record.
     const counted = held !== null && held.ended && (held.by === 'key' || event.detail > 0) ? held : null
     // A pointer's click with no press behind it commits nothing, and says nothing: a press that began while the

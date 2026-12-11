@@ -212,8 +212,8 @@ export function useLongPress(options: LongPressOptions): LongPress {
   const swallowClick = useCallback(
     (click: MouseEvent): boolean => {
       // A click with `detail` zero is a person's own activation (a key, an assistive tool), no click of the press: it
-      // is not taken and leaves the mark. A key's own key-down has ended the mark before its click comes, so only an
-      // activation that no key began (an assistive tool's) finds the mark standing.
+      // is not taken and leaves the mark. A key-down that comes after the mark was set has ended it before the key's
+      // click, so such a click finds no mark; an activation that no key began (an assistive tool's) finds it standing.
       if (!owned.current || click.detail === 0) return false
       forgetMark()
       return true

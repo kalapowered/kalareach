@@ -644,7 +644,7 @@ describe("the phone's record of a press on Send or Stop", () => {
     expect(log.stopped).toEqual(['stop'])
   })
 
-  it('refuses the click of a press that began on Send and ended on Stop, though it names another finger: the role decides', () => {
+  it('refuses the click of a press that began on Send and ended on Stop, though it names another finger: the change of role decides', () => {
     const { log, stop } = pressedOnSendThenStop()
     fireEvent.pointerUp(stop, FINGER)
     fireEvent(stop, clickBy('touch', SECOND.pointerId))
@@ -1367,7 +1367,7 @@ describe("the phone's press that is judged at its begin", () => {
 
   // A named limit: a press whose role changed says its words at its release, and says them again at its click. The
   // refusal of a changed version speaks at the click only, so no third place says them.
-  it('says the words of a press whose role changed twice, once at its release and once at its click', () => {
+  it('says the words twice for a press whose role changed, once at its release and once at its click', () => {
     const { log, view } = stood(false)
     fireEvent(screen.getByRole('button', { name: 'Send' }), fingerAt('pointerdown', performance.now()))
     view.rerender(<Bare empty log={log} />)
