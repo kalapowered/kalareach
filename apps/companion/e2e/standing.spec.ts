@@ -409,7 +409,8 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
   }
 
   test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
-    // A screen tall enough for the stack in every engine; the case below holds what a phone's screen leaves.
+    // A screen tall enough for the stack in every engine; the case below holds what a phone's screen leaves. No case
+    // reads the list of earlier actions on a phone's screen at the largest text since this scene moved to a tall screen.
     const release = await refusedWithAHeldSend(page, { width: 390, height: 1200 })
     // Two notices stand, so the stack is closed to its row until the person opens it: the control that opens it comes
     // first, then the refusal's own control, and the person opens the session again: a new opening.
@@ -438,9 +439,9 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
   // A STATED LIMIT, held by a case (no room, no stack): at 320 by 720 at the largest text the foot takes the screen
   // while sending is held back and the opening is refused, so the sum of the floors cannot fit and the stack gives way
   // to nothing before the body's floor does. The stack has no height and is inert, nothing of it can be met by a
-  // finger (a hit at the centre of the closed row's control finds another part of the screen), and the fact of the
-  // held send stays in view at the composer, in the control that releases it.
-  test('gives the notices no room at 320 by 720 with the largest text, sending held back and a refused opening, and keeps the held send in view', async ({
+  // finger (a hit at the centre of the closed row's control finds another part of the screen), and the control that
+  // releases the held send lies inside the window, where a hit at its centre finds it.
+  test('gives the notices no room at 320 by 720 with the largest text, sending held back and a refused opening, and the control that releases the held send is inside the window and found by a hit at its centre', async ({
     page
   }) => {
     const release = await refusedWithAHeldSend(page, NARROW)
@@ -452,13 +453,26 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     expect(stands.stack?.height ?? 99, `the stack's height; ${said}`).toBeLessThan(1)
     expect(stands.inert, `what the stack holds is inert; ${said}`).toBe(true)
     expect(stands.hit, `a hit test at the centre of the closed row's control does not find it; ${said}`).not.toBe('the control')
-    // The fact of the held send is still in view at the composer: the control that releases it is drawn, with its words,
-    // in the foot (the composer and the group above its field).
+    // The control that releases the held send is drawn, with its words, in the foot (the composer and the group above
+    // its field), inside the window, and a hit test at its centre finds it.
     await expect(release).toBeVisible()
     await expect(release).toContainText('I checked; send anyway')
+    const reached = await release.evaluate((node) => {
+      const at = node.getBoundingClientRect()
+      const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+      return {
+        top: at.top,
+        bottom: at.bottom,
+        window: window.innerHeight,
+        found: hit !== null && node.contains(hit),
+        inFoot: node.closest('.m-composer, .m-session > .ms-above') !== null
+      }
+    })
+    expect(reached.inFoot, `the control that releases the held send stands in the composer; ${said}`).toBe(true)
     expect(
-      await release.evaluate((node) => node.closest('.m-composer, .m-session > .ms-above') !== null),
-      `the control that releases the held send stands in the composer; ${said}`
+      reached.top >= 0 && reached.bottom <= reached.window,
+      `the control that releases the held send lies from ${String(reached.top)} to ${String(reached.bottom)} px in a window of ${String(reached.window)} px; ${said}`
     ).toBe(true)
+    expect(reached.found, `a hit test at the centre of the control that releases the held send finds it; ${said}`).toBe(true)
   })
 })

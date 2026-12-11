@@ -47,6 +47,9 @@ const LARGE = PHONES[0]
 /** The largest text, as the cases of the stack set it. */
 const LARGEST = '312%'
 
+/** How long a picture waits for the page's animations to end. */
+const ANIMATION_END_MS = 5000
+
 /** The text sizes of the round's cases: the ordinary one, 150 per cent and the largest. */
 const SIZES = [
   ['the ordinary text size', '100%'],
@@ -256,7 +259,7 @@ async function leaveNoRoom(page: Page, name: string, instead: string): Promise<v
   const cap = await capOf(page)
   console.log(
     `BANNER-STACK-LIMIT ${name}: left 320 by 568 at the largest text, where the stack is ${String(read.height)} px tall ` +
-      `(its share is ${String(cap)} px of the session's ${String(read.pane)} px; one closed row with its gap would need ${String(read.row + read.gap)} px); ` +
+      `(its share is ${String(cap)} px of the session's ${String(read.pane)} px; the one notice, whole, with its gap, is ${String(read.row + read.gap)} px); ` +
       `the case runs on ${instead}`
   )
 }
@@ -450,7 +453,7 @@ async function stackOf(page: Page) {
       node.querySelector<HTMLElement>('.ms-banners-list > .banner:not([data-rest]) strong')
     const head = title?.getBoundingClientRect() ?? null
     const pane = document.querySelector('.m-session')?.getBoundingClientRect()
-    // The closed row: the first notice's box or the control's, whichever is taller; the gap under it is the end of the stack's content.
+    // The first notice's box or the control's, whichever is taller; the gap under it is the end of the stack's content.
     const first = title?.closest('.banner')?.getBoundingClientRect() ?? null
     const toggle = node.querySelector('.ms-banners-toggle')?.getBoundingClientRect() ?? null
     const row = Math.max(first?.height ?? 0, toggle?.height ?? 0)
@@ -802,7 +805,19 @@ test('at the largest text on 390 by 844 the open stack keeps to its share, scrol
     })
     .toBeLessThanOrEqual(1)
   // At the end the control of the last notice takes a tap: it is in the stack's box, and pressing it
-  // does what it says.
+  // does what it says. The boxes are read first, since a click scrolls its control into view by itself.
+  const dismiss = await stack.evaluate((node) => {
+    const control = Array.from(node.querySelectorAll('button')).find((each) => each.textContent === 'Dismiss')
+    if (control === undefined) return null
+    const box = node.getBoundingClientRect()
+    const at = control.getBoundingClientRect()
+    const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+    return { inside: at.height > 0 && at.top >= box.top - 1 && at.bottom <= box.bottom + 1, hit: hit === control }
+  })
+  expect(dismiss, 'Dismiss before the click: whole inside the stack, and what a hit test at its centre finds').toEqual({
+    inside: true,
+    hit: true
+  })
   await restartNotice(page).getByRole('button', { name: 'Dismiss' }).click()
   await expect(restartNotice(page)).toHaveCount(0)
 })
@@ -950,6 +965,8 @@ test('the stack that scrolls has a name and takes the focus, and says its notice
   await expect(region).toBeFocused()
   const said = await page.locator('.ms-banners [data-announcements] p').allTextContents()
   await expect(page.locator('.ms-banners [data-announcements]'), 'the one live region').toHaveCount(1)
+  expect(said.some((words) => words.includes('Not in contact with this host')), 'the notice of lost contact is said').toBe(true)
+  expect(said.some((words) => words.includes(TITLE)), "the restart's notice is said").toBe(true)
   expect(new Set(said).size, 'each notice said once').toBe(said.length)
 })
 
@@ -998,10 +1015,10 @@ async function answerOpensAsOwner(page: Page): Promise<void> {
 }
 
 // A session whose opening the host refused has one notice, and it is whole: its sentence, `Back` and `Try again` are
-// drawn at once, inside the stack, each is what a hit test at its centre finds, and one tap on `Try again` opens the
-// session again. No control of the stack stands between the person and the one act that helps.
+// drawn inside the stack, each is what a hit test at its centre finds, and one tap on `Try again` opens the session
+// again. No control of the stack stands between the person and `Try again`.
 for (const phone of PHONES) {
-  test(`a refused opening stands alone and whole, and Back and Try again are taken by one tap, on ${phone.label}`, async ({
+  test(`a refused opening stands alone and whole, Back and Try again are what a hit test at their centres finds, and one tap on Try again opens the session again, on ${phone.label}`, async ({
     page
   }) => {
     await openWithRefusedOpening(page, phone, '100%')
@@ -1181,7 +1198,25 @@ test('a notice over the output pane leaves the pane its room, and the output scr
  */
 async function picture(page: Page, name: string): Promise<void> {
   const file = `banner-stack-${name}-${test.info().project.name}`
-  await page.evaluate(() => Promise.all(document.getAnimations().map((each) => each.finished.catch(() => undefined))))
+  // The animations that have not ended when the bound strikes are named.
+  const unended = await page.evaluate(async (bound) => {
+    const running = document.getAnimations()
+    const ended = Promise.all(running.map((each) => each.finished.catch(() => undefined))).then(() => true)
+    const late = new Promise<boolean>((resolve) => {
+      window.setTimeout(() => {
+        resolve(false)
+      }, bound)
+    })
+    if (await Promise.race([ended, late])) return []
+    const nameOf = (each: Animation): string => {
+      const target = each.effect instanceof KeyframeEffect ? each.effect.target : null
+      const where = target === null ? 'no element' : `${target.tagName.toLowerCase()}.${target.getAttribute('class') ?? ''}`
+      const kind = 'animationName' in each ? String(each.animationName) : 'transitionProperty' in each ? String(each.transitionProperty) : 'animation'
+      return `${kind} on ${where}`
+    }
+    return running.filter((each) => each.playState !== 'finished').map(nameOf)
+  }, ANIMATION_END_MS)
+  expect(unended, 'the animations that had not ended when the picture was taken').toEqual([])
   const png: unknown = await page.screenshot({ path: screenshotPath(file) })
   if (!(png instanceof Uint8Array)) throw new Error('the screenshot is not a picture')
   if (env.KR_BANNER_PICTURES !== '1') return
