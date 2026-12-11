@@ -180,9 +180,10 @@
 
 /*
  * Under the terminal the composer is the dock, which is as tall as it is and never scrolls: the
- * terminal has all the rest, down to its floor. Where the screen cannot hold the floor and the dock,
- * the page scrolls rather than squeeze the dock into less room than it needs. The tray opens over
- * the terminal's foot, so it must not be clipped.
+ * terminal has all the rest. The parts give way in an order (mobile.css): the terminal's rows, then the
+ * group above the field's line, which scrolls; the field's line, the key row and the program's place
+ * never shrink below their content and never overlap. The tray opens over the terminal's foot, so it
+ * must not be clipped.
  */
 .m-session[data-pane='terminal'] > .m-composer.ms-composer {
   display: block;
@@ -191,78 +192,9 @@
   min-block-size: auto;
 }
 
-/*
- * While a keyboard covers the session, or the window is a phone's made short by one, the terminal
- * has the room above it: the view switch takes no room (it shows while a key has the focus on it, and
- * the dock's own control goes back to the conversation under a finger) and the dock lies against the
- * terminal. The gaps between the rows move into the rows themselves, so a row with nothing in it
- * takes no room. All of this holds only where the dock stands: a terminal pane without it (a share
- * with no live screen, a session not yet reached) has no control of its own to change the view, so it
- * keeps the view switch and the gaps between its rows.
- */
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) {
-  row-gap: 0;
-}
-
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .segmented:not(:has(:focus-visible)) {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) .ms-banners:not([data-count='0']) {
-  margin-block-end: var(--gap-3);
-}
-
-.m-session[data-keyboard][data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {
-  margin-block-start: var(--gap-3);
-}
-
+/* While a keyboard covers the session the dock lies against the terminal. */
 .m-session[data-keyboard][data-pane='terminal'] .ms-dock {
   padding-block-start: 0;
-}
-
-/* The reason beside the switch gives its line up while a keyboard is up; the switch's description still holds it. */
-.m-session[data-keyboard][data-pane='terminal'] .ms-control-reason {
-  display: none;
-}
-
-.m-session[data-keyboard][data-pane='terminal'] .ms-view-back {
-  display: inline-grid;
-}
-
-@media (max-height: 530px) and (max-width: 480px) {
-  .m-session[data-pane='terminal']:has(.ms-dock) {
-    row-gap: 0;
-  }
-
-  .m-session[data-pane='terminal']:has(.ms-dock) .segmented:not(:has(:focus-visible)) {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .m-session[data-pane='terminal']:has(.ms-dock) .ms-banners:not([data-count='0']) {
-    margin-block-end: var(--gap-3);
-  }
-
-  .m-session[data-pane='terminal']:has(.ms-dock) > .m-composer.ms-composer {
-    margin-block-start: var(--gap-3);
-  }
-
-  .m-session[data-pane='terminal'] .ms-dock {
-    padding-block-start: 0;
-  }
-
-  .m-session[data-pane='terminal'] .ms-view-back {
-    display: inline-grid;
-  }
 }
 
 /* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
@@ -430,7 +362,8 @@
   border: 0;
 }
 
-.m-session[data-pane='semantic'][data-composer='line'] .m-composer-line {
+.m-session[data-pane='semantic'][data-composer='line'] .m-composer-line,
+.m-session[data-pane='terminal'][data-composer='line'] .ms-compose .m-composer-line {
   order: 2;
   gap: var(--gap-1);
 }
@@ -439,13 +372,244 @@
   order: 1;
 }
 
+/*
+ * The composer's rows are one group. In the conversation the group takes no box of its own, so its rows stand in the
+ * foot as they always did. In the terminal view the foot holds the field's line and nothing else of it: what stands
+ * above the line is the group of the terminal view (`.ms-above`, below), which stands outside the foot and scrolls.
+ * It takes no room where it holds nothing.
+ */
+.ms-compose {
+  display: contents;
+}
+
+.m-session[data-pane='terminal'] .ms-compose {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--gap-2);
+  min-block-size: 0;
+}
+
+.m-session .ms-compose:empty {
+  display: none;
+}
+
+/*
+ * What stands above the field's line (the reasons sending is held back, the control that belongs to them, the earlier
+ * sends) is a group of its own, which takes no box wherever the composer is laid out as a whole, and in the terminal
+ * view is a part of the one group that scrolls.
+ */
+.ms-compose-above {
+  display: contents;
+}
+
+/*
+ * The conversation's short form: the group above the field's line is its own box, with a bound of a figure of the
+ * touch target's size, which scrolls inside itself. The words are whole at every text size and are reached by
+ * scrolling, never cut; the field's line and the state of the newest send stand under the box at their own height.
+ * Without the bound a reason is as tall as its words are many, and at the largest text it is taller than the window.
+ * A scroll that reaches the box's end does not carry on into the screen, and the ring of a control in the box is drawn
+ * inside the control, which the box's scrolling would cut at its edges.
+ */
+.m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-2);
+  max-block-size: calc(var(--target) * 1.75);
+  min-block-size: 0;
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
+}
+
+/*
+ * Where the window is tall, room is not short and the box is not what gives way: it has three targets, which holds a
+ * reason and the control that is the way past it whole at the ordinary text size, with no scroll. Below that height
+ * the bound is the one above.
+ */
+@media (min-height: 800px) {
+  .m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above {
+    max-block-size: calc(var(--target) * 3);
+  }
+}
+
+.m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above:empty {
+  display: none;
+}
+
+.m-session[data-pane='semantic'][data-composer='line'] .ms-compose-above .btn:focus-visible,
+.ms-above .btn:focus-visible {
+  outline-offset: -2px;
+}
+
+/*
+ * THE GROUP of the terminal view: what stands above the field's line, in this order in the page and on the screen,
+ * the status line, the draft's files, the reasons and the earlier sends, the state of the newest send. It is ONE scroll:
+ * nothing inside it has a bound or a scroll of its own, and it stands outside the foot, so the field's line, the keys
+ * and the program's place never scroll. It rests at its start (no code moves it, and a person's scroll stays where the
+ * person left it), so the first thing in it, the status line that is also the way to the conversation, is what shows.
+ * The room's order (mobile.css) gives it way down to one target, never to nothing. While it holds nothing it has no
+ * box in the foot's flow and only its live region stays in the page.
+ */
+.ms-above {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--gap-2);
+  /* It gives way before anything else of the body and the foot, and never below one target. */
+  flex: 0 1000000 auto;
+  min-block-size: var(--target);
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  /* The size of the short fade at a cut edge (below). */
+  --fade: calc(var(--target) / 3);
+}
+
+.ms-above::-webkit-scrollbar {
+  display: none;
+}
+
+/* Holding nothing that shows, the group has no box in the flow: its live region is all that stays in the page. */
+.ms-above:not(
+    :where(
+      .ms-above:has(> .ms-thin-row:not([data-empty])),
+      .ms-above:not([data-typing='program']):is(
+        :has(> .m-attachments),
+        :has(> .attachment-paths),
+        :has(> .attachment-path),
+        :has(> .ms-state),
+        :has(> .ms-compose-above > .ms-reason-line > :not(.visually-hidden)),
+        :has(> .ms-compose-above > .m-earlier),
+        :has(> .ms-compose-above > .m-hint:not(.ms-guidance, .visually-hidden))
+      ),
+      .m-session:not([data-composer='line']) .ms-above:not([data-typing='program']):has(> .ms-compose-above > .ms-guidance:not(.visually-hidden))
+    )
+  ) {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  min-block-size: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The host's statement opens the tray by a touch area that reaches past its line: the group's start leaves it room. */
+.ms-above:not([data-typing='program']):has(> .ms-thin-row .ms-thin-opener) {
+  padding-block-start: calc(var(--target) / 3);
+}
+
+/*
+ * While the program's field has the keyboard the group holds the status row alone, at its own height: the room that the
+ * keys and the program's place leave is the body's, and the row keeps its touch area, which a scroll box would cut.
+ */
+.m-session[data-typing='program'] .ms-above {
+  flex: none;
+  min-block-size: 0;
+  overflow: visible;
+}
+
+.m-session[data-typing='program'] .ms-above > :not(.ms-thin-row) {
+  display: none;
+}
+
+.m-session[data-typing='program'] .ms-above[data-cut] {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+/*
+ * A short fade where the group is cut off, at the start and at the end alike. It is a plain change of how much of the
+ * words shows and moves nothing, so it needs no reduced-motion form; under the more-contrast setting it is not drawn.
+ */
+.ms-above[data-cut] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--fade-before, 0px),
+    #000 calc(100% - var(--fade-after, 0px)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0,
+    #000 var(--fade-before, 0px),
+    #000 calc(100% - var(--fade-after, 0px)),
+    transparent 100%
+  );
+}
+
+.ms-above[data-cut~='before'] {
+  --fade-before: var(--fade);
+}
+
+.ms-above[data-cut~='after'] {
+  --fade-after: var(--fade);
+}
+
+@media (prefers-contrast: more) {
+  .ms-above[data-cut] {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
+
+/* With a keyboard up one of the field and the keys stands: the one whose field has the focus. */
+.m-session[data-typing='composer'] .ms-keyrow,
+.m-session[data-typing='program'] .ms-compose {
+  display: none;
+}
+
+/* While the field has the keyboard the dock draws nothing (the tray stands over it), so the foot's gap before it is taken back. */
+.m-session[data-pane='terminal'][data-typing='composer'] .ms-dock {
+  margin-block-start: calc(var(--foot-gap, 0px) * -1);
+}
+
+/*
+ * The place of the program's field: one pixel high whether the field is there or not, so that taking control moves
+ * nothing in the foot, and out of the page's lift (the page rests the foot on the keyboard by its layout). The field
+ * takes keys and shows nothing: what is being composed in it stands in the status line.
+ */
 .ms-program {
   position: relative;
+  block-size: 1px;
+  overflow: hidden;
+  /* It draws nothing, so the foot's gap before it is taken back: the place is one pixel under the part above it. */
+  margin-block-start: calc(var(--foot-gap, 0px) * -1);
+}
+
+.ms-program .m-program-keyboard {
+  display: block;
+}
+
+.m-composer .ms-program textarea {
+  /* A block, so that no line box of the surrounding text sets it lower than its place: WebKit set it 48 px lower at the largest text. */
+  display: block;
+  inline-size: 100%;
+  block-size: 1px;
+  min-block-size: 1px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  opacity: 0;
+}
+
+.m-composer .ms-program textarea:focus-visible {
+  outline: none;
+}
+
+/* The field shows nothing, so the screen that it types into shows that it has the keys: a ring inside its border. */
+.m-session:has(.ms-program textarea:focus-visible) .m-terminal {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* ---- Attach ---------------------------------------------------------------------------------- */
 
+/* A flex box, so that no line box of the surrounding text sets it taller than its button at the largest text. */
 .ms-attach {
+  display: flex;
   flex: none;
 }
 
@@ -467,8 +631,36 @@
   transform: scale(0.97);
 }
 
+/* The mark beside Send is a mark, not text: it takes the bars' cap, so the row of the field's controls stays one target high. */
+.ms-send-more {
+  font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
+  line-height: 1;
+}
+
 .ms-attach-button:disabled {
   color: var(--faint);
+}
+
+/* The opener of the whole composer is a mark, not text: at the largest text it stays a round target of the platform's size. */
+.ms-compose-more {
+  font-size: 14px;
+  line-height: 1;
+}
+
+/*
+ * While the whole form is shut, the opener carries the count of the draft's files under its mark: their cards stand
+ * in the whole form, and this is how the short form says that they are there. The count has the mark's own size, so
+ * the opener keeps its round target at every text size.
+ */
+.ms-compose-more[data-files] {
+  gap: 1px;
+}
+
+.ms-compose-count {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .ms-attach-button:focus-visible,
@@ -485,7 +677,37 @@
   border-radius: var(--radius-card, 16px);
   background: var(--raised, var(--surface));
   box-shadow: var(--shadow-sheet, var(--shadow));
-  animation: ms-rise var(--state) var(--ease-out);
+  /* It comes in over the surface duration and goes over the press duration: what the person did goes faster than what the system shows. */
+  animation: ms-rise var(--surface-in) var(--ease-out);
+  /* Where a drag lets go and the tray stays, it returns to its place over the press duration. */
+  transition: transform var(--press) var(--ease-out);
+}
+
+/* Shutting: it goes from where it is, which is where a drag left it. */
+.ms-tray[data-leaving] {
+  animation: ms-fall var(--press) var(--ease-out);
+  /* The tray stays where the fall ends until it is taken out of the page. */
+  animation-fill-mode: forwards;
+  pointer-events: none;
+}
+
+/* The grip at the tray's top edge: the one place a finger drags the tray down from. It takes the finger's own motion. */
+.ms-tray-grab {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-block-size: var(--gap-4);
+  background: var(--raised, var(--surface));
+  touch-action: none;
+}
+
+.ms-tray-grip {
+  inline-size: 36px;
+  block-size: 4px;
+  border-radius: 2px;
+  background: var(--line);
 }
 
 /* The attach choices stand in the sheet's body, one under the other. */
@@ -525,6 +747,16 @@
 .ms-stop {
   border-color: var(--danger-line);
   color: var(--danger);
+}
+
+/*
+ * The word of the slot's control grows with the text up to the bars' cap and stays there, as the tab bar's and the
+ * status line's do: the row of the field's controls is one target high at every text size, and the field above it
+ * is what takes the larger text.
+ */
+.ms-send .ms-send-button,
+.ms-send .ms-stop {
+  font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
 }
 
 /*
@@ -636,20 +868,21 @@
 }
 
 /*
- * While a software keyboard covers part of the session, the keys and the switch keep their place and
- * the thin line gives way, all but the host's statement of what the view is and the link to a send that
- * is held or not known: while the view is not shown directly, that one line stays in view, since a person
- * can take control and type from here, and the link stays because a person who types to the program is
- * the one who needs to know where their message is.
+ * The status row: the one status line and, over it while a person composes, what they compose. Both lie in the one cell,
+ * so the row is as high as the line alone and a composition changes nothing in the foot, which the host sizes the
+ * terminal for.
  */
-.m-session[data-keyboard] .ms-thin:not(:has(.ms-thin-statement, .ms-thin-link)) {
-  display: none;
+.ms-thin-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
 }
 
-.m-session[data-keyboard] .ms-thin .ms-thin-line:not(.ms-thin-statement, .ms-thin-link) {
-  display: none;
+.ms-thin-row > * {
+  grid-area: 1 / 1;
 }
 
+/* The one status line: whichever of the facts it says, it stands in the same place whether or not a keyboard is up. */
 .ms-thin {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -660,7 +893,56 @@
   color: var(--muted);
 }
 
-/* Each line is one line; a line that is longer than the screen ends in an ellipsis. */
+/* What is composed hides the line's words from the eye and the finger; a screen reader still has them, unchanged. */
+.ms-thin-row[data-composing] > .ms-thin {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Words that stand in the row for the eye and are no part of its live line: what is composed, and why control ended. */
+.ms-thin-quiet {
+  align-self: start;
+  min-inline-size: 0;
+  margin: 0;
+  font-size: var(--text-caption, 0.8125rem);
+  color: var(--muted);
+}
+
+/* What is composed takes no height of its own: the row is as high as its line and its reserve, whatever is composed. */
+.ms-thin-quiet[data-quiet='composing'] {
+  block-size: 0;
+}
+
+/* Where no dock stands the row is the last thing in the body, under the view. */
+.ms-body > .ms-thin-row {
+  margin-block-start: var(--gap-2);
+}
+
+/* The words of a fact stand on one line, and a longer fact ends in an ellipsis: the tray holds the reason whole. */
+.ms-thin-words {
+  display: block;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * The host's own reason for the end of a control can be long, and the sentence that this session does not let a person
+ * type has no other place to be read whole: each takes two lines, and the switch's description holds the reason.
+ */
+.ms-thin-quiet[data-quiet='ended'] .ms-thin-words,
+.ms-thin[data-tier='cannot-type'] .ms-thin-words {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+/* A control of the line is one line; a line that is longer than the screen ends in an ellipsis. */
 .ms-thin-line {
   display: block;
   min-inline-size: 0;
@@ -708,13 +990,29 @@
   inset-block: min(0px, calc((100% - var(--target)) / 2));
 }
 
-/* The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area. */
+/*
+ * The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area.
+ * They wrap, whatever the line around them does, since the clamp ends the cut sentence in an ellipsis only at the end
+ * of a wrapped line.
+ */
 .ms-thin-opener-words {
-  display: block;
+  display: -webkit-box;
   min-inline-size: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  /* One line, and two where the text scale is two or more (the largest sizes), each cut with an ellipsis. */
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  -webkit-line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
+  line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
+}
+
+/* With a keyboard up the foot has the room of the keys and the program's field, so the statement keeps to one line at any size of text. */
+.m-session[data-keyboard] .ms-thin-opener-words {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
 }
 
 .ms-thin-opener:focus-visible {
@@ -728,8 +1026,14 @@
   border-radius: var(--radius-control, 12px);
 }
 
-/* Empty, the line takes no room and stays in the accessibility tree, so its words are announced when they come. */
-.ms-thin:empty {
+/* While the program's field has the focus the row keeps the height of a line, empty or not. */
+.ms-thin-row[data-reserved],
+.ms-thin-row[data-reserved] > .ms-thin {
+  min-block-size: calc(var(--text-caption, 0.8125rem) * 1.4);
+}
+
+/* Empty, the row takes no room and its line stays in the accessibility tree, so its words are announced when they come. */
+.ms-thin-row[data-empty] {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -737,68 +1041,52 @@
 }
 
 /*
- * The words take the room the controls leave, and never less than the longest word of the label. Where that
- * does not fit beside the controls, Stop and the switch stand under the words at the row's end, whole: no part
- * of the row lies over another.
+ * The reason, where the host gives one (why this device cannot type, or that control is asked for), is the
+ * switch's description: it is read with the switch and takes no room, because the status line says what a
+ * person reads first.
  */
-.ms-control {
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: var(--gap-3);
-  min-block-size: var(--target);
-}
-
-/* The way back to the conversation, drawn only where the view switch has no room. */
-.ms-view-back {
-  display: none;
-  flex: none;
-  place-items: center;
-  min-inline-size: var(--target);
-  min-block-size: var(--target);
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.ms-view-back:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.ms-control-words {
-  display: grid;
-  flex: 1 1 0;
-  min-inline-size: min-content;
-}
-
-.ms-control-label {
-  font-size: var(--text-body, 1rem);
-  font-weight: 600;
-  color: var(--text);
-}
-
-/* The reason takes the words' width and asks for none of its own: it is cut at their edge. */
 .ms-control-reason {
-  inline-size: 0;
-  min-inline-size: 100%;
-  overflow: hidden;
-  font-size: var(--text-caption, 0.8125rem);
-  color: var(--muted);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ms-control-reason:empty {
   display: none;
 }
 
-.ms-switch {
+/*
+ * The key row: the keys scroll sideways in their own part, and the control that opens the tray and
+ * the switch that takes control stand at its trailing end, whole in view at every width.
+ */
+.ms-keyrow {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-2);
+  min-inline-size: 0;
+}
+
+.ms-keyrow > .ms-keys-row {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+/*
+ * The switch with its caption under it, at the least width the caption needs. At the largest text size the caption goes
+ * and the cell is the switch's own width: the caption is 12 px at the most and would not fit in the row at 320 points.
+ * The switch keeps its spoken name, which is the caption's words. The size follows the system's text scale and reaches
+ * nothing at a scale of three or more, which only the largest size of the phone's own text reaches (a size that is not
+ * above zero, for a scale that is not below three).
+ */
+.ms-take {
+  display: grid;
   flex: none;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  min-inline-size: clamp(52px, calc((3 - var(--text-scale, 1)) * 1000px), 64px);
+  min-block-size: var(--target);
+}
+
+.ms-take-label {
+  font-size: clamp(0px, calc((3 - var(--text-scale, 1)) * 1000px), 12px);
+  line-height: 1.2;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
 /*
@@ -875,7 +1163,8 @@
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: var(--text-caption, 0.8125rem);
+  /* A key's label follows the text size up to 14 px: a word such as "ctrl" at a larger size is wider than its key. */
+  font-size: min(var(--text-caption, 0.8125rem), 14px);
   transition:
     background-color var(--press) var(--ease-out),
     transform var(--press) var(--ease-out);
@@ -919,6 +1208,11 @@
   overflow-y: auto;
 }
 
+/* Stop is the tray's first item, at its own size, while the agent offers it. */
+.ms-tray-stop {
+  display: flex;
+}
+
 .ms-tray-body {
   display: grid;
   gap: var(--gap-2);
@@ -957,9 +1251,21 @@
   }
 }
 
+@keyframes ms-fall {
+  to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ms-tray {
     animation-name: ms-fade;
+    transition-property: none;
+  }
+
+  .ms-tray[data-leaving] {
+    animation-name: ms-fade-out;
   }
 
   .ms-attach-button,
@@ -981,6 +1287,12 @@
 
     to {
       opacity: 1;
+    }
+  }
+
+  @keyframes ms-fade-out {
+    to {
+      opacity: 0;
     }
   }
 }

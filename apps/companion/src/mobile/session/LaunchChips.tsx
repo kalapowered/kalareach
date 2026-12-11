@@ -6,10 +6,11 @@
  * sideways where its controls are wider than the screen. A launch the host refuses is explained in a
  * message in passing, which does not depend on the row being there: a launch takes the row away.
  *
- * The terminal's room comes first. The row is an offer: while a software keyboard stands over the page
- * it is not drawn, on every phone, and where the window is a phone's made short it is not drawn when
- * the terminal with it would keep fewer rows than it must. It is not in the tree while it gives way,
- * and it is back when the keyboard goes or the room is.
+ * The terminal's room comes first. The row is an offer, and the first part of the foot to go: while a
+ * software keyboard stands over the page it is not drawn, on every phone, nor while the session is in
+ * its low-room state, and where the window is a phone's made short it is not drawn when the terminal
+ * with it would keep fewer rows than it must. It is not in the tree while it gives way, and it is back
+ * when the keyboard goes or the room is.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -81,6 +82,7 @@ function showThatMoreFollow(row: HTMLElement): void {
 export function LaunchChips({
   target,
   keyboardUp,
+  lowRoom,
   terminalRoom,
   ...input
 }: LaunchChipsInput & {
@@ -88,6 +90,8 @@ export function LaunchChips({
   readonly target: number
   /** Whether a software keyboard stands over the page. */
   readonly keyboardUp: boolean
+  /** Whether the session is in its low-room state, with no keyboard over it: the row is the first part of the foot to go. */
+  readonly lowRoom: boolean
   /** The terminal's room now, or nothing while it cannot be measured. */
   readonly terminalRoom: () => TerminalRoom | null
 }): ReactNode {
@@ -109,7 +113,7 @@ export function LaunchChips({
     const weigh = (): void => {
       const element = row.current
       screen.current = element?.closest<HTMLElement>('.m-session') ?? screen.current
-      if (!keyboardUp && !shortWindow()) {
+      if (!keyboardUp && !lowRoom && !shortWindow()) {
         setGives(false)
         return
       }
@@ -117,6 +121,7 @@ export function LaunchChips({
       const terminal = terminalRoom()
       const answer = rowGivesWay({
         keyboardUp,
+        lowRoom,
         standing: element !== null,
         room:
           terminal === null || terminal.rowHeight <= 0 || took.current <= 0
@@ -139,7 +144,7 @@ export function LaunchChips({
       watching?.disconnect()
       media?.removeEventListener('change', weigh)
     }
-  }, [wanted, gives, keyboardUp, terminalRoom])
+  }, [wanted, gives, keyboardUp, lowRoom, terminalRoom])
   // The session screen that a pressed control had the focus in, when the press took the row away.
   const owed = useRef<Element | null>(null)
   // A launch takes the whole row with it, the pressed control too, and the focus it held would fall to
