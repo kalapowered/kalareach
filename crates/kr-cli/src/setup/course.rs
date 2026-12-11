@@ -110,8 +110,9 @@ impl Course {
         // is judged as one: where it has work, the person turned it off only if the record holds a
         // half whose work is absent now. A boot start whose lingering failed is taken again, and
         // its lingering with it.
-        let boot_work =
-            wanted(Step::Boot) && wanted(Step::Linger) && login::boot_has_work(host, surface);
+        let boot_work = wanted(Step::Boot)
+            && wanted(Step::Linger)
+            && login::boot_has_work(host, surface, starting);
         let pair = if !boot_work {
             Part::Leaves
         } else if login::boot_pair_turned_off(host, surface, record) {

@@ -640,7 +640,7 @@ fn run_step(
         Step::Linger if nothing_started(host, results) => Outcome::NotNeeded,
         Step::Boot => login::boot_start(host, surface, go),
         Step::Linger => login::lingering(host, surface, go),
-        Step::Power => login::keep_awake(host, surface, go),
+        Step::Power => login::keep_awake(host, surface, no_identity(host, results), go),
     }
 }
 

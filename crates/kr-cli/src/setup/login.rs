@@ -139,13 +139,15 @@ fn linger_on(surface: &dyn Surface) -> bool {
 /// Whether the boot start has work here. It applies on Linux where a user service manager answers
 /// and the host keeps its keys in the owner-only directory; the work is the choice itself, or
 /// lingering where the choice stands. Where no host has started on this account its keys are not
-/// recorded yet and nothing is read: a computer with no desktop session is taken to start at boot.
-pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface) -> bool {
+/// recorded yet and nothing is read: a computer with no desktop session is taken to start at boot,
+/// but only where this run starts the host (`starting`), as the power step's work is. A run that
+/// starts none has no boot start to make: the later read would make the host's identity.
+pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface, starting: bool) -> bool {
     if host.macos {
         return false;
     }
     if matches!(host.environment, Environment::Absent) {
-        return !host.machine.desktop;
+        return starting && !host.machine.desktop;
     }
     let Some(boot) = read_boot(surface) else {
         return false;
@@ -318,10 +320,23 @@ fn power_work_in(ran: &Ran) -> bool {
     !ran.ok || power_declared(ran) == Some(false)
 }
 
-/// Keeps a computer with a battery awake on mains power, after the daemon runs.
-pub(super) fn keep_awake(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
+/// Keeps a computer with a battery awake on mains power, after the daemon runs. Where no identity is
+/// recorded (`no_identity`: nothing has started, here or in this run) nothing is read, since the read
+/// would make the identity.
+pub(super) fn keep_awake(
+    host: &Host,
+    surface: &dyn Surface,
+    no_identity: bool,
+    go: Option<Go>,
+) -> Outcome {
     if !host.machine.battery {
         return Outcome::NotNeeded;
+    }
+    if no_identity {
+        return Outcome::Pending(shown!(
+            "the host has not started, so the power setting was not read; run `{}` when it runs",
+            Call::PowerMains.retry()
+        ));
     }
     let ran = surface.invoke(&Call::PowerShow);
     if !ran.ok {

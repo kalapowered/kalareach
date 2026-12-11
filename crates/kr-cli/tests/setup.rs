@@ -6057,6 +6057,63 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
 }
 
 #[test]
+fn where_no_identity_stands_and_this_run_starts_no_host_nothing_is_read_and_no_line_promises_a_change()
+ {
+    let world = World::new();
+    let mut host = linux(&world, false, true);
+    host.environment = Environment::Absent;
+    let state_reads = |call: &Call| {
+        matches!(
+            call,
+            Call::StartupShow
+                | Call::LingerStatus
+                | Call::PowerShow
+                | Call::AccountShow
+                | Call::SkillStatus(_)
+        )
+    };
+    // The start is skipped, so no host starts in this run: a laptop that is a server has no line for
+    // the boot start or for staying awake, and no read of the host's state runs, since it would
+    // make the identity.
+    let stand = Stand::new().holding("keys-directory");
+    run_steps(&host, &skipping(&["start", "pair"]), &stand, false);
+    let said = stand.said();
+    for promise in ["keep this computer awake", "this computer starts"] {
+        assert!(
+            said.iter().all(|line| !line.contains(promise)),
+            "{promise}: {said:?}"
+        );
+    }
+    assert!(
+        !stand.calls().iter().any(state_reads),
+        "{:?}",
+        stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
+    );
+    let changes = stand.actions();
+    assert!(
+        !changes.iter().any(|call| matches!(
+            call,
+            Call::PowerMains | Call::StartupBoot | Call::LingerEnable
+        )),
+        "{changes:?}"
+    );
+    // The control: where the run starts the host, both lines stand and both steps run after it.
+    let stand = Stand::new().holding("keys-directory");
+    run_steps(&host, &skipping(&["pair"]), &stand, false);
+    let said = stand.said();
+    for promise in ["keep this computer awake", "each time this computer starts"] {
+        assert!(
+            said.iter().any(|line| line.contains(promise)),
+            "{promise}: {said:?}"
+        );
+    }
+    let changes = stand.actions();
+    for call in [Call::Restart, Call::PowerMains, Call::StartupBoot] {
+        assert!(changes.contains(&call), "{:?}: {changes:?}", call.retry());
+    }
+}
+
+#[test]
 fn a_status_that_cannot_be_read_changes_nothing() {
     let world = World::new();
     let host = world.with_everything();
