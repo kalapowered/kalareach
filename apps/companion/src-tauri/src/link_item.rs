@@ -893,20 +893,27 @@ mod tests {
     }
 
     /// Keeping an item again answers what its open stands in, so that a view of an item whose open
-    /// was taken says so and no other view does.
+    /// was taken says so and no other view does. The open reaches each state as an open does: the
+    /// claim starts the hand-off and stamps its start by this phone's clock, and the end of the
+    /// hand-off marks the open as taken.
     #[test]
     fn keeping_an_item_again_answers_the_state_of_its_open() {
         let desk = LinkDesk::default();
-        assert_eq!(
-            desk.keep(id_of(1), entry_in(Taken::Idle, 0)),
-            Ok(Taken::Idle)
-        );
-        desk.move_taken(id_of(1), Taken::Idle, Taken::Running);
+        let held = entry_in(Taken::Idle, 0);
+        let open = LinkItemOpenParams {
+            session_id: held.session_id,
+            question_id: id_of(1),
+            expected_revision: held.revision,
+            drawn: held.parsed.drawn(),
+        };
+        assert_eq!(desk.keep(id_of(1), held), Ok(Taken::Idle));
+        desk.claim(&open).expect("the open is claimed");
+        let mut claim = Claim::new(&desk, id_of(1));
         assert_eq!(
             desk.keep(id_of(1), entry_in(Taken::Idle, 0)),
             Ok(Taken::Running)
         );
-        desk.move_taken(id_of(1), Taken::Running, Taken::Consumed);
+        claim.consume();
         assert_eq!(
             desk.keep(id_of(1), entry_in(Taken::Idle, 0)),
             Ok(Taken::Consumed)
