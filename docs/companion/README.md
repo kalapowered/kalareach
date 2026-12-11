@@ -132,11 +132,13 @@ The commands that the host saves are drawn in a group of their own under the ins
 (see "Saved launch commands").
 Where the host does not serve the read, the screen says that starting something is not available
 on that host. Attaching, detaching, closing, file transfer, agents and the terminal work in both
-shells. The phone's session screen draws a start control for each offered agent while this device
-holds control, a managed shell's prompt is verified empty, no software keyboard stands and the
-window is not too short for the terminal's rows. The desktop's creation sheet shows the managed shell
-and the stock shell side by side before anything exists, and a stock shell is labelled in
-the session list, the session's header and settings, and the phone's list. A managed shell the host
+shells. When used on the phone, the session screen will draw a start control for each agent that is
+offered by the host, but only while this device has control over the session, the managed shell's
+prompt is verified to be empty, the system's software keyboard is not displayed, and the window's
+height is sufficient to fit the terminal's rows. On the desktop, the creation sheet will show the
+managed shell side by side with the stock shell before anything exists. A stock shell is labelled as
+such in the session list, in the session header and in the session settings, and in the list on the
+phone. A managed shell the host
 cannot qualify is refused with the host's reason; a stock shell is created only when the person
 chooses one. The sheet starts on the shell the host says it creates when nothing names one, which is
 the mode in the host's configuration and otherwise the managed shell, and it says which of the two
