@@ -322,6 +322,31 @@ describe('the row of agent controls', () => {
     expect(screen.getByTestId('said').textContent).not.toMatch(/Nothing was typed/)
   })
 
+  // A launch is one of two named exceptions to "not offered again after unknown": the row comes back
+  // once a read made after the launch has landed, whatever the launch ended as, and the next press
+  // goes out. One code and three values: only the member of the failure changes.
+  it.each(['refused', 'not_sent', 'unknown'] as const)(
+    'comes back after the read that follows a launch that ended as %s, and the next press goes out',
+    async (known) => {
+      const host = scripted()
+      draw(host.link)
+      fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+      await waitFor(() => {
+        expect(row()).toBeNull()
+      })
+      expect(host.pressed).toHaveLength(1)
+      const reads = host.reads.count
+      await act(async () => {
+        host.refuse(new FakeHostError('DRAFT_CONFLICT', 'The prompt moved.', known).toPayload())
+        await Promise.resolve()
+      })
+      // The read that the end of the launch asked for completes, and the prompt is ready again.
+      fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+      expect(host.reads.count).toBeGreaterThan(reads)
+      expect(host.pressed).toHaveLength(2)
+    }
+  )
+
   it('says why the read of the agents failed, once, where no row stands to say it', async () => {
     const host = scripted()
     const failing: LaunchLink = {

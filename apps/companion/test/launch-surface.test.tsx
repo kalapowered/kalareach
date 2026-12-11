@@ -341,6 +341,99 @@ describe('the buttons that start something', () => {
     expect(line.textContent).not.toMatch(/refused/)
   })
 
+  // A launch is one of two named exceptions to "not offered again after unknown": the buttons light
+  // again once a read that started after it lands, whatever it ended as, and the next press goes out.
+  // One code and three values: only the member of the first failure changes.
+  it.each(['refused', 'not_sent', 'unknown'] as const)(
+    'light again after the read that follows a launch that ended as %s, and the next press goes out',
+    async (known) => {
+      const person = userEvent.setup()
+      const { port, controls } = fakeHost()
+      let presses = 0
+      const failing: HostPort = {
+        ...port,
+        openTerminalView: async (sessionId, grid, listener, opening, anchor) => {
+          const view = await port.openTerminalView(sessionId, grid, listener, opening, anchor)
+          return {
+            ...view,
+            launch: (press) => {
+              presses += 1
+              return presses === 1
+                ? Promise.reject(new FakeHostError('EDITOR_BUSY', 'The terminal was busy.', known).toPayload())
+                : view.launch(press)
+            }
+          }
+        }
+      }
+      open(failing, 'terminal')
+      await takeControl(person)
+      const surface = await screen.findByTestId('launch-surface')
+      await waitFor(() => {
+        expect(within(surface).getByRole('button', { name: 'Claude Code' })).toBeEnabled()
+      })
+
+      const reads = controls.hold('launchSurface')
+      await person.click(within(surface).getByRole('button', { name: 'Claude Code' }))
+      await waitFor(() => {
+        expect(presses).toBe(1)
+      })
+      // The read that follows is the first to say anything of what the launch found.
+      await waitFor(() => {
+        expect(reads.count).toBeGreaterThan(0)
+      })
+      allDisabled()
+      await act(async () => {
+        reads.release()
+        await Promise.resolve()
+      })
+      await waitFor(allLit)
+
+      await person.click(within(screen.getByTestId('launch-surface')).getByRole('button', { name: 'Claude Code' }))
+      expect(await screen.findByText('Submitted the command for "Claude Code" at the prompt.')).toBeInTheDocument()
+      expect(presses).toBe(2)
+      expect(controls.launches).toHaveLength(1)
+    }
+  )
+
+  // The computer's fence refuses a launch that is made over a prompt that moved, and a refusal is told
+  // as one, after a launch of unknown outcome as after any other.
+  it('tells the computer’s refusal of the next launch as a refusal, after one that ended unknown', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    open(port, 'terminal')
+    await takeControl(person)
+    const surface = await screen.findByTestId('launch-surface')
+    await waitFor(() => {
+      expect(within(surface).getByRole('button', { name: 'Claude Code' })).toBeEnabled()
+    })
+
+    controls.refuseLaunches('OUTCOME_UNKNOWN', 'The reader could not confirm.')
+    const reads = controls.hold('launchSurface')
+    await person.click(within(surface).getByRole('button', { name: 'Claude Code' }))
+    expect(await screen.findByText(/could not confirm whether the launch was installed/)).toBeInTheDocument()
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    })
+    await act(async () => {
+      reads.release()
+      await Promise.resolve()
+    })
+    await waitFor(allLit)
+
+    controls.refuseLaunches('DRAFT_CONFLICT', 'The prompt holds text.')
+    const later = controls.hold('launchSurface')
+    await person.click(within(screen.getByTestId('launch-surface')).getByRole('button', { name: 'Claude Code' }))
+    expect(
+      await screen.findByText('The prompt changed before the launch was installed. Nothing was typed.')
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/could not confirm whether the launch was installed/)).toBeNull()
+    const line = screen.getByTestId('launch-stale')
+    expect(line).toHaveTextContent('The last launch was refused')
+    expect(line.textContent).not.toMatch(/could not confirm/)
+    later.release()
+    expect(controls.launches).toHaveLength(0)
+  })
+
   // A button is advice from a read, and a refusal says the advice was wrong. A read that answered
   // while the press waited was started before the refusal, so it says nothing of what the refusal
   // found: the buttons stay disabled until a read that started after it has landed.

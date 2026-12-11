@@ -14,7 +14,7 @@ import { AppProvider, type Place } from '../src/app/state'
 import { FakeHostError, fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
 import { receivedFailure } from '../src/host/tauri'
-import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
+import { CLOSE_UNKNOWN_WORDS, UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
 import { CommitButton } from '../src/components/ui'
 import { technicalWordText } from './technical-word-text'
 
@@ -690,9 +690,11 @@ describe('closing a session', () => {
 
   // What is known of a failed close decides the words: the computer's own words after its refusal or
   // a request that never left, and the page's words after an outcome of which nothing is known,
-  // which never say that the person may try again.
+  // which name the one way on. A close is a named exception to "not offered again after unknown":
+  // the button stays, the next press goes out, and the computer's refusal of a second close of a
+  // closed session is told as the refusal it is. One code and three values: only the member changes.
   for (const known of ['refused', 'not_sent', 'unknown'] as const) {
-    it(`says ${known === 'unknown' ? 'that nothing is known' : 'the failure’s own words'} where a close fails and the failure says ${known}`, async () => {
+    it(`says ${known === 'unknown' ? 'that nothing is known' : 'the failure’s own words'} where a close fails and the failure says ${known}, and sends the next press`, async () => {
       const { port } = fakeHost()
       let closes = 0
       render(
@@ -702,7 +704,9 @@ describe('closing a session', () => {
             sessionClose: () => {
               closes += 1
               return Promise.reject(
-                new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', known).toPayload()
+                closes === 1
+                  ? new FakeHostError('PERMISSION_DENIED', 'This device may not close that session.', known).toPayload()
+                  : new FakeHostError('SESSION_CLOSED', 'This session has ended.', 'refused').toPayload()
               )
             }
           }}
@@ -711,24 +715,71 @@ describe('closing a session', () => {
           <App />
         </AppProvider>
       )
-      await userEvent.click(await screen.findByTestId('close-session'))
-      const confirm = await screen.findByTestId('confirm-close')
       const person = userEvent.setup()
+      await person.click(await screen.findByTestId('close-session'))
+      const confirm = await screen.findByTestId('confirm-close')
       await person.pointer({ keys: '[MouseLeft>]', target: confirm })
       await person.pointer({ keys: '[/MouseLeft]', target: confirm })
 
       if (known === 'unknown') {
-        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        expect(await screen.findByText(CLOSE_UNKNOWN_WORDS)).toBeInTheDocument()
         expect(screen.queryByText(/This device may not close that session\./)).toBeNull()
       } else {
         expect(await screen.findByText(/This device may not close that session\./)).toBeInTheDocument()
-        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        expect(screen.queryByText(CLOSE_UNKNOWN_WORDS)).toBeNull()
       }
       expect(screen.queryByText(/The session is closed/)).toBeNull()
       expect(UNKNOWN_OUTCOME_WORDS).not.toMatch(/try again/i)
       expect(closes).toBe(1)
+
+      // The next press: the button is there, and the request goes out. The computer's refusal of it
+      // is told as a refusal, and is not the words of an unknown outcome.
+      await person.click(await screen.findByTestId('close-session'))
+      const again = await screen.findByTestId('confirm-close')
+      await person.pointer({ keys: '[MouseLeft>]', target: again })
+      await person.pointer({ keys: '[/MouseLeft]', target: again })
+      expect(await screen.findByText('This session has ended.')).toBeInTheDocument()
+      expect(screen.queryByText(CLOSE_UNKNOWN_WORDS)).toBeNull()
+      expect(closes).toBe(2)
     })
   }
+
+  // The answer form of the same: the host's answer carries only an action's identifier.
+  it('says that nothing is known where the answer to a close carries only its action, and sends the next press', async () => {
+    const { port } = fakeHost()
+    let closes = 0
+    render(
+      <AppProvider
+        port={{
+          ...port,
+          sessionClose: async (...asked) => {
+            closes += 1
+            const done = await port.sessionClose(...asked)
+            if (closes > 1) return done
+            return { receipt: null, value: null, action_id: 'c2000000-0000-4000-8000-000000000001' }
+          }
+        }}
+        initialPlace={{ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' }}
+      >
+        <App />
+      </AppProvider>
+    )
+    const person = userEvent.setup()
+    await person.click(await screen.findByTestId('close-session'))
+    const confirm = await screen.findByTestId('confirm-close')
+    await person.pointer({ keys: '[MouseLeft>]', target: confirm })
+    await person.pointer({ keys: '[/MouseLeft]', target: confirm })
+    expect(await screen.findByText(CLOSE_UNKNOWN_WORDS)).toBeInTheDocument()
+    expect(screen.queryByText(/The session is closed/)).toBeNull()
+    expect(closes).toBe(1)
+
+    // The next press goes out. This host takes it, so it is told as the close it is.
+    await person.click(await screen.findByTestId('close-session'))
+    const again = await screen.findByTestId('confirm-close')
+    await person.pointer({ keys: '[MouseLeft>]', target: again })
+    await person.pointer({ keys: '[/MouseLeft]', target: again })
+    expect(closes).toBe(2)
+  })
 })
 
 describe('the sheet', () => {

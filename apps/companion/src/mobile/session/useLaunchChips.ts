@@ -83,7 +83,9 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   const [inFlight, setInFlight] = useState(false)
   const pressing = useRef(false)
   // The newest read started when the last launch settled: no read numbered no higher says anything
-  // of what the launch found.
+  // of what the launch found. Whatever the launch ended as, a launch of unknown outcome included, the
+  // row is drawn again only after a read made since: one of two named exceptions to "not offered
+  // again after unknown", with the computer's fence as its evidence (`pressRefusal`).
   const [settledAfter, setSettledAfter] = useState<number | null>(null)
   const readSince = settledAfter === null || number > settledAfter
 

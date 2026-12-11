@@ -107,6 +107,23 @@ export const UNVERIFIED_WORDS: Readonly<Record<LaunchUnverifiedReason, string>> 
   changed_since_fence: 'The prompt changed since it was last checked.'
 }
 
+/*
+ * A launch is one of two named exceptions to "not offered again after unknown" (a close is the
+ * other, `CLOSE_UNKNOWN_WORDS`): it is offered again only after a NEW read of the prompt, which the
+ * launch surface and the phone's chips both wait for after every launch, whatever its end.
+ *
+ * The computer's own fence is the evidence that a second launch is safe once the prompt is read
+ * anew. The shell reader refuses a launch over typed text as `buffer_not_empty`, and a launch
+ * decided on an older read as `buffer_revision_mismatch` or a stale prompt generation; every one of
+ * them is `DRAFT_CONFLICT`, a definite refusal (`LaunchRejectionReason` in the shell integration's
+ * request contract, and `launch_requested` in `contract/fence.rs`, which carries the buffer revision
+ * the launch was decided against). The worker's read of the same fact offers no launch where the
+ * buffer holds text (`LaunchUnverified::BufferNotEmpty` in `launch_surface.rs`). So after a launch of
+ * unknown outcome the new read shows text, where the launch was installed, and no button is lit; or
+ * it shows an empty prompt, where it was not, and a button is. A press made over text anyway is the
+ * computer's refusal, and is told as one (`pressRefusal`).
+ */
+
 /**
  * What the page says of a launch the session refused or could not confirm.
  *

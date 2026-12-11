@@ -24,10 +24,10 @@ import {
 } from '../host/port'
 import {
   answeredState,
+  CLOSE_UNKNOWN_WORDS,
   outcomeMessage,
   outcomeOf,
-  outcomeTone,
-  UNKNOWN_OUTCOME_WORDS
+  outcomeTone
 } from '../model/receipts'
 import { readSemanticArchive } from '../model/exports'
 import { recorded, recordingExport } from '../model/recording'
@@ -288,17 +288,23 @@ export function Session({
             .sessionClose({ session_id: sessionId }, subject)
             .then((result) => {
               setClosing(false)
+              // A close is one of two named exceptions to "not offered again after unknown" (see
+              // `CLOSE_UNKNOWN_WORDS`): the button stays, and the words give the way on.
+              const state = answeredState(result)
               say(
-                outcomeMessage('The session is closed, and its history is kept', result),
+                state === 'unknown'
+                  ? CLOSE_UNKNOWN_WORDS
+                  : outcomeMessage('The session is closed, and its history is kept', result),
                 outcomeTone(result)
               )
-              if (answeredState(result) === 'applied') go({ view: 'sessions' })
+              if (state === 'applied') go({ view: 'sessions' })
             })
             .catch((error: unknown) => {
               setClosing(false)
-              // The request left with the call above: a failure of which nothing is known is said
-              // in the page's own words, which offer nothing again.
-              say(outcomeOf(error, true) === 'unknown' ? UNKNOWN_OUTCOME_WORDS : failureMessage(error), 'danger')
+              // The request left with the call above. A failure of which nothing is known says so,
+              // as an answer of which nothing is known does; the computer's refusal of a second
+              // close is told as the refusal it is.
+              say(outcomeOf(error, true) === 'unknown' ? CLOSE_UNKNOWN_WORDS : failureMessage(error), 'danger')
             })
         }}
       />

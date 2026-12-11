@@ -567,7 +567,7 @@ describe('a close that is never answered', () => {
       { timeout: 3000 }
     )
     expect(screen.getByTestId('said').textContent).toBe(
-      'Not known whether the session closed. The list shows it.'
+      'Not known if the session closed. Close it again.'
     )
     expect(closes).toHaveLength(1)
     // An answer that comes late changes nothing: it is not said again, and it leads nowhere.
@@ -576,9 +576,9 @@ describe('a close that is never answered', () => {
       await new Promise((resolve) => setTimeout(resolve, 100))
     })
     expect(screen.getByTestId('said').textContent).toBe(
-      'Not known whether the session closed. The list shows it.'
+      'Not known if the session closed. Close it again.'
     )
-    expect(spoken).toEqual(['Not known whether the session closed. The list shows it.'])
+    expect(spoken).toEqual(['Not known if the session closed. Close it again.'])
     expect(onClosed).not.toHaveBeenCalled()
     expect(closes).toHaveLength(1)
   })
@@ -787,7 +787,7 @@ describe('the question, while its sheet leaves', () => {
 })
 
 describe('a close that left and of which nobody knows what became', () => {
-  const UNKNOWN = 'Not known whether the session closed. The list shows it.'
+  const UNKNOWN = 'Not known if the session closed. Close it again.'
 
   it('goes the one way where the answer settles nothing: the sheet goes, one message, nothing sent again', async () => {
     const { closes, onClosed } = draw({
@@ -914,6 +914,102 @@ describe('a close that left and of which nobody knows what became', () => {
     expect(spoken).toEqual([])
     expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
     expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+})
+
+// A close is one of two named exceptions to "not offered again after unknown": the computer refuses
+// a second close of a closed session, and each press is a request of its own.
+describe('a second close, after a first that ended as each of the three values', () => {
+  const SESSION_ENDED = 'This session has ended.'
+
+  // One code and three values: only the member of the first failure changes. The sheet stays with
+  // its reason after a refusal and after a request that never left, and goes after one of unknown
+  // outcome, which says the way on; every case then presses the close again.
+  it.each([
+    ['refused', 'stays'],
+    ['not_sent', 'stays'],
+    ['unknown', 'goes']
+  ] as const)(
+    'goes out, and the computer’s refusal of it is told as a refusal, after a first that ended as %s',
+    async (outcome, sheet) => {
+      let presses = 0
+      const { closes, onClosed } = draw({
+        close: () => {
+          presses += 1
+          return Promise.reject(
+            presses === 1
+              ? new FakeHostError('UNAVAILABLE', 'The host went away.', outcome).toPayload()
+              : new FakeHostError('SESSION_CLOSED', SESSION_ENDED, 'refused').toPayload()
+          )
+        }
+      })
+      await ask()
+      fireEvent.click(screen.getByTestId('close-session-confirm'))
+      if (sheet === 'goes') {
+        await waitFor(
+          () => {
+            expect(screen.queryByText('Close this session?')).toBeNull()
+          },
+          { timeout: 3000 }
+        )
+        expect(spoken).toEqual(['Not known if the session closed. Close it again.'])
+        // The way on the words name: the actions are opened and the close is asked for again.
+        await ask()
+      } else {
+        await screen.findByTestId('close-session-refusal')
+        expect(spoken).toEqual([])
+      }
+      expect(closes).toHaveLength(1)
+
+      fireEvent.click(screen.getByTestId('close-session-confirm'))
+      await waitFor(() => {
+        expect(closes).toHaveLength(2)
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId('close-session-refusal')).toHaveTextContent(SESSION_ENDED)
+      })
+      expect(screen.getByTestId('close-session-refusal').textContent).not.toMatch(/Not known/)
+      expect(onClosed).not.toHaveBeenCalled()
+    }
+  )
+
+  // The answer form of the same: the host's answer carries only an action's identifier.
+  it('goes out, and the computer’s refusal of it is told as a refusal, after a first whose answer said nothing', async () => {
+    let answers = 0
+    const { closes, onClosed } = draw({
+      answer: (done) => {
+        answers += 1
+        if (answers === 1) {
+          return { receipt: null, value: null, action_id: 'c2000000-0000-4000-8000-000000000001' }
+        }
+        return {
+          ...done,
+          receipt: {
+            ...done.receipt,
+            state: 'refused',
+            error: { code: 'SESSION_CLOSED', message: 'this session has ended' }
+          }
+        } as unknown as Closed
+      }
+    })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(
+      () => {
+        expect(screen.queryByText('Close this session?')).toBeNull()
+      },
+      { timeout: 3000 }
+    )
+    expect(spoken).toEqual(['Not known if the session closed. Close it again.'])
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    await waitFor(() => {
+      expect(closes).toHaveLength(2)
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('close-session-refusal')).toHaveTextContent(SESSION_ENDED)
+    })
     expect(onClosed).not.toHaveBeenCalled()
   })
 })

@@ -104,7 +104,9 @@ export function LaunchSurface({
   // the buttons.
   if (generation === null && drawnAt !== null) setDrawnAt(null)
   else if (generation !== null && drawnAt === null) setDrawnAt(generation)
-  // Whether the newest answer was read after the last press settled.
+  // Whether the newest answer was read after the last press settled. Whatever the press ended as,
+  // `unconfirmed` included, a launch is offered again only after this: one of two named exceptions
+  // to "not offered again after unknown", with the computer's fence as its evidence (`pressRefusal`).
   const readSince = settled === null || number > settled.after
 
   if (reading === null || drawn === null) {

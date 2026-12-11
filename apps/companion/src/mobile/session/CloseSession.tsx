@@ -20,7 +20,13 @@ import {
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
 import { failureMessage, failureWords } from '../../host/port'
-import { answeredState, outcomeMessage, outcomeOf, type Answer } from '../../model/receipts'
+import {
+  answeredState,
+  CLOSE_UNKNOWN_WORDS,
+  outcomeMessage,
+  outcomeOf,
+  type Answer
+} from '../../model/receipts'
 import './close-session.css'
 
 /** The room a control has, in points, at the least. */
@@ -34,9 +40,6 @@ const LEFT_WORDS = 'Not closed. The screen was left.'
 
 /** What is said where nothing was sent: the session screen holds no opening, or the read of the session did not answer. */
 const NOT_CLOSED_WORDS = 'Not closed. Try again.'
-
-/** What is said where the host never answered a close: it may or may not have been done. */
-const UNKNOWN_WORDS = 'Not known whether the session closed. The list shows it.'
 
 /**
  * The way on that follows a refusal. It points at the controls of the question, so it is said inside
@@ -216,9 +219,13 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
     // says so, and nothing is sent again without the person. The time limit, an answer that is not yet
     // an outcome or settles nothing, and a failure after the request left that the phone cannot say
     // was refused or never sent all end here.
+    //
+    // A close is one of two named exceptions to "not offered again after unknown": it stays possible,
+    // and the words give the way on (`CLOSE_UNKNOWN_WORDS` holds the evidence). The second press makes
+    // a request of its own, and the computer refuses it as a refusal where the session is closed.
     const leftUnknown = (): void => {
       if (stillHere()) setOpen(false)
-      say(UNKNOWN_WORDS, 'neutral')
+      say(CLOSE_UNKNOWN_WORDS, 'neutral')
     }
     attempt.timer = setTimeout(() => {
       if (!end()) return

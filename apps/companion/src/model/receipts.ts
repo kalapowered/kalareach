@@ -309,6 +309,21 @@ export function isKnown(value: unknown): value is Known {
 export const UNKNOWN_OUTCOME_WORDS = 'Not known what became of that.'
 
 /**
+ * What the page says of a close of which nothing is known: the one act, with the launch, that stays
+ * possible after `unknown` (the launch is offered again only after a new read of the prompt).
+ *
+ * The evidence: each press of Close makes a request of its own (the close command passes no earlier
+ * action, so the second press is not a repeat of the first). The controller forwards a mutation for a
+ * session whose worker is gone as `ControllerError::SessionClosed` (`forwarded_mutation` in
+ * `net/dispatch/forwarding.rs`), a definite code; where the closure is recorded the refusal is
+ * `SESSION_CLOSED`, otherwise `UNKNOWN_SESSION` (`closed_or` in `service/close.rs`). A close that was
+ * accepted and is still closing is accepted again the same way (`kr-worker` `service.rs`, the
+ * `closing` state). So a second close is never a second effect, and the computer's refusal of it is
+ * told as a refusal. The words give that one way on.
+ */
+export const CLOSE_UNKNOWN_WORDS = 'Not known if the session closed. Close it again.'
+
+/**
  * What is known of a request whose call failed with `failure`: the ONE reader of it.
  *
  * `sent` is whether the request had left with the call: a caller sets it where the act's own call
