@@ -2575,6 +2575,62 @@ async fn a_forget_stops_at_a_removal_that_ran_and_is_not_proved_and_not_at_one_t
     }
 }
 
+/// A stop is protected by the answer of its second call: where the second call proves the mark made
+/// (though the first was refused), and where it cannot prove it for the attempt that the first call
+/// proved marked. A removal that ran and whose proof failed is then the error it was, and the
+/// forget that orders the attempt's end goes on and the file is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_is_protected_by_its_second_mark_and_by_the_first_for_the_same_attempt() {
+    workers();
+    for first_mark_refused in [true, false] {
+        let data = tempfile::tempdir().expect("a directory");
+        let real = real_attempt(data.path()).await;
+        let hosts = &real.device.pairing().hosts;
+        if first_mark_refused {
+            hosts.fail_next_attempt_mark();
+        }
+        let first = hosts.hold_after_stop_mark();
+        let forgetting = tokio::spawn({
+            let device = Arc::clone(&real.device);
+            async move { device.order_forget().await.is_ok() }
+        });
+        assert!(
+            tokio::task::block_in_place(|| first.wait_reached(WATCHDOG)),
+            "the first call made its mark, or was refused it, and let the records' lock go"
+        );
+        let _refused_flush = if first_mark_refused {
+            // The second call makes its mark; only the clear's proof is refused after it.
+            let second = hosts.hold_after_stop_mark();
+            first.release();
+            assert!(
+                tokio::task::block_in_place(|| second.wait_reached(WATCHDOG)),
+                "the second call made its mark and let the records' lock go"
+            );
+            let refused = hosts.fail_folder_flush();
+            second.release();
+            refused
+        } else {
+            // The first call proved the mark: the second cannot prove it again.
+            let refused = hosts.fail_folder_flush();
+            first.release();
+            refused
+        };
+
+        let went_on = tokio::time::timeout(STOP_CASE, forgetting)
+            .await
+            .expect("the order answers within the case's bound")
+            .expect("the order ran");
+        assert!(
+            went_on,
+            "first mark refused: {first_mark_refused}: a stop that the second call or the first mark protects does not hold the forget back"
+        );
+        assert!(
+            matches!(hosts.waiting_attempt(), Ok(None)),
+            "first mark refused: {first_mark_refused}: the file is gone"
+        );
+    }
+}
+
 /// A start of the device again, while an attempt runs over a file that is marked, ends nothing:
 /// the attempt is a command's that came between the device's publication and its start, and the
 /// creation of its file replaces the mark.
