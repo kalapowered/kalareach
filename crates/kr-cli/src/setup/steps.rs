@@ -997,7 +997,10 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         match agent_status(surface, agent) {
             Connected::Yes => continue,
             Connected::Unread(why) => {
-                why.show(surface);
+                // The first read that failed shows what it wrote on its errors.
+                if unread_call.is_none() {
+                    why.show(surface);
+                }
                 unread_call.get_or_insert(Call::SkillStatus(agent));
                 continue;
             }
