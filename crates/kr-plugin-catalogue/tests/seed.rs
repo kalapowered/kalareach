@@ -2213,13 +2213,19 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
 /// The two agents' packages, which are all that a tester catalogue carries.
 const AGENT_IDS: [&str; 2] = ["kalareach/codex", "kalareach/claude-code"];
 
-/// What a seed under a tester root does with a bundle of the two agents' packages, whatever bundle
-/// it is: each package is installed, enabled, with an empty grant, and what is effective for it is
-/// the three capabilities that the default ceiling holds and that it asks for, and nothing else;
-/// the capability for an upstream action, which both ask for and the ceiling does not hold, is not
-/// effective, after the seed, after a restart and after the refused grants. A later grant of the
-/// launch is refused as the install's rule, and the owner's confirmed install does grant it.
-async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust) {
+/// The packages of both agents that the committed bundle holds, cut to a bundle of two, are seeded
+/// under a tester root named by the committed root's own keys: each package is installed, enabled,
+/// with an empty grant, and what is effective for it is the three capabilities that the default
+/// ceiling holds and that it asks for, and nothing else; the capability for an upstream action,
+/// which both ask for and the ceiling does not hold, is not effective, after the seed, after a
+/// restart and after the refused grants. A later grant of the launch is refused as the install's
+/// rule, and the owner's confirmed install does grant it.
+#[tokio::test]
+async fn the_two_agents_seed_with_no_grant_named_trust() {
+    let (lock, files) = support::committed_bundle_cut_to(&AGENT_IDS);
+    let trust = support::tester_trust_of_files(&files, &AGENT_IDS);
+    let bundle = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+        .expect("the committed bundle, cut to the two agents, is whole");
     let mut held: Vec<String> = bundle
         .packages()
         .iter()
@@ -2286,7 +2292,7 @@ async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust)
     let home = tempfile::tempdir().expect("a temporary directory");
     let mut catalogue = offline(home.path());
     catalogue.trust_as(trust.clone());
-    let outcome = catalogue.seed(bundle, environment(), budgets()).await;
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     assert!(
         catalogue
@@ -2299,7 +2305,7 @@ async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust)
 
     let mut restarted = offline(home.path());
     restarted.trust_as(trust.clone());
-    let outcome = restarted.seed(bundle, environment(), budgets()).await;
+    let outcome = restarted.seed(&bundle, environment(), budgets()).await;
     assert!(outcome.failure.is_none(), "{}", outcome.report());
     none_is_granted(&restarted, "after a restart");
 
@@ -2387,18 +2393,6 @@ async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust)
             "{launch} is effective for {agent} after the confirmed install"
         );
     }
-}
-
-/// The packages of both agents that the committed bundle holds, cut to a bundle of two, are seeded
-/// under a tester root named by the committed root's own keys: each holds no grant, and none of the
-/// launch, the approvals and the bridge is effective, after the seed and after a restart.
-#[tokio::test]
-async fn the_two_agents_seed_with_no_grant_named_trust() {
-    let (lock, files) = support::committed_bundle_cut_to(&AGENT_IDS);
-    let trust = support::tester_trust_of_files(&files, &AGENT_IDS);
-    let bundle = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
-        .expect("the committed bundle, cut to the two agents, is whole");
-    seeds_both_agents_with_no_grant(&bundle, &trust).await;
 }
 
 /// A package that asks for what an agent's does of the approval and the terminal, and for no
