@@ -399,6 +399,12 @@ impl LinkDesk {
 
     /// Takes the one open of an item, for the line the person was shown.
     fn claim(&self, params: &LinkItemOpenParams) -> Result<Kept, LinkRefusalKind> {
+        self.claim_at(params, Instant::now())
+    }
+
+    /// [`Self::claim`] with the start of the hand-off given: the claim sets it, in place of any start
+    /// that an earlier hand-off of the item left.
+    fn claim_at(&self, params: &LinkItemOpenParams, now: Instant) -> Result<Kept, LinkRefusalKind> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let held = kept
             .get_mut(&params.question_id)
@@ -413,7 +419,7 @@ impl LinkDesk {
             return Err(LinkRefusalKind::Busy);
         }
         held.taken = Taken::Running;
-        held.handed_at = Some(Instant::now());
+        held.handed_at = Some(now);
         Ok(held.clone())
     }
 
@@ -1042,6 +1048,67 @@ mod tests {
             taken_of(&desk, 1),
             Some(Taken::Running),
             "an open that runs is kept whatever the span since its start"
+        );
+    }
+
+    /// A claim after a hand-off that the platform did not take sets a new start: the age of the open
+    /// that is then taken counts from the second claim, and never from the first. The case gives both
+    /// claims their start and the sweeps their present, two minutes apart for the claims, and reads
+    /// no clock to go back from.
+    #[test]
+    fn a_claim_after_a_refused_hand_off_sets_a_new_start_for_the_age_of_the_open() {
+        let desk = LinkDesk::default();
+        let held = entry_in(Taken::Idle, 0);
+        let open = LinkItemOpenParams {
+            session_id: held.session_id,
+            question_id: id_of(1),
+            expected_revision: held.revision,
+            drawn: held.parsed.drawn(),
+        };
+        desk.keep(id_of(1), held).expect("the item is kept");
+        let first = Instant::now();
+        let second = first + MINUTE * 2;
+        desk.claim_at(&open, first)
+            .expect("the first open is claimed");
+        drop(Claim::new(&desk, id_of(1)));
+        assert_eq!(
+            taken_of(&desk, 1),
+            Some(Taken::Idle),
+            "a hand-off that the platform did not take frees the item"
+        );
+        desk.claim_at(&open, second)
+            .expect("the item is claimed again later");
+        Claim::new(&desk, id_of(1)).consume();
+        assert_eq!(
+            taken_of(&desk, 1),
+            Some(Taken::Consumed),
+            "the second hand-off was taken"
+        );
+        desk.keep_at(
+            id_of(2),
+            entry_in(Taken::Idle, 0),
+            first + KEPT_FOR + MINUTE,
+        )
+        .expect(
+            "a new item is kept, and the desk is swept a day and a minute after the first start",
+        );
+        assert_eq!(
+            taken_of(&desk, 1),
+            Some(Taken::Consumed),
+            "the age of a taken open counts from the claim that took it, not from an earlier one"
+        );
+        desk.keep_at(
+            id_of(3),
+            entry_in(Taken::Idle, 0),
+            second + KEPT_FOR + MINUTE,
+        )
+        .expect(
+            "a new item is kept, and the desk is swept a day and a minute after the second start",
+        );
+        assert_eq!(
+            taken_of(&desk, 1),
+            None,
+            "a taken open older than the day, from the claim that took it, is let go"
         );
     }
 
