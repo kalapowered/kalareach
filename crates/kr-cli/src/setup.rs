@@ -1166,6 +1166,54 @@ mod closing {
         }
     }
 
+    /// A mark that no boot result ends takes ready away and lists `kr host startup` once.
+    #[test]
+    fn a_mark_that_no_boot_result_ends_takes_ready_away_and_lists_the_startup_command_once() {
+        let marked = |boot: Outcome| {
+            vec![
+                (Step::Check, Outcome::Done),
+                (Step::Startup, Outcome::LeftToBoot),
+                (Step::Boot, boot),
+            ]
+        };
+        for boot in [Outcome::Done, Outcome::AlreadyDone] {
+            let results = marked(boot);
+            assert!(!super::plan::definition_unreported(&results));
+            assert_eq!(
+                said(&results),
+                ["", "KalaReach is ready. Type kr to start a session."]
+            );
+        }
+        let reports = Outcome::Pending(Words::plain(Shown::said("by hand")).about_the_definition());
+        assert!(!super::plan::definition_unreported(&marked(reports)));
+        for boot in [
+            Outcome::Skipped,
+            Outcome::Declined,
+            Outcome::NotNeeded,
+            Outcome::LeftOff(Words::plain(Shown::said("off"))),
+            Outcome::CouldNotRead(Words::plain(Shown::said("why"))),
+            Outcome::Blocked(Words::host_waiting()),
+            Outcome::Failed(Words::plain(Shown::said("it failed"))),
+            Outcome::Pending(Words::plain(Shown::said("later"))),
+        ] {
+            let results = marked(boot);
+            assert!(super::plan::definition_unreported(&results));
+            let said = said(&results);
+            assert!(
+                said.iter().all(|line| !line.contains("is ready")),
+                "{said:?}"
+            );
+            assert_eq!(said[1], "Not done yet. Run:", "{said:?}");
+            assert_eq!(
+                said.iter()
+                    .filter(|line| *line == "kr host startup")
+                    .count(),
+                1,
+                "{said:?}"
+            );
+        }
+    }
+
     /// A step that went on in part beside an act that failed fails the run, whatever its word, and
     /// its entry in the document says which act failed.
     #[test]

@@ -1051,7 +1051,7 @@ fn start_is_to_choose(surface: &dyn Surface) -> Result<Chosen, (Outcome, Unread)
 fn service_definition_is_not_right(at: &Setting<'_>, startup: &Ran) -> Outcome {
     let boot_runs = Course::of(at.host, at.plan).go(Step::Boot).is_some();
     if boot_runs && login::boot_takes_the_word(at, startup) {
-        Outcome::NotNeeded
+        Outcome::LeftToBoot
     } else {
         Outcome::Pending(Words::naming(
             shown!(

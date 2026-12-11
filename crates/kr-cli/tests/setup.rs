@@ -22,7 +22,8 @@ use kr_cli::setup::OPENING_PROMPT;
 use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{
-    Loaded, Outcome, Plan, Record, Step, Wrote, acted, next_commands as listed,
+    Loaded, Outcome, Plan, Record, Step, Wrote, acted, definition_unreported,
+    next_commands as listed,
 };
 use kr_cli::setup::start::{Machine, battery_from, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
@@ -101,6 +102,9 @@ struct Stand {
     linger_unread_after_the_first: bool,
     /// How many times lingering was read.
     linger_reads: Cell<usize>,
+    /// The status commands, by the same name, that answer one document to each read and the last
+    /// one for every read after it: `None` is a read that fails.
+    in_turn: RefCell<BTreeMap<&'static str, VecDeque<Option<&'static str>>>>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -182,7 +186,16 @@ impl Stand {
             identity_reads: Cell::new(0),
             linger_unread_after_the_first: false,
             linger_reads: Cell::new(0),
+            in_turn: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// A stand-in whose status command for `retry` answers these, one to each read.
+    fn answering_in_turn(self, retry: &'static str, answers: &[Option<&'static str>]) -> Self {
+        self.in_turn
+            .borrow_mut()
+            .insert(retry, answers.iter().copied().collect());
+        self
     }
 
     /// A stand-in whose read of lingering fails from the second read on.
@@ -477,6 +490,20 @@ impl Surface for Stand {
                     ..Ran::default()
                 };
             }
+        }
+        if status && let Some(answers) = self.in_turn.borrow_mut().get_mut(call.retry()) {
+            let next = if answers.len() > 1 {
+                answers.pop_front()
+            } else {
+                answers.front().copied()
+            };
+            return match next.flatten() {
+                Some(document) => self.answer(document.to_owned()),
+                None => Ran {
+                    errors: b"the system did not answer".to_vec(),
+                    ..Ran::default()
+                },
+            };
         }
         if status && let Some(errors) = self.unreadable.get(call.retry()) {
             return Ran {
@@ -7618,7 +7645,7 @@ fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
                 &mut Record::default(),
             );
             let found = outcome(&results, Step::Startup);
-            assert!(matches!(found, Outcome::NotNeeded), "{word}: {found:?}");
+            assert!(matches!(found, Outcome::LeftToBoot), "{word}: {found:?}");
             assert!(
                 !stand.actions().contains(&Call::StartupStandalone),
                 "{word}: {:?}",
@@ -7637,6 +7664,83 @@ fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
                 &["kr host startup --set service --boot", "kr host startup"]
             };
             assert_eq!(next_commands(&results), expected, "{word}");
+        }
+    }
+}
+
+#[test]
+fn a_definition_that_no_step_reports_is_a_mark_that_ends_the_run_not_ready_with_the_startup_command_once()
+ {
+    let world = World::new();
+    let enabled = written_startup(
+        "service",
+        Some(("directory", Manager::Answers)),
+        "changed",
+        true,
+    );
+    let disabled: &'static str = Box::leak(
+        enabled
+            .replace(r#""boot_enabled":true"#, r#""boot_enabled":false"#)
+            .into_boxed_str(),
+    );
+    let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
+    let off = r#"{"ok":true,"linger":"off","recorded":true}"#;
+    // The start document and the lingering status that each read of the run is answered, and
+    // whether the mark stands at the end.
+    let scenes = [
+        (
+            "the boot step reports the definition",
+            [Some(enabled), Some(enabled)],
+            [Some(on), Some(on)],
+            false,
+        ),
+        (
+            "the unit is disabled between the two reads",
+            [Some(enabled), Some(disabled)],
+            [Some(on), Some(on)],
+            true,
+        ),
+        (
+            "lingering is turned off between the two reads",
+            [Some(enabled), Some(enabled)],
+            [Some(on), Some(off)],
+            true,
+        ),
+        (
+            "the boot step cannot read lingering",
+            [Some(enabled), Some(enabled)],
+            [Some(on), None],
+            true,
+        ),
+    ];
+    for (name, start, linger, stands) in scenes {
+        let stand = Stand::new()
+            .answering_in_turn("kr host startup --set standalone", &start)
+            .answering_in_turn("kr host linger --enable", &linger);
+        let results = execute(
+            &linux(&world, false, false),
+            &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+            &stand,
+            &mut record_of(&["boot", "linger"]),
+        );
+        let found = outcome(&results, Step::Startup);
+        assert!(matches!(found, Outcome::LeftToBoot), "{name}: {found:?}");
+        assert!(
+            !stand.actions().contains(&Call::StartupBoot),
+            "{name}: {:?}",
+            stand.actions()
+        );
+        assert_eq!(
+            outcome(&results, Step::Boot).tells_the_definition(),
+            !stands,
+            "{name}: {results:?}"
+        );
+        assert_eq!(definition_unreported(&results), stands, "{name}");
+        let list = next_commands(&results);
+        let startup = list.iter().filter(|one| *one == "kr host startup").count();
+        assert_eq!(startup, 1, "{name}: {list:?}");
+        if stands {
+            assert_eq!(list[0], "kr host startup", "{name}: {list:?}");
         }
     }
 }
@@ -7894,7 +7998,7 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
             "{name}: {boot:?}"
         );
         if !start_reports {
-            assert!(matches!(start, Outcome::NotNeeded), "{name}: {start:?}");
+            assert!(matches!(start, Outcome::LeftToBoot), "{name}: {start:?}");
         }
         // The install runs only where the writer accepts it: keys in the directory, and a file
         // that the install cures.

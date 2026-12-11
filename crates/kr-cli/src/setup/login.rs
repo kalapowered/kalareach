@@ -478,7 +478,7 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
     };
     match late(&boot, at.before, linger) {
         Late::LeftOff(outcome) => outcome,
-        Late::ByHand(words) => Outcome::Pending(words),
+        Late::ByHand(words) => Outcome::Pending(words.about_the_definition()),
         Late::Stands => Outcome::AlreadyDone,
         Late::Install => act(surface, &Call::StartupBoot, go),
         Late::NoBootStart => Outcome::NotNeeded,

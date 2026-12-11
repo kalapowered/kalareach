@@ -136,6 +136,8 @@ pub struct Words {
     failed: bool,
     /// What the run's document adds for the step where the step line adds nothing: which act failed.
     entry: Option<Shown>,
+    /// Whether the words report what is wrong with the service definition's file.
+    definition: bool,
 }
 
 impl Words {
@@ -146,6 +148,7 @@ impl Words {
             changed: false,
             failed: false,
             entry: None,
+            definition: false,
         }
     }
 
@@ -207,6 +210,13 @@ impl Words {
         self
     }
 
+    /// These words as the report of what is wrong with the service definition's file.
+    #[must_use]
+    pub const fn about_the_definition(mut self) -> Self {
+        self.definition = true;
+        self
+    }
+
     /// Whether an act of the step failed while the step went on.
     #[must_use]
     pub const fn failed(&self) -> bool {
@@ -261,6 +271,9 @@ pub enum Outcome {
     Declined,
     /// The step had nothing to work on: it does not apply here.
     NotNeeded,
+    /// The start choice found a service definition that is not right and left its report to the boot
+    /// step: a mark that stands until the boot step's result reports the word or cures the file.
+    LeftToBoot,
     /// The person's own choice stands, and setup leaves it as it is.
     Kept,
     /// An earlier setup made this work and it is absent now: the run leaves it off. The words say
@@ -298,7 +311,7 @@ impl Outcome {
             Self::AlreadyDone => "already done",
             Self::Skipped => "skipped",
             Self::Declined => "declined",
-            Self::NotNeeded => "nothing to do",
+            Self::NotNeeded | Self::LeftToBoot => "nothing to do",
             Self::Kept => "kept",
             Self::LeftOff(_) => "left off",
             Self::CouldNotRead(_) => "could not read",
@@ -395,18 +408,51 @@ impl Outcome {
                 | Self::Failed(_)
         )
     }
+
+    /// Whether the outcome of the boot step reports the service definition's word or cures its file.
+    #[must_use]
+    pub const fn tells_the_definition(&self) -> bool {
+        match self {
+            Self::Done | Self::AlreadyDone => true,
+            Self::Pending(words) => words.definition,
+            _ => false,
+        }
+    }
+}
+
+/// Whether the mark of the start choice stands: it left a service definition's word to the boot
+/// step, and the boot step's result neither reports the word nor cures the file.
+#[must_use]
+pub fn definition_unreported(results: &[(Step, Outcome)]) -> bool {
+    let left = results
+        .iter()
+        .any(|(step, outcome)| *step == Step::Startup && matches!(outcome, Outcome::LeftToBoot));
+    left && !results
+        .iter()
+        .any(|(step, outcome)| *step == Step::Boot && outcome.tells_the_definition())
 }
 
 /// The closing's list of what to run: the commands of each unfinished step's outcome, in the steps'
 /// order, a command that several steps share once. It reads the outcomes' own commands and nothing
-/// else: a step that was left off, skipped or kept adds none.
+/// else: a step that was left off, skipped or kept adds none. A mark that stands adds `kr host
+/// startup` in the place of the start choice.
 #[must_use]
 pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<Shown> {
+    let marked = definition_unreported(results);
     let mut list: Vec<Shown> = Vec::new();
-    for (_, outcome) in results.iter().filter(|(_, outcome)| outcome.unfinished()) {
-        for command in outcome.words().map_or(&[][..], Words::next) {
-            if !list.contains(command) {
-                list.push(command.clone());
+    for (_, outcome) in results {
+        let commands = if outcome.unfinished() {
+            outcome
+                .words()
+                .map_or(Vec::new(), |words| words.next().to_vec())
+        } else if marked && matches!(outcome, Outcome::LeftToBoot) {
+            vec![Shown::said("kr host startup")]
+        } else {
+            Vec::new()
+        };
+        for command in commands {
+            if !list.contains(&command) {
+                list.push(command);
             }
         }
     }
