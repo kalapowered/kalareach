@@ -323,6 +323,32 @@ describe('a press on a tab', () => {
     fireEvent.pointerUp(tab, { ...AT, button: 2 })
     expect(onChange).not.toHaveBeenCalled()
   })
+
+  it('ends the earlier press, and the click that it was owed, at a press with another button', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    // The primary pointer presses again with its other button, before the click of the first press comes.
+    fireEvent.pointerDown(other, { ...AT, button: 2 })
+    // The first press owes no click now: this one is a click of its own.
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+    expect(onChange).toHaveBeenLastCalledWith('terminal')
+  })
+
+  it('chooses nothing at a second lift of the pointer after its lift', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    // The same pointer number is heard again, on the tab and on another one, before any click.
+    fireEvent.pointerUp(tab, AT)
+    fireEvent.pointerUp(other, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('a press whose lift no tab heard', () => {
@@ -458,7 +484,16 @@ describe('a click on a tab with no press before it', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 
-  it('chooses the tab with a detail after a press that was cancelled, as no lift gave the click away', () => {
+  it('chooses the tab at a click with a detail after a press that was neither lifted nor cancelled, as no lift gave the click away', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+
+  it('chooses the tab with a detail after a press that was cancelled', () => {
     const onChange = vi.fn()
     const { tab } = drawn(onChange)
     fireEvent.pointerDown(tab, AT)
