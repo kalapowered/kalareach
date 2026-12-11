@@ -26,6 +26,7 @@ import { MobileApp, type MobileBuild } from '../../src/mobile/MobileApp'
 import { openRow } from './open-row'
 import { AttachmentPicker } from '../../src/mobile/components/picker'
 import { Inbox } from './with-reader'
+import { stoodStill } from '../answers-stood-still'
 import { PURCHASE_WORDS } from '../purchase-words'
 import { TOUCH_TARGET, type MobilePlatform } from '../../src/mobile/platform'
 
@@ -132,9 +133,7 @@ describe('the inbox is the primary mobile surface (KR-REQ-13.01, 13.02)', () => 
     const allow = await screen.findByRole('button', { name: 'Allow once' })
     const state = () => controls.records.agentOf(MAIN_SESSION).resources[0]?.state
     // The answers take a press only after they have stood still: the press comes after the settle time.
-    await waitFor(() => {
-      expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-    })
+    await stoodStill()
 
     await person.pointer({ keys: '[MouseLeft>]', target: allow })
     expect(state()).toBe('pending')

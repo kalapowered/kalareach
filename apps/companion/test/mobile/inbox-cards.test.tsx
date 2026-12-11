@@ -17,6 +17,7 @@ import { kindOf } from '../../src/model/attention'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { Inbox } from './with-reader'
 import { KeptAnswers } from '../../src/views/Questions'
+import { stoodStill } from '../answers-stood-still'
 
 afterEach(() => {
   cleanup()
@@ -421,9 +422,7 @@ describe('answers kept on this device', () => {
       controls.questions.setReachable(false)
     })
     // The answer takes a press only after it has stood still.
-    await waitFor(() => {
-      expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-    })
+    await stoodStill()
     await userEvent.click(within(screen.getByTestId('needs-you-foot')).getByRole('button', { name: 'Send answer' }))
     await waitFor(() => {
       expect(document.querySelector('[data-testid="kept-answers"]')).not.toBeNull()

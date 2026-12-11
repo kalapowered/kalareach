@@ -19,6 +19,7 @@ import type { HostPort } from '../../src/host/port'
 import table from '../../src/mobile/approval-emphasis/answers.json'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { ApprovalRequests } from '../../src/views/Approvals'
+import { stoodStill } from '../answers-stood-still'
 
 afterEach(() => {
   cleanup()
@@ -201,13 +202,6 @@ async function openApproval(port: HostPort, unanswerable = false): Promise<HTMLE
   // The answers take a press only after they have stood still.
   await stoodStill()
   return approval
-}
-
-/** Waits until the sheet's answers take a press. */
-async function stoodStill(): Promise<void> {
-  await waitFor(() => {
-    expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  })
 }
 
 /** Has every read that happens while the page is shown happen now. */

@@ -19,6 +19,7 @@ import type { HostPort } from '../../src/host/port'
 import table from '../../src/mobile/approval-emphasis/answers.json'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { ANSWERS_SETTLE_MS } from '../../src/mobile/needs-you/settle'
+import { stoodStill } from '../answers-stood-still'
 
 afterEach(() => {
   cleanup()
@@ -158,13 +159,6 @@ function start(port: HostPort): void {
 
 function inFoot() {
   return within(screen.getByTestId('needs-you-foot'))
-}
-
-/** Waits (on the real clock) until the sheet's answers take a press. */
-async function stoodStill(): Promise<void> {
-  await waitFor(() => {
-    expect(screen.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
-  })
 }
 
 /** Waits until every answer of the foot is drawn and turned on. */
