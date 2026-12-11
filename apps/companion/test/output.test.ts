@@ -3,7 +3,7 @@
  * within its bound.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   atEnd,
@@ -61,8 +61,82 @@ describe('reading retained output as the text it printed (KR-REQ-13.15)', () => 
 
   it('leaves out the bytes of a character the window begins partway through', () => {
     const encoded = bytes('éa')
-    const [text] = textOfPages([page(10, encoded.subarray(1))])
+    const [text] = textOfPages([page(10, encoded.subarray(1))], true)
     expect(text).toBe('a')
+  })
+
+  it('begins the text after the first line end where the window does not begin where the output does', () => {
+    // The window begins three bytes into a return and an erase: the tail of the sequence, `K`, would
+    // be the first row, then the line that was cut.
+    const cutOff = [page(10, 'K\r\u001b[Khalf a line\r\nwhole line\r\n'), page(40, 'next\r\n')]
+    expect(textOfPages(cutOff, true)).toEqual(['K\nhalf a line\nwhole line\n', 'next\n'])
+    expect(textOfPages(cutOff, false)).toEqual(['half a line\nwhole line\n', 'next\n'])
+  })
+
+  it('shows a first page with no line end whole, whether or not the window begins where the output does', () => {
+    expect(textOfPages([page(10, 'one line, cut at both ends')], false)).toEqual(['one line, cut at both ends'])
+  })
+})
+
+describe('reading each page once (KR-REQ-13.15)', () => {
+  const spy = () => vi.spyOn(TextDecoder.prototype, 'decode')
+
+  it('reads only the page that comes in after the last', () => {
+    const decode = spy()
+    try {
+      const first = page(0, 'one\r\n')
+      const second = page(5, 'two\r\n')
+      textOfPages([first, second], true)
+      expect(decode).toHaveBeenCalledTimes(2)
+      decode.mockClear()
+      const third = page(10, 'three')
+      expect(textOfPages([first, second, third], true)).toEqual(['one\n', 'two\n', 'three'])
+      expect(decode).toHaveBeenCalledTimes(1)
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
+  it('reads only the page that comes in before the first, where nothing is left pending between them', () => {
+    const decode = spy()
+    try {
+      const first = page(6, 'one\r\n')
+      const second = page(11, 'two\r\n')
+      textOfPages([first, second], true)
+      decode.mockClear()
+      const before = page(0, 'zero\r\n')
+      expect(textOfPages([before, first, second], true)).toEqual(['zero\n', 'one\n', 'two\n'])
+      expect(decode).toHaveBeenCalledTimes(1)
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
+  it('reads again the pages whose start is not the state they were read in, and no more', () => {
+    const decode = spy()
+    try {
+      const first = page(6, 'one\r\n')
+      const second = page(11, 'two\r\n')
+      const third = page(16, 'three\r\n')
+      expect(textOfPages([first, second, third], true)).toEqual(['one\n', 'two\n', 'three\n'])
+      decode.mockClear()
+      // The page before ends in a return that has nothing after it yet: the first page now begins
+      // with a line end, and what it leaves is what the others were read from.
+      const before = page(0, 'zero\r')
+      expect(textOfPages([before, first, second, third], true)).toEqual(['zero', '\none\n', 'two\n', 'three\n'])
+      expect(decode).toHaveBeenCalledTimes(2)
+    } finally {
+      decode.mockRestore()
+    }
+  })
+
+  it('finishes a character that a page edge cuts, and shows nothing of one that ends the window', () => {
+    const encoded = bytes('aé€')
+    // The edge is after the first byte of the three of the euro sign.
+    const cut = page(0, encoded.subarray(0, 4))
+    const rest = page(4, encoded.subarray(4))
+    expect(textOfPages([cut, rest], true)).toEqual(['aé', '€'])
+    expect(textOfPages([cut], true)).toEqual(['aé'])
   })
 })
 
@@ -116,18 +190,21 @@ describe('a carriage return that follows a carriage return starts no line (KR-RE
   })
 
   it('keeps a pending return across the edge of a page', () => {
-    const texts = textOfPages([page(0, 'a\r'), page(2, '\r\nb'), page(5, '\rc\r'), page(8, '\u0000\r\nd')])
+    const texts = textOfPages([page(0, 'a\r'), page(2, '\r\nb'), page(5, '\rc\r'), page(8, '\u0000\r\nd')], true)
     expect(texts).toEqual(['a', '\nb', '\nc', '\nd'])
     expect(texts.join('')).toBe('a\nb\nc\nd')
   })
 
   it('keeps a pending return across a sequence that a page edge cuts in two', () => {
-    const texts = textOfPages([page(0, 'a\r\u001b['), page(4, 'K\r\u001b]0;ti'), page(12, 'tle\u0007\r\nb')])
+    const texts = textOfPages(
+      [page(0, 'a\r\u001b['), page(4, 'K\r\u001b]0;ti'), page(12, 'tle\u0007\r\nb')],
+      true
+    )
     expect(texts.join('')).toBe('a\nb')
   })
 
   it('breaks no line at the edge of a page where the bytes hold no line feed', () => {
-    const texts = textOfPages([page(0, 'abc'), page(3, 'def'), page(6, 'ghi\n')])
+    const texts = textOfPages([page(0, 'abc'), page(3, 'def'), page(6, 'ghi\n')], true)
     expect(texts).toEqual(['abc', 'def', 'ghi\n'])
     expect(texts.join('')).toBe('abcdefghi\n')
   })

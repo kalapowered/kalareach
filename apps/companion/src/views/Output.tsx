@@ -356,7 +356,6 @@ export function RetainedOutput({
           (!joins ||
             !fits ||
             answer.page.bytes.length === 0 ||
-            BigInt(answer.page.from) >= upTo ||
             now().pages[0]?.from !== first.from)
         ) {
           fill.over = true
@@ -392,8 +391,11 @@ export function RetainedOutput({
       fill.begun = true
       fill.under = token
     }
+    // The room asked for is what is left up to the oldest byte this device may reach, which can be
+    // less than a page, so that the fill does not stop a short page before the start.
     const upTo = BigInt(first.from)
-    const size = Number(upTo - max(0n, upTo - BigInt(pageBytes)))
+    const reach = max(max(0n, upTo - BigInt(pageBytes)), window.oldest === null ? 0n : BigInt(window.oldest))
+    const size = upTo > reach ? Number(upTo - reach) : 0
     if (fill.under !== token || !current()) {
       fill.over = true
       return false
@@ -557,7 +559,8 @@ export function RetainedOutput({
     else if (bottom < NEAR_EDGE_PX && !atEnd(window)) void readNewer()
   }
 
-  const texts = useMemo(() => textOfPages(output.pages), [output.pages])
+  const begins = reachedStart(output)
+  const texts = useMemo(() => textOfPages(output.pages, begins), [output.pages, begins])
   const loaded = output.pages.length > 0 || output.end !== null
   const empty = loaded && output.pages.length === 0
   const lost = output.gap !== null && (empty || reachedStart(output))
