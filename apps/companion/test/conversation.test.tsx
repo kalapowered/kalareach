@@ -22,7 +22,7 @@ import tieRefusals from '../../../tests/fixtures/tie-refusals.json'
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
 import { FakeHostError, fakeHost, type HeldReads } from '../src/host/fake'
-import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
+import { HELD_CONTROL_WORDS } from '../src/model/controls'
 import type { HostEvent, HostPort } from '../src/host/port'
 import { DraftBook } from '../src/model/draft-book'
 import { animationFrame } from '../src/model/frame'
@@ -803,7 +803,11 @@ describe("a package's control invokes its action on the session's worker (KR-REQ
         expect(calls).toHaveLength(1)
       })
       if (known === 'unknown') {
-        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeTruthy()
+        // The passing message and the disabled control say the same words: one way on, and no word of
+        // pressing it again.
+        expect((await screen.findAllByText(HELD_CONTROL_WORDS)).length).toBeGreaterThan(0)
+        expect(HELD_CONTROL_WORDS).toBe('Not known what it did. Check that before the next press.')
+        expect(HELD_CONTROL_WORDS).not.toMatch(/again/i)
         expect(screen.queryByText(/This device may not do that\./)).toBeNull()
         // The second press calls nothing: the control stays held for the life of the view, and it
         // cannot be pressed.
@@ -815,7 +819,7 @@ describe("a package's control invokes its action on the session's worker (KR-REQ
         expect(calls).toHaveLength(1)
       } else {
         expect(await screen.findByText(/This device may not do that\./)).toBeTruthy()
-        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        expect(screen.queryByText(HELD_CONTROL_WORDS)).toBeNull()
         await person.click(screen.getByRole('button', { name: 'Refresh' }))
         await waitFor(() => {
           expect(calls).toHaveLength(2)
@@ -851,7 +855,7 @@ describe("a package's control invokes its action on the session's worker (KR-REQ
       await waitFor(() => {
         expect(calls).toHaveLength(1)
       })
-      expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeTruthy()
+      expect((await screen.findAllByText(HELD_CONTROL_WORDS)).length).toBeGreaterThan(0)
       // The control cannot be pressed, and a press sends nothing; the other control is as it was.
       await waitFor(() => {
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()

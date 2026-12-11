@@ -303,10 +303,17 @@ export function isKnown(value: unknown): value is Known {
 }
 
 /**
- * What the page says of a request of which nothing is known. It offers nothing again: a retry
- * sentence would, and so the words of a failure are not used for it.
+ * What the page says of a prompt of which nothing is known: where the outcome shows. It offers
+ * nothing again: a retry sentence would, and so the words of a failure are not used for it.
  */
-export const UNKNOWN_OUTCOME_WORDS = 'Not known what became of that.'
+export const UNKNOWN_OUTCOME_WORDS = 'Not known if that was sent. The conversation shows it.'
+
+/**
+ * What the page says of an answer to an approval or a question of which nothing is known: the one
+ * way on, and where it is done. The agent asks in its own terminal too, so a request that still
+ * waits can be answered there; the list shows it only while it waits.
+ */
+export const ANSWER_UNKNOWN_WORDS = 'Not known if your answer arrived. If it still waits, answer it in the terminal.'
 
 /**
  * What the page says of a close of which nothing is known: the one act, with the launch, that stays

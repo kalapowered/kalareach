@@ -41,6 +41,7 @@ import { createPortal } from 'react-dom'
 
 import type { Frame } from '../../components/resting'
 import { Button, Sheet } from '../../components/ui'
+import { ANSWER_UNKNOWN_WORDS } from '../../model/receipts'
 import { prefersReducedMotion } from '../../motion'
 import { ApprovalRequests } from '../../views/Approvals'
 import { QuestionRequests } from '../../views/Questions'
@@ -56,13 +57,9 @@ import { useAnswerWatch } from './watch'
 /** What stands under a request while its answer is on its way. */
 const ON_ITS_WAY = 'Your answer is on its way.'
 
-/** What stands under a request whose answer the host cannot account for. */
-const MAY_HAVE_ARRIVED =
-  'Your answer may have reached the host. This request stays locked until the host confirms what happened.'
-
 /** What stands under a request whose answer is kept on this phone, and where it is reviewed. */
 const KEPT_HERE =
-  'A copy of your answer is kept on this phone. The host has not confirmed it. Review it under Answers kept on this device.'
+  'A copy of your answer is kept on this phone. Review it under Answers kept on this device.'
 
 /** What stands under a request that the host did not take the answer to. */
 const NOT_TAKEN = 'The host did not take your answer. You can answer again.'
@@ -76,7 +73,7 @@ const HOST_TOOK = 'The host took your answer.'
 /** The line for each state of an answer. */
 const WORDS: Record<LockState, string> = {
   sending: ON_ITS_WAY,
-  unsure: MAY_HAVE_ARRIVED,
+  unsure: ANSWER_UNKNOWN_WORDS,
   kept: KEPT_HERE,
   refused: NOT_TAKEN,
   discarded: COPY_GONE,

@@ -184,10 +184,11 @@ export interface Control {
 }
 
 /**
- * What a control says while its last press left nothing known of what it did: the one way on.
- * An action has no fence on the host, so pressing it again could run it twice.
+ * What a control says while its last press left nothing known of what it did: the one way on. An
+ * action has no fence on the host, so a second press could run it twice; the control stays off, and
+ * the person checks what it did first.
  */
-export const HELD_CONTROL_WORDS = 'Not known what it did. Check that before pressing again.'
+export const HELD_CONTROL_WORDS = 'Not known what it did. Check that before the next press.'
 
 /** Decides what to do with one control. */
 export function visibilityOf(control: Control, state: ControlState): Visibility {

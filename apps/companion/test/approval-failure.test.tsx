@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { AppProvider, useApp } from '../src/app/state'
 import { FakeHostError, fakeHost } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
-import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
+import { ANSWER_UNKNOWN_WORDS } from '../src/model/receipts'
 import { ApprovalRequests, type PinnedRequest } from '../src/views/Approvals'
 
 afterEach(() => {
@@ -120,6 +120,15 @@ function decisions(approval: HTMLElement): HTMLButtonElement[] {
   return Array.from(approval.querySelectorAll<HTMLButtonElement>('[data-option]'))
 }
 
+describe('the words of an answer of which nothing is known', () => {
+  it('say the one way on and where it is done, with no word of trying again and none of the host confirming', () => {
+    expect(ANSWER_UNKNOWN_WORDS).toBe(
+      'Not known if your answer arrived. If it still waits, answer it in the terminal.'
+    )
+    expect(ANSWER_UNKNOWN_WORDS).not.toMatch(/again|confirm/i)
+  })
+})
+
 describe("an approval in the phone's sheet whose answer failed", () => {
   for (const known of ['refused', 'not_sent', 'unknown'] as const) {
     it(`${known === 'unknown' ? 'settles the request as unsure and says that nothing is known' : 'frees the request and says the failure’s words'} where the failure says ${known}`, async () => {
@@ -144,11 +153,11 @@ describe("an approval in the phone's sheet whose answer failed", () => {
       // that never left free it for the next answer.
       expect(calls).toEqual([known === 'unknown' ? 'settled unsure' : 'unlock'])
       if (known === 'unknown') {
-        expect(screen.getByTestId('said')).toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+        expect(screen.getByTestId('said')).toHaveTextContent(ANSWER_UNKNOWN_WORDS)
         expect(screen.getByTestId('said')).not.toHaveTextContent(WORDS)
       } else {
         expect(screen.getByTestId('said')).toHaveTextContent(WORDS)
-        expect(screen.getByTestId('said')).not.toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+        expect(screen.getByTestId('said')).not.toHaveTextContent(ANSWER_UNKNOWN_WORDS)
       }
       expect(asked).toEqual(['approved'])
     })
@@ -173,6 +182,10 @@ describe("an approval in the phone's sheet whose answer failed", () => {
         expect(calls).toHaveLength(1)
       })
       expect(calls).toEqual(['settled unsure'])
+      // The answer form says what the failure form says: one line, with no word of trying again.
+      await waitFor(() => {
+        expect(screen.getByTestId('said')).toHaveTextContent(ANSWER_UNKNOWN_WORDS)
+      })
       expect(asked).toEqual(['approved'])
     })
   }
@@ -203,7 +216,7 @@ describe("an approval in the desktop's list whose answer failed", () => {
       })
 
       if (known === 'unknown') {
-        expect(screen.getByTestId('said')).toHaveTextContent(UNKNOWN_OUTCOME_WORDS)
+        expect(screen.getByTestId('said')).toHaveTextContent(ANSWER_UNKNOWN_WORDS)
         // The answer left a read behind it; the request is still listed by it, and still locked.
         const after = inspected.count
         await waitFor(() => {
@@ -249,6 +262,10 @@ describe("an approval in the desktop's list whose answer failed", () => {
       await userEvent.click(within(approval).getByRole('button', { name: 'Allow once' }))
       await waitFor(() => {
         expect(asked).toHaveLength(1)
+      })
+      // The answer form says what the failure form says: one line, with no word of trying again.
+      await waitFor(() => {
+        expect(screen.getByTestId('said')).toHaveTextContent(ANSWER_UNKNOWN_WORDS)
       })
       // The answer left a read behind it; the request is still listed by it, and still locked.
       const after = inspected.count
@@ -304,7 +321,7 @@ describe("an approval in the desktop's list whose answer failed", () => {
     await waitFor(() => {
       expect(asked).toEqual([resource])
     })
-    expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+    expect(await screen.findByText(ANSWER_UNKNOWN_WORDS)).toBeInTheDocument()
     await waitFor(() => {
       expect(
         screen.queryAllByTestId('approval').some((each) => each.getAttribute('data-resource') === resource)

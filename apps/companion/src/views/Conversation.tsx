@@ -84,6 +84,7 @@ import {
 } from '../model/conversation'
 import {
   controlStateOf,
+  HELD_CONTROL_WORDS,
   isRendered,
   readNodeKind,
   visibilityOf,
@@ -511,7 +512,7 @@ export function Conversation({
             say('The host did not take that. It is kept here.', 'danger')
           }
           if (outcome === 'unknown') {
-            say('The host could not confirm what became of that.', 'danger')
+            say(UNKNOWN_OUTCOME_WORDS, 'danger')
           }
           // A prompt the host has only accepted is not yet taken: it ends when a receipt says how.
           const final = sendOutcomeOf(outcome)
@@ -787,12 +788,12 @@ export function Conversation({
         return
       }
       if (heldControls.has(control.id)) {
-        say(UNKNOWN_OUTCOME_WORDS, 'danger')
+        say(HELD_CONTROL_WORDS, 'danger')
         return
       }
       const hold = () => {
         setHeldControls((held) => new Set(held).add(control.id))
-        say(UNKNOWN_OUTCOME_WORDS, 'danger')
+        say(HELD_CONTROL_WORDS, 'danger')
       }
       // The request leaves with the call, and not before: a refusal to build it above left nothing.
       port

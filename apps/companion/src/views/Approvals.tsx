@@ -44,6 +44,7 @@ import {
 } from '../model/agent'
 import { describeElapsed } from '../model/attention'
 import {
+  ANSWER_UNKNOWN_WORDS,
   answeredState,
   CHANNEL_ANSWER_LINE,
   CHANNEL_ANSWER_WORDS,
@@ -51,8 +52,7 @@ import {
   endsAsChannelEnd,
   outcomeMessage,
   outcomeOf,
-  outcomeTone,
-  UNKNOWN_OUTCOME_WORDS
+  outcomeTone
 } from '../model/receipts'
 
 /** How much of a request's original bytes is shown before the rest is counted instead. */
@@ -519,14 +519,19 @@ export function ApprovalRequests({
         else if (settled.action_id !== null) pin?.followed(id, settled.action_id, attempt)
         // The completion feedback waits for the host: what it answered, not what the network did.
         // An answer a channel took and the host's own word left unknown says so, and the
-        // connection stops counting it; a lost answer, and any other unknown outcome, say what the
-        // host could not confirm.
+        // connection stops counting it; a lost answer, and any other unknown outcome, say the one
+        // line of an answer of which nothing is known, as a failure of that kind does.
         if (endsAsChannelEnd(settled, request.channel)) {
           say(CHANNEL_ANSWER_WORDS, 'neutral')
           if (settled.action_id !== null) release(sessionId, settled.action_id)
           return
         }
-        say(outcomeMessage(`You chose “${decision.label}”`, settled), outcomeTone(settled))
+        say(
+          state === 'unknown'
+            ? ANSWER_UNKNOWN_WORDS
+            : outcomeMessage(`You chose “${decision.label}”`, settled),
+          outcomeTone(settled)
+        )
       })
       .catch((error: unknown) => {
         // The answer left with the call above. A failure of which nothing is known may have carried
@@ -536,7 +541,7 @@ export function ApprovalRequests({
         const unknown = outcomeOf(error, true) === 'unknown'
         if (unknown) holdUnsure(id)
         else pin?.unlock(id, attempt)
-        say(unknown ? UNKNOWN_OUTCOME_WORDS : failureMessage(error), 'danger')
+        say(unknown ? ANSWER_UNKNOWN_WORDS : failureMessage(error), 'danger')
       })
       .finally(() => {
         setAnswering(null)

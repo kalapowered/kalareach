@@ -50,7 +50,7 @@ describe('an answer a channel took', () => {
     const controls = start(0)
     await allow()
     expect(await screen.findByText(/does not confirm answers/)).toBeInTheDocument()
-    expect(screen.queryByText(/could not confirm what became of that/)).toBeNull()
+    expect(screen.queryByText(/Not known if your answer arrived/)).toBeNull()
     await waitFor(() => {
       expect(controls.releasedActions).toHaveLength(1)
     })
@@ -68,8 +68,10 @@ describe('an answer a channel took', () => {
     const controls = start(1)
     await allow()
     // Either words stand in the same place, so the wait ends the same way whatever the page says.
-    const words = await screen.findByText(/could not confirm what became of that|does not confirm answers/)
-    expect(words).toHaveTextContent('The host could not confirm what became of that.')
+    const words = await screen.findByText(/Not known if your answer arrived|does not confirm answers/)
+    expect(words).toHaveTextContent(
+      'Not known if your answer arrived. If it still waits, answer it in the terminal.'
+    )
     expect(screen.queryByText(/does not confirm answers/)).toBeNull()
     await act(async () => {
       await Promise.resolve()
@@ -280,10 +282,10 @@ describe('a typed upstream that took an answer and left its outcome unknown', ()
     )
     await allow()
     // Either words stand in the same place, so the wait ends the same way whatever the page says.
-    const words = await screen.findByText(
-      /could not confirm what became of that|does not confirm answers/
+    const words = await screen.findByText(/Not known if your answer arrived|does not confirm answers/)
+    expect(words).toHaveTextContent(
+      'Not known if your answer arrived. If it still waits, answer it in the terminal.'
     )
-    expect(words).toHaveTextContent('The host could not confirm what became of that.')
     expect(words.closest('.toast')?.querySelector('.danger-text')).not.toBeNull()
     await settle()
     // The host keeps a receipt for the answer, reading unknown, so a release the page started

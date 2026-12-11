@@ -34,7 +34,7 @@ import {
   type Watch
 } from '../host/port'
 import { ask } from '../mobile/model/call'
-import { outcomeOf, UNKNOWN_OUTCOME_WORDS } from '../model/receipts'
+import { ANSWER_UNKNOWN_WORDS, outcomeOf } from '../model/receipts'
 import {
   EMPTY_FORM,
   answerOf,
@@ -369,7 +369,7 @@ export function QuestionRequests({
         // The answer left with the call above. Only the computer's refusal is its word that the
         // question is over; a failure of which nothing is known may have carried the answer.
         const known = outcomeOf(error, true)
-        const words = known === 'unknown' ? UNKNOWN_OUTCOME_WORDS : refusalWords(error, failureMessage(error))
+        const words = known === 'unknown' ? ANSWER_UNKNOWN_WORDS : refusalWords(error, failureMessage(error))
         const code = failureCode(error)
         if (known === 'refused' && (code === 'QUESTION_RESOLVED' || code === 'QUESTION_EXPIRED')) {
           pin?.unlock(question.question_id, attempt)
@@ -991,7 +991,7 @@ export function KeptAnswers({
                   setUnsure((held) => new Set(held).add(each.question_id))
                   // The window's lock says that nothing is known, and never that the host took it.
                   sends?.unsure(each.session_id, each.question_id)
-                  say(UNKNOWN_OUTCOME_WORDS, 'danger')
+                  say(KEPT_UNSURE_WORDS, 'danger')
                   return
                 }
                 say(keptRefusalWords(error, failureMessage(error)), 'danger')

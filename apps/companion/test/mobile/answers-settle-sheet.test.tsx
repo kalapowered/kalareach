@@ -490,13 +490,11 @@ describe('the answers of the sheet after each cause that moves them', () => {
 })
 
 /** What stands under a request whose answer the host cannot account for. */
-const MAY_HAVE_ARRIVED =
-  'Your answer may have reached the host. This request stays locked until the host confirms what happened.'
+const MAY_HAVE_ARRIVED = 'Not known if your answer arrived. If it still waits, answer it in the terminal.'
 /** What stands under a request that the host did not take the answer to. */
 const NOT_TAKEN = 'The host did not take your answer. You can answer again.'
 /** What stands under a request whose answer is kept on the phone. */
-const KEPT_HERE =
-  'A copy of your answer is kept on this phone. The host has not confirmed it. Review it under Answers kept on this device.'
+const KEPT_HERE = 'A copy of your answer is kept on this phone. Review it under Answers kept on this device.'
 
 /** A keyboard comes and a press 1 ms short of the time is refused: its line stands, says so, and nothing is sent. */
 async function refusedByAMove(control: () => HTMLElement): Promise<void> {

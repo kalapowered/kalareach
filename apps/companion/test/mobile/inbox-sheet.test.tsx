@@ -39,10 +39,8 @@ const REVISED_WORDS = 'Which branch should the hotfix be cut from?'
 /** The item of a question that the main session waits on, beside its approval. */
 const MAIN_QUESTION = 'attention.pending_input|~main-session'
 const ON_ITS_WAY = 'Your answer is on its way.'
-const MAY_HAVE_ARRIVED =
-  'Your answer may have reached the host. This request stays locked until the host confirms what happened.'
-const KEPT_HERE =
-  'A copy of your answer is kept on this phone. The host has not confirmed it. Review it under Answers kept on this device.'
+const MAY_HAVE_ARRIVED = 'Not known if your answer arrived. If it still waits, answer it in the terminal.'
+const KEPT_HERE = 'A copy of your answer is kept on this phone. Review it under Answers kept on this device.'
 const NOT_TAKEN = 'The host did not take your answer. You can answer again.'
 const COPY_GONE = 'The saved copy is gone. The host still lists this request.'
 const HOST_TOOK = 'The host took your answer.'

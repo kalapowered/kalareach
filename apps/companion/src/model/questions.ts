@@ -165,10 +165,10 @@ export const HELD_WORDS =
 
 /**
  * What stands on a kept answer whose last send ended with nothing known of it. The copy can be
- * discarded; to send it again the list is opened anew, so that the earlier send is read and named.
+ * discarded; to send it, the list is reopened, so that the earlier send is read and named.
  */
 export const KEPT_UNSURE_WORDS =
-  'Not known if it was sent. Discard it, or open this list again to send it checked.'
+  'Not known if it was sent. Discard it, or reopen this list to send it checked.'
 
 /** Where a kept answer's question stands, in words that claim only what the worker said. */
 export function standingWords(standing: Standing): string {

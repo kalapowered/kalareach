@@ -23,7 +23,7 @@ import {
   landedWords,
   refusalWords
 } from '../src/model/questions'
-import { UNKNOWN_OUTCOME_WORDS } from '../src/model/receipts'
+import { ANSWER_UNKNOWN_WORDS } from '../src/model/receipts'
 
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
 
@@ -345,13 +345,13 @@ describe('an answer whose send failed', () => {
       await person.click(within(question).getByRole('button', { name: 'Send answer' }))
 
       if (known === 'unknown') {
-        expect(await within(question).findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        expect(await within(question).findByText(ANSWER_UNKNOWN_WORDS)).toBeInTheDocument()
         expect(within(question).queryByText(/The host store is full\./)).toBeNull()
         await settle()
         expect(within(question).getByRole('button', { name: 'Send answer' })).toBeDisabled()
       } else {
         expect(await within(question).findByText(/The host store is full\./)).toBeInTheDocument()
-        expect(within(question).queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        expect(within(question).queryByText(ANSWER_UNKNOWN_WORDS)).toBeNull()
         await settle()
         expect(within(question).getByRole('button', { name: 'Send answer' })).toBeEnabled()
       }
@@ -399,7 +399,13 @@ describe('an answer whose send failed', () => {
       await person.click(screen.getByRole('button', { name: 'Send it now' }))
 
       if (known === 'unknown') {
-        expect(await screen.findByText(UNKNOWN_OUTCOME_WORDS)).toBeInTheDocument()
+        // The passing message and the row's own line say the same words: one way on, and no word of
+        // the host confirming or of sending again.
+        expect((await screen.findAllByText(KEPT_UNSURE_WORDS)).length).toBeGreaterThan(0)
+        expect(KEPT_UNSURE_WORDS).toBe(
+          'Not known if it was sent. Discard it, or reopen this list to send it checked.'
+        )
+        expect(KEPT_UNSURE_WORDS).not.toMatch(/again|confirm/i)
         expect(screen.queryByText(/The host store is full\./)).toBeNull()
         await settle()
         expect(screen.getByRole('button', { name: 'Send it now' })).toBeDisabled()
@@ -415,7 +421,7 @@ describe('an answer whose send failed', () => {
         })
       } else {
         expect(await screen.findByText(/The host store is full\./)).toBeInTheDocument()
-        expect(screen.queryByText(UNKNOWN_OUTCOME_WORDS)).toBeNull()
+        expect(screen.queryByText(KEPT_UNSURE_WORDS)).toBeNull()
         await settle()
         expect(screen.getByRole('button', { name: 'Send it now' })).toBeEnabled()
       }
