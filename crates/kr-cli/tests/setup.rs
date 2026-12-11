@@ -7942,6 +7942,39 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
 }
 
 #[test]
+fn the_start_choice_reads_the_definition_only_for_a_service_start() {
+    let world = World::new();
+    let document = |controller: &str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"ok":true,"environment_id":"x","startup":{{"controller":{controller},"source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","definition_unestablished":"the service record cannot be read"}}}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let run = |controller: &str| {
+        let stand = Stand::new().replying("kr host startup --set standalone", document(controller));
+        let results = execute(
+            &world.with_everything(),
+            &only(&[Step::Startup], false),
+            &stand,
+            &mut Record::default(),
+        );
+        (outcome(&results, Step::Startup).clone(), stand)
+    };
+    // A service start beside a record that cannot be read: the step could not read.
+    let (service, _) = run(r#""service""#);
+    assert!(matches!(service, Outcome::CouldNotRead(_)), "{service:?}");
+    // A standalone start stands, and nothing chosen is the step's work: the service record is no
+    // part of either.
+    let (standalone, _) = run(r#""standalone""#);
+    assert!(matches!(standalone, Outcome::AlreadyDone), "{standalone:?}");
+    let (none, stand) = run("null");
+    assert!(matches!(none, Outcome::Done), "{none:?}");
+    assert!(stand.actions().contains(&Call::StartupStandalone));
+}
+
+#[test]
 fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
     let world = World::new();
     let host = world.with_everything();
