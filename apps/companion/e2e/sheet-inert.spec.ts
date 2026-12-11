@@ -651,19 +651,14 @@ for (const opener of OPENERS) {
       // a control of the page while the sheet is still going: nothing may have taken it from there.
       const state = await page.evaluate(async () => {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-        // Until the sheet says it is dismissed, then two frames more for what that sets going.
+        // Until the sheet says it is dismissed.
         await new Promise<void>((done) => {
           let frames = 30
           const next = (): void => {
             frames -= 1
             const dismissed = document.querySelector('[data-testid="sheet"]')?.getAttribute('data-open') === 'false'
-            if (dismissed || frames <= 0) {
-              requestAnimationFrame(() => {
-                requestAnimationFrame(() => {
-                  done()
-                })
-              })
-            } else requestAnimationFrame(next)
+            if (dismissed || frames <= 0) done()
+            else requestAnimationFrame(next)
           }
           requestAnimationFrame(next)
         })

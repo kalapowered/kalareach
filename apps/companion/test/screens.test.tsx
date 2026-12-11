@@ -745,7 +745,8 @@ describe('the sheet', () => {
     vi.stubGlobal('cancelAnimationFrame', () => undefined)
     try {
       start({ view: 'session', sessionId: SESSION_MAIN, pane: 'semantic' })
-      await userEvent.click(await screen.findByTestId('open-settings'))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      fireEvent.click(await screen.findByTestId('open-settings'))
       const sheet = await screen.findByTestId('sheet')
       // The first frame of a spring carries no time; the second advances it by one step, which
       // leaves the surface part way in and stops there because nothing else is handed out.
@@ -774,6 +775,7 @@ describe('the sheet', () => {
       expect(sheet).toHaveAttribute('data-presentation', 'here')
       expect(screen.getByTestId('sheet')).toBeInTheDocument()
     } finally {
+      vi.useRealTimers()
       vi.unstubAllGlobals()
     }
   })

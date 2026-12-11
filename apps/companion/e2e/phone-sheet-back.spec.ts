@@ -13,6 +13,7 @@
  * native code.
  */
 
+import { PRESENTATION_DEADLINE } from './bounds'
 import { expect, test, type Page } from './page-errors'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -93,7 +94,7 @@ for (const size of SIZES) {
       await openPlace(page, size)
       await openNewSession(page)
       await pressBack(page)
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
       await expect(page.getByTestId('new-session-control')).toBeVisible()
       expect(await leaves(page), 'a Back that closed a sheet leaves nothing').toBe(0)
@@ -103,7 +104,7 @@ for (const size of SIZES) {
       await openSession(page, size)
       await openActions(page)
       await pressBack(page)
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
       await expect(page.locator('.m-session')).toBeVisible()
       await expect(page.getByRole('button', { name: 'Session actions' })).toBeVisible()
       expect(await leaves(page), 'a Back that closed a sheet leaves nothing').toBe(0)
@@ -115,7 +116,7 @@ for (const size of SIZES) {
       await openPlace(page, size)
       await openNewSession(page)
       await page.getByRole('button', { name: 'Close new session' }).click()
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
       await pressBack(page)
       await expect.poll(() => leaves(page), { message: 'the Back is the place’s own: it leaves' }).toBe(1)
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
@@ -127,7 +128,7 @@ for (const size of SIZES) {
       await openSession(page, size)
       await openActions(page)
       await page.getByRole('button', { name: 'Dismiss the actions' }).click()
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
       await pressBack(page)
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
       expect(await leaves(page), 'the session’s own Back is not a leave').toBe(0)
@@ -147,7 +148,7 @@ for (const size of SIZES) {
       await expect(page.getByRole('button', { name: 'Close new session' })).toBeDisabled()
 
       await pressBack(page)
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
       await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sessions')
 
       // The answer comes after the person left the sheet: one message says it, the place stays, and
@@ -174,7 +175,7 @@ for (const size of SIZES) {
       await expect(page.getByRole('button', { name: 'Dismiss the question' })).toBeDisabled()
 
       await pressBack(page)
-      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: 3_000 })
+      await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
 
       // The answer comes after the person left the sheet: one message says the session closed.
       await page.evaluate(() => {
