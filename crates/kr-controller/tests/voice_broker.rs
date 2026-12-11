@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 
 use connect_proxy::ConnectProxy;
 use kr_client::services::account::{
-    AccountToken, Client, IssuedGrant, Redirect, RefreshToken, code_challenge, issuer_of,
+    AccountToken, Client, IssuedGrant, OFFERED_SCOPES_PATH, Redirect, RefreshToken, code_challenge,
+    issuer_of,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::envelope::{ActionTarget, ParamsValue};
@@ -1150,11 +1151,13 @@ async fn an_operator_signs_the_host_in_and_a_call_presents_the_account_it_signed
         ),
         "a stray answer does not end the sign-in"
     );
+    // The sign-in reads what the service offers before it shows its address, which exchanges nothing.
     assert!(
         broker
             .seen()
             .iter()
-            .all(|request| !request.path.starts_with("/auth/")),
+            .all(|request| !request.path.starts_with("/auth/")
+                || request.path == OFFERED_SCOPES_PATH),
         "nothing was exchanged for it"
     );
 
@@ -1730,11 +1733,13 @@ async fn a_sign_out_ends_the_sign_in_that_is_waiting() {
     })
     .await
     .expect("nothing listens for the browser any more");
+    // The sign-in reads what the service offers before it shows its address, which exchanges nothing.
     assert!(
         broker
             .seen()
             .iter()
-            .all(|request| !request.path.starts_with("/auth/")),
+            .all(|request| !request.path.starts_with("/auth/")
+                || request.path == OFFERED_SCOPES_PATH),
         "no code was exchanged"
     );
     host.stop().await;
