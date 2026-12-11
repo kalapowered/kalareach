@@ -174,12 +174,31 @@ export function AccountComputers({
     }
   }
 
-  // A view that has not been read, and a list that has not come back, draw nothing and say they are busy.
+  const signOut = (
+    <Button tone="quiet" data-testid="account-sign-out" onClick={account.signOut}>
+      Sign out
+    </Button>
+  )
+
+  // A view that has not been read, and a list that has not come back, draw nothing and say they are
+  // busy. A sign-in that stands still names the account and offers Sign out while the list waits.
   if (shown === null) {
+    const waiting = view?.state === 'signed_in' ? (view.name ?? view.email ?? 'Signed in') : null
     return (
       <main className="first-run-page" data-quiet="true" aria-busy="true" data-testid="account-computers-loading">
-        <div className="first-run-body" />
-        <div className="first-run-actions">{backControl}</div>
+        <div className="first-run-body">
+          {waiting === null ? null : (
+            <p className="first-run-note" data-testid="account-who">
+              {waiting}
+            </p>
+          )}
+        </div>
+        <div className="first-run-actions">
+          <div className="first-run-more">
+            {backControl}
+            {waiting === null ? null : signOut}
+          </div>
+        </div>
       </main>
     )
   }
@@ -199,11 +218,7 @@ export function AccountComputers({
           {shown.action}
           <div className="first-run-more">
             {backControl}
-            {who !== null ? (
-              <Button tone="quiet" data-testid="account-sign-out" onClick={account.signOut}>
-                Sign out
-              </Button>
-            ) : null}
+            {who !== null ? signOut : null}
           </div>
         </>
       }

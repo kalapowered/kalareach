@@ -307,22 +307,27 @@ describe('every state of the screen has one line and one way on, and Back', () =
     expect(screen.getByTestId('listed-pair-line')).toHaveTextContent('On that computer, run kr pair.')
   })
 
-  it('(9) names the account in every signed-in state, and Sign out returns to the first line', async () => {
-    const { controls } = start({ ...SIGNED_IN, name: 'Sam' }, listing([ROW]))
-    const user = await open()
-    await heading('Listed in your account')
-    expect(screen.getByTestId('account-who').textContent).toBe('Sam')
-    act(() => {
-      controls.account.setMachines({ state: 'not_offered' })
-    })
-    await user.click(screen.getByRole('button', { name: 'Back' }))
-    await user.click(await screen.findByTestId('see-computers'))
-    await heading('This service does not list computers.')
-    expect(screen.getByTestId('account-who').textContent).toBe('Sam')
-    await user.click(screen.getByRole('button', { name: 'Sign out' }))
-    await heading("Sign in to see your account's computers.")
-    expect(screen.queryByTestId('account-who')).toBeNull()
-  })
+  it.each([
+    ['the list is read', null, null],
+    ['no scope', { state: 'no_scope' }, "Sign in again to see your account's computers."],
+    ['not offered', { state: 'not_offered' }, 'This service does not list computers.'],
+    ['a read that failed', { state: 'could_not_read' }, "Could not read your account's computers."],
+    ['none listed', listing([]), 'No computers are listed yet.'],
+    ['computers listed', listing([ROW]), 'Listed in your account']
+  ] as const)(
+    '(9) names the account and offers Sign out while %s, and Sign out returns to the first line',
+    async (_state, answer, title) => {
+      const { controls } = start({ ...SIGNED_IN, name: 'Sam' }, answer ?? undefined)
+      if (answer === null) controls.account.holdMachines()
+      const user = await open()
+      if (title === null) await screen.findByTestId('account-computers-loading')
+      else await heading(title)
+      expect(screen.getByTestId('account-who').textContent).toBe('Sam')
+      await user.click(screen.getByRole('button', { name: 'Sign out' }))
+      await heading("Sign in to see your account's computers.")
+      expect(screen.queryByTestId('account-who')).toBeNull()
+    }
+  )
 })
 
 describe('an invitation or a native state that arrives while the list shows', () => {
