@@ -2912,6 +2912,64 @@ pub mod tests {
         assert_eq!(owner.revision(), revision, "and nothing is told");
     }
 
+    /// A choice ends through the owner unless it is for the pairing that stays: the number advances,
+    /// so a connection that arrives late for the choice that ended is refused as stale, and none is
+    /// in force. A choice for the pairing that stays, the host on this machine and no choice at all
+    /// are left as they are.
+    #[tokio::test]
+    async fn a_choice_ends_through_the_owner_unless_it_is_for_the_pairing_that_stays() {
+        let owner = ContactOwner::new();
+        let held = PairingId {
+            host_device_id: host(1),
+            host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([1; 32]),
+            device_id: host(2),
+        };
+        let later = PairingId {
+            device_id: host(3),
+            ..held
+        };
+        let first = owner.choose(&paired(1, 2), "reaching").value;
+        drop(owner.set_task(first, tauri::async_runtime::spawn(async {})));
+        assert_eq!(owner.holding(), Holding::Pairing(held));
+
+        assert!(
+            !owner.end_choice_unless(Some(&held)).value,
+            "a choice for the pairing that stays is not ended"
+        );
+        assert_eq!(owner.choice(), first, "and its number does not move");
+        assert_eq!(owner.holding(), Holding::Pairing(held));
+
+        assert!(
+            owner.end_choice_unless(Some(&later)).value,
+            "a choice for the earlier pairing of the same host ends: pairings are compared"
+        );
+        assert_eq!(owner.choice(), first + 1, "the number advances");
+        assert_eq!(owner.holding(), Holding::Nothing);
+        let (late, _) = connection(7);
+        assert!(
+            matches!(
+                owner.reached(first, None, late).value,
+                Reach::StaleChoice(_)
+            ),
+            "a connection that arrives late for the choice that ended is refused as stale"
+        );
+
+        assert!(
+            !owner.end_choice_unless(None).value,
+            "no choice at all ends nothing"
+        );
+        assert_eq!(owner.choice(), first + 1);
+        let own = owner
+            .choose(&Target::Local, "the host on this machine")
+            .value;
+        assert!(
+            !owner.end_choice_unless(None).value,
+            "the host on this machine is left as it is"
+        );
+        assert_eq!(owner.choice(), own);
+        assert_eq!(owner.holding(), Holding::Own);
+    }
+
     #[tokio::test]
     async fn a_rejected_writer_makes_no_event() {
         let owner = ContactOwner::new();

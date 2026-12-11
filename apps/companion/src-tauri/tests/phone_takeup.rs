@@ -1621,6 +1621,79 @@ async fn a_list_that_cannot_be_read_at_the_step_ends_the_connection_and_leaves_t
     host.stop().await;
 }
 
+/// The step's own read is the one read that fails: a choice by hand has read the records and written
+/// the file, and is held before its cleanup, when the list is spoiled. The step then cannot read the
+/// list, so it ends the choice that the act itself made, the choice is not known, and no command is
+/// routed; the host comes back with the list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_fails_only_at_the_step_after_a_choice_ended_leaves_the_choice_not_known() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        until_connected(companion, TAKEN_WITHIN).await,
+        "the connection is up"
+    );
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let reference = reference_for(companion, &host);
+    let before = views_of(companion);
+    let list = phone.data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+
+    let mut cleanup = state.hold_the_choice_at(ChoicePoint::BeforeCleanup);
+    let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
+    tokio::time::timeout(TAKEN_WITHIN, cleanup.reached())
+        .await
+        .expect("the choice reaches its cleanup, having read and written what it needs");
+    let aside = spoil_the_list(&list);
+    cleanup.release();
+    // What the call answers is not held: the step may have ended the choice that it made.
+    let _ = tokio::time::timeout(TAKEN_WITHIN, choosing)
+        .await
+        .expect("the choice is told within its bound")
+        .expect("the choice's task ran");
+    let after = views_of(companion);
+    assert!(
+        !after.known && after.remembered.is_none(),
+        "a list that cannot be read at the step is not none: {after:?}"
+    );
+    assert!(
+        !after.keeper && !after.connected,
+        "the connection ends where nothing says which host is in use: {after:?}"
+    );
+    assert!(
+        after.choice > before.choice + 1,
+        "the step ended the choice that the act made, after the act's own end of the earlier one: {} then {}",
+        before.choice,
+        after.choice
+    );
+    assert!(
+        after.links > before.links,
+        "the session links were let go with the host"
+    );
+    assert!(
+        state.paired_context().is_err(),
+        "no command is routed while the choice is not known"
+    );
+
+    mend_the_list(&list, &aside);
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the host in use comes back with the list"
+    );
+    host.stop().await;
+}
+
 /// A host that is forgotten and paired with again is a new pairing, under another identity that the
 /// host gives this device: it is taken up once. The host keeps its side of the first pairing, so the
 /// second is made with the records' own functions.
@@ -2977,6 +3050,71 @@ async fn a_stop_over_a_damaged_use_file_sees_every_pairing_and_no_decision_takes
     before.stopped.stop().await;
 }
 
+/// The stop's step ends the keeper of a host that the file no longer names. The file is damaged under
+/// a running keeper, and the stop replaces it as an absent file is made (none in use, every pairing
+/// seen): the step that ends the stop reads that and ends the keeper, its sessions' links and its
+/// words, before any decision can take a host, and the choice is known to be none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_over_a_damaged_use_file_ends_the_keeper_of_the_host_that_the_file_no_longer_names()
+{
+    let owner = DeviceKeys::generate().expect("keys");
+    let before = before_a_stop(&owner).await;
+    let companion = &before.phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let held = listed_by(companion)
+        .into_iter()
+        .find(|each| each.host_device_id == declared_by(&before.kept))
+        .expect("the chosen host is listed");
+    let id = PairingId::of(&held);
+    assert!(
+        state.contact_owner().keeps_pairing(&id),
+        "a keeper tries the host in use"
+    );
+    std::fs::write(before.phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    let at = views_of(companion);
+
+    let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let stopped = companion.call("pairing_stop", json!({}));
+    let after = views_of(companion);
+    assert!(stopped.is_ok(), "the stop ends the attempt: {stopped:?}");
+    assert_eq!(
+        after.file,
+        UseRead::State(UseState {
+            in_use: None,
+            seen: marks_of(&listed_by(companion)),
+        }),
+        "the damaged file is replaced: nothing in use and every pairing seen"
+    );
+    assert_eq!(
+        after.remembered, None,
+        "what is remembered follows the file"
+    );
+    assert!(after.known, "the choice is known: none");
+    assert!(
+        !state.contact_owner().keeps_pairing(&id),
+        "the keeper of the host that the file does not name is ended"
+    );
+    assert!(
+        after.choice > at.choice,
+        "the choice number moved, so a keeper that connects late is refused as stale"
+    );
+    assert!(
+        after.links > at.links,
+        "the session links were let go with the host"
+    );
+    assert!(
+        !after.words.contains("is reaching"),
+        "no words of the ended choice stand: {after:?}"
+    );
+    later.release();
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes a host");
+    before.kept.stop().await;
+    before.other.stop().await;
+    before.stopped.stop().await;
+}
+
 /// The words of the connection's state that say why no connection is held, or none.
 fn reason_of(companion: &Companion) -> String {
     companion
@@ -3144,6 +3282,93 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_by_its_host_name() {
     assert!(
         !reason_of(companion).contains("could not save its choice"),
         "a choice takes the words away"
+    );
+    host.stop().await;
+}
+
+/// An automatic choice whose write renamed the file into place and then failed to flush its folder:
+/// the decision starts no keeper and says that it could not save its choice, and the step reads the
+/// file as it stands. The file names the pairing, so what the device remembers names it too, and no
+/// view names another host. The decision that the change of the memory wakes takes the pairing up,
+/// since the file holds it, and writes nothing again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_decision_whose_write_fails_at_the_flush_leaves_the_file_and_the_memory_naming_the_pairing()
+ {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    // The pairing is listed by a direct write that wakes no decision, so the decision that is asked
+    // for owes it.
+    let record = paired_with(&host, "Studio");
+    let id = PairingId::of(&record);
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(record)
+        .expect("the host is listed");
+
+    let mut waiting = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let handle = companion.app.handle().clone();
+    let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
+    tokio::time::timeout(TAKEN_WITHIN, waiting.reached())
+        .await
+        .expect("the decision reaches the gate");
+    // The decision that the step's change of the memory wakes waits at the gate behind it: every
+    // view is read before it can repair any of them.
+    let later = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let refused_flush = kr_flush::testing::refuse_flushes_of(phone.data.path());
+    waiting.release();
+    tokio::time::timeout(TAKEN_WITHIN, asked)
+        .await
+        .expect("the decision ends within its bound")
+        .expect("the decision's ask ran");
+    let after = views_of(companion);
+    drop(refused_flush);
+
+    assert!(
+        matches!(
+            &after.file,
+            UseRead::State(held)
+                if held.in_use == Some(Mark::of(&id)) && held.seen.contains(&Mark::of(&id))
+        ),
+        "the file stands as the write left it: it names the pairing and has seen it: {after:?}"
+    );
+    assert!(after.known, "the choice is known");
+    assert_eq!(
+        after.remembered,
+        Some(id),
+        "what is remembered follows the file"
+    );
+    assert!(
+        !after.keeper && !state.contact_owner().keeps_pairing(&id),
+        "the decision whose write was not proved starts no keeper: {after:?}"
+    );
+    assert!(
+        after.words.contains("could not save its choice"),
+        "the decision says that it could not save its choice: {}",
+        after.words
+    );
+
+    later.release();
+    tokio::time::timeout(TAKEN_WITHIN, async {
+        while !state.contact_owner().keeps_pairing(&id) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the next decision takes up the pairing that the file names");
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        matches!(
+            companion.device().use_read(),
+            UseRead::State(held) if held.in_use == Some(Mark::of(&id))
+        ),
+        "the file still names the pairing"
     );
     host.stop().await;
 }
