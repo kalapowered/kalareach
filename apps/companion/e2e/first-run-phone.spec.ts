@@ -180,22 +180,35 @@ async function picture(page: Page, name: string): Promise<void> {
 }
 
 /**
- * Whether a finger at the centre of the control lands on it once the page has scrolled to its end:
- * the control lies inside the screen and nothing is drawn over it.
+ * Whether a finger at the centre of the control lands on it once the page has scrolled: the control's
+ * centre lies inside the screen and nothing is drawn over it.
+ *
+ * The law is reach by the page's own scroll, not every control inside one screen: at the largest text
+ * the controls cannot all lie in one. For `'middle'` the page's own scroller (`document.scrollingElement`,
+ * and no other element's scroll) moves to the position that brings the control's centre to the screen's
+ * middle, worked out from the control's box and held inside the scroll range. For `'end'` it moves to
+ * the end of the page and the control's lower edge must also lie inside the screen: that holds the
+ * page's end, which the old method of scrolling to it held by the way.
  */
-async function reachedByScroll(page: Page, control: Locator): Promise<boolean> {
-  await page.evaluate(() => {
+async function reachedByScroll(control: Locator, at: 'middle' | 'end'): Promise<boolean> {
+  return control.evaluate((element, where) => {
     const root = document.scrollingElement ?? document.documentElement
-    root.scrollTo(0, root.scrollHeight)
-  })
-  return control.evaluate((element) => {
+    const farthest = Math.max(0, root.scrollHeight - root.clientHeight)
+    if (where === 'end') {
+      root.scrollTo(0, farthest)
+    } else {
+      const before = element.getBoundingClientRect()
+      const wanted = root.scrollTop + before.top + before.height / 2 - window.innerHeight / 2
+      root.scrollTo(0, Math.min(Math.max(wanted, 0), farthest))
+    }
     const box = element.getBoundingClientRect()
+    if (where === 'end' && (box.bottom < 0 || box.bottom > window.innerHeight)) return false
     const x = box.left + box.width / 2
     const y = box.top + box.height / 2
     if (x < 0 || x > window.innerWidth || y < 0 || y > window.innerHeight) return false
     const hit = document.elementFromPoint(x, y)
     return hit !== null && element.contains(hit)
-  })
+  }, at)
 }
 
 /** The camera's refusal, shown under the text: the scripted host answers the scan with a denial. */
@@ -216,7 +229,8 @@ async function showCameraRefusal(page: Page): Promise<void> {
 /**
  * What a small phone holds of the first screen, with whatever stands under its text: one measured
  * root, no line past the screen, the address broken after its slash first, no word of the steps cut
- * that would fit, and each control reached by the page's own scroll with a hit at its centre.
+ * that would fit, every control that the screen shows at its thumb reached by the page's own scroll
+ * with a hit at its centre, and the last of them whole at the page's end.
  */
 async function expectSmallPhoneWhole(page: Page, name: string): Promise<void> {
   await picture(page, name)
@@ -226,9 +240,18 @@ async function expectSmallPhoneWhole(page: Page, name: string): Promise<void> {
     []
   )
   expect(await brokenWords(page, '.first-run-steps'), 'no word of the steps is cut that would fit').toEqual([])
-  for (const control of ['Scan code', 'Enter code']) {
-    const button = page.getByRole('button', { name: control, exact: true })
-    expect(await reachedByScroll(page, button), `${control} is reached by the page's scroll`).toBe(true)
+  const account = "See your account's computers"
+  const names = (await page.getByRole('button', { name: account, exact: true }).count()) > 0
+    ? ['Scan code', 'Enter code', account]
+    : ['Scan code', 'Enter code']
+  for (const [index, name] of names.entries()) {
+    const button = page.getByRole('button', { name, exact: true })
+    expect(await reachedByScroll(button, 'middle'), `${name} is reached by the page's scroll`).toBe(true)
+    if (index === names.length - 1) {
+      expect(await reachedByScroll(button, 'end'), `${name}, the last control, ends inside the screen at the page's end`).toBe(
+        true
+      )
+    }
   }
 }
 
