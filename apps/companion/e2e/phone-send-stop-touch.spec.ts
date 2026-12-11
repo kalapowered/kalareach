@@ -1,8 +1,9 @@
 /**
- * A finger's tap on Send and on Stop in a session's composer, as a real touch makes it
- * (`page.touchscreen.tap`: a pointer of the touch kind goes down and lifts on the control, and the browser sends the
- * click). A pointer's click that no recorded press led to does nothing; a tap is a recorded press, so one tap on
- * Send sends once and one tap on Stop stops once. Chromium and WebKit.
+ * A finger's tap on Send and on Stop in a session's composer, and on a button that starts an agent, as a real touch
+ * makes it (`page.touchscreen.tap`: a pointer of the touch kind goes down and lifts on the control, and the browser
+ * sends the click). A pointer's click that no recorded press led to does nothing; a tap is a recorded press, so one
+ * tap on Send sends once, one tap on Stop stops once and one tap on a start button starts one agent. Chromium and
+ * WebKit, which name different pointers in the click of one tap (Chromium the finger's, WebKit the mouse's).
  */
 
 import type { Locator } from '@playwright/test'
@@ -30,6 +31,19 @@ async function openSession(page: Page, phone: Phone): Promise<void> {
   await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
   await expect(page.getByLabel('Message this session')).toBeVisible()
+}
+
+/** Opens the session on its terminal with the person in control, and the host offering two agents: the row stands. */
+async function openInControl(page: Page, phone: Phone): Promise<void> {
+  await page.setViewportSize({ width: phone.width, height: phone.height })
+  await page.goto(`/harness.html?surface=${phone.surface}&session=${SESSION}`)
+  await page.waitForFunction(() => window.krTestHost !== undefined)
+  await page.evaluate(() => {
+    window.krTestHost?.offerAgents(2)
+  })
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await page.getByRole('switch', { name: 'Take control' }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
 }
 
 /** One tap of a finger at the centre of a control. */
@@ -76,5 +90,22 @@ for (const phone of PHONES) {
     expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(1)
     // Send, which took Stop's place after it, was not pressed.
     expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(0)
+  })
+
+  test(`one tap of a finger on a start button starts one agent, on ${phone.label}`, async ({ page }) => {
+    await openInControl(page, phone)
+    const row = page.getByRole('group', { name: 'Start an agent' })
+    await expect(row).toBeVisible()
+    const chip = row.getByRole('button', { name: 'Start Claude Code' })
+    // The control is live and its place has stood for longer than the settle time: a press that begins now is taken.
+    await expect(chip).toBeEnabled()
+    await page.waitForTimeout(SETTLE_MS + 100)
+    await tap(page, chip)
+    await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
+    // The host received one launch of the agent that was tapped, and no more come after it.
+    const launches = () => page.evaluate(() => window.krTestHost?.launches.map((launch) => launch.command) ?? [])
+    await expect.poll(launches).toEqual([{ arguments: ['claude'] }])
+    await page.waitForTimeout(SETTLE_MS)
+    expect(await launches(), 'the agents the host started').toEqual([{ arguments: ['claude'] }])
   })
 }
