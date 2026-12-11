@@ -244,3 +244,23 @@ test('a session whose host serves no conversation has its close control in its b
   await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
   await expectReached(page.locator('.m-sessionbar').getByRole('button', { name: 'Session actions' }), TARGET.ios)
 })
+
+// An applied close leads where Back leads. The case above, in which the session was opened by its address, ends on
+// Sessions; a session that was opened from Needs you ends on Needs you.
+test('a session opened from Needs you leads back to Needs you once its close is applied', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.getByRole('button', { name: /^Open terminal/ }).first().click()
+  await expect(page.locator('.m-session')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Back to Needs you/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Session actions' }).click()
+  await page
+    .getByRole('dialog', { name: 'Session actions' })
+    .getByRole('button', { name: 'Close session', exact: true })
+    .click()
+  const question = page.getByRole('dialog', { name: 'Close this session?' })
+  await expect(question).toBeVisible()
+  await question.getByRole('button', { name: 'Close session', exact: true }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Needs you' })).toBeVisible()
+  await expect(page.locator('.m-session')).toHaveCount(0)
+})
