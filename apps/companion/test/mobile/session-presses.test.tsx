@@ -1352,6 +1352,44 @@ describe("the phone's press that is judged at its begin", () => {
     }
   )
 
+  // A control that goes off and comes back inside its mount's own settle time is ready from the later of the two times:
+  // the mount's. A press that begins after the return and before the mount's settle time has passed commits nothing.
+  it.each(PLACES)(
+    'commits nothing for a pointer-down on $name that began after it went off and came back inside the settle time of its mount',
+    ({ name, empty }) => {
+      vi.useFakeTimers({ toFake: ['performance'] })
+      const log = logged()
+      const mounted = performance.now()
+      const view = render(<Bare empty={empty} log={log} />)
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      view.rerender(<Bare empty={empty} log={log} sendOff={!empty} stopOff={empty} />)
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      view.rerender(<Bare empty={empty} log={log} />)
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+      const control = screen.getByRole('button', { name })
+      expect(performance.now() - mounted, 'the press begins inside the mount’s settle time').toBeLessThan(SETTLE_MS)
+      fireEvent(control, fingerAt('pointerdown', performance.now()))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toEqual([])
+      expect(said(log)).toEqual([wordsOf(name)])
+      // A press that begins once the mount's settle time has passed commits.
+      act(() => {
+        vi.advanceTimersByTime(SETTLE_MS)
+      })
+      fireEvent(control, fingerAt('pointerdown', performance.now()))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  )
+
   it.each(PLACES)(
     'commits nothing for a click with no press that began a millisecond before $name was ready and was handled after it',
     ({ name, empty }) => {
