@@ -2143,6 +2143,59 @@ async fn a_stop_whose_first_mark_is_refused_marks_the_file_again_before_its_seen
     host.stop().await;
 }
 
+/// A stop whose first read of the attempt fails reads it again, and sees a pairing that was recorded
+/// meanwhile before it clears the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_that_first_finds_the_attempt_unreadable_sees_the_pairing_written_after_it() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let device = companion.device();
+    let records = &device.pairing().hosts;
+    let record = paired_with(&host, "Studio");
+    std::fs::write(
+        phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json"),
+        b"this is not an attempt",
+    )
+    .expect("the attempt's file is spoiled");
+    assert!(
+        records.waiting_attempt().is_err(),
+        "the attempt cannot be read"
+    );
+    let marked = records.hold_after_stop_mark();
+
+    let stopping = companion.start_call("pairing_stop", json!({}));
+    assert!(
+        tokio::task::block_in_place(|| marked.wait_reached(TAKEN_WITHIN)),
+        "the stop made its first read of the attempt"
+    );
+    records
+        .keep_attempt(&attempt_for(&record))
+        .expect("the attempt is written");
+    records
+        .record(record.clone())
+        .expect("the pairing is recorded");
+    marked.release();
+
+    tokio::time::timeout(TAKEN_WITHIN, stopping)
+        .await
+        .expect("the stop ends")
+        .expect("the call ends")
+        .expect("the stop goes through");
+    assert!(
+        matches!(records.waiting_attempt(), Ok(None)),
+        "the stop cleared the file"
+    );
+    assert!(is_seen(companion, &record), "its pairing is seen");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+    assert_eq!(in_use(companion), None, "no decision takes the pairing");
+    host.stop().await;
+}
+
 /// A stop whose seen write renamed the choice file into place and then failed to flush its folder is
 /// retried while the flush is still refused: the retry finds the pairing seen, flushes the folder
 /// again before it clears the attempt, and is refused too, so the attempt stands until a flush goes

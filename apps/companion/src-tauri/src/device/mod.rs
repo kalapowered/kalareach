@@ -289,15 +289,23 @@ impl Ending {
         }
         self.ended = true;
         let marked = match marked {
-            Err(failure) => {
-                tracing::warn!(%failure, "the stop could not mark the waiting attempt");
+            Ok(Some(key)) => Ok(Some(key)),
+            first => {
+                if let Err(failure) = &first {
+                    tracing::warn!(%failure, "the stop could not mark the waiting attempt");
+                }
                 // The task has ended, so only this stop writes the file now: the mark is made once
                 // more before the file is read, because a seen write that is refused after it ends
                 // the stop with the file unmarked, and a restart would take the attempt up.
                 match self.device.pairing.hosts.mark_stopped() {
-                    Ok(key) => Ok(key),
-                    Err(failure) => {
-                        tracing::warn!(%failure, "the stop could not mark the waiting attempt again");
+                    Ok(Some(key)) => Ok(Some(key)),
+                    second => {
+                        if let Err(failure) = &second {
+                            tracing::warn!(
+                                %failure,
+                                "the stop could not mark the waiting attempt again"
+                            );
+                        }
                         self.device
                             .pairing
                             .hosts
@@ -306,7 +314,6 @@ impl Ending {
                     }
                 }
             }
-            marked => marked,
         };
         // The clear is the one of the attempt that the mark named, so a newer attempt that took
         // the file after the mark keeps it. With no key (no file at the mark, or a file that could
@@ -326,7 +333,8 @@ impl Ending {
                 Ok(()) => cleared(self.device.pairing.hosts.clear_stopped_attempt_of(&key)),
                 Err(refusal) => Ended::Refused(refusal),
             },
-            Ok(None) | Err(_) => self.clear_unnamed(),
+            Ok(None) => self.clear_unnamed(false),
+            Err(_) => self.clear_unnamed(true),
         });
         self.device.progress.send_replace(AttemptState::Idle);
         let device = Arc::clone(&self.device);
@@ -344,10 +352,8 @@ impl Ending {
     /// pairing is seen before the file is cleared: no decision then takes up a pairing that the
     /// person stopped. A write that fails ends the step with the file in place, as for an attempt
     /// that is named.
-    fn clear_unnamed(&self) -> Ended {
-        if self.device.pairing.hosts.waiting_attempt().is_err()
-            && let Err(refusal) = self.device.see_every_listed()
-        {
+    fn clear_unnamed(&self, unreadable: bool) -> Ended {
+        if unreadable && let Err(refusal) = self.device.see_every_listed() {
             return Ended::Refused(refusal);
         }
         cleared(self.device.pairing.hosts.clear_attempt())
