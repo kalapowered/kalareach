@@ -83,7 +83,8 @@ export interface PlaceConditions {
  * since it was last checked: the take brings the fence), that this phone holds it, or that this phone holds
  * it and the reader has not proved the fence yet. It has no place where control cannot come to this phone
  * (no right, the input withheld, the session ended, a launch in flight, or no terminal view), nor where text
- * stands on the prompt or the shell is at no prompt (no row comes after a take there). The place has the
+ * stands on the prompt, the shell is at no prompt, or the prompt is not ready for another reason (no row comes
+ * after a take there). The place has the
  * row's own height, so the foot keeps its height through a take, a takeover and the fence's exchange.
  */
 export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceConditions): LaunchOffers | null {

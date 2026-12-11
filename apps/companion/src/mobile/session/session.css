@@ -1,9 +1,9 @@
 /*
  * The session screen's own controls: the notices, the composer's attach control and Send, and what
  * stands under the terminal. Tokens only; a token the new look may add comes with a fallback.
- * Every transition is between 120 and 200 ms. With reduced motion (the rules at the end of this file) the tray comes
- * and goes by a fade alone, with no movement, and the keys and the controls beside the field keep a colour
- * transition and no longer shrink under a press.
+ * Every transition is between 120 and 200 ms. With reduced motion the global rule of the styles stops every
+ * animation, so the tray changes at once, and the rules at the end of this file keep a colour transition on the keys
+ * and the controls beside the field, which no longer shrink under a press.
  */
 
 /* ---- The notices ----------------------------------------------------------------------------- */

@@ -936,8 +936,10 @@ test.describe('the foot under a thumb', () => {
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is there before control').toBeLessThanOrEqual(1.5)
     await takeControl(page)
     await expect(page.getByLabel('Type to the program')).toHaveCount(1)
-    // The host's first reading after the take says that this phone holds the input and has no verified prompt: the host
-    // has given it when it counts it, and two frames later the page has taken it.
+    // The host's first reading after the take says that this phone holds the input and has no verified prompt. The page
+    // shows nothing that tells that reading from the one before the take (the row is dimmed in its place in both, and
+    // the words of the switch are gone once control is held), so what the case holds is the order of the host's answers
+    // (`host-fake-launch.test.ts`): the host has counted the reading, and two frames later the page has taken it.
     await expect
       .poll(() => page.evaluate(() => window.krTestHost?.launchUnprovedReads ?? 0), {
         message: 'the reading held here, no fence, answered by the host'
@@ -945,8 +947,8 @@ test.describe('the foot under a thumb', () => {
       .toBeGreaterThan(0)
     await twoFrames(page)
     if (take.holdsFence === true) {
-      // The reading reached the page, and the host holds the fence: the row stands in its place, dimmed, and the words of
-      // the switch that gives the control are not on it, since control is held.
+      // The host holds the fence: the row stands in its place, dimmed, and the words of the switch that gives the
+      // control are not on it, since control is held.
       await expect(start).toBeDisabled()
       await expect(start).not.toHaveAttribute('aria-describedby')
       await holdFence(page, false)

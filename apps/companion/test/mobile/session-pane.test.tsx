@@ -292,7 +292,7 @@ describe('the words of a session with no switch', () => {
     // What the composer's reasons wait for has come, and the group above the program's field stands: a sentence that
     // the screen drew would be in it.
     await waitFor(() => {
-      expect(screen.getByTestId('known')).toHaveTextContent('known')
+      expect(screen.getByTestId('known')).toHaveTextContent(/^known$/)
     })
     await waitFor(() => {
       expect(document.querySelector('.ms-above')).not.toBeNull()
