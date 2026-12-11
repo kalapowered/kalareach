@@ -1890,10 +1890,11 @@ impl MachineService for ReplacingOnRemove {
     }
 }
 
-/// A sign-in that replaces this one after the hold never sends the remove: what goes out carries
-/// the token of the sign-in whose generation was checked.
+/// A sign-in that replaces this one while the remove is out, after the token was given and the
+/// remove went to the service, changes nothing of what the service was sent: the token of the
+/// sign-in whose generation was checked. (The next case replaces the sign-in at the hold.)
 #[tokio::test]
-async fn a_sign_in_replaced_after_the_hold_never_sends_the_remove_as_the_new_one() {
+async fn a_sign_in_replaced_while_the_remove_is_out_leaves_the_token_it_was_sent_with() {
     let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
     let before = generation_of(&account);
     let listing = a_listing().await;
@@ -1912,6 +1913,58 @@ async fn a_sign_in_replaced_after_the_hold_never_sends_the_remove_as_the_new_one
         "the token of the sign-in that was checked"
     );
     assert_ne!(generation_of(&account), before, "the sign-in was replaced");
+}
+
+/// A sign-in that replaces this one at the hold, right after the one read of the grant that gave
+/// the token and the generation, is not the one the remove goes out as: the generation that was
+/// checked is the first sign-in's, so the remove is sent, and it is sent with the first sign-in's
+/// token. The store here hands over the replacement right after that read, so a second read of the
+/// grant after the hold, for the token or for the generation, would find the replacement: it would
+/// send the new token, or answer that the account changed.
+#[tokio::test]
+async fn a_sign_in_replaced_at_the_hold_is_not_the_one_the_remove_goes_out_as() {
+    let other = Arc::new(MemoryStore::new());
+    let replacing = account_over(Arc::clone(&other) as Arc<dyn SecretStore>);
+    keep(&replacing, &["openid", MACHINE_LIST_SCOPE], "grant-b").await;
+    let replacement = other
+        .get(&SecretName::new("account/session").expect("a name"))
+        .expect("a read")
+        .expect("a stored sign-in")
+        .expose()
+        .to_vec();
+
+    let store = Arc::new(SwappingStore::new());
+    let account = account_over(Arc::clone(&store) as Arc<dyn SecretStore>);
+    keep(&account, &["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let before = generation_of(&account);
+    let listing = a_listing().await;
+
+    store.arm(1, replacement);
+    let standin = Standin::answering(&[(200, &envelope("{}"))]);
+    let answer = account
+        .remove_machine(&service_over(&standin), &listing, &before)
+        .await
+        .expect("an answer");
+    assert_eq!(
+        answer,
+        MachineRemoval::Removed,
+        "the generation that was checked is the first sign-in's"
+    );
+    let sent = standin.sent();
+    assert_eq!(sent.len(), 1, "one request");
+    assert_eq!(
+        sent[0].headers,
+        [(
+            "authorization".to_owned(),
+            "Bearer grant-a-access".to_owned()
+        )],
+        "the token of the sign-in that was checked, not the replacement's"
+    );
+    assert_ne!(
+        generation_of(&account),
+        before,
+        "the store held the other sign-in by then"
+    );
 }
 
 /* ---- The scopes ------------------------------------------------------------------------------ */
