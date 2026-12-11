@@ -136,11 +136,13 @@ export function animateSpring(options: {
   velocity: number
   to: number
   spring?: Spring
-  onFrame: (value: number) => void
+  onFrame: (value: number, velocity: number) => void
   onDone?: () => void
   now?: () => number
   schedule?: (run: (time: number) => void) => number
   cancel?: (handle: number) => void
+  /** Runs `run` after `delay` milliseconds and gives back what cancels it. */
+  wait?: (run: () => void, delay: number) => () => void
 }): Animation {
   const spring = options.spring ?? SHEET_SPRING
   const schedule =
@@ -175,11 +177,11 @@ export function animateSpring(options: {
     if (settled(state, target)) {
       state = { value: target, velocity: 0 }
       running = false
-      options.onFrame(state.value)
+      options.onFrame(state.value, state.velocity)
       options.onDone?.()
       return
     }
-    options.onFrame(state.value)
+    options.onFrame(state.value, state.velocity)
     handle = schedule(frame)
   }
 
