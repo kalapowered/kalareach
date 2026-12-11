@@ -973,6 +973,11 @@ test.describe('the foot under a thumb', () => {
     await expect(start).toBeDisabled()
     // Each dimmed control says what it waits for, in the words of the switch that gives the control.
     await expect(start).toHaveAccessibleDescription('Take control')
+    // The description is named by the control, and the element it names holds the words: a description from another
+    // part of the markup (a title, the control's own text) is not this one.
+    const named = await start.getAttribute('aria-describedby')
+    expect(named, 'the control names its description').not.toBeNull()
+    await expect(page.locator(`[id="${named ?? ''}"]`)).toHaveText('Take control')
     const frame = page.getByTestId('launch-chips')
     const before = await frame.boundingBox()
     expect(before?.height ?? 0, 'the row is drawn before control, with a control’s height').toBeGreaterThanOrEqual(44)
