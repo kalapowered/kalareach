@@ -1575,9 +1575,9 @@ fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
 /// in the same order: none inside a session, none where this computer is signed in or cannot sign
 /// in, and, where the host's daemon does not answer, one only if this run starts the daemon. The
 /// opening's list and the step both go by it. `daemon` says whether the daemon answers now, and
-/// `starting` whether this run starts it. What the read wrote on its errors where the daemon answers
-/// and the account cannot be read: that is neither work nor no work, and the course says that it
-/// could not read it.
+/// `starting` whether this run starts it. Where the daemon answers and the account cannot be read,
+/// the result holds what the read wrote on its errors: that is neither work nor no work, and the
+/// course says that it could not read it.
 pub(super) fn sign_in_has_work(
     host: &Host,
     surface: &dyn Surface,
