@@ -44,10 +44,10 @@ export const LAUNCH_SURFACE_CADENCE_MS = 2000
 export const LAUNCH_SURFACE_WAKE_GAP_MS = 250
 
 /**
- * Waits until `closing` has settled, or until one cadence of the surface's reading has passed, whichever comes first,
- * and leaves no timer behind. A close that never settles holds a read back for no longer than the time of the next one.
+ * Waits until `closing` has settled, or until one cadence of the surface's reading has passed from now, whichever
+ * comes first, and leaves no timer behind.
  */
-export function settledOrDue(closing: Promise<void>): Promise<void> {
+function settledOrDue(closing: Promise<void>): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, LAUNCH_SURFACE_CADENCE_MS)
     const done = () => {
@@ -56,6 +56,21 @@ export function settledOrDue(closing: Promise<void>): Promise<void> {
     }
     closing.then(done, done)
   })
+}
+
+/**
+ * Makes the wait that a read of the surface makes for the close of a terminal view, whose link may still hold the
+ * input until the close ends. Each close is waited for once, for one cadence at most: a read that comes after that
+ * wait does not wait for the same close again, so a close that never settles holds back one read and adds one handler.
+ */
+export function closeWaiter(): (closing: Promise<void>) => Promise<void> {
+  let waiting: { readonly closing: Promise<void>; readonly done: Promise<void> } | null = null
+  return (closing) => {
+    if (waiting !== null && waiting.closing === closing) return waiting.done
+    const done = settledOrDue(closing)
+    waiting = { closing, done }
+    return done
+  }
 }
 
 /** The inputs the person has made through a view, and how many of them the view has answered. */
