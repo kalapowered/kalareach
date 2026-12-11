@@ -106,23 +106,31 @@ async fn daemon_declaring(enabled: Option<&[&str]>, flags: &[&str]) -> Daemon {
     daemon_of(
         &fixture::Shape::gemini_cli(flags),
         &gemini(),
-        &[
+        Install::Granted(&[
             PluginCapability::UpstreamAction,
             PluginCapability::ApprovalDecode,
             PluginCapability::ApprovalRespond,
             PluginCapability::CommandIntegrationLaunch,
-        ],
+        ]),
         enabled,
     )
     .await
 }
 
-/// Starts a daemon whose environment has the package of `shape` installed, enabled and granted
-/// `grant`, with its configuration turning on the command integrations of `enabled`.
+/// How the package of a daemon comes to be installed.
+enum Install<'a> {
+    /// From a repository the owner enrolled, on the owner's confirmation, granted these capabilities.
+    Granted(&'a [PluginCapability]),
+    /// By the seed of a bundled generation, which grants nothing.
+    Seeded,
+}
+
+/// Starts a daemon whose environment has the package of `shape` installed and enabled as `how`
+/// says, with its configuration turning on the command integrations of `enabled`.
 async fn daemon_of(
     shape: &fixture::Shape,
     plugin: &PluginId,
-    grant: &[PluginCapability],
+    how: Install<'_>,
     enabled: Option<&[&str]>,
 ) -> Daemon {
     let temp = kr_ipc::testing::TempHost::create();
@@ -144,57 +152,63 @@ async fn daemon_of(
     )
     .await;
 
-    // Enrolled, synchronised and installed with every capability it asks for, the integration's
-    // among them, on the owner's confirmation of this exact installation.
-    let mut catalogue = Catalogue::open(
-        &environment.state_dir().join("catalogue"),
-        Arc::new(RepositoryTransport::local_only(
-            "this test reads its repository from disk",
-        )),
-    )
-    .expect("an openable catalogue");
-    let id = RepositoryId::new("development").expect("an identifier");
-    catalogue
-        .enrol(
-            Enrolment::new(
-                id.clone(),
-                RepositoryKind::Local,
-                generations::directory_url(&generation.metadata_dir()),
-                generations::directory_url(&generation.targets_dir()),
-                generation.root_bytes(),
-                kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
-                CapabilityCeiling::default_ceiling(),
+    // Granted: enrolled, synchronised and installed with the capabilities named, on the owner's
+    // confirmation of this exact installation. Seeded: nothing is made here, and the daemon's own
+    // seed installs the package once the daemon runs.
+    let granted_digest = if let Install::Granted(grant) = how {
+        let mut catalogue = Catalogue::open(
+            &environment.state_dir().join("catalogue"),
+            Arc::new(RepositoryTransport::local_only(
+                "this test reads its repository from disk",
+            )),
+        )
+        .expect("an openable catalogue");
+        let id = RepositoryId::new("development").expect("an identifier");
+        catalogue
+            .enrol(
+                Enrolment::new(
+                    id.clone(),
+                    RepositoryKind::Local,
+                    generations::directory_url(&generation.metadata_dir()),
+                    generations::directory_url(&generation.targets_dir()),
+                    generation.root_bytes(),
+                    kr_plugin_sdk::limits::RepositoryBudgets::defaults(),
+                    CapabilityCeiling::default_ceiling(),
+                )
+                .expect("an enrollable repository"),
+                true,
             )
-            .expect("an enrollable repository"),
-            true,
-        )
-        .expect("the owner adopted the root");
-    catalogue.sync(&id).await.expect("a generation");
-    let version = kr_plugin_sdk::version::PackageVersion::parse("0.3.0").expect("a version");
-    let digest = catalogue
-        .index(&id)
-        .expect("activated")
-        .find(plugin, &version)
-        .expect("the package")
-        .manifest_digest;
-    catalogue
-        .install_with(
-            &id,
-            environment_id,
-            plugin,
-            &version,
-            digest,
-            InstallationGrant::with(grant.iter().copied()),
-            None,
-            &mut Change::new(&Owner::confirming()),
-        )
-        .await
-        .expect("installed");
-    catalogue
-        .set_enabled(environment_id, plugin, true)
-        .await
-        .expect("enabled");
-    drop(catalogue);
+            .expect("the owner adopted the root");
+        catalogue.sync(&id).await.expect("a generation");
+        let version = kr_plugin_sdk::version::PackageVersion::parse("0.3.0").expect("a version");
+        let digest = catalogue
+            .index(&id)
+            .expect("activated")
+            .find(plugin, &version)
+            .expect("the package")
+            .manifest_digest;
+        catalogue
+            .install_with(
+                &id,
+                environment_id,
+                plugin,
+                &version,
+                digest,
+                InstallationGrant::with(grant.iter().copied()),
+                None,
+                &mut Change::new(&Owner::confirming()),
+            )
+            .await
+            .expect("installed");
+        catalogue
+            .set_enabled(environment_id, plugin, true)
+            .await
+            .expect("enabled");
+        drop(catalogue);
+        Some(digest)
+    } else {
+        None
+    };
 
     if let Some(enabled) = enabled {
         let mut document = kr_protocol::hostinfo::configuration::ConfigurationDocument::empty();
@@ -247,6 +261,25 @@ async fn daemon_of(
     tokio::spawn(Arc::clone(&controller).serve_rendezvous(
         Listener::bind(&rendezvous_endpoint).expect("binds the rendezvous endpoint"),
     ));
+    let package_digest = if let Some(digest) = granted_digest {
+        digest.to_string()
+    } else {
+        let outcome = controller
+            .seed_catalogue(&generations::seed_bundle(&generation))
+            .await;
+        assert!(
+            outcome.failure.is_none() && outcome.installed.contains(plugin),
+            "{}",
+            outcome.report()
+        );
+        let catalogue = controller.catalogue().catalogue().lock().await;
+        catalogue
+            .installation(environment_id, plugin)
+            .expect("the record is readable")
+            .expect("installed by the seed")
+            .package_digest
+            .to_string()
+    };
     Daemon {
         _temp: temp,
         _generation_home: generation_home,
@@ -255,7 +288,7 @@ async fn daemon_of(
         environment_id,
         launches,
         controller,
-        package_digest: digest.to_string(),
+        package_digest,
     }
 }
 
@@ -583,6 +616,161 @@ async fn kr_req_07_45_the_doctor_looks_for_an_executable_on_the_search_path_it_w
     );
 }
 
+/// KR-REQ-07.64: once the daemon holds a search path that a `kr` command reported, the doctor runs a
+/// package's launch probe against the program that path names and against no other: a program that
+/// stands only in a reported directory is the one the probe runs, and where the report does not
+/// hold its directory no program is named, whatever the daemon's own `PATH` holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_64_the_doctor_runs_a_launch_probe_against_the_program_on_the_search_path_it_was_told()
+ {
+    use kr_protocol::hostinfo::LaunchProbeState;
+
+    let mut probe = fixture::codex_probe(&["doctor", "--json"]);
+    probe["mode"] = serde_json::json!("/m");
+    let daemon = daemon_of(
+        &fixture::probing(probe),
+        &codex(),
+        Install::Granted(&[
+            PluginCapability::UpstreamAction,
+            PluginCapability::ApprovalDecode,
+            PluginCapability::ApprovalRespond,
+            PluginCapability::LaunchProbe,
+        ]),
+        None,
+    )
+    .await;
+    let reported = daemon._temp.root().join("probe-reported-bin");
+    let other = daemon._temp.root().join("probe-other-bin");
+    for directory in [&reported, &other] {
+        std::fs::create_dir_all(directory).expect("a directory");
+    }
+    kr_ipc::testing::place_script(
+        &reported.join("codex"),
+        "#!/bin/sh\nprintf '%s' '{\"m\":\"elevated\"}'\nexit 1\n",
+    );
+    let search_path = daemon.controller.catalogue().search_path();
+    let probe_of = |result: &kr_protocol::hostinfo::HostDoctorResult| {
+        result
+            .launch_probes
+            .iter()
+            .find(|report| report.plugin_id == "kalareach/codex")
+            .expect("the probe is reported")
+            .clone()
+    };
+
+    search_path
+        .report_at(&[reported.display().to_string()], std::time::Instant::now())
+        .expect("a report within the bounds is kept");
+    let named = probe_of(&doctor(&daemon).await);
+    assert!(
+        named
+            .executable
+            .0
+            .as_deref()
+            .is_some_and(|path| path.ends_with("probe-reported-bin/codex")),
+        "the probe runs the program in the reported directory: {named:?}"
+    );
+    assert_ne!(named.state, LaunchProbeState::NoExecutable, "{named:?}");
+
+    search_path
+        .report_at(&[other.display().to_string()], std::time::Instant::now())
+        .expect("a report within the bounds is kept");
+    let none = probe_of(&doctor(&daemon).await);
+    assert_eq!(
+        none.state,
+        LaunchProbeState::NoExecutable,
+        "a program in a directory the report does not hold is not run: {none:?}"
+    );
+    assert_eq!(none.executable.0, None, "{none:?}");
+}
+
+/// The list of agent programs, as the owner's own terminal reads it.
+async fn agent_programs(
+    daemon: &Daemon,
+) -> kr_protocol::agent_programs::HostAgentProgramsListResult {
+    let mut client = LocalClient::connect(&daemon.client_endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects");
+    client
+        .request(
+            Method::HostAgentProgramsList,
+            &kr_protocol::agent_programs::HostAgentProgramsListParams {},
+        )
+        .await
+        .expect("reaches the daemon")
+        .expect("the list")
+        .to_typed()
+        .expect("the list decodes")
+}
+
+/// What a daemon whose package is installed and granted its integration holds.
+const INTEGRATION_GRANT: &[PluginCapability] = &[
+    PluginCapability::UpstreamAction,
+    PluginCapability::ApprovalDecode,
+    PluginCapability::ApprovalRespond,
+    PluginCapability::CommandIntegrationLaunch,
+];
+
+/// KR-REQ-07.45: the list of agent programs says each thing that stands of an installed package in a
+/// member of its own: that it is installed and enabled, what the admissions say of it, whether the
+/// grant its command integration needs is held, and what the integration comes to. A package the
+/// seed installed holds no grant, so its integration is not granted whether or not the
+/// configuration names it; a package granted its integration is off where the configuration leaves
+/// it out and on where it turns it on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn kr_req_07_45_the_list_of_agent_programs_says_the_grant_and_the_integration_of_an_installed_package_apart()
+ {
+    use kr_protocol::agent_programs::AgentAdmission;
+    use kr_protocol::hostinfo::CommandIntegrationState;
+
+    for (what, how, enabled, grant_held, state) in [
+        (
+            "seeded with no grant",
+            Install::Seeded,
+            Some(&["kalareach/gemini-cli"][..]),
+            false,
+            CommandIntegrationState::NotGranted,
+        ),
+        (
+            "granted and left off by the configuration",
+            Install::Granted(INTEGRATION_GRANT),
+            None,
+            true,
+            CommandIntegrationState::Off,
+        ),
+        (
+            "granted and turned on by the configuration",
+            Install::Granted(INTEGRATION_GRANT),
+            Some(&["kalareach/gemini-cli"][..]),
+            true,
+            CommandIntegrationState::On,
+        ),
+    ] {
+        let daemon = daemon_of(&fixture::Shape::gemini_cli(&[]), &gemini(), how, enabled).await;
+        let answer = agent_programs(&daemon).await;
+        let package = answer
+            .packages
+            .iter()
+            .find(|package| package.plugin_id == gemini())
+            .unwrap_or_else(|| panic!("{what}: the package is listed: {answer:?}"));
+        assert!(package.installed && package.enabled, "{what}: {package:?}");
+        assert_eq!(
+            package.admission.0,
+            Some(AgentAdmission::Admitted),
+            "{what}: {package:?}"
+        );
+        assert_eq!(
+            package.integration_grant_held, grant_held,
+            "{what}: {package:?}"
+        );
+        assert_eq!(package.integration, state, "{what}: {package:?}");
+        assert_eq!(
+            answer.search_path.0, None,
+            "{what}: no search path was reported: {answer:?}"
+        );
+    }
+}
+
 /// One long flag: an owner is shown what the integration does whole, and that is at most
 /// `MAX_STATEMENT_CHARS` characters, the flag and the rest of the statement together, so a flag
 /// this long takes most of it.
@@ -656,7 +844,7 @@ async fn kr_req_12_07_the_owner_confirms_an_integration_with_its_servers_argumen
     let daemon = daemon_of(
         &fixture::Shape::codex_backend(),
         &codex(),
-        &[PluginCapability::CommandIntegrationLaunch],
+        Install::Granted(&[PluginCapability::CommandIntegrationLaunch]),
         None,
     )
     .await;
