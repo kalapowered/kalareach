@@ -83,6 +83,23 @@ async function openWithNotices(page: Page, phone: Phone, size: string): Promise<
 }
 
 /**
+ * Opens the session as `openWithNotices` does, then loses contact with the host and gets it back: the phone says
+ * that the connection is back only of a send that was out while contact was lost, so the notice that says so
+ * stands first in the stack, whole and outside its fold, as it does after a real loss.
+ */
+async function openAfterContactLost(page: Page, phone: Phone, size: string): Promise<void> {
+  await openWithNotices(page, phone, size)
+  await page.evaluate(() => {
+    window.krTestHost?.setConnected(false)
+  })
+  await expect(page.locator('.ms-banners-lead strong')).toHaveText('Not in contact with this host')
+  await page.evaluate(() => {
+    window.krTestHost?.setConnected(true)
+  })
+  await expect(page.locator('.ms-banners-lead strong')).toHaveText('Connected again')
+}
+
+/**
  * Opens the session on the phone with a share that the host then says has ended: the notice that says
  * the opening is over stands first in the stack's list.
  */
@@ -327,7 +344,7 @@ for (const phone of PHONES) {
   test(`at the largest text the stack is half of the session, with the first title line in view, on ${phone.label}`, async ({
     page
   }) => {
-    await openWithNotices(page, phone, '312%')
+    await openAfterContactLost(page, phone, '312%')
     const rest = await stackOf(page)
     expect(rest.natural, 'the closed form against half of the session').toBeGreaterThan(rest.pane / 2)
     expect(Math.abs(rest.height - rest.pane / 2), "the stack's height against half of the session").toBeLessThanOrEqual(1)
@@ -549,15 +566,18 @@ for (const surface of ['ios', 'android'] as const) {
     await page.getByLabel('Type to the program').focus()
     await keyboard(page, 260)
 
-    // By its test id: the link to a send that is held names the conversation too, and a name would match both.
-    const control = page.getByTestId('show-conversation')
+    // The control that shows the conversation is the Chat tab of the view switch: the tab by its role, since the link
+    // to a send that is held names the conversation too, and a name alone would match both.
+    const control = page.getByRole('tab', { name: 'Chat' })
     const seen = await bringAboveKeyboard(control, 260)
     expect(seen.centre, 'the control lies above the keyboard').toBeLessThan(720 - 260)
     expect(seen.lacking, `what of the control a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
     expect(seen.found, `what a hit test at its centre finds: ${JSON.stringify(seen)}`).toBe(true)
     const apart = await page.evaluate(() => {
       const stack = document.querySelector('.ms-banners')?.getBoundingClientRect()
-      const back = document.querySelector('[data-testid="show-conversation"]')?.getBoundingClientRect()
+      const back = Array.from(document.querySelectorAll('[role="tab"]'))
+        .find((tab) => (tab.textContent ?? '').trim() === 'Chat')
+        ?.getBoundingClientRect()
       if (stack === undefined || back === undefined) return null
       // How far the control's box reaches into the stack's box: nothing, where the stack stands over none of it.
       const down = Math.min(stack.bottom, back.bottom) - Math.max(stack.top, back.top)
@@ -600,7 +620,7 @@ test('the stack that scrolls has a name and takes the focus, and says its notice
 // The stack rests at its top, so the first notice's title is in view; after a scroll, a notice that comes
 // or changes puts the title back in view.
 test("the first notice's title is in view at rest, and a changed notice puts it back after a scroll", async ({ page }) => {
-  await openWithNotices(page, SMALL, '312%')
+  await openAfterContactLost(page, SMALL, '312%')
   const rest = await stackOf(page)
   expect(rest.title).toBe('Connected again')
   expect(rest.top, 'the stack rests at its top').toBe(0)
