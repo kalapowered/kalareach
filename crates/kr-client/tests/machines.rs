@@ -20,16 +20,17 @@ use kr_client::services::machines::{
     ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, ManagedMachineService,
     OfferedScopes, PUBLISH_DOMAIN, PUBLISH_METHOD, PublishRequest, PublishState,
 };
-use kr_client::services::relay::ManagedRelayLeaseService;
+use kr_client::services::relay::{ManagedRelayLeaseService, RelayRequestPayload};
 use kr_client::services::{
     NullService, ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer, ServiceSigner,
 };
 use kr_crypto::keys::AuthorisationKeyPair;
-use kr_crypto::sign::{SigningTranscript, sign};
+use kr_crypto::sign::{SigningTranscript, sign, verify};
 use kr_crypto::store::{MemoryStore, SecretName, SecretStore};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::scalars::{
-    AuthorisationKey, EndpointKey, Signature64, from_base64url, to_base64url,
+    AuthorisationKey, Digest256, EndpointKey, Nonce256, Signature64, TimestampMs, from_base64url,
+    to_base64url,
 };
 use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
 
@@ -930,6 +931,124 @@ fn an_entry_to_publish_names_an_account_and_a_platform_word() {
         assert!(
             PublishRequest::new(account, endpoint, os).is_err(),
             "{account:?} {os:?}"
+        );
+    }
+}
+
+/// The routes over a stand-in, and the key the host that signs for them holds.
+fn service_with_its_host(standin: &Arc<Standin>) -> (ManagedMachineService, AuthorisationKey) {
+    let pair = AuthorisationKeyPair::generate().expect("a key pair");
+    let key = *pair.public();
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    let relay = ManagedRelayLeaseService::new(
+        origin,
+        Arc::clone(standin) as Arc<dyn ServiceHttp>,
+        Arc::new(Host { pair }) as Arc<dyn ServiceSigner>,
+    );
+    (ManagedMachineService::new(Arc::new(relay)), key)
+}
+
+/// The signature that goes out with a publish verifies under the host's key over a credential that
+/// holds the digest of the vector's own bytes: the bytes the service rebuilds are the bytes that
+/// were signed, not only the digest member that names them. A credential rebuilt with any other
+/// digest, method or origin does not verify.
+#[tokio::test]
+async fn the_signature_of_a_publish_verifies_over_the_digest_of_the_vectors_bytes() {
+    let vectors = vectors();
+    let cases = vectors["publish_request"]["cases"]
+        .as_array()
+        .expect("the publish vectors");
+    assert_eq!(cases.len(), 2, "the service's two vectors");
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    for case in cases {
+        let id = text_of(case, "id");
+        let standin = Standin::answering(&[(200, &envelope(r#"{"state":"listed"}"#))]);
+        let (service, key) = service_with_its_host(&standin);
+        service
+            .publish(&token(), &publish_request(case))
+            .await
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        let sent = standin.sent();
+        let request = sent.last().expect("a request");
+        let signed: serde_json::Value = serde_json::from_slice(&request.body).expect("a JSON body");
+        let credential = &signed["signature"];
+        assert_eq!(
+            credential["public_key"],
+            to_base64url(key.as_bytes()),
+            "{id}: the credential names the host's key"
+        );
+
+        let digest = kr_cbor::sha256(&unhex(text_of(case, "signing_input_hex")));
+        assert_eq!(
+            credential["payload"]["body_digest"],
+            to_base64url(&digest),
+            "{id}: the digest member names the vector's bytes"
+        );
+        let nonce = from_base64url(credential["payload"]["nonce"].as_str().expect("a nonce"))
+            .expect("base64url");
+        let signed_at_ms: u64 = credential["payload"]["signed_at_ms"]
+            .as_str()
+            .expect("a time")
+            .parse()
+            .expect("a counter");
+        let signature = from_base64url(credential["signature"].as_str().expect("a signature"))
+            .expect("base64url");
+        let signature =
+            Signature64::from_bytes(<[u8; 64]>::try_from(signature.as_slice()).expect("64 bytes"));
+        let covered = |digest: [u8; 32], method: &str, origin: GatewayOrigin| {
+            let payload = RelayRequestPayload {
+                body_digest: Digest256::from_bytes(digest),
+                gateway_origin: origin,
+                method: method.to_owned(),
+                nonce: Nonce256::from_bytes(
+                    <[u8; 32]>::try_from(nonce.as_slice()).expect("32 bytes"),
+                ),
+                signed_at_ms: TimestampMs::new(signed_at_ms),
+            };
+            SigningTranscript::from_canonical_bytes(
+                ServiceRequestSigner::Host.domain(),
+                payload
+                    .signing_input(ServiceRequestSigner::Host)
+                    .expect("canonical bytes"),
+            )
+            .expect("a domain-tagged transcript")
+        };
+        verify(
+            &key,
+            &covered(digest, PUBLISH_METHOD, origin.clone()),
+            &signature,
+        )
+        .unwrap_or_else(|_| panic!("{id}: the credential verifies over the vector's digest"));
+        assert!(
+            verify(
+                &key,
+                &covered([0; 32], PUBLISH_METHOD, origin.clone()),
+                &signature
+            )
+            .is_err(),
+            "{id}: another digest does not verify"
+        );
+        assert!(
+            verify(
+                &key,
+                &covered(digest, "machine.list", origin.clone()),
+                &signature
+            )
+            .is_err(),
+            "{id}: another method does not verify"
+        );
+        assert!(
+            verify(
+                &key,
+                &covered(
+                    digest,
+                    PUBLISH_METHOD,
+                    GatewayOrigin::new("https://other.example").expect("an origin")
+                ),
+                &signature
+            )
+            .is_err(),
+            "{id}: another origin does not verify"
         );
     }
 }
