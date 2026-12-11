@@ -1035,6 +1035,86 @@ impl TesterBundle {
         std::fs::write(&path, text).expect("a list");
         path.to_str().expect("a path of text").to_owned()
     }
+
+    /// The lock as the script reads it.
+    fn lock_value(&self) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&self.lock).expect("a lock"))
+            .expect("a readable lock")
+    }
+
+    fn write_lock(&self, lock: &serde_json::Value) {
+        std::fs::write(&self.lock, lock.to_string()).expect("a lock");
+    }
+
+    /// Puts `bytes` in the bundle at `path` and the lock's account of that file, its digest and its
+    /// length, beside them, so that the lock stays consistent with the bundle.
+    fn replace(&self, path: &str, bytes: &[u8]) {
+        let mut lock = self.lock_value();
+        let digest = kr_plugin_sdk::digest::PayloadDigest::of(bytes).to_string();
+        for entry in lock["metadata"].as_array_mut().expect("metadata") {
+            if entry["path"] == path {
+                entry["digest"] = serde_json::json!(digest);
+                entry["size_bytes"] = serde_json::json!(bytes.len().to_string());
+            }
+        }
+        std::fs::write(self.bundle_root.join(path), bytes).expect("a file");
+        self.write_lock(&lock);
+    }
+
+    /// Changes the root role of the root the bundle ships, in both files that hold that root, and
+    /// the lock's account of them (the digest and the key identifiers), so that the one thing that
+    /// differs from a valid bundle is what `change` does to the role.
+    fn change_root(&self, change: impl FnOnce(&mut serde_json::Value)) {
+        let mut root: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(self.bundle_root.join("metadata/1.root.json")).expect("a root"),
+        )
+        .expect("a root document");
+        change(&mut root["signed"]["roles"]["root"]);
+        let bytes = serde_json::to_vec(&root).expect("a root");
+        for path in ["metadata/1.root.json", "metadata/root.json"] {
+            self.replace(path, &bytes);
+        }
+        let mut lock = self.lock_value();
+        lock["trust_root"]["digest"] =
+            serde_json::json!(kr_plugin_sdk::digest::PayloadDigest::of(&bytes).to_string());
+        lock["trust_root"]["key_ids"] = root["signed"]["roles"]["root"]["keyids"].clone();
+        self.write_lock(&lock);
+    }
+
+    /// The two generated files as they stand, the trust file and then the table of files; a file
+    /// that is not there is `None`.
+    fn generated(&self) -> [Option<Vec<u8>>; 2] {
+        [&self.trust_out, &self.files_out].map(|path| std::fs::read(path).ok())
+    }
+
+    /// The names in the directory that holds the bundle, the lock and the generated files.
+    fn names(&self) -> std::collections::BTreeSet<String> {
+        std::fs::read_dir(self.directory.path())
+            .expect("a directory")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    /// What the script says, line by line, where a check of this bundle refuses it for exactly
+    /// these findings, in this order: each finding, then the count that closes them.
+    fn findings(&self, findings: &[&str]) -> Vec<String> {
+        let mut said: Vec<String> = findings
+            .iter()
+            .map(|finding| (*finding).to_owned())
+            .collect();
+        said.push(format!(
+            "{} finding(s) against {}",
+            findings.len(),
+            self.lock.display()
+        ));
+        said
+    }
 }
 
 /// Puts `bytes` among the files at `path`, and the lock's account of that file, its digest and its
@@ -1142,6 +1222,52 @@ fn said(outcome: &std::process::Output) -> String {
     String::from_utf8_lossy(&outcome.stderr).into_owned()
 }
 
+/// Each line of what the script said, without the name it says it under. A line that does not
+/// carry the name is kept as it is, so that a case that compares the lines shows it.
+#[cfg(unix)]
+fn said_lines(outcome: &std::process::Output) -> Vec<String> {
+    said(outcome)
+        .lines()
+        .map(|line| {
+            line.strip_prefix("sync-bundled-plugins: ")
+                .unwrap_or(line)
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The identifier of the development key, which the committed root names and a tester root never
+/// may.
+#[cfg(unix)]
+fn development_key() -> String {
+    let lock: serde_json::Value = serde_json::from_str(&lock_text()).expect("a readable lock");
+    lock["trust_root"]["key_ids"][0]
+        .as_str()
+        .expect("the committed root's key")
+        .to_owned()
+}
+
+/// A valid tester bundle with the two generated files that the script made from it: the fixture
+/// was generated and then verified, and both runs succeeded, so that a case that makes one change
+/// to it refuses for that change alone.
+#[cfg(unix)]
+fn prepared_tester_bundle() -> TesterBundle {
+    let bundle = tester_bundle(Some(&fixture_key()), false);
+    let generated = bundle.run(&["--generate"]);
+    assert!(
+        generated.status.success(),
+        "the valid fixture generates: {}",
+        said(&generated)
+    );
+    let verified = bundle.run(&["--verify"]);
+    assert!(
+        verified.status.success(),
+        "the valid fixture verifies: {}",
+        said(&verified)
+    );
+    bundle
+}
+
 /// The default flavour is the flavour the script had: asked to generate the two files from the
 /// committed bundle, with no flavour and with `--flavour development`, it writes exactly the
 /// committed `seed_trust.rs` and `bundled_files.rs`.
@@ -1239,6 +1365,244 @@ fn the_tester_flavour_generates_its_files_and_verifies_a_tester_bundle() {
     );
     let listed = bundle.run(&["--verify", "--tester-roots", &list]);
     assert!(listed.status.success(), "{}", said(&listed));
+}
+
+/// A generation that the script refuses replaces no file. A tester bundle whose root is the
+/// development key is refused as the tester root, and the two generated files stay as they were,
+/// byte for byte, where they were there and where they were not.
+#[cfg(unix)]
+#[test]
+fn a_refused_generation_replaces_no_file() {
+    if !script_can_run() {
+        return;
+    }
+    let finding = "metadata/1.root.json names a key of the development set, which a tester bundle never trusts";
+
+    // The two files were there: a valid bundle, generated, and then rooted in the development key.
+    let bundle = prepared_tester_bundle();
+    let (before, names) = (bundle.generated(), bundle.names());
+    assert!(
+        before.iter().all(Option::is_some),
+        "the valid fixture holds both generated files"
+    );
+    bundle.change_root(|role| role["keyids"] = serde_json::json!([development_key()]));
+    let refused = bundle.run(&["--generate"]);
+    assert!(
+        !refused.status.success(),
+        "a generation of that bundle is refused: {}",
+        said(&refused)
+    );
+    assert_eq!(
+        said_lines(&refused),
+        bundle.findings(&[finding]),
+        "it is refused for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "both generated files are as they were"
+    );
+    assert_eq!(bundle.names(), names, "nothing was written beside them");
+
+    // The two files were not there.
+    let bare = tester_bundle(Some(&fixture_key()), false);
+    bare.change_root(|role| role["keyids"] = serde_json::json!([development_key()]));
+    let names = bare.names();
+    let refused = bare.run(&["--generate"]);
+    assert!(
+        !refused.status.success(),
+        "a generation of that bundle is refused: {}",
+        said(&refused)
+    );
+    assert_eq!(
+        said_lines(&refused),
+        bare.findings(&[finding]),
+        "it is refused for that and for nothing else"
+    );
+    assert_eq!(
+        bare.generated(),
+        [None, None],
+        "neither generated file was made"
+    );
+    assert_eq!(bare.names(), names, "nothing was written at all");
+}
+
+/// A threshold that is a string is refused, though it reads as 1: the number is written into
+/// source as an integer, and the string is not one. The verification and the generation both
+/// refuse it for that finding alone, and the generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_threshold_is_a_string_is_refused() {
+    if !script_can_run() {
+        return;
+    }
+    let finding = "metadata/1.root.json has a roles.root.threshold that is not the integer 1";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| role["threshold"] = serde_json::json!("1"));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A key identifier in capitals is refused, though it has 64 hexadecimal digits: the identifier a
+/// host compares is lowercase. The verification and the generation both refuse it for that
+/// finding alone, and the generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_key_identifier_is_in_capitals_is_refused() {
+    if !script_can_run() {
+        return;
+    }
+    let finding = "metadata/1.root.json has a key identifier in roles.root.keyids that is not 64 lowercase hexadecimal digits";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| role["keyids"] = serde_json::json!([fixture_key().to_uppercase()]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A key identifier that holds a quote is refused, though its length is 64: it would end the
+/// literal that it is written in. The verification and the generation both refuse it for that
+/// finding alone, and the generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_whose_key_identifier_holds_a_quote_is_refused() {
+    if !script_can_run() {
+        return;
+    }
+    let finding = "metadata/1.root.json has a key identifier in roles.root.keyids that is not 64 lowercase hexadecimal digits";
+    let quoted = format!("{}\"", "a".repeat(63));
+    assert_eq!(quoted.len(), 64, "the identifier has the length of one");
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| role["keyids"] = serde_json::json!([quoted]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose root role holds two keys is refused, each of them a good identifier: a tester root
+/// has one root key and a threshold of 1. The verification and the generation both refuse it for
+/// that finding alone, and the generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_with_two_root_keys_is_refused() {
+    if !script_can_run() {
+        return;
+    }
+    let finding =
+        "metadata/1.root.json names 2 keys in roles.root.keyids, and a tester root names one";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| role["keyids"] = serde_json::json!([fixture_key(), "cd".repeat(32)]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
+}
+
+/// A root whose root role holds no key is refused. The verification and the generation both
+/// refuse it for that finding alone, and the generation leaves both generated files as they were.
+#[cfg(unix)]
+#[test]
+fn a_tester_root_with_no_root_key_is_refused() {
+    if !script_can_run() {
+        return;
+    }
+    let finding =
+        "metadata/1.root.json names no key in roles.root.keyids, and a tester root names one";
+    let bundle = prepared_tester_bundle();
+    let before = bundle.generated();
+    bundle.change_root(|role| role["keyids"] = serde_json::json!([]));
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(!verified.status.success(), "{}", said(&verified));
+    assert_eq!(
+        said_lines(&verified),
+        bundle.findings(&[finding]),
+        "the verification refuses it for that and for nothing else"
+    );
+    let generated = bundle.run(&["--generate"]);
+    assert!(!generated.status.success(), "{}", said(&generated));
+    assert_eq!(
+        said_lines(&generated),
+        bundle.findings(&[finding]),
+        "the generation refuses it for that and for nothing else"
+    );
+    assert_eq!(
+        bundle.generated(),
+        before,
+        "a refused generation leaves both generated files as they were"
+    );
 }
 
 /// The tester flavour refuses a bundle rooted in the development key, an index that lists a third
