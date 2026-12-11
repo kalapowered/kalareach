@@ -1,17 +1,22 @@
 /**
- * The tab row's press. A press that begins on a tab and is lifted within the slop of where it began
- * chooses that tab once, also where the row moved under the finger and the click that follows lands
- * on the frame around it; the click that follows a press chooses nothing more; a click with no
- * press before it chooses; a press that moved past the slop, or was cancelled, chooses nothing.
+ * The tab row's press. A press begins on a tab with the primary pointer and chooses the tab where it
+ * began, once, where it is lifted within the slop of its point or inside that tab's own box, also where
+ * the row moved under the finger and the click that follows lands on the frame or on another tab of the
+ * row; that click chooses nothing more, but only soon after the lift; a click with no detail (the
+ * keyboard, an assistive tool) always chooses; a pointer that is not the press's changes nothing; a
+ * press that was cancelled, or lost its capture, or was lifted away from its tab, chooses nothing.
  */
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Segmented } from '../src/components/ui'
-import { SLOP } from '../src/markdown/link-target'
+import { CLICK_WITHIN, SLOP } from '../src/markdown/link-target'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 
 type View = 'conversation' | 'terminal'
 
@@ -31,11 +36,31 @@ function drawn(onChange: (next: View) => void) {
   )
   return {
     tab: screen.getByRole('tab', { name: 'Terminal' }),
+    other: screen.getByRole('tab', { name: 'Conversation' }),
     frame: screen.getByTestId('frame')
   }
 }
 
-const AT = { clientX: 50, clientY: 20, pointerId: 7, button: 0 }
+/** The main pointer, which is the primary one: a mouse, or the first finger. */
+const AT = { clientX: 50, clientY: 20, pointerId: 7, button: 0, isPrimary: true }
+
+/** A second finger, which is not the primary pointer. */
+const SECOND = { clientX: 50, clientY: 20, pointerId: 8, button: 0, isPrimary: false }
+
+/** The box of a tab on a screen: jsdom draws no layout, so a case that needs a box gives one. */
+function boxOf(tab: HTMLElement, left: number, right: number): void {
+  vi.spyOn(tab, 'getBoundingClientRect').mockReturnValue({
+    left,
+    right,
+    top: 0,
+    bottom: 40,
+    width: right - left,
+    height: 40,
+    x: left,
+    y: 0,
+    toJSON: () => ({})
+  })
+}
 
 describe('a press on a tab', () => {
   it('chooses the tab once where the row moved under the finger and the click lands on the frame', () => {
@@ -58,6 +83,17 @@ describe('a press on a tab', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 
+  it('chooses once where the click of the press lands on another tab of the row', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    // An engine that finds the target of a touch's click after the row moved sends it to the next tab.
+    fireEvent.click(other, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+
   it('chooses again at the next click that has no press before it', () => {
     const onChange = vi.fn()
     const { tab } = drawn(onChange)
@@ -69,6 +105,43 @@ describe('a press on a tab', () => {
     expect(onChange).toHaveBeenCalledTimes(2)
   })
 
+  it('chooses at a click with no detail after a press whose own click went to the frame', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    fireEvent.click(frame, { detail: 1 })
+    // The press left its record for the click that went elsewhere: a click of the keyboard is no such click.
+    fireEvent.click(tab, { detail: 0 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('treats a click with a detail as its own act once the time for the click of a lift is over', () => {
+    let now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    fireEvent.click(frame, { detail: 1 })
+    // The press's own click comes late: a person who taps the tab again, or a script, is a new act.
+    now += CLICK_WITHIN + 1
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('still takes the click of a lift as the press’s own at the end of the time for it', () => {
+    let now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    now += CLICK_WITHIN
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
   it('chooses where the lift is within the slop of the press', () => {
     const onChange = vi.fn()
     const { tab } = drawn(onChange)
@@ -78,22 +151,45 @@ describe('a press on a tab', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 
-  it('chooses nothing where the lift is past the slop of the press, and nor does its click', () => {
+  it('chooses the tab where the press began where the lift is heard on the next tab within the slop, and no capture holds it', () => {
     const onChange = vi.fn()
-    const { tab } = drawn(onChange)
+    const { tab, other } = drawn(onChange)
     fireEvent.pointerDown(tab, AT)
-    fireEvent.pointerUp(tab, { ...AT, clientX: AT.clientX + SLOP + 1 })
-    fireEvent.click(tab, { detail: 1 })
-    expect(onChange).not.toHaveBeenCalled()
+    // The stand-in of the browser holds no capture: the lift reaches the tab that lies under it.
+    fireEvent.pointerUp(other, { ...AT, clientX: AT.clientX + SLOP - 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
   })
 
-  it('chooses nothing where the press moved past the slop and came back, and nor does its click', () => {
+  it('chooses the tab where a mouse that moved past the slop is released inside it', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    boxOf(tab, 0, 200)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerMove(tab, { ...AT, clientX: AT.clientX + 5 * SLOP })
+    fireEvent.pointerUp(tab, { ...AT, clientX: AT.clientX + 5 * SLOP })
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+
+  it('chooses where the press moved past the slop and came back to where it began', () => {
     const onChange = vi.fn()
     const { tab } = drawn(onChange)
     fireEvent.pointerDown(tab, AT)
     fireEvent.pointerMove(tab, { ...AT, clientY: AT.clientY + SLOP + 1 })
     fireEvent.pointerMove(tab, AT)
     fireEvent.pointerUp(tab, AT)
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('chooses nothing where the lift is past the slop of the press and outside its tab, and nor does its click', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    boxOf(tab, 0, 60)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, { ...AT, clientX: AT.clientX + SLOP + 1 })
     fireEvent.click(tab, { detail: 1 })
     expect(onChange).not.toHaveBeenCalled()
   })
@@ -107,14 +203,65 @@ describe('a press on a tab', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('chooses nothing where the press loses its capture before the lift', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.lostPointerCapture(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the press’s click as its own where the capture is let go of after the lift', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    // The engine lets go of the capture of a lifted pointer; the click follows.
+    fireEvent.lostPointerCapture(tab, AT)
+    fireEvent.click(tab, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
   it('chooses nothing at the lift of another pointer than the one that pressed', () => {
     const onChange = vi.fn()
     const { tab } = drawn(onChange)
     fireEvent.pointerDown(tab, AT)
-    fireEvent.pointerUp(tab, { ...AT, pointerId: 8 })
+    fireEvent.pointerUp(tab, { ...AT, pointerId: 9 })
     expect(onChange).not.toHaveBeenCalled()
     fireEvent.pointerUp(tab, AT)
     expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('changes nothing at the cancel of another pointer than the one that pressed', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerCancel(tab, SECOND)
+    fireEvent.lostPointerCapture(tab, SECOND)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+
+  it('chooses nothing at the press and the lift of a second finger', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, SECOND)
+    fireEvent.pointerUp(tab, SECOND)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the first finger’s press where a second finger presses another tab and lifts', () => {
+    const onChange = vi.fn()
+    const { tab, other } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerDown(other, SECOND)
+    fireEvent.pointerUp(other, SECOND)
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
   })
 
   it('chooses nothing at the press of a button other than the main one', () => {
@@ -141,6 +288,15 @@ describe('a click on a tab with no press before it', () => {
     fireEvent.pointerDown(tab, AT)
     fireEvent.pointerCancel(tab, AT)
     fireEvent.click(tab)
+    expect(onChange).toHaveBeenCalledTimes(1)
+  })
+
+  it('chooses the tab with a detail after a press that was cancelled, as no lift gave the click away', () => {
+    const onChange = vi.fn()
+    const { tab } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerCancel(tab, AT)
+    fireEvent.click(tab, { detail: 1 })
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 })
