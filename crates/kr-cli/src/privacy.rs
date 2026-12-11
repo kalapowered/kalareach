@@ -328,7 +328,7 @@ fn exported_line(exported: &PrivacyExported) -> Line {
         if exported.deletable {
             "this host can ask for its removal: kr privacy delete <reference>"
         } else if exported.kind == "account list" {
-            "`kr account sign-out` ends it"
+            "kr account sign-out ends it"
         } else {
             "this host has no way to ask for its removal"
         }
@@ -545,8 +545,13 @@ mod tests {
     fn the_listing_in_the_account_says_that_signing_out_ends_it() {
         let line = exported_line(&exported("account list", false));
         assert!(
-            line.text().ends_with(", `kr account sign-out` ends it"),
+            line.text().ends_with(", kr account sign-out ends it"),
             "{}",
+            line.text()
+        );
+        assert!(
+            !line.text().contains('`'),
+            "the command is printed as the phrases beside it print theirs: {}",
             line.text()
         );
         assert!(line.text().contains("this computer"), "{}", line.text());
