@@ -402,10 +402,6 @@ fn assert_refused_naming_none(
     };
     assert_eq!(error.code, code, "the refusal's code: {answer:?}");
     assert_eq!(error.message, words, "the refusal's words: {answer:?}");
-    assert!(
-        !error.message.is_empty(),
-        "the refusal has its words: {answer:?}"
-    );
     let words = error.message.to_lowercase();
     for session in sessions {
         let shown = session.to_string().to_lowercase();
@@ -1152,9 +1148,7 @@ async fn a_call_the_decision_refuses_after_the_batch_is_refused_whole_and_the_wo
 }
 
 /// A paired device whose registration is withdrawn while its worker answers is refused the whole
-/// call, and nothing the worker said is in the answer: the decision after the batch does not read a
-/// pairing grant's registration, so only the check made when the answer is made finds it. The
-/// control is the same call before the withdrawal, which is answered with the worker's entry.
+/// call, and nothing the worker said is in the answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_devices_registration_withdrawn_while_its_worker_answers_refuses_the_whole_call() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1188,12 +1182,10 @@ async fn a_paired_devices_registration_withdrawn_while_its_worker_answers_refuse
             bounds(LONG, LONG),
         )
         .await;
-        assert_eq!(
-            told(&control)
-                .expect("the registration stands, and the call is answered")
-                .len(),
-            1
-        );
+        let entries = told(&control).expect("the registration stands, and the call is answered");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].session_id, other);
+        assert_eq!(entries[0].state, GlanceState::Working);
         assert_eq!(
             reads(&other_seen).len(),
             1,
@@ -1211,6 +1203,11 @@ async fn a_paired_devices_registration_withdrawn_while_its_worker_answers_refuse
             reads(&other_seen).len(),
             2,
             "the worker was asked, and the registration was withdrawn before it answered"
+        );
+        assert_eq!(
+            told(&refused),
+            Err(ErrorCode::PermissionDenied),
+            "the whole call is refused, and nothing the worker said is in it: {refused:?}"
         );
         assert_refused_naming_none(
             &refused,
