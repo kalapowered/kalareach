@@ -158,7 +158,7 @@ pub enum PublishState {
 ///
 /// A scope joins a request only where this names it: a service that has not been given a scope
 /// refuses a request that asks for it, so the sign-in of an older service is whole without it.
-#[derive(Clone, PartialEq, Eq, Default)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OfferedScopes(Vec<String>);
 
 impl OfferedScopes {
@@ -205,7 +205,8 @@ impl fmt::Debug for OfferedScopes {
 #[derive(Clone, PartialEq, Eq)]
 pub struct ListedMachines {
     /// The sign-in the list was read with, as [`super::account::AccountStatus::SignedIn`] names it.
-    /// A later act on an entry reads it again and refuses when the sign-in changed.
+    /// A caller that acts on an entry of this list gives this generation with the entry, so that
+    /// the act can refuse when the sign-in is no longer the one that read the list.
     pub generation: String,
     /// The list.
     pub list: MachineList,
@@ -229,9 +230,9 @@ pub enum MachinesRead {
     /// This sign-in was not granted the scope that lists the computers.
     NoScope,
     /// The scopes the caller holds as offered do not name the scope that lists the computers. That
-    /// is a statement about those scopes, not about the service: [`OfferedScopes::default`] offers
-    /// nothing, so a caller whose read of the service's metadata failed must show a failure (try
-    /// again) and not "this service lists no computers".
+    /// is a statement about those scopes, not about the service: a caller whose read of the
+    /// service's metadata failed holds no scopes at all, and must show a failure (try again) and
+    /// not "this service lists no computers".
     NotOffered,
 }
 
