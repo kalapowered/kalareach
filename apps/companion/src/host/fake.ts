@@ -1744,13 +1744,17 @@ export function fakeHost(
   let usageHeld = false
   const heldUsage: ((usage: UsageView) => void)[] = []
   // What a read of the account's computers answers once a test has set it; until then the answer
-  // follows the account: an empty list for a signed-in view, and signed out for any other.
+  // follows the account: an empty list for a signed-in view that may read it, no scope for a
+  // signed-in view that may not (as a sign-in without the scope is answered), and signed out for
+  // any other.
   let setMachinesView: MachinesView | null = null
-  const accountMachines = (): MachinesView =>
-    setMachinesView ??
-    (accountView.state === 'signed_in'
+  const accountMachines = (): MachinesView => {
+    if (setMachinesView !== null) return setMachinesView
+    if (accountView.state !== 'signed_in') return { state: 'signed_out' }
+    return accountView.machines_readable
       ? { state: 'listed', generation: accountView.generation, rows: [] }
-      : { state: 'signed_out' })
+      : { state: 'no_scope' }
+  }
   /** A remove that was answered `removed` takes the row out of what the next read gives. */
   const forgetRemoved = (reference: string, removal: RemovalView): RemovalView => {
     const current = accountMachines()

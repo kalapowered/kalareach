@@ -33,6 +33,14 @@ describe('the stand-in host and the account’s computers', () => {
     expect(await port.accountMachines()).toEqual({ state: 'signed_out' })
   })
 
+  it('answers no scope to a signed-in account that may not read the list, until a case says otherwise', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.set({ ...SIGNED_IN, machines_readable: false })
+    expect(await port.accountMachines()).toEqual({ state: 'no_scope' })
+    controls.account.setMachines({ state: 'could_not_read' })
+    expect(await port.accountMachines()).toEqual({ state: 'could_not_read' })
+  })
+
   it('answers what a case set, whatever the account', async () => {
     const { port, controls } = fakeHost()
     controls.account.set(SIGNED_IN)

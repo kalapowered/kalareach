@@ -73,7 +73,7 @@ const ACCOUNT_STATES: readonly {
   {
     name: 'a sign-in that cannot read the list',
     slug: 'no-scope',
-    scene: { account: { ...SIGNED_IN, machines_readable: false }, machines: { state: 'signed_out' } },
+    scene: { account: { ...SIGNED_IN, machines_readable: false }, machines: { state: 'no_scope' } },
     heading: "Sign in again to see your account's computers.",
     buttons: ['Sign in', 'Back', 'Sign out'],
     shows: ['account-who'],
