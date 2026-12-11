@@ -236,6 +236,37 @@ fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
     }
 }
 
+/// An identifier that stands inside a longer run of hexadecimal digits is still an identifier in a
+/// production tree: the match is of the identifier's bytes wherever they stand, and the tree is
+/// refused with the file and the count. One digit fewer is not the identifier, which is the control.
+#[test]
+fn an_identifier_inside_a_longer_run_of_digits_is_refused_in_a_production_tree() {
+    let identifier = made_up('a');
+    let checkout = checkout_with_tester_root(std::slice::from_ref(&identifier));
+    let held = |tree: &Path| guard::held(tree, checkout.path(), Cut::Production, LINUX);
+
+    let short = tree_of(&[
+        ("bin/kr", plain()),
+        (
+            "share/notice.txt",
+            format!("07{}", &identifier[1..]).into_bytes(),
+        ),
+    ]);
+    assert_eq!(
+        held(short.path()).expect("the control: one digit fewer is no identifier"),
+        None,
+        "a production tree has no controller count"
+    );
+
+    let longer = tree_of(&[
+        ("bin/kr", plain()),
+        ("share/notice.txt", format!("07{identifier}9f").into_bytes()),
+    ]);
+    let refused = held(longer.path()).expect_err("a refusal").to_string();
+    assert!(refused.contains("share/notice.txt holds 1"), "{refused}");
+    assert!(!refused.contains(identifier.as_str()), "a value is shown");
+}
+
 /// A tester tree's controller holds every identifier of the tester catalogue root. The same bytes in
 /// the controller pass, and in another program they are refused, and so is a controller that holds
 /// some of them or is not there: the check can find the identifiers and miss them. The same tree that
@@ -651,6 +682,60 @@ fn check_and_sign_refuse_a_production_tree_whose_manifest_holds_a_tester_identif
         serde_json::from_slice(&std::fs::read(&manifest).expect("the manifest")).expect("JSON");
     document["note"] = json!(identifiers[0]);
     std::fs::write(&manifest, document.to_string()).expect("a manifest with a member of its own");
+    for command in ["check", "sign"] {
+        let output = check_or_sign(command, &tree, checkout.path(), &keys);
+        assert!(!output.status.success(), "{command}");
+        let refused = why(&output);
+        assert!(
+            refused.contains("1 of its files hold some: release.json holds 1"),
+            "{command}: {refused}"
+        );
+        assert!(
+            !refused.contains(identifiers[0].as_str()),
+            "a value is shown"
+        );
+    }
+}
+
+/// The form that a workflow brings: a production tree with one file whose name is an identifier and
+/// whose contents are plain, and a manifest that the tool's own `manifest` command wrote after the
+/// file stood in the tree. The manifest lists the file by its path, so the manifest is the one file
+/// that holds the identifier, and `check` and `sign` refuse the tree naming `release.json` and the
+/// count, and no value. The case before this one holds a member of the manifest that the command
+/// does not write.
+#[cfg(unix)]
+#[test]
+fn check_and_sign_refuse_a_production_tree_with_a_file_named_by_an_identifier() {
+    const COMMIT: &str = "4254aa6e62e585478ff8dcff5518f23c7263f4ce";
+    let (directory, tree) = windows_tree();
+    let keys = directory.path().join("keys");
+    let identifiers = [made_up('a'), made_up('b')];
+    let checkout = checkout_with_tester_root(&identifiers);
+
+    std::fs::write(
+        tree.join("share").join(&identifiers[0]),
+        "a file with plain contents\n",
+    )
+    .expect("a file named by an identifier");
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let written = tool(&[
+        "manifest",
+        "--tree",
+        path_text(&tree),
+        "--checkout",
+        path_text(&repository),
+        "--release",
+        "0.1.0+4254aa6e62e5",
+        "--sequence",
+        "3",
+        "--commit",
+        COMMIT,
+        "--target",
+        WINDOWS,
+        "--floor",
+        "windows=10.0",
+    ]);
+    assert!(written.status.success(), "{}", why(&written));
     for command in ["check", "sign"] {
         let output = check_or_sign(command, &tree, checkout.path(), &keys);
         assert!(!output.status.success(), "{command}");
