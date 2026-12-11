@@ -366,7 +366,42 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     await say(page, { state: 'refused', code: 'PERMISSION_DENIED', message: 'This share may not do that.' })
     // Two notices stand now, the refusal and the notice of the action nobody confirmed, so the stack is closed to its row
     // until the person opens it: the control that opens it comes first, then the refusal's own control.
-    await page.getByRole('button', { name: '1 more, notices' }).click()
+    const opener = page.getByRole('button', { name: '1 more, notices' })
+    await expect(opener).toBeVisible()
+    // Where the control stands, read from what is drawn, and printed: a press is possible only where a hit test at its
+    // centre finds it. Where the layout leaves the stack no height (the stack is then inert and draws nothing) or a
+    // part of the screen lies over it, the case says so at once, with the boxes, and does not wait out the click.
+    const stands = await page.evaluate(() => {
+      const box = (selector: string) => {
+        const node = document.querySelector<HTMLElement>(selector)
+        if (node === null) return null
+        const at = node.getBoundingClientRect()
+        return { top: Math.round(at.top * 10) / 10, bottom: Math.round(at.bottom * 10) / 10, height: Math.round(at.height * 10) / 10 }
+      }
+      const toggle = document.querySelector<HTMLElement>('.ms-banners-toggle')
+      const at = toggle?.getBoundingClientRect()
+      const hit = toggle === null || at === undefined ? null : document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+      return {
+        stack: box('.ms-banners'),
+        control: box('.ms-banners-toggle'),
+        switchRow: box('.ms-body > .ms-switch'),
+        bar: box('.m-topbar'),
+        main: box('.m-main'),
+        session: box('.m-session'),
+        foot: box('.m-session > .m-composer'),
+        mainScrolled: document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? 0,
+        inert: document.querySelector('.ms-banners-notices')?.hasAttribute('inert') ?? false,
+        hit:
+          toggle !== null && hit !== null && toggle.contains(hit)
+            ? 'the control'
+            : hit === null
+              ? 'nothing'
+              : `${hit.tagName.toLowerCase()}.${String(hit.className)}`
+      }
+    })
+    console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control before it is pressed: ${JSON.stringify(stands)}`)
+    expect(stands.hit, `a hit test at the centre of the closed row's control; the boxes in px: ${JSON.stringify(stands)}`).toBe('the control')
+    await opener.click()
     await page.getByRole('button', { name: 'Try again' }).click()
     await expect(page.getByTestId('standing-banner')).toBeHidden()
     await page.getByLabel('Message this session').fill('the next thing')
