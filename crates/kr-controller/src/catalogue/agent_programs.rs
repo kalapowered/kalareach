@@ -109,13 +109,10 @@ pub fn look(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Wa
     let hits: Vec<PathBuf> = manifest
         .match_rules
         .iter()
-        .filter_map(|rule| super::integrations::resolve(&rule.executable.file_stem, search_path))
-        .filter(|path| {
-            let text = path.display().to_string();
-            manifest
-                .match_rules
-                .iter()
-                .any(|rule| rule.executable.matches_path(&text))
+        .filter_map(|rule| {
+            let command = rule.executable.file_stem.as_str();
+            super::integrations::resolve(command, search_path)
+                .filter(|hit| recognised(manifest, command, hit))
         })
         .collect();
     if hits.is_empty() {
@@ -128,6 +125,24 @@ pub fn look(manifest: &PluginManifest, search_path: &[PathBuf], walk: Option<&Wa
     } else {
         Look::Unvouched
     }
+}
+
+/// Whether a match rule of `manifest` recognises `hit`, the file the search found for `command`.
+///
+/// A search finds a program under the name it was asked for and, on Windows, an extension the
+/// platform runs it with: a shim a package manager puts in front of it is `command.cmd` or
+/// `command.ps1`. So the rule is matched against the folder of the hit with the command's own name,
+/// as the worker's connector matches (`InstalledConnector::recognises`), and not against the file's
+/// whole name, which a rule's file stem never equals when an extension follows it.
+fn recognised(manifest: &PluginManifest, command: &str, hit: &std::path::Path) -> bool {
+    let Some(folder) = hit.parent() else {
+        return false;
+    };
+    let named = format!("{}/{command}", folder.display());
+    manifest
+        .match_rules
+        .iter()
+        .any(|rule| rule.executable.matches_path(&named))
 }
 
 /// What the catalogue's record of one installation holds that the answer tells.
@@ -336,6 +351,97 @@ pub fn compiled_generation() -> &'static [Compiled] {
     })
 }
 
+/// What the cases of this module build their packages from, on every platform.
+#[cfg(test)]
+mod fixture {
+    use kr_protocol::ids::PluginId;
+
+    use super::{Compiled, compiled_generation};
+
+    /// A manifest that names only `rules`, each a program name and the directories it sits in.
+    pub(super) fn manifest_of(plugin: &str, rules: &[(&str, &[&str])]) -> Compiled {
+        let base = compiled_generation()
+            .iter()
+            .find(|compiled| compiled.plugin_id.as_str() == "kalareach/opencode")
+            .expect("the generation holds opencode");
+        let mut value = serde_json::to_value(&base.manifest).expect("encodes");
+        value["match_rules"] = serde_json::Value::Array(
+            rules
+                .iter()
+                .enumerate()
+                .map(|(index, (stem, suffix))| {
+                    serde_json::json!({
+                        "id": format!("rule-{index}"),
+                        "executable": {
+                            "file_stem": stem,
+                            "path_suffix": suffix,
+                            "version_range": null
+                        },
+                        "distribution": null,
+                        "confidence": "inferred"
+                    })
+                })
+                .collect(),
+        );
+        Compiled {
+            plugin_id: PluginId::new(plugin).expect("an identifier"),
+            manifest: serde_json::from_value(value).expect("a manifest"),
+            catalogue_id: "fixture-catalogue".to_owned(),
+            version: "9.8.7".to_owned(),
+            package_digest: format!("fixture-digest-of-{plugin}"),
+        }
+    }
+}
+
+/// The matching of a hit against the rules, which needs no file and so runs on every platform.
+#[cfg(test)]
+mod recognition {
+    use std::path::Path;
+
+    use super::fixture::manifest_of;
+    use super::recognised;
+
+    /// A shim of the program is recognised as the program: the search finds `tadprog.cmd` or
+    /// `tadprog.ps1` for the name `tadprog`, and the rule that names `tadprog` recognises it where
+    /// it recognises the program itself, by its folder and its name. A rule never recognises a file
+    /// found for another name, and a rule's directories still bind where the file stands.
+    #[test]
+    fn a_shim_of_a_program_is_recognised_as_the_program() {
+        let manifest =
+            manifest_of("k/one", &[("tadprog", &[]), ("tadnarrow", &["opt", "bin"])]).manifest;
+        // The whole file name is no match: this is what the look took for a rule's recognition.
+        assert!(
+            !manifest
+                .match_rules
+                .iter()
+                .any(|rule| rule.executable.matches_path("/opt/bin/tadprog.cmd")),
+            "a rule's file stem equals a shim's whole file name"
+        );
+        for suffix in ["", ".exe", ".cmd", ".ps1"] {
+            let program = format!("/opt/bin/tadprog{suffix}");
+            assert!(
+                recognised(&manifest, "tadprog", Path::new(&program)),
+                "{program} is not recognised as tadprog"
+            );
+            let narrow = format!("/usr/opt/bin/tadnarrow{suffix}");
+            assert!(
+                recognised(&manifest, "tadnarrow", Path::new(&narrow)),
+                "{narrow} is not recognised as tadnarrow"
+            );
+            let elsewhere = format!("/usr/local/bin/tadnarrow{suffix}");
+            assert!(
+                !recognised(&manifest, "tadnarrow", Path::new(&elsewhere)),
+                "{elsewhere} is recognised outside the directories of its rule"
+            );
+            let other = format!("/opt/bin/tadother{suffix}");
+            assert!(
+                !recognised(&manifest, "tadother", Path::new(&other)),
+                "{other} is recognised though no rule names it"
+            );
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
@@ -343,6 +449,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use super::fixture::manifest_of;
     use super::*;
 
     /// A folder of the case's own, removed when it is dropped, whose folders carry the modes the
@@ -400,40 +507,6 @@ mod tests {
         .expect("a program");
         set_mode(&path, mode);
         path
-    }
-
-    /// A manifest that names only `rules`, each a program name and the directories it sits in.
-    fn manifest_of(plugin: &str, rules: &[(&str, &[&str])]) -> Compiled {
-        let base = compiled_generation()
-            .iter()
-            .find(|compiled| compiled.plugin_id.as_str() == "kalareach/opencode")
-            .expect("the generation holds opencode");
-        let mut value = serde_json::to_value(&base.manifest).expect("encodes");
-        value["match_rules"] = serde_json::Value::Array(
-            rules
-                .iter()
-                .enumerate()
-                .map(|(index, (stem, suffix))| {
-                    serde_json::json!({
-                        "id": format!("rule-{index}"),
-                        "executable": {
-                            "file_stem": stem,
-                            "path_suffix": suffix,
-                            "version_range": null
-                        },
-                        "distribution": null,
-                        "confidence": "inferred"
-                    })
-                })
-                .collect(),
-        );
-        Compiled {
-            plugin_id: PluginId::new(plugin).expect("an identifier"),
-            manifest: serde_json::from_value(value).expect("a manifest"),
-            catalogue_id: "fixture-catalogue".to_owned(),
-            version: "9.8.7".to_owned(),
-            package_digest: format!("fixture-digest-of-{plugin}"),
-        }
     }
 
     fn answer_for(
