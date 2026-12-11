@@ -143,8 +143,8 @@ fn read_growing<T>(
 
 /// Whether the read of a mount's identity failed because the mount has none to give: the volume
 /// offers no UUID (`Unsupported`), its UUID is all zeros or no UUID's text (`InvalidData`), or the
-/// device or the mount is no longer there (`NotFound`). Any other error is a read that failed: the
-/// mount may be a volume that the table does not show.
+/// device is no longer there (`NotFound`). Any other error is a read that failed: the mount may be
+/// a volume that the table does not show.
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 fn has_no_identity(error: &io::Error) -> bool {
     matches!(
@@ -186,8 +186,9 @@ fn require_local(flags: u32, local: u32) -> io::Result<()> {
 /// - bytes 32 to 47: the UUID, where the volume word holds [`UUID_BIT`]. It starts at byte 32 where
 ///   the reply holds the identifier, which the reader requires before it reads the UUID.
 ///
-/// The words are in the byte order of the machine, as the system writes them. No `libc` name is
-/// used here, so that the tests of every platform compile the reader.
+/// The words are in the byte order of the machine, as the system writes them. A call that fails
+/// gives no reply: [`call_failed`] makes its error a failed read. No `libc` name is used here, so
+/// that the tests of every platform compile the reader.
 #[cfg(any(test, target_os = "macos"))]
 mod uuid_reply {
     use std::io;
@@ -259,6 +260,18 @@ mod uuid_reply {
             .ok_or_else(short)?;
         let text = uuid::Uuid::from_bytes(uuid).hyphenated().to_string();
         VolumeId::new(&text).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+    }
+
+    /// The failed read that an error of the call is, whatever its number. The system's error stays
+    /// inside it for the log, and its kind is `Other`, which [`super::has_no_identity`] does not
+    /// read. A call that fails gives no reply to bind to its mount, and the name that it asked may
+    /// now reach another mount (`ENOENT` is what a mount that covers a folder above the name
+    /// answers), so no error of the call says that a mount has no identity: only a reply that is
+    /// bound to its mount and whose returned set holds no UUID says so. A Mac with a local file
+    /// system that refuses the call therefore reads its table in part, and an entry whose volume is
+    /// absent reads "cannot check" there.
+    pub(super) fn call_failed(error: io::Error) -> io::Error {
+        io::Error::other(error)
     }
 }
 
@@ -738,9 +751,9 @@ mod platform {
     /// The name that the mount of the volume `path` is on was recorded under, the flags of that
     /// mount, and the identifier of its file system, all from one `statfs` answer. The name is a
     /// recorded one, not a root at the time of the query: a mount made later can cover it, and a
-    /// query by that name then reaches the other mount; a mount that went leaves a folder, and some
-    /// systems answer a query at a folder below a root for the volume that holds it. The identifier
-    /// tells these answers from the mount's own ([`uuid_at_root`]).
+    /// query by that name then reaches the other mount; a mount that went can leave a folder, and
+    /// some systems answer a query at a folder below a root for the volume that holds it. The
+    /// identifier tells a reply of another mount from the mount's own ([`uuid_at_root`]).
     pub(super) fn mount_point_of(path: &CStr) -> io::Result<(CString, u32, [u8; 8])> {
         // SAFETY: a `statfs` is plain integers and character arrays, for which all zeros is a
         // valid value.
@@ -773,7 +786,11 @@ mod platform {
     /// returned set, the identifier of the file system that answers and the UUID. The reader
     /// ([`uuid_reply::read`]) takes the UUID only where the returned set holds it, and only from a
     /// reply whose identifier is `mount`: a name that another mount now covers reaches that mount,
-    /// and the read fails.
+    /// whose reply fails the binding. An error of the call is a failed read as well
+    /// ([`uuid_reply::call_failed`]). The binding rests on the kernel's rule that no two mounted
+    /// file systems hold one identifier at one time (a Mac whose table was read once held 17 rows,
+    /// all with different identifiers), and the call does not ask for the identifier of the real
+    /// device (`FSOPT_RETURN_REALDEV`).
     pub(super) fn uuid_at_root(root: &CStr, mount: [u8; 8]) -> io::Result<VolumeId> {
         let mut wanted = libc::attrlist {
             bitmapcount: libc::ATTR_BIT_MAP_COUNT,
@@ -798,14 +815,9 @@ mod platform {
             )
         };
         if status != 0 {
-            let error = io::Error::last_os_error();
-            // A volume that refuses the query offers no UUID: that is no failed read. Any other
-            // error, `EINVAL` too, is one.
-            return Err(if error.raw_os_error() == Some(libc::ENOTSUP) {
-                io::Error::new(io::ErrorKind::Unsupported, "the volume has no UUID to read")
-            } else {
-                error
-            });
+            // Every error of the call is a failed read, `ENOTSUP` and `ENOENT` too: a call that
+            // fails gives no reply to bind to its mount.
+            return Err(uuid_reply::call_failed(io::Error::last_os_error()));
         }
         uuid_reply::read(&reply.0, mount)
     }
@@ -835,8 +847,8 @@ mod platform {
         // A mount whose read failed for another reason than having no UUID leaves the table in
         // part. Each row is read through its recorded name and bound to its own mount by the
         // identifier of the row, so of two rows at one path, or of a row that a later mount covers,
-        // the one that is not on top reaches the other mount and fails the binding: the table is
-        // read in part. A row that gives a UUID is one volume here.
+        // the one that is not on top gets a reply of the other mount, which fails the binding, or an
+        // error of the call: the table is read in part. A row that gives a UUID is one volume here.
         let (volumes, every_mount_read) = super::identities_of(
             mounts
                 .iter()
@@ -975,6 +987,53 @@ mod tests {
         );
     }
 
+    /// An error of the call that asks for a mount's UUID is a failed read, whatever its number: the
+    /// system's error stays inside it for the log, and its kind is one that `has_no_identity` does
+    /// not read, so no error of the call says that a mount has no identity. Every platform runs it,
+    /// over the numbers of macOS's header (they mean other errors on the other platforms, which the
+    /// function treats alike); on macOS the case checks them against `libc`.
+    #[test]
+    fn every_error_of_the_call_for_a_mounts_uuid_is_a_failed_read_that_keeps_the_systems_error() {
+        const ENOENT: i32 = 2;
+        const EIO: i32 = 5;
+        const EACCES: i32 = 13;
+        const EINVAL: i32 = 22;
+        const ENOTSUP: i32 = 45;
+        const ENOSYS: i32 = 78;
+        const EOPNOTSUPP: i32 = 102;
+        let numbers = [ENOENT, ENOTSUP, EOPNOTSUPP, ENOSYS, EINVAL, EIO, EACCES];
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            numbers,
+            [
+                libc::ENOENT,
+                libc::ENOTSUP,
+                libc::EOPNOTSUPP,
+                libc::ENOSYS,
+                libc::EINVAL,
+                libc::EIO,
+                libc::EACCES
+            ],
+            "the numbers of the case are the ones of macOS's header"
+        );
+        for number in numbers {
+            let result = super::uuid_reply::call_failed(std::io::Error::from_raw_os_error(number));
+            assert!(
+                !super::has_no_identity(&result),
+                "error {number} is a failed read, not a mount with no identity: {result:?}"
+            );
+            let kept = result
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<std::io::Error>())
+                .and_then(std::io::Error::raw_os_error);
+            assert_eq!(
+                kept,
+                Some(number),
+                "the system's error {number} stays inside the failed read"
+            );
+        }
+    }
+
     /// The reader of the reply to the query for a mount's UUID: the returned set says what the
     /// reply holds, and the identifier in the reply must be the mount's own, whether the reply
     /// holds a UUID or not. Every platform runs it, over bytes that it builds.
@@ -987,7 +1046,7 @@ mod tests {
             0x5c, 0x1f, 0x0a, 0x52, 0x9b, 0x1e, 0x4a, 0x77, 0x8d, 0x2f, 0x0c, 0x3d, 0x5e, 0x6f,
             0x7a, 0x81,
         ];
-        // Bits of the returned set's words that the query does not read.
+        // Bits of the returned set's words that the reader does not read.
         const OTHER: u32 = 0x8000_0000;
         // The reply as the system lays it out: the length (48, whatever the returned set holds),
         // the returned set (its common and volume words, then three words of zeros), the
