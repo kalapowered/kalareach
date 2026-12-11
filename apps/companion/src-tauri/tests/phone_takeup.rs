@@ -192,12 +192,12 @@ fn the_first_start_wrote_its_file(data: &Path) {
     .expect("the file of the first start is written");
 }
 
-/// A phone whose records stand in the folder `data`, started over them, once the decision that its
-/// own start wakes has ended. The start's sources task tells the page where a code can be read from,
-/// and that change wakes a decision at no moment the application promises: left alone, it reads the
+/// A phone whose records stand in the folder `data`, started over them, once one second has passed
+/// with no decision. The start's sources task tells the page where a code can be read from, and
+/// that change wakes a decision at no moment the application promises: left alone, it reads the
 /// records at whatever moment a case has reached. A case that writes the records directly (no
 /// write of the store's own calls the decision) would have them taken by it, or would number an ask
-/// against it.
+/// against it. The wait does not prove that no later decision comes.
 async fn phone_on(data: tempfile::TempDir, host: &Host) -> Phone {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
