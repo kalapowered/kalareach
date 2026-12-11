@@ -14,6 +14,7 @@ import { bringIntoView } from './answer-press'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
 import { press } from './tap'
 import type { LinkFacts } from '../src/host/port'
+import { TOLERANCE } from '../src/mobile/needs-you/room'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -248,7 +249,9 @@ test('a press with the domain of the host under the block that commits opens not
 
 /**
  * What the sheet's form rests on and where its parts stand, read in the page with the sheet scrolled to its top.
- * The host is read by the frame of its element, as the press guard reads it.
+ * The host is read by the frame of its element and the block by its bounding rectangle, as the press guard reads
+ * them. `glyphAbove` and `blockWhole` are what a fit would read that took the end of the host's glyphs and the
+ * block's whole-pixel height: the readings that the fit and the guard no longer share.
  */
 const measureFit = (page: Page) =>
   page.evaluate(() => {
@@ -259,14 +262,21 @@ const measureFit = (page: Page) =>
     if (sheet === null || body === null || block === null || line === null) throw new Error('the sheet is not drawn')
     sheet.scrollTop = 0
     const hostBottom = line.getBoundingClientRect().bottom
+    const sheetTop = sheet.getBoundingClientRect().top
+    const frame = block.getBoundingClientRect()
+    const glyphs = document.createRange()
+    glyphs.selectNodeContents(line)
+    const glyphBottom = Math.max(...Array.from(glyphs.getClientRects()).map((each) => each.bottom))
     return {
       fit: body.getAttribute('data-fit') ?? '',
       screen: window.innerHeight,
       room: Number.parseFloat(getComputedStyle(sheet).maxHeight),
-      above: hostBottom - sheet.getBoundingClientRect().top,
-      block: block.offsetHeight,
+      above: hostBottom - sheetTop,
+      glyphAbove: glyphBottom - sheetTop,
+      block: frame.height,
+      blockWhole: block.offsetHeight,
       hostBottom,
-      blockTop: block.getBoundingClientRect().top
+      blockTop: frame.top
     }
   })
 
@@ -311,9 +321,9 @@ test('the block that commits is never left over the lines of a host that the she
     forms.add(state.fit)
     const where = `at ${String(height)} points high, with ${spare.toFixed(1)} points of room left over: ${JSON.stringify(state)}`
     if (state.fit === 'fits') {
-      // The fit's own tolerance is a point; a height that is rounded may add a half of one.
+      // The fit's tolerance is the guard's: one point, in the code's own figure.
       expect(
-        state.hostBottom <= state.blockTop + 2,
+        state.hostBottom <= state.blockTop + TOLERANCE,
         `the block stays at the sheet's lower edge and the whole host is above it, ${where}`
       ).toBe(true)
     }
@@ -329,12 +339,15 @@ test('the block that commits is never left over the lines of a host that the she
 test('the sheet never takes the form that fits at a height where the guard finds the host under the block', async ({
   page
 }) => {
-  // The fit and the press guard read the host by one frame, the element's. The glyphs of the last line end above
-  // that frame by what a line of 1.3 leaves under them, so a fit that read the glyphs would take the fitting
-  // form for a height where the guard finds the host's frame under the block. Every whole point of height in
-  // a band around the line is run, and wherever the sheet takes the fitting form the host's frame ends above the
-  // block's top, within the guard's tolerance of a point and a half of one more that the block's rounded height
-  // may add.
+  // The fit and the press guard read the host by one frame, the element's, and the block by one, its bounding
+  // rectangle. The glyphs of the last line end above the host's frame by what a line of 1.3 leaves under them,
+  // and the block's whole-pixel height is up to half a point off its rectangle's, so a fit that read either
+  // would take the fitting form for a room where the guard finds the host's frame under the block. Two kinds of
+  // sample are run. Every whole point of height in a band around the line: wherever the sheet takes the fitting
+  // form the host's frame ends above the block's top, within the guard's tolerance. A point of height moves the
+  // room by less than a point, so those samples need not land inside the band where the two readings differ:
+  // one sample more sets the room by hand to the middle of that band, which the page's own figures give, and the
+  // sheet must not take the fitting form there.
   const threshold = await openLongHost(page)
   const forms = new Set<string>()
   const ran: string[] = []
@@ -347,7 +360,7 @@ test('the sheet never takes the form that fits at a height where the guard finds
     forms.add(state.fit)
     if (state.fit === 'fits') {
       expect(
-        clear >= -1.5,
+        clear >= -TOLERANCE,
         `at ${String(height)} points high the host's frame ends ${(-clear).toFixed(1)} points under the block's top: ${JSON.stringify(state)}`
       ).toBe(true)
     }
@@ -356,6 +369,27 @@ test('the sheet never takes the form that fits at a height where the guard finds
     'fits',
     'scrolls'
   ])
+  // The band of rooms where a fit that read the glyphs' end and the whole-pixel block would take the fitting
+  // form and the guard would find the host under the block: from the least room that the first reading fits to
+  // the least room that the frames fit. The figures do not depend on the height, only on the layout.
+  const laid = await measureFit(page)
+  const byGlyphs = laid.glyphAbove + laid.blockWhole - TOLERANCE
+  const byFrames = laid.above + laid.block - TOLERANCE
+  expect(byGlyphs < byFrames, `the two readings leave a band of rooms between them here: ${JSON.stringify(laid)}`).toBe(true)
+  const room = (byGlyphs + byFrames) / 2
+  await page.evaluate((pixels) => {
+    const sheet = document.querySelector<HTMLElement>('.sheet')
+    if (sheet === null) throw new Error('the sheet is not drawn')
+    sheet.style.maxHeight = `${String(pixels)}px`
+    window.dispatchEvent(new Event('resize'))
+  }, room)
+  await page.waitForTimeout(250)
+  const inside = await measureFit(page)
+  expect(inside.room, `the room stands where the case put it: ${JSON.stringify(inside)}`).toBeCloseTo(room, 1)
+  expect(
+    inside.fit,
+    `with a room of ${room.toFixed(2)} points, inside the band from ${byGlyphs.toFixed(2)} to ${byFrames.toFixed(2)} where the host's frame is under the block, the sheet takes the form that scrolls: ${JSON.stringify(inside)}`
+  ).toBe('scrolls')
 })
 
 test('a second press while an open runs opens nothing', async ({ page }) => {
