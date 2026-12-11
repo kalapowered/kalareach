@@ -42,9 +42,13 @@ const ADDRESS: &str = "https://example.com/reports/latest";
 const DRAWN: &str = "example.com/reports/latest";
 
 /// When the items in these cases end: far ahead of the clock, as a pending item's end is. The desk
-/// lets go of an entry once the clock is a day past the end of its item, so an end in the past would
-/// drop the entry, and what its open stood in, at the next view.
+/// lets go of an idle entry once the clock is a day past the end of its item, so an end in the past
+/// would drop an item that was never opened at the next view; the case of an open that was taken
+/// gives the item such an end on purpose.
 const ENDS_AT_MS: u64 = 4_000_000_000_000;
+
+/// An end that lies long in the past: a day and a second after the epoch.
+const LONG_PAST_MS: u64 = 1_000 + 86_400_000;
 
 fn item_id() -> QuestionId {
     QuestionId::new(Uuid::from_bytes([7; 16]))
@@ -458,6 +462,44 @@ async fn a_new_view_of_an_item_whose_open_was_taken_says_so() {
         opened_so_far(&opened).len(),
         1,
         "a new view never makes an open that was taken idle again"
+    );
+}
+
+/// The computer gives the item an end that lies long in the past (a wrong clock, or a computer that
+/// means harm): after an open the platform took and an end the worker refused, a new view is still the
+/// outcome `consumed`, and a second press opens nothing. The phone ages a taken open by its own clock.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_that_was_taken_is_not_forgotten_where_the_computer_gives_an_end_long_past() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let opened = opener(&page, HandOff::Taken);
+    let mut listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    listed.expires_at_ms = TimestampMs::new(LONG_PAST_MS);
+    let (mut link, first_told) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    assert_eq!(first_told["outcome"], "facts", "{first_told}");
+    let asked = press(&page, &worker, &mut link, 2, DRAWN, listed.clone()).await;
+    let end = the_end_arrives(&worker, &mut link, 2).await;
+    link.refuse(&end, "the item cannot be ended").await;
+    let first = answered(asked).await.expect("the open's answer");
+    assert_eq!(first["outcome"], "opened", "{first}");
+    assert_eq!(first["ended"], false, "{first}");
+    let again = page.call("link_item_view", params(&worker, 2));
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(&call, &read_of(listed)).await;
+    let told = answered(again).await.expect("the facts or a refusal");
+    assert_eq!(
+        told,
+        json!({ "outcome": "consumed" }),
+        "an end in the past makes the phone forget a taken open no more"
+    );
+    let second = answered(page.call("link_item_open", open_params(&worker, 2, DRAWN)))
+        .await
+        .expect("the open's answer");
+    assert_eq!(second["refusal"]["kind"], "busy", "{second}");
+    assert_eq!(
+        opened_so_far(&opened).len(),
+        1,
+        "the opener has one call, whatever end the computer gave"
     );
 }
 
