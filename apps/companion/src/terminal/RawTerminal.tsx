@@ -457,13 +457,18 @@ export function RawTerminal({
     const layer = dragLayer.current
     if (layer !== null) layer.style.transform = ''
   }, [cellWidth, cellHeight])
-  // The program starting or stopping to read the wheel takes the part of a row carried towards it,
-  // and the part of a cell the window had: the wheel has another owner now.
+  // The program starting or stopping to read the wheel takes the part of a row carried towards it.
   const programWheel = frame?.wheel ?? null
   useLayoutEffect(() => {
     turnRest.current = 0
-    wheelRest.current = WHEEL_AT_REST
   }, [programWheel])
+  // The wheel changing hands, between the window and the program, takes the part of a cell the window
+  // had: it has another owner now. In view mode the window owns the wheel before and after a change of
+  // the program's state, so a change there takes nothing.
+  const windowOwnsWheel = mode === 'view' || (control?.state === 'controlling' && programWheel === 'unreported')
+  useLayoutEffect(() => {
+    wheelRest.current = WHEEL_AT_REST
+  }, [windowOwnsWheel])
 
   // A limit the window reaches takes the wheel's part of a cell toward it as the room is drawn,
   // whatever reached it, so the window leaving the limit before the next turn does not bring it back.

@@ -65,13 +65,14 @@ export const MOVES_LATER = "You can move the window once the session's screen is
  * What a view says of the wheel while it controls the program, after its keys: that the program
  * gets it, or why a turn does not reach the program, in words that end with the way to scroll. A
  * program that reports no mouse has no wheel to take a turn from, so the wheel moves the window and
- * there is nothing to say. `null` is a screen the view does not hold yet.
+ * there is nothing to say. `null` is a screen the view does not hold yet: no turn is sent there, so
+ * nothing is said of one.
  */
 export function wheelWords(wheel: TerminalWheel | null): string | null {
   switch (wheel) {
-    case null:
     case 'reaches':
       return 'The program gets the wheel.'
+    case null:
     case 'unreported':
       return null
     case 'unwritable':

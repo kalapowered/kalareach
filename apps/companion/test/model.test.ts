@@ -854,7 +854,8 @@ describe('the raw terminal', () => {
 
   it('says of the wheel only what is true: it reaches the program, the view cannot write it, or nothing at all', () => {
     expect(wheelWords('reaches')).toBe('The program gets the wheel.')
-    expect(wheelWords(null)).toBe('The program gets the wheel.')
+    // A view that holds no screen sends no turn, so it says nothing of one.
+    expect(wheelWords(null)).toBeNull()
     expect(wheelWords('unwritable')).toBe(
       'The program asks for the wheel in a form this view cannot send. Look around to scroll.'
     )
