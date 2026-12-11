@@ -24,8 +24,9 @@
 //!
 //! # What is pinned
 //!
-//! The managed origin, its issuer, the endpoints and the two registered clients with their
-//! redirects are constants here rather than something discovered. The registry on the service is
+//! The managed origin, its issuer, the endpoints and the three registered clients ([`Client`]: the
+//! mobile application, the desktop application and the host) with their redirects are constants
+//! here rather than something discovered. The registry on the service is
 //! closed and exact, and the issuer is the value a callback and an ID token are checked against, so
 //! reading it from the service would have the answer vouch for itself.
 //!
@@ -125,6 +126,11 @@ pub const TOKEN_PATH: &str = "/auth/oauth2/token";
 pub const REVOKE_PATH: &str = "/auth/oauth2/revoke";
 
 /// Where the service's metadata document is read, which names the scopes it offers.
+///
+/// This module reads it with no credential ([`ManagedAccountService::offered_scopes`]), and the
+/// machines module takes what it needs from the document ([`OfferedScopes`]). It is the one address
+/// of the machines' contract that is not in that module, whose own routes carry the account's
+/// token, and a publish also the host's signature.
 pub const OFFERED_SCOPES_PATH: &str = "/auth/.well-known/oauth-authorization-server";
 
 /// Where the signed-in account's address and name are read.
@@ -2335,7 +2341,10 @@ impl SignedInAccount {
     }
 
     /// The client this account's sign-in requests are made as by default. A kept grant holds the
-    /// client of the request that made it ([`Self::commit`]), which another caller may have chosen.
+    /// client of the request that made it ([`Self::commit`]), which another caller may have chosen,
+    /// and a queued revocation holds the client of the grant it ends: neither takes this value. A
+    /// queue entry that names no client is read as [`Self::with_client_of_old_entries`] says, never
+    /// as this.
     #[must_use]
     pub const fn client(&self) -> Client {
         self.client
@@ -2481,6 +2490,16 @@ impl SignedInAccount {
     /// The queue as the store holds it, and whether any entry was written without a client, which
     /// is read as [`Self::with_client_of_old_entries`] says: the client this embedder used at the
     /// time of the write, and never [`Self::client`], the default of a request.
+    ///
+    /// An entry that names a client text this build does not know refuses the whole read, as an
+    /// entry with no client does where the account was not told its earlier client, and the error
+    /// does not name which. Nothing reads a queue that one entry makes unreadable: recovery, a
+    /// send, a sign-out and a replacing sign-in fail with a storage error, and nothing is sent or
+    /// changed. Where an embedder makes recovery the gate of every use of the account, as the
+    /// computer's host does, every use of the account stops with it; in the application a sign-out
+    /// and a replacing sign-in fail, a token is still handed out from the stored grant, and a
+    /// refresh that the service refuses with a token left over fails too, since that token needs
+    /// the queue.
     fn read_pending_marked(&self) -> Result<(Vec<PendingRevocation>, bool)> {
         let Some(bytes) = self.store.get(&self.name(PENDING_ITEM)?).map_err(|error| {
             storage(crate::shown!(
@@ -3184,6 +3203,10 @@ impl SignedInAccount {
     /// asked for it: the generation is taken together with the token, in one hold of the lock and
     /// from the one read of the grant, so a sign-in that replaces this one at any moment after
     /// that leaves the list tagged with the sign-in that asked.
+    ///
+    /// [`MachinesRead::Listed`] is the service's list for this sign-in's token, and the service's
+    /// word only. It does not prove that an entry for this grant stands in it: a publish that a
+    /// later sign-in superseded can leave that entry out or answer without changing it.
     ///
     /// # Errors
     ///
