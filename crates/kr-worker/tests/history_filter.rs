@@ -534,8 +534,9 @@ fn engine_that_has_given_rows_up() -> TerminalEngine {
 }
 
 /// What the header of the installation of the live screen of a session that has given rows up says
-/// of it, and what each of its pages says, for a caller drawn `scope`.
-fn told_whether_rows_were_given_up(scope: Scope) -> (bool, Vec<bool>) {
+/// of it, and what each of its pages says, with the buffer that the page belongs to, for a caller
+/// drawn `scope`.
+fn told_whether_rows_were_given_up(scope: Scope) -> (bool, Vec<(ProjectedBuffer, bool)>) {
     let mut engine = engine_that_has_given_rows_up();
     let events = installed_events(&mut engine, Window::live(dimensions(80, 24)), scope);
     let mut header = None;
@@ -543,7 +544,7 @@ fn told_whether_rows_were_given_up(scope: Scope) -> (bool, Vec<bool>) {
     for event in &events {
         match event {
             ProjectionEvent::Snapshot(snapshot) => header = Some(snapshot.evicted),
-            ProjectionEvent::Rows(page) => pages.push(page.evicted),
+            ProjectionEvent::Rows(page) => pages.push((page.buffer, page.evicted)),
             _ => {}
         }
     }
@@ -551,16 +552,34 @@ fn told_whether_rows_were_given_up(scope: Scope) -> (bool, Vec<bool>) {
 }
 
 /// A caller that may look above the screen is told that the session gave rows up, by its header and
-/// by every page: the other cases of this kind hold only because the session did.
+/// by every page of the buffer that is showing: the other cases of this kind hold only because the
+/// session did. Retention belongs to a buffer, so a page of the other buffer, which the whole screen
+/// is also sent, says what that buffer holds: the alternate buffer keeps no rows above its screen,
+/// so it has given none up.
 #[test]
 fn a_caller_that_may_look_above_the_screen_is_told_that_rows_were_given_up() {
     for scope in [Scope::WholeScreen, Scope::LiveScreenAndRowsAbove] {
         let (header, pages) = told_whether_rows_were_given_up(scope);
         assert!(header, "the header of {scope:?} says rows were given up");
-        assert!(!pages.is_empty(), "the screen of {scope:?} has pages");
+        let showing: Vec<bool> = pages
+            .iter()
+            .filter(|(buffer, _)| *buffer == ProjectedBuffer::Primary)
+            .map(|(_, evicted)| *evicted)
+            .collect();
         assert!(
-            pages.iter().all(|evicted| *evicted),
-            "and so does every page of {scope:?}: {pages:?}"
+            !showing.is_empty(),
+            "the screen of {scope:?} has pages of the buffer that is showing: {pages:?}"
+        );
+        assert!(
+            showing.iter().all(|evicted| *evicted),
+            "and so does every one of them in {scope:?}: {pages:?}"
+        );
+        assert!(
+            pages
+                .iter()
+                .filter(|(buffer, _)| *buffer != ProjectedBuffer::Primary)
+                .all(|(_, evicted)| !*evicted),
+            "a page of the other buffer says what that buffer holds in {scope:?}: {pages:?}"
         );
     }
 }
@@ -573,7 +592,7 @@ fn a_caller_shown_the_live_screen_alone_is_not_told_that_rows_were_given_up() {
     assert!(!header, "the header says none were");
     assert!(!pages.is_empty(), "the screen has pages");
     assert!(
-        pages.iter().all(|evicted| !*evicted),
+        pages.iter().all(|(_, evicted)| !*evicted),
         "and so does every page: {pages:?}"
     );
 }
@@ -586,7 +605,7 @@ fn a_caller_shown_a_previewed_screen_is_not_told_that_rows_were_given_up() {
     assert!(!header, "the header says none were");
     assert!(!pages.is_empty(), "the screen has pages");
     assert!(
-        pages.iter().all(|evicted| !*evicted),
+        pages.iter().all(|(_, evicted)| !*evicted),
         "and so does every page: {pages:?}"
     );
 }
