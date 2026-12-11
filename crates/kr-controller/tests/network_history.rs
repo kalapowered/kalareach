@@ -65,14 +65,22 @@ fn lines(label: &str, count: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Waits until `holds` says it does.
+/// Waits until `holds` says it does, within [`PATIENCE`]: the bound covers each poll as well as the
+/// time between polls, so a poll that never answers fails the case at the deadline.
 async fn until<F, Fut>(what: &str, mut holds: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
     let deadline = tokio::time::Instant::now() + PATIENCE;
-    while !holds().await {
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let held = tokio::time::timeout(left, holds())
+            .await
+            .unwrap_or_else(|_| panic!("{what} did not happen"));
+        if held {
+            return;
+        }
         assert!(
             tokio::time::Instant::now() < deadline,
             "{what} did not happen"
@@ -786,33 +794,37 @@ async fn a_paired_device_whose_grant_reaches_every_moment_pans_above_the_live_sc
 }
 
 /// Attaches `device` to the rig's session and subscribes it to the session's output, so that the
-/// daemon relays to it what the worker sends.
+/// daemon relays to it what the worker sends. The whole exchange stands under [`PATIENCE`].
 async fn attached_and_subscribed(rig: &Rig, device: &RawDevice) {
-    let attached: SessionAttachResult = device
-        .mutate(
-            Method::SessionAttach,
-            ActionId::new(kr_ipc::new_uuid()),
-            rig.target(),
-            &attach_small(rig.session_id()),
-        )
-        .await
-        .expect("the device attaches")
-        .to_typed()
-        .expect("an attachment");
-    device
-        .read(
-            Method::EventsSubscribe,
-            &kr_protocol::recovery::EventsSubscribeParams {
-                session_id: rig.session_id(),
-                attachment_id: attached.attachment.attachment_id,
-                streams: [kr_protocol::recovery::EventStream::Output]
-                    .into_iter()
-                    .collect(),
-                from_cursor: Nullable::null(),
-            },
-        )
-        .await
-        .expect("the device subscribes");
+    tokio::time::timeout(PATIENCE, async {
+        let attached: SessionAttachResult = device
+            .mutate(
+                Method::SessionAttach,
+                ActionId::new(kr_ipc::new_uuid()),
+                rig.target(),
+                &attach_small(rig.session_id()),
+            )
+            .await
+            .expect("the device attaches")
+            .to_typed()
+            .expect("an attachment");
+        device
+            .read(
+                Method::EventsSubscribe,
+                &kr_protocol::recovery::EventsSubscribeParams {
+                    session_id: rig.session_id(),
+                    attachment_id: attached.attachment.attachment_id,
+                    streams: [kr_protocol::recovery::EventStream::Output]
+                        .into_iter()
+                        .collect(),
+                    from_cursor: Nullable::null(),
+                },
+            )
+            .await
+            .expect("the device subscribes");
+    })
+    .await
+    .expect("the device attached and subscribed within the bound");
 }
 
 /// What came to a device first once privacy mode had changed.

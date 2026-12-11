@@ -2942,32 +2942,40 @@ async fn a_terminal_a_resize_leaves_projected_is_installed_once() {
     assert!(updated_text(&next).iter().any(|row| row.contains("xab")));
 }
 
-/// A paired device's connection, as the control daemon opens one for it.
+/// A paired device's connection, as the control daemon opens one for it. The whole exchange stands
+/// under [`LIVENESS_DEADLINE`].
 async fn device_connection(host: &Host) -> BoundLink {
-    let mut client = BoundLink::connect(&host.endpoint, build())
+    let exchange = async {
+        let mut client = BoundLink::connect(&host.endpoint, build())
+            .await
+            .expect("connects as the daemon");
+        client
+            .send(&ControlFrame::ControllerRole(
+                kr_protocol::local::ControllerConnectionRole::Proxy,
+            ))
+            .await
+            .expect("declares the role");
+        match client.recv().await.expect("the worker answers") {
+            ControlFrame::ControllerRole(kr_protocol::local::ControllerConnectionRole::Proxy) => {}
+            other => panic!("the worker answered {other:?}"),
+        }
+        let identity = Arc::clone(&host.controller);
+        let boot = host.boot.clone();
+        client
+            .present_generation(move |nonce| {
+                identity
+                    .generation_token(ControllerGeneration::new(1), &boot, nonce)
+                    .map_err(kr_ipc::IpcError::from)
+            })
+            .await
+            .expect("the worker accepts the generation");
+        client
+    };
+    tokio::time::timeout(LIVENESS_DEADLINE, exchange)
         .await
-        .expect("connects as the daemon");
-    client
-        .send(&ControlFrame::ControllerRole(
-            kr_protocol::local::ControllerConnectionRole::Proxy,
-        ))
-        .await
-        .expect("declares the role");
-    match client.recv().await.expect("the worker answers") {
-        ControlFrame::ControllerRole(kr_protocol::local::ControllerConnectionRole::Proxy) => {}
-        other => panic!("the worker answered {other:?}"),
-    }
-    let identity = Arc::clone(&host.controller);
-    let boot = host.boot.clone();
-    client
-        .present_generation(move |nonce| {
-            identity
-                .generation_token(ControllerGeneration::new(1), &boot, nonce)
-                .map_err(kr_ipc::IpcError::from)
+        .unwrap_or_else(|_| {
+            panic!("the worker did not take the device's connection within {LIVENESS_DEADLINE:?}")
         })
-        .await
-        .expect("the worker accepts the generation");
-    client
 }
 
 /// One mutation forwarded for a paired device, as the control daemon forwards it, and its answer.
@@ -3041,7 +3049,8 @@ async fn forwarded_outcome_under_history<T: serde::Serialize>(
     forwarded_outcome_by(host, client, method, params, basis, history, THE_PHONE).await
 }
 
-/// As [`forwarded_outcome_under_history`], for the mutation of `phone`.
+/// As [`forwarded_outcome_under_history`], for the mutation of `phone`. The whole exchange stands
+/// under [`LIVENESS_DEADLINE`].
 async fn forwarded_outcome_by<T: serde::Serialize>(
     host: &Host,
     client: &mut Client<impl Codec>,
@@ -3071,56 +3080,68 @@ async fn forwarded_outcome_by<T: serde::Serialize>(
             [seed - 2; 16],
         )),
     };
-    // What the daemon does before it forwards a device's mutation: the worker acknowledges the
-    // revision the grant was validated at, over the authority connection.
-    common::announced_over_a_link_of_its_own(
-        &host.endpoint,
-        &host.controller,
-        &host.boot,
-        host.environment_id,
-        1,
-        1,
-    )
-    .await;
-    let lease = common::a_lease(1, 1);
-    let frame = ControlFrame::Forwarded(Box::new(kr_protocol::local::ForwardedMutation {
-        mutation: MutationRequest {
-            request_id,
-            method: method.into(),
-            method_version: kr_protocol::method::MethodVersion::V1,
-            action_id: ActionId::new(kr_ipc::new_uuid()),
-            target: target(host),
-            params: kr_protocol::envelope::ParamsValue::from_typed(params).expect("encodes"),
-            grant_id: Nullable::null(),
-            expected: kr_protocol::envelope::ParamsValue::empty(),
-            action_window_id: kr_protocol::ids::ActionWindowId::new("forwarded")
-                .expect("a window identifier"),
-            requested_ttl_ms: kr_protocol::limits::DEFAULT_MUTATION_TTL,
-        },
-        actor,
-        grant_rights: [kr_protocol::rights::ActionRight::SessionView]
-            .into_iter()
-            .collect(),
-        accepted_deadline_boot_ms: kr_protocol::scalars::U64::new(
-            kr_ipc::clock::boot_elapsed_ms() + 30_000,
-        ),
-        history: (method == Method::SessionAttach).then_some(history),
-        screen_basis: basis,
-        workflow_run_id: None,
-        lease: Some(lease),
-    }));
-    client.send(&frame).await.expect("writes the request");
-    loop {
-        match client.recv().await.expect("the worker answers") {
-            ControlFrame::Response(response) if response.request_id == request_id => {
-                return match response.outcome {
-                    Outcome::Ok(value) => Ok(value),
-                    Outcome::Error(error) => Err(error),
-                };
+    // The whole exchange, the announcement and the worker's answer, stands under one bound: a
+    // worker that never answers fails the case at the deadline and does not hold it.
+    let exchange = async {
+        // What the daemon does before it forwards a device's mutation: the worker acknowledges the
+        // revision the grant was validated at, over the authority connection.
+        common::announced_over_a_link_of_its_own(
+            &host.endpoint,
+            &host.controller,
+            &host.boot,
+            host.environment_id,
+            1,
+            1,
+        )
+        .await;
+        let lease = common::a_lease(1, 1);
+        let frame = ControlFrame::Forwarded(Box::new(kr_protocol::local::ForwardedMutation {
+            mutation: MutationRequest {
+                request_id,
+                method: method.into(),
+                method_version: kr_protocol::method::MethodVersion::V1,
+                action_id: ActionId::new(kr_ipc::new_uuid()),
+                target: target(host),
+                params: kr_protocol::envelope::ParamsValue::from_typed(params).expect("encodes"),
+                grant_id: Nullable::null(),
+                expected: kr_protocol::envelope::ParamsValue::empty(),
+                action_window_id: kr_protocol::ids::ActionWindowId::new("forwarded")
+                    .expect("a window identifier"),
+                requested_ttl_ms: kr_protocol::limits::DEFAULT_MUTATION_TTL,
+            },
+            actor,
+            grant_rights: [kr_protocol::rights::ActionRight::SessionView]
+                .into_iter()
+                .collect(),
+            accepted_deadline_boot_ms: kr_protocol::scalars::U64::new(
+                kr_ipc::clock::boot_elapsed_ms() + 30_000,
+            ),
+            history: (method == Method::SessionAttach).then_some(history),
+            screen_basis: basis,
+            workflow_run_id: None,
+            lease: Some(lease),
+        }));
+        client.send(&frame).await.expect("writes the request");
+        loop {
+            match client.recv().await.expect("the worker answers") {
+                ControlFrame::Response(response) if response.request_id == request_id => {
+                    break match response.outcome {
+                        Outcome::Ok(value) => Ok(value),
+                        Outcome::Error(error) => Err(error),
+                    };
+                }
+                _ => {}
             }
-            _ => {}
         }
-    }
+    };
+    tokio::time::timeout(LIVENESS_DEADLINE, exchange)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the worker did not answer {} within {LIVENESS_DEADLINE:?}",
+                method.as_str()
+            )
+        })
 }
 
 /// KR-REQ-08.78 and KR-REQ-08.82: a paired device is shown the live screen alone, so a screen
