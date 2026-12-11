@@ -288,6 +288,121 @@ describe('a press on a tab', () => {
   })
 })
 
+describe('a press whose lift no tab heard', () => {
+  it('chooses nothing at a release of the same pointer inside the tab, after a lift off the row', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    // The stand-in of the browser holds no capture: the lift falls where the finger is, off the row.
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(frame, AT)
+    // A mouse keeps its pointer number: a release inside the first tab later is no lift of that press.
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('chooses nothing at a release of the same pointer inside the tab, after a press outside the row', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    // No lift was heard, and the next press of the primary pointer begins elsewhere.
+    fireEvent.pointerDown(frame, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('chooses nothing at the release inside the first tab, after a lift and a press outside the row', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(frame, AT)
+    fireEvent.pointerDown(frame, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the press where a second finger presses and lifts outside the row', () => {
+    const onChange = vi.fn()
+    const { tab, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerDown(frame, SECOND)
+    fireEvent.pointerUp(frame, SECOND)
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.pointerUp(tab, AT)
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+
+  it('still chooses where the lift is heard by a tab and the click goes to the frame', () => {
+    const onChange = vi.fn()
+    const { tab, other, frame } = drawn(onChange)
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(other, AT)
+    fireEvent.click(frame, { detail: 1 })
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith('terminal')
+  })
+})
+
+describe('the listener of the document', () => {
+  /** The calls that put a press event's listener on the document or took it off, and the ones that stand now. */
+  function standingOnDocument(): () => unknown[] {
+    type Call = [type: string, listener: unknown, options?: unknown]
+    const add = vi.spyOn(document, 'addEventListener')
+    const remove = vi.spyOn(document, 'removeEventListener')
+    const ours = (call: Call): boolean => ['pointerdown', 'pointerup', 'click'].includes(call[0])
+    return () => {
+      const held = (add.mock.calls as unknown as Call[]).filter(ours)
+      for (const gone of (remove.mock.calls as unknown as Call[]).filter(ours)) {
+        const at = held.findIndex(
+          (each) => each[0] === gone[0] && each[1] === gone[1] && Boolean(each[2]) === Boolean(gone[2])
+        )
+        if (at >= 0) held.splice(at, 1)
+      }
+      return [...new Set(held.map((each) => each[1]))]
+    }
+  }
+
+  it('stands only while a record stands, and is one listener', () => {
+    const standing = standingOnDocument()
+    const { tab, frame } = drawn(vi.fn())
+    expect(standing(), 'none before a press').toHaveLength(0)
+    fireEvent.pointerDown(tab, AT)
+    expect(standing(), 'one while the record stands').toHaveLength(1)
+    // A second press ends the record and begins another: still one.
+    fireEvent.pointerDown(tab, AT)
+    expect(standing()).toHaveLength(1)
+    fireEvent.pointerUp(frame, AT)
+    expect(standing(), 'none where the record ended at a lift that no tab heard').toHaveLength(0)
+  })
+
+  it('is taken off where the click of a lift ends the record', () => {
+    const standing = standingOnDocument()
+    const { tab } = drawn(vi.fn())
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerUp(tab, AT)
+    expect(standing(), 'one for the click that is owed').toHaveLength(1)
+    fireEvent.click(tab, { detail: 1 })
+    expect(standing()).toHaveLength(0)
+  })
+
+  it('is taken off where a cancel ends the record', () => {
+    const standing = standingOnDocument()
+    const { tab } = drawn(vi.fn())
+    fireEvent.pointerDown(tab, AT)
+    fireEvent.pointerCancel(tab, AT)
+    expect(standing()).toHaveLength(0)
+  })
+
+  it('is taken off where the row goes while a record stands', () => {
+    const standing = standingOnDocument()
+    const { tab } = drawn(vi.fn())
+    fireEvent.pointerDown(tab, AT)
+    expect(standing()).toHaveLength(1)
+    cleanup()
+    expect(standing()).toHaveLength(0)
+  })
+})
+
 describe('a click on a tab with no press before it', () => {
   it('chooses the tab', () => {
     const onChange = vi.fn()

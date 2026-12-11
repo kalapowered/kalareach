@@ -551,6 +551,11 @@ interface ChoicePress<T extends string> {
  * click always did. The click that belongs to the press chooses nothing more, on whichever choice of
  * the row the engine sends it to, but only within `CLICK_WITHIN` of the lift: after that a click is its
  * own act. A click with `detail` 0 (the keyboard's Enter or Space, an assistive tool) always chooses.
+ *
+ * A record that has no lift ends at the next primary press anywhere in the page and at a lift of its
+ * pointer that no tab hears (the capture failed and the lift fell off the row), so that a later release
+ * of the same pointer number inside a tab is not taken for the press's lift. The document hears both
+ * only while a record stands.
  */
 export function Segmented<T extends string>({
   value,
@@ -564,11 +569,44 @@ export function Segmented<T extends string>({
   readonly onChange: (next: T) => void
 }): ReactNode {
   const press = useRef<ChoicePress<T> | null>(null)
+  // Takes the document's listener off: set only while a record stands.
+  const unwatch = useRef<(() => void) | null>(null)
+  const endRecord = (): void => {
+    press.current = null
+    unwatch.current?.()
+    unwatch.current = null
+  }
+  useEffect(() => {
+    const standing = unwatch
+    return () => {
+      standing.current?.()
+      standing.current = null
+    }
+  }, [])
+  // The one listener of the document, taken on with a record and off with it. It hears what no tab
+  // does: the next primary press anywhere ends a record that has no lift (it runs in the capture
+  // phase, before the tab that is pressed makes the new record), and so does a lift of the record's
+  // pointer that no tab heard (it runs after the tabs had their turn, and finds the record still
+  // without a lift).
+  const watch = (): void => {
+    const heard = (event: MouseEvent): void => {
+      const held = press.current
+      if (held === null || held.liftedAt !== null) return
+      const pointer = event as PointerEvent
+      if (event.type === 'pointerdown' ? pointer.isPrimary : pointer.pointerId === held.pointer) endRecord()
+    }
+    document.addEventListener('pointerdown', heard, true)
+    document.addEventListener('pointerup', heard)
+    unwatch.current = () => {
+      document.removeEventListener('pointerdown', heard, true)
+      document.removeEventListener('pointerup', heard)
+    }
+  }
   // A cancel of the pointer that pressed, or the loss of its capture, before its lift. After the lift the
   // record stays for the click that follows: the capture is let go of then, and that is no loss.
   const endPress = (pointer: number): void => {
     const held = press.current
-    if (held !== null && held.liftedAt === null && held.pointer === pointer) press.current = null
+    if (held !== null && held.liftedAt === null && held.pointer === pointer) endRecord()
   }
   return (
     <div className="segmented" role="tablist" aria-label={label}>
@@ -582,7 +620,7 @@ export function Segmented<T extends string>({
           onPointerDown={(event) => {
             if (!event.isPrimary) return
             // A press of the primary pointer ends the one before it, and the click that one was owed.
-            press.current = null
+            endRecord()
             if (event.button !== 0) return
             press.current = {
               pointer: event.pointerId,
@@ -592,6 +630,7 @@ export function Segmented<T extends string>({
               y: event.clientY,
               liftedAt: null
             }
+            watch()
             try {
               event.currentTarget.setPointerCapture(event.pointerId)
             } catch {
@@ -648,7 +687,7 @@ export function Segmented<T extends string>({
             if (held !== null && held.liftedAt !== null) {
               // The first click after a lift ends the record, and is the press's own where it comes soon
               // enough and is a pointer's (a click of the keyboard or of an assistive tool has no detail).
-              press.current = null
+              endRecord()
               own = event.detail > 0 && performance.now() - held.liftedAt <= CLICK_WITHIN
             }
             if (!own) onChange(option.value)
