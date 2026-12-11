@@ -55,6 +55,17 @@ pub struct Kept {
     pub dropped: usize,
 }
 
+/// The directories of a `PATH` value, in order, with empty and relative entries dropped; none where
+/// the variable is not set.
+fn absolute_directories(path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    path.map(|path| {
+        std::env::split_paths(path)
+            .filter(|directory| directory.is_absolute())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// The daemon's record of the person's search path. A clone shares the record.
 #[derive(Clone, Debug, Default)]
 pub struct SearchPath {
@@ -111,13 +122,7 @@ impl SearchPath {
         {
             return record.directories.clone();
         }
-        std::env::var_os("PATH")
-            .map(|path| {
-                std::env::split_paths(&path)
-                    .filter(|directory| directory.is_absolute())
-                    .collect()
-            })
-            .unwrap_or_default()
+        absolute_directories(std::env::var_os("PATH").as_deref())
     }
 
     /// What the record says of itself at `now`, or `None` where none stands. It holds no
@@ -245,6 +250,21 @@ mod tests {
         let record = path.record_at(later).expect("a record stands");
         assert_eq!(record.age_seconds, U64::new(90));
         assert_eq!(record.source, SearchPathSource::KrCommand);
+    }
+
+    /// The daemon's own `PATH`, where no record stands, is held to the rule the record is held to:
+    /// an empty or relative entry names a place that depends on where the daemon happens to be, so
+    /// it is dropped.
+    #[cfg(unix)]
+    #[test]
+    fn an_empty_or_relative_entry_of_the_daemons_own_path_is_dropped() {
+        let own = std::env::join_paths(["", "relative/bin", "/opt/one", "./bin", "/opt/two"])
+            .expect("a path value");
+        assert_eq!(
+            absolute_directories(Some(own.as_os_str())),
+            vec![PathBuf::from("/opt/one"), PathBuf::from("/opt/two")]
+        );
+        assert_eq!(absolute_directories(None), Vec::<PathBuf>::new());
     }
 
     #[test]
