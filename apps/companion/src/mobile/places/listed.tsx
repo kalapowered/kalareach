@@ -33,9 +33,11 @@ function rowsOf(listed: ListedHandle): readonly ListedComputer[] {
 }
 
 /**
- * The listed row of the paired computer `host`, when there is exactly one. The row and the card are
- * matched by the mark both carry, which is a display aid and not an identity, so a mark that two
- * paired computers or two rows share matches nothing.
+ * The listed row of the paired computer `host`, when there is exactly one. The row is found among the
+ * rows that native code marked as paired here, which needs both keys of one pairing record, and the
+ * card's mark only picks the card among them. The row and the card are matched by the mark both
+ * carry, which is a display aid and not an identity, so a mark that two paired computers or two
+ * rows share matches nothing.
  */
 export function listedRowOf(
   listed: ListedHandle,
