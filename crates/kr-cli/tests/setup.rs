@@ -20,7 +20,9 @@ use kr_cli::error::CliError;
 use kr_cli::report::Completion;
 use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
-use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
+use kr_cli::setup::plan::{
+    Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted, pair_later,
+};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_course, run_steps};
@@ -1250,9 +1252,12 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             // The start reads whether a daemon answers, then starts one.
             "host power --json",
             "host restart",
-            // The boot step and the lingering step each read the start.
+            // The boot step reads the start; the stand-in holds no record of the keys, so the boot
+            // step is not done and the lingering step, which follows it, reads nothing.
             "host startup --json",
-            "host startup --json",
+            // The power step reads the setting at its own time, after the host runs, then sets it.
+            "host power --json",
+            "host power --set mains_only",
             "skill status --agent claude-code --scope user --json",
             "skill install --agent claude-code --scope user",
             "skill status --agent codex --scope user --json",
@@ -1392,15 +1397,18 @@ fn yes_and_a_run_at_the_keyboard_do_the_same_steps() {
     let host = world.with_everything();
     let by_hand = Stand::new();
     execute(&host, &asking(), &by_hand, &mut Record::default());
-    // `--yes` stops before the sign-in, which needs the person at the keyboard: the run at the
-    // keyboard starts it, and every other action is the same.
+    // `--yes` stops before the sign-in, which needs the person at the keyboard, and answers no to
+    // the steps that start the host by itself or change the power policy: the run at the keyboard
+    // does those, and every other action is the same.
     let others: Vec<Call> = by_hand
         .actions()
         .into_iter()
-        .filter(|call| *call != Call::AccountSignIn)
+        .filter(|call| *call != Call::AccountSignIn && !is_start_by_itself_or_power(call))
         .collect();
     assert_eq!(by_yes.actions(), others);
     assert!(by_hand.actions().contains(&Call::AccountSignIn));
+    assert!(by_hand.actions().contains(&Call::PowerMains));
+    assert!(!by_yes.actions().contains(&Call::PowerMains));
     assert!(!by_yes.actions().contains(&Call::AccountSignIn));
     assert!(by_yes.actions().contains(&Call::ShellInstall));
 }
@@ -2698,6 +2706,9 @@ fn no_pairing_starts_under_yes_under_json_or_inside_a_session() {
 const FROM_ANOTHER_NETWORK: &str =
     "To use your phone from another network, run `kr account sign-in`.";
 
+/// The sentence that closes a run where the first read of the sign-in could not be read.
+const SIGN_IN_NOT_KNOWN: &str = "Where the sign-in stands is not known: run `kr account show` to see why, then `kr account sign-in`.";
+
 #[test]
 fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
     let ids: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
@@ -3122,7 +3133,8 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
     ];
     let world = World::new();
     for answer in &unreadable {
-        // Before the question: the step is not done yet, asks nothing and starts nothing.
+        // Before the question: the step could not read where the sign-in stands, so it says that
+        // and names the status command, asks nothing and starts nothing.
         let stand = Stand::new().account_says(vec![answer.clone()]);
         let results = execute(
             &world.with_everything(),
@@ -3130,14 +3142,15 @@ fn an_answer_of_the_account_command_that_cannot_be_read_is_never_a_sign_in_that_
             &stand,
             &mut Record::default(),
         );
-        // A command that failed has no daemon behind it: the host comes first. Any other answer
-        // that is not the document is read as pending.
         let account = outcome(&results, Step::Account);
         assert!(
-            matches!(account, Outcome::Pending(_) | Outcome::Blocked(_)) && !account.fails(),
+            matches!(account, Outcome::CouldNotRead(_)) && !account.fails(),
             "{account:?}"
         );
+        let words = account.detail().expect("words").to_string();
+        assert!(words.contains("kr account show"), "{words}");
         assert!(!stand.sign_in_started());
+        assert_eq!(stand.account_reads(), 1);
         assert!(stand.asks() <= 1, "the sign-in waits for no Enter");
         // After the sign-in started: the read that follows it cannot read it, and it is never
         // done. A command that failed has no daemon behind it, which the host comes first for;
@@ -3481,6 +3494,9 @@ fn the_sign_in_names_the_case_of_no_display_only_there_and_explains_nothing_befo
 enum Closes {
     /// The sentence that names `kr account sign-in`: the sign-in can work as the next act.
     SignInSentence,
+    /// The sentence that says where the sign-in stands is not known and names `kr account show`:
+    /// the first read could not be read, so nothing was started.
+    NotKnown,
     /// The step's own words, which name the first thing to put right: the sign-in fails until then.
     FirstFix,
     /// Nothing of the account step: it is done.
@@ -3518,7 +3534,7 @@ fn account_runs() -> Vec<AccountRun> {
         ("yes", Closes::SignInSentence, yes(), Stand::new(), as_it_is),
         (
             "unread",
-            Closes::SignInSentence,
+            Closes::NotKnown,
             asking(),
             Stand::new().account_says(vec![said("not a document")]),
             as_it_is,
@@ -3643,11 +3659,12 @@ fn account_runs() -> Vec<AccountRun> {
             ]),
             as_it_is,
         ),
-        // The sign-in fails until the host runs, the configuration is right, or the relay's right
-        // is there: the closing words name that first.
+        // The first read gave no answer: the step says that it could not read, and the closing
+        // words name `kr account show` first. The sign-in fails until the configuration is right,
+        // or the relay's right is there: the closing words name that first.
         (
             "no-daemon",
-            Closes::FirstFix,
+            Closes::NotKnown,
             asking(),
             Stand::new().account_says(vec![Ran::default()]),
             as_it_is,
@@ -3841,6 +3858,9 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
     // names the sign-in only where it can work next, the step's own first fix where it cannot.
     let world = World::new();
     let mut own_words: BTreeMap<&str, String> = BTreeMap::new();
+    // The runs whose pairing is blocked by the same first fix: the pairing names it on a line of
+    // its own, so the closing words hold the sentence twice.
+    let mut said_by_the_pairing_too: BTreeSet<&str> = BTreeSet::new();
     for (name, closes, plan, stand, edit) in account_runs() {
         let mut host = world.with_everything();
         edit(&mut host);
@@ -3849,6 +3869,14 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
         match closes {
             Closes::SignInSentence => {
                 assert_eq!(sentence.as_deref(), Some(FROM_ANOTHER_NETWORK), "{name}")
+            }
+            Closes::NotKnown => {
+                assert_eq!(sentence.as_deref(), Some(SIGN_IN_NOT_KNOWN), "{name}");
+                let unread = outcome(&results, Step::Account);
+                assert!(
+                    matches!(unread, Outcome::CouldNotRead(_)),
+                    "{name}: {unread:?}"
+                );
             }
             Closes::Nothing => assert_eq!(sentence, None, "{name}"),
             Closes::FirstFix => {
@@ -3860,6 +3888,10 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
                 let words = blocked.detail().expect("words").to_string();
                 assert_eq!(sentence.as_deref(), Some(words.as_str()), "{name}");
                 assert_ne!(sentence.as_deref(), Some(FROM_ANOTHER_NETWORK), "{name}");
+                let by_pairing = pair_later(&results).map(|line| line.to_string());
+                if by_pairing.as_deref() == Some(words.as_str()) {
+                    said_by_the_pairing_too.insert(name);
+                }
                 own_words.insert(name, words);
             }
         }
@@ -3885,6 +3917,17 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
                     "{name} says it once: {words:?}"
                 );
             }
+            Closes::NotKnown => {
+                assert_eq!(
+                    said_after(SIGN_IN_NOT_KNOWN),
+                    1,
+                    "{name} says that it is not known, once: {words:?}"
+                );
+                assert!(
+                    !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
+                    "the run {name} names the status first: {words:?}"
+                );
+            }
             Closes::Nothing => {
                 assert!(
                     !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
@@ -3893,7 +3936,12 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
             }
             Closes::FirstFix => {
                 let own = &own_words[name];
-                assert_eq!(said_after(own), 1, "{name} says its own words: {words:?}");
+                let times = 1 + usize::from(said_by_the_pairing_too.contains(name));
+                assert_eq!(
+                    said_after(own),
+                    times,
+                    "{name} says its own words, and the pairing's line is its own: {words:?}"
+                );
                 assert!(
                     !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
                     "the run {name} sends to the sign-in first: {words:?}"
@@ -5001,6 +5049,8 @@ fn a_step_that_found_its_work_done_or_had_none_says_nothing() {
         "daemon",
         "signed-in",
         "keys-keyring",
+        // The power step acts on every computer: its work is done where mains power is chosen.
+        "power",
     ]);
     let mut record = Record::default();
     record.steps.insert("network".to_owned(), "done".to_owned());
@@ -5725,6 +5775,7 @@ fn a_run_where_every_step_is_already_done_keeps_no_record() {
     let profile = zshrc_profile(&world);
     let added = add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
     assert_eq!(added, Added::Written);
+    // The boot start does not apply (the keys are in a keyring), and mains power is chosen already.
     let stand = Stand::new().already(&[
         "shell",
         "startup",
@@ -5732,6 +5783,8 @@ fn a_run_where_every_step_is_already_done_keeps_no_record() {
         "codex",
         "daemon",
         "signed-in",
+        "keys-keyring",
+        "power",
     ]);
     let mut record = Record::default();
     record.steps.insert("network".to_owned(), "done".to_owned());
@@ -5853,6 +5906,8 @@ fn a_run_in_which_no_step_ran_writes_no_record() {
         "codex",
         "daemon",
         "signed-in",
+        "keys-keyring",
+        "power",
     ]);
     // A record of this format: one of any other version is not read as this run's own.
     let mut done = Record {
@@ -5916,15 +5971,22 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
         "{:?}",
         calls.iter().map(Call::retry).collect::<Vec<_>>()
     );
-    // Where the identity cannot be read, the steps that need it do nothing and say what to run.
+    // Where the identity cannot be read and this run starts no host, the steps that need it do
+    // nothing and say that they could not read.
     host.environment = Environment::Unreadable(Shown::said("the identity file is not readable"));
     let stand = Stand::new();
-    let results = run_yes(&host, &stand);
+    let results = execute(
+        &host,
+        &skipping(&["start", "pair"]),
+        &stand,
+        &mut Record::default(),
+    );
     for step in [Step::Startup, Step::Agents] {
         assert!(
-            matches!(outcome(&results, step), Outcome::Pending(_)),
-            "{}",
-            step.id()
+            matches!(outcome(&results, step), Outcome::CouldNotRead(_)),
+            "{}: {:?}",
+            step.id(),
+            outcome(&results, step)
         );
     }
     assert!(
@@ -5932,6 +5994,20 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
             .actions()
             .iter()
             .any(|call| matches!(call, Call::StartupStandalone | Call::SkillInstall(_))),
+        "{:?}",
+        stand.actions()
+    );
+    // Where this run's start step holds, the step that needs the host goes by that result; the
+    // choice of the start still says that it could not read.
+    let stand = Stand::new();
+    let results = run_yes(&host, &stand);
+    assert!(matches!(
+        outcome(&results, Step::Startup),
+        Outcome::CouldNotRead(_)
+    ));
+    assert!(matches!(outcome(&results, Step::Start), Outcome::Done));
+    assert!(
+        !stand.actions().contains(&Call::StartupStandalone),
         "{:?}",
         stand.actions()
     );
@@ -5948,7 +6024,7 @@ fn a_status_that_cannot_be_read_changes_nothing() {
     for step in [Step::Shell, Step::Startup] {
         let found = outcome(&results, step);
         assert!(
-            matches!(found, Outcome::Pending(_)),
+            matches!(found, Outcome::CouldNotRead(_)),
             "{}: {found:?}",
             step.id()
         );
@@ -5964,9 +6040,9 @@ fn a_status_that_cannot_be_read_changes_nothing() {
 }
 
 /// An answer that lacks what the step needs, or that says nothing at all, is no "nothing chosen":
-/// the step is pending with words and changes nothing, also under `--yes`.
+/// the step says that it could not read and changes nothing, also under `--yes`.
 #[test]
-fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
+fn a_status_answer_that_lacks_a_needed_field_could_not_be_read_and_nothing_is_chosen() {
     let shell = "kr shell install";
     let startup = "kr host startup --set standalone";
     let agent = "kr skill install --agent claude-code --scope user";
@@ -6012,7 +6088,7 @@ fn a_status_answer_that_lacks_a_needed_field_is_pending_not_nothing_chosen() {
             let results = run_yes(&host, &stand);
             let found = outcome(&results, step);
             assert!(
-                matches!(found, Outcome::Pending(_)),
+                matches!(found, Outcome::CouldNotRead(_)),
                 "{} with {document}: {found:?}",
                 step.id()
             );
