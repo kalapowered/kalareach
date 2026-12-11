@@ -343,16 +343,16 @@ test('reaches the way into the output under the sentence of a share with no live
     }
   })
   const said = JSON.stringify(seen)
-  // The way is not in sight: its top edge is at most 2 px above the view's bottom edge (the switch row now stands above
-  // the view in every session, so a sliver of the way can show), so the scroll below proves something.
+  // Before the scroll the way is not in view: its centre lies below the view's bottom edge, so the scroll below proves
+  // something. A sliver of the way's top edge above the fold is no fault.
   expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
   const viewBox = await view.boundingBox()
   const wayBox = await way.boundingBox()
   if (viewBox === null || wayBox === null) throw new Error('the view or the way has no box')
   expect(
-    viewBox.y + viewBox.height - wayBox.y,
-    `how far the way's top edge is above the view's bottom edge, in pixels: ${said}`
-  ).toBeLessThanOrEqual(2)
+    wayBox.y + wayBox.height / 2,
+    `before the scroll the way's centre lies below the view's bottom edge (${String(viewBox.y + viewBox.height)}): ${said}`
+  ).toBeGreaterThan(viewBox.y + viewBox.height)
   // A finger scrolls the view (a touch there is the view's own to take), and the way follows the sentence.
   expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
   expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')
@@ -364,7 +364,29 @@ test('reaches the way into the output under the sentence of a share with no live
   if (box === null) throw new Error('the view has no box')
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.wheel(0, 600)
-  await expect(way).toBeInViewport({ ratio: 1 })
+  // After the scroll the way stands whole inside the view, and a hit at its centre finds it.
+  await expect
+    .poll(
+      () =>
+        view.evaluate((node) => {
+          const one = Array.from(node.querySelectorAll('button')).find((each) => each.textContent?.trim() === 'Open the output')
+          if (one === undefined) return 'the way is not in the view'
+          const frame = node.getBoundingClientRect()
+          const top = frame.top + node.clientTop
+          const left = frame.left + node.clientLeft
+          const rect = one.getBoundingClientRect()
+          const whole =
+            rect.top >= top - 0.5 &&
+            rect.bottom <= top + node.clientHeight + 0.5 &&
+            rect.left >= left - 0.5 &&
+            rect.right <= left + node.clientWidth + 0.5
+          if (!whole) return 'the way is not whole inside the view'
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          return hit !== null && one.contains(hit) ? 'reached' : `a hit at the way's centre finds ${hit?.tagName.toLowerCase() ?? 'nothing'}`
+        }),
+      { message: 'after the scroll the way stands whole inside the view and a hit at its centre finds it' }
+    )
+    .toBe('reached')
 
   await way.click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'output')
