@@ -1812,8 +1812,9 @@ export interface LinkFacts {
  * the page says a sentence by kind, offers Dismiss and shows no address. The second is the item's
  * state on the computer. The third is what an open can come to: `no_browser` means the phone has no
  * default browser that takes the address (the system's choice for a web address is none, its chooser,
- * a forward to another profile, an activity that cannot be used, or an application that takes one
- * site only), so the item stays and the person can press again after choosing one;
+ * a forward to another profile, an activity that cannot be used (not exported, disabled, suspended,
+ * or not among the listed matches), or an application that takes some web addresses and not every
+ * one), so the item stays and the person can press again after choosing one;
  * `hand_off_failed` means the platform did not take the address. iOS never answers `no_browser`.
  */
 export type LinkRefusalKind =

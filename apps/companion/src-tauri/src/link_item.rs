@@ -168,8 +168,9 @@ pub enum LinkRefusalKind {
     Busy,
     /// The phone has no default browser that takes the address: the system's choice for a web
     /// address is none, its chooser, a forward to another profile, an activity that cannot be used
-    /// (not exported, disabled or suspended), or an application that takes one site only. The person
-    /// can act on it, so the item stays and nothing is ended.
+    /// (not exported, disabled, suspended, or not among the listed matches), or an application that
+    /// takes some web addresses and not every one. The person can act on it, so the item stays and
+    /// nothing is ended.
     NoBrowser,
     /// The platform did not take the address.
     HandOffFailed,
