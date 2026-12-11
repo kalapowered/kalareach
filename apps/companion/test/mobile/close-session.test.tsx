@@ -408,10 +408,7 @@ describe('when the host does not apply the close', () => {
     })
     fireEvent.click(screen.getByTestId('leave'))
     release()
-    await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe('This device may not close that session.')
-    })
-    expect(spoken).toEqual(['This device may not close that session.'])
+    await saidOnce('This device may not close that session.')
   })
 
   it('says the reason in the receipt of a refused close, with one way on', async () => {
@@ -517,11 +514,8 @@ describe('a close that is on its way', () => {
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     fireEvent.click(screen.getByTestId('leave'))
     release()
-    await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe('Not closed. The screen was left.')
-    })
     // Every message that was said, not only the last: this one was said once.
-    expect(spoken).toEqual(['Not closed. The screen was left.'])
+    await saidOnce('Not closed. The screen was left.')
     expect(closes).toHaveLength(0)
     expect(onClosed).not.toHaveBeenCalled()
   })
@@ -537,10 +531,7 @@ describe('a close that is on its way', () => {
     })
     fireEvent.click(screen.getByTestId('leave'))
     release()
-    await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
-    })
-    expect(spoken).toEqual([`Session ${read.session.display_number} closed.`])
+    await saidOnce(`Session ${read.session.display_number} closed.`)
     expect(onClosed).not.toHaveBeenCalled()
   })
 
@@ -565,10 +556,7 @@ describe('a close that is on its way', () => {
     fireEvent.click(screen.getByTestId('leave'))
     release()
     // A message in passing holds the reason alone: the question's own controls are not there to point at.
-    await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
-    })
-    expect(spoken).toEqual(['A share holds this session.'])
+    await saidOnce('A share holds this session.')
     expect(onClosed).not.toHaveBeenCalled()
   })
 })
@@ -598,13 +586,7 @@ describe('a close that is never answered', () => {
     expect(closes).toHaveLength(1)
     // An answer that comes late changes nothing: it is not said again, and it leads nowhere.
     release()
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    })
-    expect(screen.getByTestId('said').textContent).toBe(
-      'Not known whether the session closed. The list shows it.'
-    )
-    expect(spoken).toEqual(['Not known whether the session closed. The list shows it.'])
+    await saidOnce('Not known whether the session closed. The list shows it.')
     expect(onClosed).not.toHaveBeenCalled()
     expect(closes).toHaveLength(1)
   })
@@ -729,10 +711,7 @@ describe('the platform’s back, with the sheet of actions open', () => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
     release()
-    await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe(`Session ${read.session.display_number} closed.`)
-    })
-    expect(spoken).toEqual([`Session ${read.session.display_number} closed.`])
+    await saidOnce(`Session ${read.session.display_number} closed.`)
     expect(closes).toHaveLength(1)
     // The person chose to stay on the session screen: an applied close does not lead them away.
     expect(onClosed).not.toHaveBeenCalled()
@@ -767,10 +746,7 @@ describe('the platform’s back, with the sheet of actions open', () => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
     release()
-    await waitFor(() => {
-      expect(screen.getByTestId('said').textContent).toBe('A share holds this session.')
-    })
-    expect(spoken).toEqual(['A share holds this session.'])
+    await saidOnce('A share holds this session.')
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
   })
@@ -812,20 +788,32 @@ async function reopen(): Promise<HTMLElement> {
   return screen.getByTestId('sheet')
 }
 
+/** Gives a second message the time that it would need to come. */
+async function later(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  })
+}
+
 /**
  * Waits until what was said in passing is exactly `words`, once, and shows that nothing more is said
  * after it. The record of what was said is made by an effect that runs after the screen shows the
- * message, so a case that reads the record the moment the screen shows the text can read it early.
+ * message, so a case that reads the record the moment the screen shows the text can read it early:
+ * every case that asserts what was said reads the record through this, or through `saidNothing`.
  */
 async function saidOnce(words: string): Promise<void> {
   await waitFor(() => {
     expect(spoken).toEqual([words])
   })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100))
-  })
+  await later()
   expect(spoken).toEqual([words])
   expect(screen.getByTestId('said').textContent).toBe(words)
+}
+
+/** Shows that nothing was said in passing: it gives a message the time that it would need to come, then reads the record. */
+async function saidNothing(): Promise<void> {
+  await later()
+  expect(spoken).toEqual([])
 }
 
 describe('an answer that comes after the sheet was closed by a Back and opened again', () => {
@@ -936,10 +924,7 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     expect(sheet).toHaveAttribute('data-open', 'true')
     // The answer that comes late changes nothing and is not said again.
     release()
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    })
-    expect(spoken).toEqual([UNKNOWN])
+    await saidOnce(UNKNOWN)
     expect(sheet).toHaveAttribute('data-open', 'true')
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
@@ -1014,7 +999,7 @@ describe('a close that left and of which nobody knows what became', () => {
     await waitFor(() => {
       expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
     })
-    expect(spoken).toEqual([UNKNOWN])
+    await saidOnce(UNKNOWN)
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
@@ -1027,7 +1012,7 @@ describe('a close that left and of which nobody knows what became', () => {
     await waitFor(() => {
       expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
     })
-    expect(spoken).toEqual([UNKNOWN])
+    await saidOnce(UNKNOWN)
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
@@ -1042,7 +1027,7 @@ describe('a close that left and of which nobody knows what became', () => {
     await waitFor(() => {
       expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
     })
-    expect(spoken).toEqual([UNKNOWN])
+    await saidOnce(UNKNOWN)
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
@@ -1058,7 +1043,7 @@ describe('a close that left and of which nobody knows what became', () => {
     await waitFor(() => {
       expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
     })
-    expect(spoken).toEqual([UNKNOWN])
+    await saidOnce(UNKNOWN)
     expect(screen.queryByTestId('close-session-refusal')).toBeNull()
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
@@ -1074,7 +1059,7 @@ describe('a close that left and of which nobody knows what became', () => {
       await waitFor(() => {
         expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'false')
       })
-      expect(spoken).toEqual([UNKNOWN])
+      await saidOnce(UNKNOWN)
       expect(screen.queryByTestId('close-session-refusal')).toBeNull()
       expect(closes).toHaveLength(1)
       expect(onClosed).not.toHaveBeenCalled()
@@ -1089,7 +1074,7 @@ describe('a close that left and of which nobody knows what became', () => {
     await ask()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
     await screen.findByTestId('close-session-refusal')
-    expect(spoken).toEqual([])
+    await saidNothing()
     expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
     expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
     fireEvent.click(screen.getByTestId('close-session-confirm'))
@@ -1116,7 +1101,7 @@ describe('a close that left and of which nobody knows what became', () => {
     // The sheet's own words for a close that was not done, and not the engine's ("Cannot read properties of undefined").
     expect(reason.textContent).toBe('Not closed. Try again.')
     expect(closes).toHaveLength(0)
-    expect(spoken).toEqual([])
+    await saidNothing()
     expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
     expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
     expect(onClosed).not.toHaveBeenCalled()

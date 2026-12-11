@@ -399,6 +399,31 @@ async function later(): Promise<void> {
   })
 }
 
+/**
+ * Waits until what was said in passing, as `read` gives it, is exactly `words`, and shows that nothing
+ * more is said after it (`pause` gives a second message the time that it would need). The record of
+ * what was said is made by an effect that runs after the screen shows the message, so a case that reads
+ * the record the moment the screen shows the text can read it early: every case that asserts what was
+ * said reads the record through this, or through `toldNothing`.
+ */
+async function toldExactly(
+  read: () => readonly string[],
+  words: readonly unknown[],
+  pause: () => Promise<void> = later
+): Promise<void> {
+  await waitFor(() => {
+    expect(read()).toEqual(words)
+  })
+  await pause()
+  expect(read()).toEqual(words)
+}
+
+/** Shows that nothing was said in passing: it gives a message the time that it would need to come, then reads the record. */
+async function toldNothing(told: readonly string[]): Promise<void> {
+  await later()
+  expect(told).toEqual([])
+}
+
 function gate(): { readonly promise: Promise<void>; readonly open: () => void } {
   let open: () => void = () => undefined
   const promise = new Promise<void>((resolve) => {
@@ -429,8 +454,8 @@ describe('the sheet that starts a session, where the connection changes under it
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
     })
-    await later()
-    expect(told, 'the message was said once').toEqual(['Not started. The connection changed.'])
+    // The message was said once.
+    await toldExactly(() => told, ['Not started. The connection changed.'])
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
@@ -457,8 +482,8 @@ describe('the sheet that starts a session, where the connection changes under it
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
     })
-    await later()
-    expect(told, 'the message was said once').toEqual(['Not started. The connection changed.'])
+    // The message was said once.
+    await toldExactly(() => told, ['Not started. The connection changed.'])
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
@@ -485,8 +510,10 @@ describe('the sheet that starts a session, where the connection changes under it
       await vi.advanceTimersByTimeAsync(ANSWER_BOUND_MS)
     })
     expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
-    // The case's clock stands: a second message would have come with the same answer, and has not.
-    expect(told, 'the message was said once').toEqual(['Not started. The connection changed.'])
+    // The message was said once. The waits of the helper are the page's own time from here on, which the
+    // case's clock would stand in the way of.
+    vi.useRealTimers()
+    await toldExactly(() => told, ['Not started. The connection changed.'])
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
@@ -590,14 +617,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
       wait.open()
       await wait.promise
     })
-    await waitFor(() => {
-      expect(told).toEqual(['Not started.'])
-    })
-    // A second message would come after the first: give it the time it would need.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    })
-    expect(told).toEqual(['Not started.'])
+    await toldExactly(() => told, ['Not started.'])
     expect(controls.sessionCreates, 'the request did not leave').toHaveLength(0)
   })
 
@@ -612,10 +632,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
     await waitFor(() => {
       expect(sheet).toHaveAttribute('data-open', 'false')
     })
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 100))
-    })
-    expect(told).toEqual([])
+    await toldNothing(told)
     expect(controls.sessionCreates).toHaveLength(0)
   })
 })
@@ -660,11 +677,8 @@ describe('the platform’s Back while a sheet holds its own controls', () => {
       controls.answerHeldCreates()
     })
     const started = (): string[] => told.filter((text) => /^Session \d+ started\.$/.test(text))
-    await waitFor(() => {
-      expect(started()).toHaveLength(1)
-    })
-    await later()
-    expect(started(), 'one message said the session started').toHaveLength(1)
+    // One message says the session started.
+    await toldExactly(started, [expect.stringMatching(/^Session \d+ started\.$/)])
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
     expect(controls.sessionCreates).toHaveLength(1)
   })
