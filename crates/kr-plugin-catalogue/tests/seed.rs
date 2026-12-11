@@ -9,6 +9,7 @@
 #[allow(dead_code)]
 mod support;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kr_plugin_catalogue::transport::RepositoryTransport;
@@ -2224,19 +2225,12 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
 /// The two agents' packages, which are all that a tester catalogue carries.
 const AGENT_IDS: [&str; 2] = ["kalareach/codex", "kalareach/claude-code"];
 
-/// What a seed under a tester root never grants to an agent's package: the launch of a command
-/// integration, the decoding and answering of approvals, and the native bridge.
-const WITHHELD: [PluginCapability; 4] = [
-    PluginCapability::CommandIntegrationLaunch,
-    PluginCapability::ApprovalDecode,
-    PluginCapability::ApprovalRespond,
-    PluginCapability::NativeBridgeInstall,
-];
-
 /// What a seed under a tester root does with a bundle of the two agents' packages, whatever bundle
-/// it is: each package is installed, enabled, with an empty grant, and none of `WITHHELD` is
-/// effective for it after the seed or after a restart; a later grant of the launch is refused,
-/// since adding it is the install's.
+/// it is: each package is installed, enabled, with an empty grant, and what is effective for it is
+/// the three capabilities that the default ceiling holds and that it asks for, and nothing else;
+/// the capability for an upstream action, which both ask for and the ceiling does not hold, is not
+/// effective, after the seed, after a restart and after the refused grants. A later grant of the
+/// launch is refused as the install's rule, and the owner's confirmed install does grant it.
 async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust) {
     let mut held: Vec<String> = bundle
         .packages()
@@ -2255,6 +2249,14 @@ async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust)
         .iter()
         .map(|id| PluginId::new(*id).expect("a valid plugin identifier"))
         .collect();
+    // The complete set that is effective for either package with an empty grant: what it asks for
+    // that the default ceiling holds. It is written here and not read from the product.
+    let by_the_ceiling = BTreeSet::from([
+        PluginCapability::MetadataMatch,
+        PluginCapability::DeclarativePresentation,
+        PluginCapability::BrokerSemanticEvents,
+    ]);
+    let upstream = PluginCapability::UpstreamAction;
     let none_is_granted = |catalogue: &Catalogue, when: &str| {
         for agent in &agents {
             let installation = catalogue
@@ -2269,15 +2271,26 @@ async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust)
             let effective = catalogue
                 .effective_capabilities(environment(), agent)
                 .expect("effective capabilities");
-            for capability in WITHHELD {
+            assert_eq!(
+                effective, by_the_ceiling,
+                "the complete set that is effective for {agent} {when}"
+            );
+            for capability in &effective {
                 assert!(
-                    !effective.contains(&capability),
-                    "{capability} is not effective for {agent} {when}"
+                    capability.within_default_ceiling(),
+                    "{capability} is effective for {agent} {when} and is outside the default ceiling"
                 );
             }
             assert!(
-                effective.contains(&PluginCapability::MetadataMatch),
-                "the control: what the default ceiling holds is effective for {agent} {when}"
+                installation
+                    .requested
+                    .iter()
+                    .any(|request| request.capability == upstream),
+                "{agent} asks for {upstream}"
+            );
+            assert!(
+                !effective.contains(&upstream),
+                "{upstream} is not effective for {agent} {when}"
             );
         }
     };
@@ -2318,12 +2331,74 @@ async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust)
                 &mut Change::new(&Owner::confirming()),
             )
             .expect_err("a later grant of the launch is refused");
-        assert!(
-            matches!(error, CatalogueError::GrantRequired { .. }),
-            "{error}"
-        );
+        // The refusal says why: the install's rule. The same error is given where a package does
+        // not ask for the capability at all, so the detail is what tells the two apart.
+        match &error {
+            CatalogueError::GrantRequired {
+                capability,
+                requirement,
+            } => {
+                assert_eq!(
+                    *capability,
+                    PluginCapability::CommandIntegrationLaunch,
+                    "{error}"
+                );
+                assert!(
+                    requirement.starts_with(&format!(
+                        "plugin.install of the installed release: {agent} asks for "
+                    )),
+                    "{error}"
+                );
+                assert!(!requirement.contains("does not request"), "{error}");
+            }
+            other => panic!("a later grant of the launch is refused as required, not as {other}"),
+        }
     }
     none_is_granted(&restarted, "after the refused grants");
+
+    // The positive control: the owner's confirmed install is the act that does grant the launch,
+    // so the refusal above is the install's rule and not a block that nothing lifts.
+    let id = restarted.repositories().expect("records")[0].id.clone();
+    for agent in &agents {
+        let installation = restarted
+            .installation(environment(), agent)
+            .expect("readable records")
+            .expect("installed");
+        restarted
+            .install_with(
+                &id,
+                environment(),
+                agent,
+                &installation.version,
+                installation.package_digest,
+                InstallationGrant::with(
+                    installation
+                        .requested
+                        .iter()
+                        .map(|request| request.capability),
+                ),
+                None,
+                &mut Change::new(&Owner::confirming()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the confirmed install of {agent} is made: {error}"));
+        let launch = PluginCapability::CommandIntegrationLaunch;
+        let after = restarted
+            .installation(environment(), agent)
+            .expect("readable records")
+            .expect("installed");
+        assert!(
+            after.grant.holds(launch),
+            "{launch} is granted to {agent} by the confirmed install"
+        );
+        assert!(
+            restarted
+                .effective_capabilities(environment(), agent)
+                .expect("effective capabilities")
+                .contains(&launch),
+            "{launch} is effective for {agent} after the confirmed install"
+        );
+    }
 }
 
 /// The packages of both agents that the committed bundle holds, cut to a bundle of two, are seeded
