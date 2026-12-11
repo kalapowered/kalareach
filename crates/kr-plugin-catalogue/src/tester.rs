@@ -16,7 +16,7 @@
 
 use std::collections::BTreeSet;
 
-use kr_plugin_sdk::catalogue::{IndexEntry, QualifiedBuild};
+use kr_plugin_sdk::catalogue::{CatalogueIndex, IndexEntry, QualifiedBuild};
 use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::ids::PluginId;
 use kr_plugin_sdk::version::PackageVersion;
@@ -178,6 +178,26 @@ impl TesterPin {
     #[must_use]
     pub const fn new(packages: Vec<PinnedPackage>) -> Self {
         Self { packages }
+    }
+
+    /// The pin that names every package of `index`, as the index holds it: for each entry its
+    /// identifier, its version, the digest of its manifest and every build record it lists. A
+    /// build that pins the index it compiles in has one source for both, so the pin cannot name
+    /// a record the index does not hold or lack one that it does.
+    #[must_use]
+    pub fn from_index(index: &CatalogueIndex) -> Self {
+        Self::new(
+            index
+                .entries
+                .iter()
+                .map(|entry| PinnedPackage {
+                    plugin_id: entry.plugin_id.clone(),
+                    version: entry.version.clone(),
+                    manifest_digest: entry.manifest_digest,
+                    builds: entry.builds.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// The packages the pin names.
