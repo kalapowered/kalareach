@@ -45,6 +45,7 @@ use kr_protocol::hello::PACKAGE_VERSION;
 use kr_protocol::ids::{BuildId, DeviceId};
 use kr_protocol::invitation::{DEFAULT_RENDEZVOUS_ORIGIN, default_rendezvous_origin};
 use kr_protocol::pairing::{DeviceName, RendezvousOrigin};
+use kr_protocol::service::GatewayOrigin;
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -53,6 +54,7 @@ pub use identity::{DeviceIdentity, this_computer};
 
 use crate::error::{CommandError, Result};
 use crate::lease::LeaseDesk;
+use crate::machines::{Machines, Offering};
 
 /// How long a pasted invitation is held before it is dropped unused.
 pub const HELD_FOR: Duration = Duration::from_secs(5 * 60);
@@ -315,6 +317,11 @@ pub struct Device {
     /// The reader of the signed release matrix the managed service publishes, when this computer
     /// asks that service for anything and holds the keys its matrix is verified against.
     matrix: Option<MatrixReader>,
+    /// Where this computer reaches the managed service, when it asks that service for anything:
+    /// what the holder of the account's computers is made over.
+    reach: Option<(GatewayOrigin, Arc<dyn ServiceHttp>)>,
+    /// The holder of the account's computers, made when it is first asked for.
+    listed_computers: Mutex<Option<Arc<Machines>>>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -507,6 +514,10 @@ impl Device {
                 )
             })
         });
+        let reach = parts
+            .managed
+            .as_ref()
+            .map(|managed| (managed.origin.clone(), Arc::clone(&managed.http)));
         let pairing = Pairing {
             candidate: Candidate::new(
                 identity.keys.clone(),
@@ -599,6 +610,8 @@ impl Device {
             use_file,
             leases: parts.leases,
             matrix,
+            reach,
+            listed_computers: Mutex::new(None),
             changed: Box::new(changed),
         }))
     }
@@ -741,6 +754,52 @@ impl Device {
             .unwrap_or_default()
             .into_iter()
             .find(|host| hosts::reference_of(host) == reference)
+    }
+
+    /// The holder of the account's computers, made when it is first asked for, from this
+    /// computer's own key, the managed service's origin and the client that reaches it.
+    ///
+    /// It reads the account's list and removes a row, and does nothing more with the service. The
+    /// offering the first call gives stays: the account is one object for the whole run.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when this computer asks no managed service, or no random key can
+    /// be made.
+    pub fn machines(&self, offering: Arc<dyn Offering>) -> Result<Arc<Machines>> {
+        let mut held = lock(&self.listed_computers);
+        if let Some(machines) = &*held {
+            return Ok(Arc::clone(machines));
+        }
+        let Some((origin, http)) = &self.reach else {
+            return Err(CommandError::local_failure(
+                "this computer asks no managed service",
+            ));
+        };
+        let machines = Arc::new(Machines::over(
+            origin,
+            Arc::clone(http),
+            self.identity.keys.authorisation.clone(),
+            offering,
+        )?);
+        *held = Some(Arc::clone(&machines));
+        Ok(machines)
+    }
+
+    /// The two names of each pairing this computer holds, which a listed computer is compared with.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when the records could not be read.
+    pub fn pairings(&self) -> Result<Vec<crate::machines::Pairing>> {
+        Ok(self
+            .pairing
+            .hosts
+            .list()
+            .map_err(|failure| failed(&failure))?
+            .iter()
+            .map(crate::machines::Pairing::of)
+            .collect())
     }
 
     /// The host this application's commands went to when it last ran or was last told, when this

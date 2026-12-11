@@ -12,15 +12,18 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use kr_client::pairing::paired::PairedHost;
-use kr_client::services::ServiceFuture;
 use kr_client::services::account::{MachineRemoval, ManagedAccountService, SignedInAccount};
 use kr_client::services::machines::{
-    ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, OfferedScopes,
+    ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, ManagedMachineService,
+    OfferedScopes,
 };
+use kr_client::services::{ManagedRelayLeaseService, ServiceFuture, ServiceHttp};
 use kr_crypto::kdf::hmac_sha256;
+use kr_crypto::keys::AuthorisationKeyPair;
 use kr_crypto::secret::SymmetricKey;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::scalars::{AuthorisationKey, EndpointKey};
+use kr_protocol::service::GatewayOrigin;
 use serde::Serialize;
 
 use crate::device::hosts::mark_of;
@@ -376,6 +379,11 @@ impl Offering for Undescribed {
 }
 
 /// The account's computers: reading the list, guarding it, and removing a row by its reference.
+///
+/// This is the one way the application reaches the service that keeps the list, and it has two
+/// ways in: [`Self::read`] and [`Self::remove`]. The service stays private to it. Nothing here
+/// publishes a listing and nothing hands the service or a signer out, so no command and no later
+/// caller can publish: only a computer lists itself.
 pub struct Machines {
     service: Arc<dyn MachineService>,
     offering: Arc<dyn Offering>,
@@ -386,11 +394,7 @@ pub struct Machines {
 impl Machines {
     /// The computers of the account at the service at `origin`, read and removed through
     /// `service`, which is told by `offering` what the service offers.
-    ///
-    /// # Errors
-    ///
-    /// Returns a local failure when no random key can be made.
-    pub fn new(
+    fn new(
         service: Arc<dyn MachineService>,
         offering: Arc<dyn Offering>,
         origin: &str,
@@ -401,6 +405,31 @@ impl Machines {
             origin: origin.to_owned(),
             listed: Listed::new()?,
         })
+    }
+
+    /// The computers of the account at the managed service at `origin`, reached over `http`, with
+    /// the key this computer holds as the one that would sign a request of its own. A read and a
+    /// remove carry only the account's token and never ask the key to sign.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when no random key can be made.
+    pub fn over(
+        origin: &GatewayOrigin,
+        http: Arc<dyn ServiceHttp>,
+        key: AuthorisationKeyPair,
+        offering: Arc<dyn Offering>,
+    ) -> Result<Self, CommandError> {
+        let relay = ManagedRelayLeaseService::new(
+            origin.clone(),
+            http,
+            Arc::new(crate::recovery::DeviceSigner::new(key)),
+        );
+        Self::new(
+            Arc::new(ManagedMachineService::new(Arc::new(relay))),
+            offering,
+            origin.as_str(),
+        )
     }
 
     /// Reads the account's computers with the sign-in `account` holds, applies the guard against
@@ -491,6 +520,8 @@ mod tests {
     struct Standin {
         answers: Mutex<VecDeque<String>>,
         sent: Mutex<Vec<(&'static str, String, String)>>,
+        /// The names of the headers of each request, in the order the requests came.
+        headers: Mutex<Vec<Vec<String>>>,
     }
 
     impl Standin {
@@ -509,12 +540,24 @@ mod tests {
                 .push_back(body.to_owned());
         }
 
-        fn answer(&self, method: &'static str, url: &str, body: &[u8]) -> ServiceHttpAnswer {
+        fn answer(
+            &self,
+            method: &'static str,
+            url: &str,
+            body: &[u8],
+            headers: &[ServiceHeader<'_>],
+        ) -> ServiceHttpAnswer {
             self.sent.lock().expect("the record").push((
                 method,
                 url.to_owned(),
                 String::from_utf8_lossy(body).into_owned(),
             ));
+            self.headers.lock().expect("the record").push(
+                headers
+                    .iter()
+                    .map(|header| header.name.to_owned())
+                    .collect(),
+            );
             let body = self
                 .answers
                 .lock()
@@ -536,6 +579,11 @@ mod tests {
         fn sent(&self) -> Vec<(&'static str, String, String)> {
             self.sent.lock().expect("the record").clone()
         }
+
+        /// The names of the headers of each request the service was sent.
+        fn header_names(&self) -> Vec<Vec<String>> {
+            self.headers.lock().expect("the record").clone()
+        }
     }
 
     impl ServiceHttp for Standin {
@@ -543,18 +591,18 @@ mod tests {
             &'a self,
             url: &'a str,
             body: &'a [u8],
-            _headers: &'a [ServiceHeader<'a>],
+            headers: &'a [ServiceHeader<'a>],
         ) -> ServiceFuture<'a, ServiceHttpAnswer> {
-            let answer = self.answer("POST", url, body);
+            let answer = self.answer("POST", url, body, headers);
             Box::pin(async move { Ok(answer) })
         }
 
         fn get_json<'a>(
             &'a self,
             url: &'a str,
-            _headers: &'a [ServiceHeader<'a>],
+            headers: &'a [ServiceHeader<'a>],
         ) -> ServiceFuture<'a, ServiceHttpAnswer> {
-            let answer = self.answer("GET", url, &[]);
+            let answer = self.answer("GET", url, &[], headers);
             Box::pin(async move { Ok(answer) })
         }
     }
@@ -1138,6 +1186,40 @@ mod tests {
         // The count is not blind: a call that is made is counted.
         let _ = ServiceSigner::public_key(&*signer);
         assert_eq!(signer.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_holder_over_a_device_key_sends_the_accounts_token_and_no_signature() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[list_answer(&[row(1, 11, "macos")]), removed_answer()]);
+        let machines = Machines::over(
+            &GatewayOrigin::new("https://reach.kala.to").expect("an origin"),
+            Arc::clone(&standin) as Arc<dyn ServiceHttp>,
+            AuthorisationKeyPair::generate().expect("a key pair"),
+            Arc::new(Offers(vec![MACHINE_LIST_SCOPE])),
+        )
+        .expect("a holder");
+        let rows = rows_of(&machines, &account).await;
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::Removed
+        );
+        let sent = standin.sent();
+        assert_eq!(sent.len(), 2, "the read and the one remove");
+        assert_eq!(sent[0].0, "GET");
+        assert!(
+            sent[0].1.starts_with("https://reach.kala.to/"),
+            "{}",
+            sent[0].1
+        );
+        assert!(sent[0].1.ends_with("/api/machines"), "{}", sent[0].1);
+        assert_eq!(sent[1].0, "POST");
+        assert!(sent[1].1.ends_with("/api/machines/remove"), "{}", sent[1].1);
+        assert_eq!(
+            standin.header_names(),
+            vec![vec!["authorization".to_owned()]; 2],
+            "each request carries the account's token and nothing that the device's key signed"
+        );
     }
 
     #[tokio::test]
