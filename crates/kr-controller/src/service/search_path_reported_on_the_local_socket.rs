@@ -23,10 +23,11 @@ use super::the_fence_at_every_effect::{accepted, admitted, daemon, mutation_of, 
 
 /// A daemon on a tree of its own, and one connection admitted as the daemon's own user.
 struct Door {
-    temp: kr_ipc::testing::TempHost,
     controller: Arc<Controller>,
     connection_id: ConnectionId,
     actor_id: ActorId,
+    // Declared last: the directory is removed after every field above has let go of its files.
+    temp: kr_ipc::testing::TempHost,
 }
 
 impl Door {
@@ -34,10 +35,10 @@ impl Door {
         let (temp, controller, _clock) = daemon().await;
         let (connection_id, actor_id) = admitted(&controller).await;
         Self {
-            temp,
             controller,
             connection_id,
             actor_id,
+            temp,
         }
     }
 
