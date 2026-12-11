@@ -7440,6 +7440,12 @@ fn a_pair_that_is_off_in_both_halves_names_each_half_s_command_in_order() {
         .unwrap_or_else(|| panic!("{words}"));
     assert!(boot < linger, "the boot command first: {words}");
     assert!(!stand.calls().contains(&Call::StartupBoot));
+    // A step that was left off is no unfinished step: the closing's list holds none of its commands.
+    assert!(
+        next_commands(&results).is_empty(),
+        "{:?}",
+        next_commands(&results)
+    );
 }
 
 #[test]
