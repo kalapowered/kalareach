@@ -1406,7 +1406,7 @@ for (const screen of SCREENS) {
             const found = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
             return found !== null && element.contains(found)
           }
-          // The first words of a notice, at the top of the notices' own box: they lie inside the body's box, and a hit at their centre finds them.
+          // The first words of a notice, at the top of the notices' own box: they lie wholly inside the notices' box and the body's box, and a hit at their centre finds them.
           const body = block.closest('.ms-body')
           const firstWords = (notice: HTMLElement | null | undefined): boolean | null => {
             if (notice === null || notice === undefined) return null
@@ -1422,8 +1422,16 @@ for (const screen of SCREENS) {
             range.setEnd(text, 1)
             const word = range.getBoundingClientRect()
             const room = body.getBoundingClientRect()
+            const shown = block.getBoundingClientRect()
             const found = document.elementFromPoint(word.left + word.width / 2, word.top + word.height / 2)
-            return word.top >= room.top && word.bottom <= room.bottom && found !== null && notice.contains(found)
+            return (
+              word.top >= room.top &&
+              word.bottom <= room.bottom &&
+              word.top >= shown.top - 0.5 &&
+              word.bottom <= shown.bottom + 0.5 &&
+              found !== null &&
+              notice.contains(found)
+            )
           }
           const offerBox = block.querySelector<HTMLElement>('[data-testid="approval-offer"]')
           const refusalBox = [...block.children].find((child): child is HTMLElement => child instanceof HTMLElement && child !== offerBox)

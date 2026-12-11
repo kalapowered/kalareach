@@ -403,6 +403,8 @@ describe('the row of agent controls', () => {
     // is in flight takes the first, and the second does nothing.
     act(() => {
       activate(codex)
+      // The second control is still in the page, so the second press reaches it and the launch in flight refuses it.
+      expect(claude.isConnected).toBe(true)
       activate(claude)
     })
     expect(host.pressed).toEqual([

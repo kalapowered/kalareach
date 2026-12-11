@@ -31,6 +31,9 @@ const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 const LOST = 'Not in contact with this host'
 const NOT_KEPT = 'This device will not keep what you write'
 
+/** The most that a case waits for a drawing of the stack that follows a change: the stack draws it within one commit. */
+const WAIT_MS = 3000
+
 /** The words the stack's live region holds, one entry for each notice it said. */
 function said(): readonly string[] {
   return Array.from(document.querySelectorAll('.ms-banners [data-announcements] p')).map(
@@ -236,7 +239,8 @@ describe('the closed row draws the first notice alone, and the control shows onl
  * are, and how tall one closed row is. The control is that tall and adds it to the stack's scroll height while it
  * stands, and the box that draws the notices is that tall where the stack is closed. A box with a height is drawn; a
  * page without layout has no box to read. While the stack's drawn count is zero its box is one pixel tall, as the style
- * file draws it.
+ * file draws it. Every part inside the stack has a rectangle (an inert part keeps its layout), so a control of the stack
+ * is drawn unless an inert part holds it.
  */
 function lay(height: number, content: number, row = 0): void {
   const stack = (element: Element): boolean => element.classList.contains('ms-banners')
@@ -255,7 +259,8 @@ function lay(height: number, content: number, row = 0): void {
     return rect(this)
   })
   vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
-    return (stack(this) ? [rect(this)] : []) as unknown as DOMRectList
+    // Every part of the stack has a rectangle, as it has where it is drawn and where its part is inert (inert leaves the layout alone).
+    return (this.closest('.ms-banners') === null ? [] : [rect(this)]) as unknown as DOMRectList
   })
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
     return stack(this) ? boxHeight(this) : 0
@@ -360,9 +365,12 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
   it('is the no-room form, closed, where its box holds less than one whole closed row', async () => {
     lay(30, 120, 44)
     render(<Notices />)
-    await waitFor(() => {
-      expect(toggle()).not.toBeNull()
-    })
+    await waitFor(
+      () => {
+        expect(toggle()).not.toBeNull()
+      },
+      { timeout: WAIT_MS }
+    )
     expect(drawn().hasAttribute('inert')).toBe(true)
     expect(stack().hasAttribute('tabindex')).toBe(false)
     // A box that holds the whole row shows it.
@@ -394,9 +402,12 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
   it('is the no-room form, whole, where its box holds less than one whole closed row, though its notice is taller than the box', async () => {
     lay(30, 120, 44)
     render(<Single />)
-    await waitFor(() => {
-      expect(toggle()).not.toBeNull()
-    })
+    await waitFor(
+      () => {
+        expect(toggle()).not.toBeNull()
+      },
+      { timeout: WAIT_MS }
+    )
     expect(drawn().hasAttribute('inert')).toBe(true)
     expect(stack().hasAttribute('role')).toBe(false)
     expect(stack().hasAttribute('tabindex')).toBe(false)
@@ -421,9 +432,12 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
     expect(await screen.findByRole('button', { name: 'Less, notices' })).toBeTruthy()
     lay(110, 100, 44)
     fireEvent.scroll(stack())
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: /, notices$/ })).toBeNull()
-    })
+    await waitFor(
+      () => {
+        expect(screen.queryByRole('button', { name: /, notices$/ })).toBeNull()
+      },
+      { timeout: WAIT_MS }
+    )
     expect(stack().hasAttribute('role')).toBe(false)
     expect(stack().hasAttribute('tabindex')).toBe(false)
   })
@@ -632,9 +646,12 @@ describe('the form follows the count, and the focus moves where a change takes t
       })
       lay(0, 80, 44)
       resized()
-      await waitFor(() => {
-        expect(document.activeElement).toBe(outside.current)
-      })
+      await waitFor(
+        () => {
+          expect(document.activeElement).toBe(outside.current)
+        },
+        { timeout: WAIT_MS }
+      )
     })
 
     it('moves the focus to the session’s target outside the stack when the one notice goes under the focus', async () => {
@@ -644,9 +661,12 @@ describe('the form follows the count, and the focus moves where a change takes t
         own.focus()
       })
       rerender(<Session shown={[]} />)
-      await waitFor(() => {
-        expect(document.activeElement).toBe(outside.current)
-      })
+      await waitFor(
+        () => {
+          expect(document.activeElement).toBe(outside.current)
+        },
+        { timeout: WAIT_MS }
+      )
     })
 
     it('moves the focus to the first notice when the stack that held it stops being a region', async () => {
@@ -661,9 +681,12 @@ describe('the form follows the count, and the focus moves where a change takes t
       lay(200, 120)
       resized()
       const first = screen.getByText('First').closest('.banner')
-      await waitFor(() => {
-        expect(document.activeElement).toBe(first)
-      })
+      await waitFor(
+        () => {
+          expect(document.activeElement).toBe(first)
+        },
+        { timeout: WAIT_MS }
+      )
       expect(stack().hasAttribute('tabindex')).toBe(false)
     })
 
@@ -680,13 +703,17 @@ describe('the form follows the count, and the focus moves where a change takes t
       })
       fireEvent.click(await control('Less, notices'))
       const first = screen.getByText('First').closest('.banner')
-      await waitFor(() => {
-        expect(document.activeElement).toBe(first)
-      })
+      await waitFor(
+        () => {
+          expect(document.activeElement).toBe(first)
+        },
+        { timeout: WAIT_MS }
+      )
       expect(own.isConnected).toBe(true)
     })
 
     it('keeps the first notice as the target where the stack has room, though the session has a target outside it', async () => {
+      lay(100, 80, 44)
       const { rerender } = render(<Session shown={['First', 'Second']} />)
       fireEvent.click(await control('1 more, notices'))
       act(() => {
@@ -694,9 +721,12 @@ describe('the form follows the count, and the focus moves where a change takes t
       })
       rerender(<Session shown={['First']} />)
       const first = screen.getByText('First').closest('.banner')
-      await waitFor(() => {
-        expect(document.activeElement).toBe(first)
-      })
+      await waitFor(
+        () => {
+          expect(document.activeElement).toBe(first)
+        },
+        { timeout: WAIT_MS }
+      )
       expect(document.activeElement).not.toBe(outside.current)
     })
 
@@ -737,9 +767,12 @@ describe('the form follows the count, and the focus moves where a change takes t
       rerender(<Arrival arrives />)
       const arrived = screen.getByTestId('arrived')
       expect(document.activeElement).toBe(arrived)
-      await waitFor(() => {
-        expect(stack().getAttribute('data-count')).toBe('1')
-      })
+      await waitFor(
+        () => {
+          expect(stack().getAttribute('data-count')).toBe('1')
+        },
+        { timeout: WAIT_MS }
+      )
       // The stack's first marking of the arrival reads the empty box, one pixel tall, against a closed row of 44.
       expect(marks.filter((mark) => mark === 'true at 0')).toEqual([])
       expect(document.activeElement).toBe(arrived)

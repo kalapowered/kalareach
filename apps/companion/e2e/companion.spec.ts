@@ -2725,7 +2725,7 @@ test.describe('how the host presents a raw view', () => {
         // covered stays a fault of the page, which the hit test finds.
         await atRest(page, page.getByRole('tab', { name: 'Chat' }), 'the Chat tab')
         await expectChatInReach(page, target, where.height - where.covered)
-        // And back: the chat draws its switch at every height, and a tap on the Terminal tab chooses it.
+        // And back: the chat draws its switch at every height, and a click on the Terminal tab chooses it.
         await page.getByRole('tab', { name: 'Terminal' }).click()
         await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
         await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')

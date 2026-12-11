@@ -804,7 +804,7 @@ test('at the largest text on 390 by 844 the open stack keeps to its share, scrol
       message: 'the text left under the stack after a scroll to its end'
     })
     .toBeLessThanOrEqual(1)
-  // At the end the control of the last notice takes a tap: it is in the stack's box, and pressing it
+  // At the end the control of the last notice takes a click: it is in the stack's box, and pressing it
   // does what it says. The boxes are read first, since a click scrolls its control into view by itself.
   const dismiss = await stack.evaluate((node) => {
     const control = Array.from(node.querySelectorAll('button')).find((each) => each.textContent === 'Dismiss')
@@ -1014,7 +1014,7 @@ async function answerOpensAsOwner(page: Page): Promise<void> {
   }, SESSION)
 }
 
-// A session whose opening the host refused has one notice, and it is whole: its sentence, `Back` and `Try again` are
+// A session whose opening the host refused has one notice, and it is whole: `Back` and `Try again` are
 // drawn inside the stack, each is what a hit test at its centre finds, and one tap on `Try again` opens the session
 // again. No control of the stack stands between the person and `Try again`.
 for (const phone of PHONES) {

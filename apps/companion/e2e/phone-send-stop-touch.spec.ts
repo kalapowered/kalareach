@@ -19,6 +19,9 @@ const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /** What the screen says of a press that landed on a control that had just taken the place. */
 const DROPPED = 'That press did nothing: the button had just changed.'
 
+/** The most that the case waits for the click of a touch that lifts: the engine sends it at the lift or not at all. */
+const CLICK_WAIT_BOUND_MS = 3000
+
 /** A common phone of each platform. */
 const PHONES = [
   { surface: 'ios', label: 'iOS 390 by 844', width: 390, height: 844 },
@@ -163,19 +166,21 @@ test('a finger that stays down on Stop while Send takes its place commits nothin
   const box = await stop.boundingBox()
   expect(box, 'Stop has a box').not.toBeNull()
   if (box === null) return
-  // The clicks that the page sees, so that the case cannot pass where no click came: the words below are also said at
-  // the release, and only a click reaches the commit.
-  const clicks: string[] = []
-  await page.exposeFunction('krRecordClick', (what: string) => {
-    clicks.push(what)
+  // The clicks that the page sees, each with the button it landed on, its detail and whether the engine made it, so that
+  // the case cannot pass where the click that it means did not come: the words below are also said at the release, and
+  // only that click reaches the commit.
+  const clicks: { readonly button: string; readonly detail: number; readonly trusted: boolean }[] = []
+  await page.exposeFunction('krRecordClick', (button: string, detail: number, trusted: boolean) => {
+    clicks.push({ button, detail, trusted })
   })
   await page.evaluate(() => {
     document.addEventListener(
       'click',
       (event) => {
         const control = event.target instanceof Element ? event.target.closest('button') : null
-        const record = (window as unknown as { krRecordClick: (what: string) => Promise<void> }).krRecordClick
-        void record(`${control?.textContent ?? ''}:${String(event.detail)}`)
+        const record = (window as unknown as { krRecordClick: (button: string, detail: number, trusted: boolean) => Promise<void> })
+          .krRecordClick
+        void record(control?.textContent ?? '', event.detail, event.isTrusted)
       },
       true
     )
@@ -190,7 +195,12 @@ test('a finger that stays down on Stop while Send takes its place commits nothin
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
   await page.waitForTimeout(SETTLE_MS + 150)
   await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-  await expect.poll(() => clicks.length, 'the clicks that the page saw').toBeGreaterThan(0)
+  await expect
+    .poll(() => clicks.some((click) => click.button === 'Send' && click.detail > 0 && click.trusted), {
+      message: 'a click that the engine made, with a detail above zero, on the Send that took Stop’s place',
+      timeout: CLICK_WAIT_BOUND_MS
+    })
+    .toBe(true)
   await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
   await page.waitForTimeout(SETTLE_MS)
   expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(0)

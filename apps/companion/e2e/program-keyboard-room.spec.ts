@@ -22,11 +22,15 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 /** The keyboard's height over the window's foot, as the cases of the foot's room take it. */
 const COVERED = 260
 
-/** The phone screens and text sizes at which the line is measured. */
+/**
+ * The phone screens and text sizes at which the line is measured, and whether the layout leaves the notices stack room
+ * for its one notice (where sending is held back): at 320 by 568 with the largest text it leaves a strip, less than one
+ * row, which draws nothing; on the other two the stack holds its notice with a control.
+ */
 const SCREENS = [
-  { width: 320, height: 568, scale: '312%' },
-  { width: 320, height: 720, scale: '312%' },
-  { width: 320, height: 720, scale: '200%' }
+  { width: 320, height: 568, scale: '312%', room: false },
+  { width: 320, height: 720, scale: '312%', room: true },
+  { width: 320, height: 720, scale: '200%', room: true }
 ] as const
 
 type Screen = (typeof SCREENS)[number]
@@ -403,23 +407,31 @@ for (const surface of ['ios', 'android'] as const) {
         expect
           .soft(shown.height, `${fig(shown.height)} px of the cell's ${fig(tall)} px show inside the terminal's surface`)
           .toBeGreaterThanOrEqual(tall - HALF)
-        // The notices stack is not drawn or it holds its whole control: a strip of it is neither.
+        // The notices stack has the form that its screen expects, asserted before anything is read from it: with no notice it
+        // takes no height; with sending held back it is a strip that draws nothing where the layout leaves it no room, and
+        // otherwise it is drawn, with a control in a row of its own that its height holds whole.
+        if (!held) {
+          expect.soft(room.notices, 'no notice stands, and the notices stack takes no height').toBe(0)
+        } else if (!screen.room) {
+          expect
+            .soft(room.drawn, `the notices stack is a strip of ${fig(room.notices)} px, and draws nothing`)
+            .toBe(false)
+        } else {
+          expect.soft(room.notices, 'the notices stack has a height').toBeGreaterThan(HALF)
+          expect.soft(room.drawn, 'the notices stack draws its notice').toBe(true)
+          expect.soft(room.control, 'the notices stack draws a control with a row of its own').toBeGreaterThan(HALF)
+          expect
+            .soft(room.notices, `the notices stack is ${fig(room.notices)} px tall, under its control's ${fig(room.control)} px`)
+            .toBeGreaterThanOrEqual(room.control - HALF)
+        }
+        // The cell is whole all the same, where the notices stack has a height and where it has none: the stack is a row
+        // above the body and takes nothing of the cell's room.
         expect
           .soft(
-            room.notices === 0 || room.notices >= room.control - HALF || !room.drawn,
-            `the notices stack is ${fig(room.notices)} px tall and draws its notices, under its control's ${fig(room.control)} px`
+            Math.min(cell.bottom, lowest) - Math.max(cell.top, room.switchRow.bottom),
+            `with the notices stack at ${fig(room.notices)} px, ${fig(tall)} px of the cell lie between the switch row and ${fig(lowest)}`
           )
-          .toBe(true)
-        // Where the notices stack shows (its height is above nothing) the cell is whole all the same: the stack is a row
-        // above the body and takes nothing of the cell's room.
-        if (room.notices > HALF) {
-          expect
-            .soft(
-              Math.min(cell.bottom, lowest) - Math.max(cell.top, room.switchRow.bottom),
-              `with the notices stack showing at ${fig(room.notices)} px, ${fig(tall)} px of the cell lie between the switch row and ${fig(lowest)}`
-            )
-            .toBeGreaterThanOrEqual(tall - HALF)
-        }
+          .toBeGreaterThanOrEqual(tall - HALF)
 
         // 2. A hit test at three points of the cell finds the terminal: not the switch row, the foot or the bar.
         const x = (cell.left + cell.right) / 2
