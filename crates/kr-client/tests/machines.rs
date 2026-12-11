@@ -15,8 +15,8 @@ use kr_client::error::{ClientError, Result};
 use kr_client::services::account::{
     ACCOUNT_ORIGIN, AccountHttp, AccountIdentity, AccountService, AccountStatus, AccountToken,
     AccountUsage, AuthorisationGrant, Client, Exchanged, IssuedGrant, MACHINE_LIST_SCOPE,
-    MACHINE_PUBLISH_SCOPE, ManagedAccountService, RECOVERY_BACKUP_SCOPES, REQUESTED_SCOPES,
-    RefreshToken, Refreshed, SignedInAccount, StoredGrant,
+    MACHINE_PUBLISH_SCOPE, MachineRemoval, ManagedAccountService, RECOVERY_BACKUP_SCOPES,
+    REQUESTED_SCOPES, RefreshToken, Refreshed, SignedInAccount, StoredGrant,
 };
 use kr_client::services::machines::{
     ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, ManagedMachineService,
@@ -1766,6 +1766,152 @@ async fn a_refresh_that_takes_the_list_scope_away_is_no_scope_and_sends_nothing(
         assert_eq!(refusing.refreshes(), 1, "{:?}", refusing.answer);
     }
     assert!(standin.sent().is_empty(), "no request went out at all");
+}
+
+/* ---- The remove of a listed computer --------------------------------------------------------- */
+
+/// A remove for the generation of a sign-in that is no longer the one that holds the account sends
+/// nothing and says the account changed: neither the generation of the sign-in that was replaced
+/// nor a text that names no sign-in reaches the service.
+#[tokio::test]
+async fn a_remove_for_another_generation_sends_nothing_and_says_the_account_changed() {
+    let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let before = generation_of(&account);
+    let listing = a_listing().await;
+    let standin = Standin::answering(&[]);
+    let service = service_over(&standin);
+
+    keep(&account, &["openid", MACHINE_LIST_SCOPE], "grant-b").await;
+    assert_ne!(generation_of(&account), before, "the sign-in was replaced");
+    for listed_with in [before.as_str(), ""] {
+        let answer = account
+            .remove_machine(&service, &listing, listed_with)
+            .await
+            .expect("an answer");
+        assert_eq!(answer, MachineRemoval::AccountChanged, "{listed_with:?}");
+    }
+    assert!(
+        standin.sent().is_empty(),
+        "no request left for a generation that is not the sign-in's"
+    );
+}
+
+/// A remove for the generation of the sign-in that holds the account sends one request, with that
+/// sign-in's own token and the listing it was given, and nothing else.
+#[tokio::test]
+async fn a_remove_for_the_sign_ins_generation_sends_one_request_with_its_token() {
+    let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let generation = generation_of(&account);
+    let listing = a_listing().await;
+    let standin = Standin::answering(&[(200, &envelope("{}"))]);
+    let answer = account
+        .remove_machine(&service_over(&standin), &listing, &generation)
+        .await
+        .expect("an answer");
+    assert_eq!(answer, MachineRemoval::Removed);
+    let sent = standin.sent();
+    assert_eq!(sent.len(), 1, "one request");
+    assert_eq!(sent[0].method, "POST");
+    assert!(
+        sent[0].url.ends_with("/api/machines/remove"),
+        "{}",
+        sent[0].url
+    );
+    assert_eq!(
+        sent[0].headers,
+        [(
+            "authorization".to_owned(),
+            "Bearer grant-a-access".to_owned()
+        )]
+    );
+    let body = String::from_utf8(sent[0].body.clone()).expect("a text body");
+    assert!(body.contains(listing.as_str()), "the listing's identifier");
+}
+
+/// A sign-in that has no scope for the list, and a remove the service could not take, are errors
+/// and not answers: nothing says the entry is gone.
+#[tokio::test]
+async fn a_remove_without_the_scope_or_that_fails_is_an_error() {
+    let listing = a_listing().await;
+    let without = signed_in(&["openid"], "grant-a").await;
+    let standin = Standin::answering(&[]);
+    let generation = generation_of(&without);
+    without
+        .remove_machine(&service_over(&standin), &listing, &generation)
+        .await
+        .expect_err("a sign-in without the scope");
+    assert!(standin.sent().is_empty(), "nothing sent without the scope");
+
+    let with = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let generation = generation_of(&with);
+    let failure = r#"{"ok":false,"error":{"code":"INTERNAL","message":"It failed."}}"#;
+    let standin = Standin::answering(&[(500, failure)]);
+    let error = with
+        .remove_machine(&service_over(&standin), &listing, &generation)
+        .await
+        .expect_err("a remove the service could not take");
+    assert_eq!(error.code(), ErrorCode::UpstreamUnavailable, "{error}");
+    assert_eq!(standin.sent().len(), 1);
+}
+
+/// A service that replaces the sign-in while its remove is out, and keeps the token it was sent.
+#[derive(Debug)]
+struct ReplacingOnRemove {
+    account: Arc<SignedInAccount>,
+    tokens: Mutex<Vec<String>>,
+}
+
+impl MachineService for ReplacingOnRemove {
+    fn list<'a>(&'a self, _access: &'a AccountToken) -> ServiceFuture<'a, MachineList> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("a list")) })
+    }
+
+    fn publish<'a>(
+        &'a self,
+        _access: &'a AccountToken,
+        _request: &'a PublishRequest,
+    ) -> ServiceFuture<'a, PublishState> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("a publish")) })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        access: &'a AccountToken,
+        _listing: &'a ListingId,
+    ) -> ServiceFuture<'a, ()> {
+        Box::pin(async move {
+            self.tokens
+                .lock()
+                .expect("the tokens")
+                .push(access.expose().to_owned());
+            keep(&self.account, &["openid", MACHINE_LIST_SCOPE], "grant-b").await;
+            Ok(())
+        })
+    }
+}
+
+/// A sign-in that replaces this one after the hold never sends the remove: what goes out carries
+/// the token of the sign-in whose generation was checked.
+#[tokio::test]
+async fn a_sign_in_replaced_after_the_hold_never_sends_the_remove_as_the_new_one() {
+    let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let before = generation_of(&account);
+    let listing = a_listing().await;
+    let service = ReplacingOnRemove {
+        account: Arc::clone(&account),
+        tokens: Mutex::new(Vec::new()),
+    };
+    let answer = account
+        .remove_machine(&service, &listing, &before)
+        .await
+        .expect("an answer");
+    assert_eq!(answer, MachineRemoval::Removed);
+    assert_eq!(
+        *service.tokens.lock().expect("the tokens"),
+        ["grant-a-access"],
+        "the token of the sign-in that was checked"
+    );
+    assert_ne!(generation_of(&account), before, "the sign-in was replaced");
 }
 
 /* ---- The scopes ------------------------------------------------------------------------------ */

@@ -83,7 +83,9 @@ use url::Url;
 pub mod deletion;
 
 use super::json::Unreadable;
-use super::machines::{ListedMachines, MachineService, MachinesRead, OfferedScopes, read_failed};
+use super::machines::{
+    ListedMachines, ListingId, MachineService, MachinesRead, OfferedScopes, read_failed,
+};
 use super::{ServiceFuture, ServiceHeader, ServiceHttpAnswer};
 use crate::error::{ClientError, Result};
 use crate::shown::Shown;
@@ -3261,6 +3263,48 @@ impl SignedInAccount {
         let list = service.list(&access).await?;
         Ok(MachinesRead::Listed(ListedMachines { generation, list }))
     }
+
+    /// Removes the entry `listing` from the account's list, when this sign-in is the one whose read
+    /// named it.
+    ///
+    /// `listed_with` is the generation that read carried ([`ListedMachines::generation`]). The
+    /// token for the list scope and the sign-in's generation come out of one hold, from one read of
+    /// the grant: where the generation is not `listed_with` the account changed since the row was
+    /// read, nothing is sent, and the answer says so. Else the remove goes out with that sign-in's
+    /// own token, whatever replaces the sign-in after the hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no account is signed in, when this sign-in was not granted the list
+    /// scope, or when the remove failed. A remove is a change: a failure of it leaves its outcome
+    /// unknown by the classes of [`MachineService::remove`], and the list read next shows what
+    /// stands.
+    pub async fn remove_machine(
+        &self,
+        service: &dyn MachineService,
+        listing: &ListingId,
+        listed_with: &str,
+    ) -> Result<MachineRemoval> {
+        let (access, current) = self
+            .token_for(MACHINE_LIST_SCOPE, false, |grant, token| {
+                (token, generation(grant))
+            })
+            .await?;
+        if current != listed_with {
+            return Ok(MachineRemoval::AccountChanged);
+        }
+        service.remove(&access, listing).await?;
+        Ok(MachineRemoval::Removed)
+    }
+}
+
+/// What a remove of a listed computer came to when it did not fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineRemoval {
+    /// The service took the remove: the entry is gone from the list, or was already.
+    Removed,
+    /// The sign-in is not the one whose read named the entry, so nothing was sent.
+    AccountChanged,
 }
 
 /// Usage, with the generation of the grant it was read with.
