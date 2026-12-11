@@ -59,23 +59,12 @@ function bannerOf(notice: Element | null): HTMLElement | null {
   return banner instanceof HTMLElement ? banner : null
 }
 
-/** Whether a notice has more than its title to show: a detail, or an action of its own. */
-function hasMore(notice: Element): boolean {
-  const banner = bannerOf(notice)
-  if (banner === null) return false
-  if (banner.querySelector('button, a[href]') !== null) return true
-  const words = banner.querySelector(':scope > .spacer')
-  const title = words?.querySelector('strong')?.textContent ?? ''
-  return (words?.textContent ?? '').replace(title, '').trim().length > 0
-}
-
 /** What the stack's control says for `found` notices, or null where the stack has none. */
-function controlWords(found: number, whole: boolean, more: boolean, reach: boolean): string | null {
+function controlWords(found: number, whole: boolean, overflows: boolean): string | null {
   if (found > 1) return whole ? 'Less' : `${found - 1} more`
-  // A single notice that is only a title has nothing to open or to close.
-  if (found === 0 || !more) return null
-  // Whole, the one notice ends with `Less` only where it is taller than the stack's box.
-  if (whole) return reach ? 'Less' : null
+  if (found === 0) return null
+  // Whole, the one notice ends with `Less` only where it is taller than the stack's box; closed, it has `Details`.
+  if (whole) return overflows ? 'Less' : null
   return 'Details'
 }
 
@@ -95,19 +84,17 @@ export function BannerStack({
   // The notices that have something to show, those of the list among them.
   const [found, setFound] = useState(0)
   const [listed, setListed] = useState(0)
-  // Whether the first notice has more than its title to show.
-  const [more, setMore] = useState(false)
   // A person's opening of several notices, and a person's closing of the one notice that stands.
   const [open, setOpen] = useState(false)
   const [shut, setShut] = useState(false)
-  // Whether the open form has a range to scroll: the stack is then a region, and a notice that stands alone ends with `Less`.
-  const [reach, setReach] = useState(false)
+  // Whether the notices alone are taller than the box, read without the stack's control: a notice that stands alone then ends with `Less`.
+  const [overflows, setOverflows] = useState(false)
   // Where the status of a standing notice is drawn: outside the box that the closed row hides.
   const [place, setPlace] = useState<HTMLElement | null>(null)
   const standing = lead !== undefined && lead !== null && lead !== false
   // The form follows the count: one notice is whole unless the person closed it, several are open only where the person opened them.
-  const whole = found === 1 ? !(shut && more) : open
-  const words = controlWords(found, whole, more, reach)
+  const whole = found === 1 ? !shut : open
+  const words = controlWords(found, whole, overflows)
 
   // The children read their own state and may draw nothing or something at any commit, so the stack
   // marks what is in the page after each commit and as the page changes under it. It then:
@@ -124,12 +111,22 @@ export function BannerStack({
     let counted: number | null = null
     let held: Element | null = null
     const drawn = (each: Element) => each.getClientRects().length > 0 || outer.getClientRects().length === 0
+    // What the notices need, without the stack's control: the foot of the lowest of the notice of lost contact and the
+    // list, with the gap under them. The control would add its own height to the overflow that keeps it.
+    const needs = () => {
+      const origin = outer.getBoundingClientRect().top - outer.scrollTop
+      const foot = [outer.querySelector('.ms-banners-lead'), element].map((each) =>
+        each === null ? 0 : each.getBoundingClientRect().bottom - origin
+      )
+      return Math.max(...foot) + (parseFloat(getComputedStyle(inner).paddingBlockEnd) || 0)
+    }
     const settleBox = () => {
       // A page with no layout (a test's) has no box to read: nothing is then said to be without height.
       const shows = outer.getClientRects().length > 0
       const height = shows ? outer.getBoundingClientRect().height : 0
       const room = shows && height >= TOLERANCE
       inner.toggleAttribute('inert', shows && !room)
+      setOverflows(shows && needs() - outer.clientHeight > TOLERANCE)
       const range = room && outer.hasAttribute('data-open') ? outer.scrollHeight - outer.clientHeight : 0
       const region = range > TOLERANCE
       // The open form that scrolls is reached by the keyboard and has a name; the closed row never scrolls, a box
@@ -143,7 +140,6 @@ export function BannerStack({
         outer.removeAttribute('aria-label')
         outer.removeAttribute('tabindex')
       }
-      setReach(region)
       outer.toggleAttribute('data-above', region && outer.scrollTop > TOLERANCE)
       outer.toggleAttribute('data-below', region && range - outer.scrollTop > TOLERANCE)
       // The soft edge is one line of the caption (1.3 rem) and never more than a sixth of the box.
@@ -188,7 +184,6 @@ export function BannerStack({
       const foundNow = listedNow + (leading ? 1 : 0)
       setListed(listedNow)
       setFound(foundNow)
-      setMore(first !== null && hasMore(first))
       // The form follows the count. A person's opening of several notices lasts until the count falls to one or to
       // none, and a person's closing of the one notice lasts while it stands alone.
       if (foundNow <= 1) setOpen(false)

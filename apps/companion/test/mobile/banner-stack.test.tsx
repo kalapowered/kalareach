@@ -232,13 +232,14 @@ describe('the closed row draws the first notice alone, and the control shows onl
 })
 
 /**
- * The geometry that a page with no layout lacks, for the stack's own box alone: its height, and how tall its
- * content is. A box with a height is drawn; a page without layout has no box to read.
+ * The geometry that a page with no layout lacks, for the stack alone: the height of its box, how tall the notices
+ * are, and how tall its control is, which adds to the stack's scroll height while it stands. A box with a height is
+ * drawn; a page without layout has no box to read.
  */
-function lay(height: number, content: number): void {
+function lay(height: number, content: number, control = 0): void {
   const stack = (element: Element): boolean => element.classList.contains('ms-banners')
   const rect = (element: Element): DOMRect => {
-    const own = stack(element) ? height : 0
+    const own = stack(element) ? height : element.classList.contains('ms-banners-list') ? content : 0
     return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: own, width: 0, height: own, toJSON: () => ({}) }
   }
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
@@ -251,7 +252,7 @@ function lay(height: number, content: number): void {
     return stack(this) ? height : 0
   })
   vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-    return stack(this) ? content : 0
+    return stack(this) ? content + (this.querySelector('.ms-banners-toggle') === null ? 0 : control) : 0
   })
 }
 
@@ -366,6 +367,30 @@ describe('the stack with no height shows nothing and is inert, and it is a regio
     expect(screen.queryByRole('button', { name: /, notices$/ })).toBeNull()
     expect(stack().hasAttribute('role')).toBe(false)
     expect(stack().hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('has no stack control once the room grew until its one notice alone fits, though the notice with its control would not', async () => {
+    lay(60, 100, 44)
+    render(<Single />)
+    expect(await screen.findByRole('button', { name: 'Less, notices' })).toBeTruthy()
+    lay(110, 100, 44)
+    fireEvent.scroll(stack())
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /, notices$/ })).toBeNull()
+    })
+    expect(stack().hasAttribute('role')).toBe(false)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('ends a notice that is only a title with Less where that notice is taller than its box', async () => {
+    lay(60, 100, 44)
+    render(
+      <BannerStack>
+        <Banner tone="warning" title="Only a title" detail="" />
+      </BannerStack>
+    )
+    const less = await screen.findByRole('button', { name: 'Less, notices' })
+    expect(less.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('closes its one notice to the row with Less, which then has Details, and Details opens it again', async () => {
