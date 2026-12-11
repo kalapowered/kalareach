@@ -46,6 +46,7 @@ pub mod inbox;
 pub mod launch;
 pub mod lease;
 pub mod links;
+pub mod machines;
 pub mod mailbox;
 pub mod open_transfers;
 pub mod owner;
