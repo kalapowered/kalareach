@@ -152,8 +152,8 @@ export function RetainedOutput({
   const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
   // What the reads that fill a short view have used, and whether they are over.
   const filling = useRef<Fill>({ requests: 0, bytes: 0, over: false, begun: false, under: undefined })
-  // Whether the view has closed, which ends the reads that fill it.
-  const closed = useRef(false)
+  // The opening and its state as the view has them now, for a read that began under an older render.
+  const latest = useRef({ token, waiting })
   // Where the view put the scroller itself, read back after the write: a scroll event that finds the
   // scroller there is the view's own, not the reader's.
   const own = useRef<number | null>(null)
@@ -189,13 +189,29 @@ export function RetainedOutput({
   )
 
   /**
+   * Whether a read that fills a short view must ask for nothing more: the reader scrolled, the view
+   * closed, the opening it runs under changed, was replaced or is not open, or a budget is spent.
+   */
+  const stopped = useCallback(
+    (fill: Fill): boolean =>
+      fill.over ||
+      spent(fill) ||
+      scroller.current === null ||
+      fill.under !== latest.current.token ||
+      latest.current.waiting ||
+      !current(),
+    [current]
+  )
+
+  /**
    * Reads the output from `from` up to `upTo`. A host stops an answer short where its memory
    * begins, so the read goes on from where each answer ended until it reaches `upTo`, the host has
    * nothing more, or the host answers from somewhere else. The first answer may begin later than
    * asked, where the host's output now begins, with what it let go; it then carries as many bytes
    * as were asked for from there, which can run past `upTo`, and what runs past is not kept. A read
    * that fills a short view is counted in its `fill`, answer by answer, with all the bytes that
-   * came, those past `upTo` too; it asks for no further answer once the budget is spent.
+   * came, those past `upTo` too. It is looked at before each request: it asks for none after a
+   * first answer with nothing in it, whatever its cursors say, or once a stop of the fill is met.
    */
   const span = useCallback(
     async (from: bigint, upTo: bigint, fill?: Fill): Promise<Span> => {
@@ -219,7 +235,9 @@ export function RetainedOutput({
       let last = first
       for (
         let answers = 1;
-        at < upTo && answers < MAX_SPAN_ANSWERS && (fill === undefined || !spent(fill));
+        at < upTo &&
+        answers < MAX_SPAN_ANSWERS &&
+        (fill === undefined || (opening.bytes.length > 0 && !stopped(fill)));
         answers += 1
       ) {
         const more = await page(String(at), upTo - at)
@@ -241,7 +259,7 @@ export function RetainedOutput({
         gap: first.gap ?? last.gap
       }
     },
-    [page]
+    [page, stopped]
   )
 
   /** Runs one read, unless one is on its way, and says what the host refused. */
@@ -353,7 +371,7 @@ export function RetainedOutput({
   const wantsOlder = useCallback((): boolean => {
     const fill = filling.current
     const element = scroller.current
-    if (waiting || fill.over || closed.current || element === null) return false
+    if (waiting || fill.over || element === null) return false
     if (element.clientHeight === 0 || element.scrollHeight > element.clientHeight) return false
     const window = now()
     const first = window.pages[0]
@@ -380,6 +398,8 @@ export function RetainedOutput({
     while (reading.current !== null && reading.current.under === token) await reading.current.done
     if (wantsOlder()) await readOlder(filling.current)
   }, [token, wantsOlder, readOlder])
+  // The fill check as the latest render has it, for the observer of the view's size.
+  const refill = useRef(fillShortView)
 
   /** Reads the page after the window's last, or from where the output ended when it holds none. */
   const readNewer = useCallback(
@@ -453,11 +473,23 @@ export function RetainedOutput({
     void fillShortView()
   }, [output.pages, fillShortView])
 
-  // Closing the view ends the reads that fill it, one the view was waiting on included.
+  // The opening and the fill check as this render has them, for what a read or an observer does later.
+  useLayoutEffect(() => {
+    latest.current = { token, waiting }
+    refill.current = fillShortView
+  })
+
+  // A change of the view's size asks the same question again: a view that had no height when its text
+  // came is filled once it has one. The counts and the stops of the reads stay as they are.
   useEffect(() => {
-    closed.current = false
+    const element = scroller.current
+    if (element === null || typeof ResizeObserver === 'undefined') return
+    const watching = new ResizeObserver(() => {
+      void refill.current()
+    })
+    watching.observe(element)
     return () => {
-      closed.current = true
+      watching.disconnect()
     }
   }, [])
 
