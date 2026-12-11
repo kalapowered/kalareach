@@ -24,6 +24,10 @@
  * last is answered: native code takes each call as a task of its own, so two sent together could
  * reach the view in either order. An input that did not reach the program says why, until the next
  * one that does.
+ *
+ * What the program gets is for its live screen. While the window stands above it, every act that
+ * sends the program something (an input, a launch) first brings the window back, and is sent once
+ * native code has answered that move: where the move fails, nothing is sent.
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -96,6 +100,13 @@ export interface TerminalViewing {
   readonly pan: (cells: Cells) => Cells
   /** Brings a window in the history back to the live screen, behind the moves already made. */
   readonly live: () => void
+  /**
+   * Brings a window above the live screen back to it and says when native code has answered that
+   * move, which an act that sends the program something waits for before it sends. Null where there
+   * is nothing to wait for: no window above, and no return on its way. Rejects with native code's
+   * refusal of the move.
+   */
+  readonly backToLive: () => Promise<void> | null
   /**
    * Whether the view controls the program, as the page shows it: native code's word once it has
    * answered the person's newest request, and that request's own state until then. Null before the
@@ -199,6 +210,11 @@ interface Opening {
   unanswered: number
   /** Settles once the last input sent to native code is answered, whatever the answer. */
   sending: Promise<void>
+  /**
+   * The answer to the return to the live screen that an act sending the program something began,
+   * until native code has given it: what is sent meanwhile goes behind it, in the order it was made.
+   */
+  returning: Promise<void> | null
 }
 
 /**
@@ -381,7 +397,8 @@ export function useTerminalView(
       ended: false,
       asked: NOTHING_ASKED,
       unanswered: 0,
-      sending: Promise.resolve()
+      sending: Promise.resolve(),
+      returning: null
     }
     opening.current = open
     port
@@ -483,14 +500,19 @@ export function useTerminalView(
     setAttempt((count) => count + 1)
   }, [])
 
-  /** Sends one move as the opening's next, and keeps it until native code says it is settled. */
-  const send = useCallback((open: Opening, view: TerminalView, move: (number: number) => TerminalMove) => {
+  /**
+   * Sends one move as the opening's next, and keeps it until native code says it is settled. Gives
+   * the call's answer: a caller that waits on it sees a refusal, and one that does not sees none.
+   */
+  const send = useCallback((open: Opening, view: TerminalView, move: (number: number) => TerminalMove): Promise<void> => {
     open.number += 1
     const made = move(open.number)
     keepMoves(open, [...open.pending, made])
-    void view.move(made).catch(() => {
+    const answer = view.move(made)
+    void answer.catch(() => {
       // A failed call is a view that has gone; its end settles every move.
     })
+    return answer
   }, [keepMoves])
 
   const pan = useCallback(
@@ -500,7 +522,7 @@ export function useTerminalView(
       if (open?.view == null || open.ended || shown === null) return STILL
       const asked = within(cells, roomLeft(shown, open.pending))
       if (asked.across === 0 && asked.down === 0) return STILL
-      send(open, open.view, (number) => ({ number, across: asked.across, down: asked.down }))
+      void send(open, open.view, (number) => ({ number, across: asked.across, down: asked.down }))
       return asked
     },
     [send]
@@ -515,9 +537,37 @@ export function useTerminalView(
   const live = useCallback(() => {
     const open = opening.current
     if (open?.view == null || open.ended) return
-    send(open, open.view, (number) => ({ number, live: true }))
+    void send(open, open.view, (number) => ({ number, live: true }))
     open.liveNumber = open.number
   }, [send])
+
+  const backToLive = useCallback((): Promise<void> | null => {
+    const open = opening.current
+    if (open?.view == null || open.ended) return null
+    // A return already on its way: what follows goes behind its answer, in the order it was made.
+    if (open.returning !== null) return open.returning
+    const shown = frameNow.current
+    if (shown === null || !aboveAfter(shown, open.pending)) return null
+    const answer = send(open, open.view, (number) => ({ number, live: true }))
+    const made = open.number
+    open.liveNumber = made
+    open.returning = answer
+    const answered = () => {
+      if (open.returning === answer) open.returning = null
+    }
+    void answer.then(answered, () => {
+      answered()
+      // A move native code refused moved nothing: it no longer stands for a window that is back, so
+      // the next act that sends the program something brings the window back again.
+      if (opening.current !== open) return
+      if (open.liveNumber === made) open.liveNumber = null
+      keepMoves(
+        open,
+        open.pending.filter((move) => move.number !== made)
+      )
+    })
+    return answer
+  }, [send, keepMoves])
 
   /** Makes the person's next control request, and sends it. */
   const ask = useCallback((take: boolean, onlyWhereFree = false) => {
@@ -579,11 +629,23 @@ export function useTerminalView(
       const take = controlTake()
       if (open?.view == null || take === null) return Promise.resolve()
       // The program's input is for the live screen: a window above it comes back first, once, behind
-      // the moves already made. Where the window stands never changes who holds the input, so the
-      // return is a move and nothing else.
-      const shown = frameNow.current
-      if (shown !== null && aboveAfter(shown, open.pending)) live()
-      const answer = inTurn(open, open.view, { ...input, take })
+      // the moves already made, and the input is sent once native code has answered that move. Where
+      // the window stands never changes who holds the input, so the return is a move and nothing
+      // else. The input is not sent where the move fails, nor where the control it was made under
+      // has gone while the window came back.
+      const view = open.view
+      const back = backToLive()
+      let reached = true
+      const answer: Promise<void> =
+        back === null
+          ? inTurn(open, view, { ...input, take })
+          : back.then(() => {
+              if (opening.current !== open || controlTake() !== take) {
+                reached = false
+                return undefined
+              }
+              return inTurn(open, view, { ...input, take })
+            })
       counting((counts) => ({ ...counts, submitted: counts.submitted + 1 }))
       const answered = () => {
         counting((counts) => ({ ...counts, settled: counts.settled + 1 }))
@@ -597,7 +659,7 @@ export function useTerminalView(
       const writes = input.kind === 'text' || input.kind === 'paste' || (input.kind === 'key' && input.event !== 'release')
       answer.then(
         () => {
-          if (!writes) return
+          if (!writes || !reached) return
           setUnsentInput((current) =>
             current?.sessionId === open.sessionId && current.attempt === open.attempt ? null : current
           )
@@ -614,7 +676,7 @@ export function useTerminalView(
       )
       return answer
     },
-    [controlTake, counting, live]
+    [controlTake, counting, backToLive]
   )
 
   const refuse = useCallback(
@@ -709,9 +771,14 @@ export function useTerminalView(
         ? null
         : {
             read: () => openView.launchSurface(),
-            press: (press: LaunchPress) => openView.launch(press)
+            // A window above the live screen comes back first, and the launch is pressed once native
+            // code has answered that move: what the launch types is for the live screen.
+            press: (press: LaunchPress) => {
+              const back = backToLive()
+              return back === null ? openView.launch(press) : back.then(() => openView.launch(press))
+            }
           },
-    [openView]
+    [openView, backToLive]
   )
 
   return {
@@ -733,6 +800,7 @@ export function useTerminalView(
     roomNow,
     pan,
     live,
+    backToLive,
     control,
     takeControl,
     lookAround,

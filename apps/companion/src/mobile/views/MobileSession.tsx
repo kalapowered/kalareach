@@ -759,6 +759,7 @@ export function MobileSession({
     roomNow,
     pan,
     live,
+    backToLive,
     control,
     takeControl,
     lookAround,
@@ -1250,6 +1251,10 @@ export function MobileSession({
           throw { code: 'UNSUPPORTED_CAPABILITY', message: NO_BINDING_REASON }
         }
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
+        // What the composer sends reaches the program as what is typed does: a terminal window above
+        // the live screen comes back first, and nothing is sent where that move fails.
+        const back = backToLive()
+        if (back !== null) await back
         if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
         if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
         // Files bound to the draft the device keeps on a paired host are sent with the prompt that
@@ -1362,7 +1367,8 @@ export function MobileSession({
       liveInstance,
       liveBinding,
       guardCommitted,
-      lastRow
+      lastRow,
+      backToLive
     ]
   )
 
