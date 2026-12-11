@@ -70,6 +70,8 @@ export interface Press {
   readonly began: number
   readonly by: 'pointer' | 'key'
   readonly pointer: number
+  /** The kind of the pointer (`touch`, `pen`, `mouse`); empty for a key. */
+  readonly type: string
   readonly ended: boolean
 }
 
@@ -325,9 +327,15 @@ export function SendControl({
     if (press.swallowClick(event.nativeEvent)) return
     // A click is the click of a recorded press only where the record says that its press has ended on this
     // control (the record still stands: no pointer or key has begun since, and the click wait has not passed) and
-    // the click is that press's own: the same pointer where the engine names one.
+    // the click is that press's own: the same pointer where the engine names one. One tap of a finger is clicked in
+    // the finger's name by Chromium, but by WebKit in the name of the mouse (type mouse, id 1, where the finger is
+    // type touch, id 2): the engine's compatibility click. A real mouse's click always follows that mouse's own
+    // `pointerdown`, which writes a record of its own over a finger's, so a click that names the mouse where a
+    // finger's press stands ended is that finger's click (`madeBy`). Another touch pointer or a pen is not.
     const counted =
-      held !== null && held.ended && (held.by === 'key' || madeBy(event.nativeEvent, held.pointer)) ? held : null
+      held !== null && held.ended && (held.by === 'key' || madeBy(event.nativeEvent, held.pointer, held.type))
+        ? held
+        : null
     // A click that a pointer made (its `detail` is above zero) commits only with the press it ends. A press that began
     // while the control was off recorded nothing, and where the control turns on before the release the click is no
     // activation of the person's own: it would send or stop under a finger that aimed at something else. An
@@ -403,6 +411,7 @@ export function SendControl({
               began: performance.now(),
               by: 'pointer',
               pointer: event.pointerId,
+              type: event.pointerType,
               ended: false
             })
           }
@@ -420,6 +429,7 @@ export function SendControl({
               began: performance.now(),
               by: 'key',
               pointer: -1,
+              type: '',
               ended: event.key === 'Enter'
             })
           }

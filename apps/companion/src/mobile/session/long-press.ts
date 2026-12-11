@@ -59,6 +59,8 @@ export interface LongPress {
 /** A press under way. */
 interface Under {
   readonly pointer: number
+  /** The kind of the pointer: `touch`, `pen` or `mouse`. */
+  readonly type: string
   readonly element: HTMLElement
   readonly x: number
   readonly y: number
@@ -91,15 +93,24 @@ function inside(point: { readonly clientX: number; readonly clientY: number }, e
 }
 
 /**
- * Whether a click is the click that the press of `pointer` makes. Where the engine says which pointer made the
- * click (a pointer event with a type), it is that pointer's; a click that no pointer made (a screen reader's, a
- * switch's: an empty type) is nobody's press's, and a person's own activation. An engine that names no pointer
- * leaves its order alone to tie the click to the press: it follows the release at once.
+ * Whether a click is the click that the press of `pointer` (of kind `type`: its `pointerType`) makes. Where the
+ * engine says which pointer made the click (a pointer event with a type), it is that pointer's; a click that no
+ * pointer made (a screen reader's, a switch's: an empty type) is nobody's press's, and a person's own activation.
+ * An engine that names no pointer leaves its order alone to tie the click to the press: it follows the release at once.
+ *
+ * ONE click names another pointer than the press's and is still the press's: the click of a finger's tap in WebKit.
+ * Measured with one tap of a finger in both engines, the events come in this order: `pointerdown` (touch, id 2),
+ * `touchstart`, `pointerup` (touch, id 2), `touchend`, `mousedown`, `mouseup`, `click`; and the click names the
+ * touch pointer in Chromium, but the MOUSE pointer (type mouse, id 1) in WebKit, where it is the engine's
+ * compatibility click for the touch. A real mouse's click always follows that mouse's own `pointerdown`, which
+ * begins a press of its own, so a click that names the mouse over the press of a finger is that finger's click.
+ * Any other pointer than the press's (another finger, a pen, a mouse that has no press of its own here) is not.
  */
-export function madeBy(click: Event, pointer: number): boolean {
+export function madeBy(click: Event, pointer: number, type: string): boolean {
   const named = click as Partial<PointerEvent>
   if (typeof named.pointerType !== 'string' || typeof named.pointerId !== 'number') return true
-  return named.pointerType !== '' && named.pointerId === pointer
+  if (named.pointerType === '') return false
+  return named.pointerId === pointer || (named.pointerType === 'mouse' && type === 'touch')
 }
 
 /** Runs `options.open` at the release of a press on the control that outlasted `LONG_PRESS_MS`. */
@@ -109,8 +120,8 @@ export function useLongPress(options: LongPressOptions): LongPress {
     latest.current = options
   })
   const under = useRef<Under | null>(null)
-  // The pointer of the press whose click is owned: null while no click is.
-  const owned = useRef<number | null>(null)
+  // The pointer of the press whose click is owned, and its kind: null while no click is.
+  const owned = useRef<{ readonly pointer: number; readonly type: string } | null>(null)
   // What listens on the document: for the press's own end, and for the end of the owned click's mark.
   const heardEnd = useRef<(() => void) | null>(null)
   const heardMark = useRef<(() => void) | null>(null)
@@ -141,8 +152,8 @@ export function useLongPress(options: LongPressOptions): LongPress {
   // click wait has passed since the release, whichever is first. The click of the same release is the next
   // thing after it and takes the mark first (`swallowClick`), which clears the timer and the listeners in the
   // same call; the listeners are added during the release's own dispatch and hear no click.
-  const own = useCallback((pointer: number) => {
-    owned.current = pointer
+  const own = useCallback((pointer: number, type: string) => {
+    owned.current = { pointer, type }
     if (heardMark.current !== null) return
     const end = () => {
       forgetMark()
@@ -165,6 +176,7 @@ export function useLongPress(options: LongPressOptions): LongPress {
       forgetMark()
       const press: Under = {
         pointer: event.pointerId,
+        type: event.pointerType,
         element: event.currentTarget,
         x: event.clientX,
         y: event.clientY,
@@ -190,7 +202,7 @@ export function useLongPress(options: LongPressOptions): LongPress {
         forgetPress()
         // A cancelled press makes no click, and a press that was no long press or had nothing to open is a tap.
         if (!released || !press.long || !press.could) return
-        own(press.pointer)
+        own(press.pointer, press.type)
         if (!press.element.isConnected || !inside(ended, press.element)) return
         latest.current.open()
       }
@@ -219,7 +231,7 @@ export function useLongPress(options: LongPressOptions): LongPress {
     (click: Event): boolean => {
       // A click that the press's own pointer did not make is a person's own activation: it is not taken, and the mark
       // stays for the press's click, which may still come.
-      if (owned.current === null || !madeBy(click, owned.current)) return false
+      if (owned.current === null || !madeBy(click, owned.current.pointer, owned.current.type)) return false
       forgetMark()
       return true
     },
