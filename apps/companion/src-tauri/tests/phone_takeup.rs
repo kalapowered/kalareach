@@ -1100,7 +1100,6 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
     let b = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     let record_a = list_without_an_application(data.path(), &a, "A");
-    let record_b = list_without_an_application(data.path(), &b, "B");
     let seen_a = UseState {
         in_use: None,
         seen: marks_of(std::slice::from_ref(&record_a)),
@@ -1109,6 +1108,16 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
     let phone = phone_on(data, &a).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
+    // The start's own decision has ended over the one pairing that is listed and seen: it took
+    // nothing. B is listed after it, by a direct write that wakes no decision, so B and A are the
+    // two pairings owed with none in use when the first decision reads the list, as the title says.
+    let record_b = paired_with(&b, "B");
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(record_b.clone())
+        .expect("B is listed");
 
     // The decision waits before the gate while A is forgotten and comes back.
     let mut waiting = state.hold_the_choice_at(ChoicePoint::BeforeGate);
