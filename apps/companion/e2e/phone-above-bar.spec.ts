@@ -1,0 +1,390 @@
+/**
+ * What a person must reach lives above the tab bar. A sheet that a place opens covers the bar and
+ * its last control is whole above the inset under the page; the last row of every place can be
+ * brought whole above the bar; and the bar is a row of targets with the inset less a sink under it.
+ *
+ * Each case runs at both phone sizes, at the default text and at the largest, with the inset under
+ * the page set to 34 px (a phone with a home indicator) and to none (the engines of these specs).
+ * A case sets the inset on the root as its first act, through the one variable the page reads
+ * (`--safe-bottom`), and it draws the place's scroller as a layer of its own, as the phone's engine
+ * does: `isolation: isolate` makes a layer and no containing block, so a sheet is still placed
+ * against the screen.
+ */
+
+import type { Locator } from '@playwright/test'
+
+import { expect, test, type Page } from './page-errors'
+
+import { screenshotPath } from './evidence'
+import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** The longest a sheet takes to come to rest, with room for a slow machine. */
+const SHEET_DEADLINE = 10_000
+
+/** The platform's inset under the page: a phone with a home indicator, and the engines of these specs. */
+const INSETS = [34, 0] as const
+
+/** The bar's two numbers (`--tab-pad` is inside the row; the sink is how far the row sits into the inset). */
+const ROW_AT_DEFAULT_TEXT = 49
+const SINK = 12
+/** The label's line at the default text, which is all that a larger text adds to the row. */
+const LABEL_LINE_AT_DEFAULT_TEXT = 16.5
+
+const COMBOS = SCREENS.flatMap((screen) =>
+  TEXTS.flatMap((text) => INSETS.map((inset) => ({ screen, text, inset })))
+)
+
+type Combo = (typeof COMBOS)[number]
+type Surface = keyof typeof TARGET
+
+const SURFACES: readonly Surface[] = ['ios', 'android']
+
+const labelOf = (surface: Surface, combo: Combo): string =>
+  `${surface}, ${combo.screen.name}, ${combo.text.name}, inset ${String(combo.inset)} px`
+
+const pictureOf = (kind: string, surface: Surface, combo: Combo): string =>
+  `phone-above-bar-${kind}-${surface}-${String(combo.screen.width)}-${combo.text.scale === 1 ? 'default' : 'largest'}-inset-${String(combo.inset)}-${test.info().project.name}`
+
+/** Sets the inset under the page on the root before the page loads, as the case's first act. */
+async function withInset(page: Page, inset: number): Promise<void> {
+  await page.addInitScript((value) => {
+    const apply = (): boolean => {
+      const root = document.documentElement as HTMLElement | null
+      if (root === null) return false
+      root.style.setProperty('--safe-bottom', `${String(value)}px`)
+      return true
+    }
+    if (!apply()) {
+      new MutationObserver((_, observer) => {
+        if (apply()) observer.disconnect()
+      }).observe(document, { childList: true })
+    }
+  }, inset)
+}
+
+/** Opens the phone at `query` with the combination's inset, size and text. */
+async function begin(page: Page, surface: Surface, combo: Combo, query: string): Promise<void> {
+  await withInset(page, combo.inset)
+  await withSystemTextScale(page, combo.text.scale)
+  await page.setViewportSize({ width: combo.screen.width, height: combo.screen.height })
+  await page.goto(`/harness.html?surface=${surface}&${query}`)
+  await page.waitForSelector('.m-shell')
+  await page.addStyleTag({ content: '.m-main { isolation: isolate; }' })
+  const held = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue('--safe-bottom').trim()
+  )
+  expect(held, 'the case holds its inset').toBe(`${String(combo.inset)}px`)
+}
+
+/** Opens the session on its terminal with the person in control, where the session's actions stand. */
+async function openInControl(page: Page): Promise<void> {
+  await page.waitForFunction(() => window.krTestHost !== undefined)
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await page.getByRole('switch', { name: 'Take control' }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+}
+
+/** Opens the session on its conversation, where the composer stands. */
+async function openConversation(page: Page): Promise<void> {
+  await page.waitForFunction(() => window.krTestHost !== undefined)
+  await page.getByRole('tab', { name: 'Conversation' }).click()
+}
+
+/** The sheet that is open. */
+const OPEN = '[data-testid="sheet"][data-open="true"]'
+
+/** The controls a person presses in a sheet. */
+const CONTROLS = 'button, [role="radio"], [role="switch"], [role="checkbox"], a[href]'
+
+/** Waits until the open sheet has come to rest: its spring has ended and nothing of its travel is left. */
+async function atRest(page: Page): Promise<void> {
+  const sheet = page.locator(OPEN)
+  await expect(sheet).toBeVisible({ timeout: SHEET_DEADLINE })
+  await expect(sheet).toHaveAttribute('data-presentation', 'here', { timeout: SHEET_DEADLINE })
+}
+
+interface Scene {
+  readonly name: string
+  /** The page the scene starts on. */
+  readonly query: string
+  /** Opens the sheet from the place. */
+  readonly open: (page: Page) => Promise<void>
+  /** What a tap on the last control does, where the scene knows it; otherwise the tap is only shown to reach it. */
+  readonly acts?: (page: Page, control: Locator) => Promise<void>
+}
+
+const SCENES: readonly Scene[] = [
+  {
+    name: 'settings',
+    query: 'tab=sessions',
+    open: async (page) => {
+      await page.getByRole('button', { name: 'Settings' }).click()
+    }
+  },
+  {
+    name: 'new-session',
+    query: 'tab=sessions',
+    open: async (page) => {
+      await page.getByTestId('new-session-control').click()
+    },
+    acts: async (page, control) => {
+      await control.click()
+      await expect(page.locator('.m-session')).toBeVisible()
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+    }
+  },
+  {
+    name: 'needs-you-answer',
+    query: 'tab=attention',
+    open: async (page) => {
+      await page.locator('[data-attention^="attention.pending_approval"]').first().click()
+    }
+  },
+  {
+    name: 'session-actions',
+    query: `session=${SESSION}`,
+    open: async (page) => {
+      await openInControl(page)
+      await page.getByRole('button', { name: 'Session actions' }).click()
+    },
+    acts: async (page, control) => {
+      await control.click()
+      await expect(page.getByRole('dialog', { name: 'Close this session?' })).toBeVisible()
+    }
+  },
+  {
+    name: 'close-question',
+    query: `session=${SESSION}`,
+    open: async (page) => {
+      await openInControl(page)
+      await page.getByRole('button', { name: 'Session actions' }).click()
+      await atRest(page)
+      await page
+        .getByRole('dialog', { name: 'Session actions' })
+        .getByRole('button', { name: 'Close session', exact: true })
+        .click()
+      await expect(page.getByRole('dialog', { name: 'Close this session?' })).toBeVisible()
+    }
+  },
+  {
+    name: 'attach',
+    query: `session=${SESSION}`,
+    open: async (page) => {
+      await openConversation(page)
+      await page.getByRole('button', { name: 'Attach a photo or file' }).click()
+    }
+  },
+  {
+    name: 'send-options',
+    query: `session=${SESSION}`,
+    open: async (page) => {
+      await openConversation(page)
+      await page.getByRole('button', { name: 'More ways to send' }).click()
+    }
+  }
+]
+
+for (const surface of ['ios'] as const) {
+  for (const scene of SCENES) {
+    for (const combo of COMBOS) {
+      test(`the ${scene.name} sheet covers the bar and ends above the inset, ${labelOf(surface, combo)}`, async ({
+        page
+      }) => {
+        await begin(page, surface, combo, scene.query)
+        await scene.open(page)
+        await atRest(page)
+
+        // The sheet's box is the screen: its foot is at the screen's bottom edge, and its scrim covers the
+        // whole screen, the top bar and the tab bar included.
+        const frame = await page.evaluate(() => {
+          const sheet = document.querySelector('[data-testid="sheet"][data-open="true"]') as HTMLElement
+          const scrim = sheet.parentElement?.querySelector('[data-testid="sheet-scrim"]') as HTMLElement
+          const top = (document.querySelector('.m-topbar') as HTMLElement).getBoundingClientRect()
+          const bar = (document.querySelector('.m-tabbar') as HTMLElement).getBoundingClientRect()
+          const covered = (box: DOMRect, x: number): boolean => {
+            const hit = document.elementFromPoint(x, box.top + box.height / 2)
+            return hit !== null && (hit === scrim || sheet.contains(hit))
+          }
+          const box = sheet.getBoundingClientRect()
+          const cover = scrim.getBoundingClientRect()
+          return {
+            sheetBottom: box.bottom,
+            sheetLeft: box.left,
+            sheetRight: box.right,
+            screen: { width: window.innerWidth, height: window.innerHeight },
+            scrim: { left: cover.left, top: cover.top, right: cover.right, bottom: cover.bottom },
+            scrimShown: Number.parseFloat(getComputedStyle(scrim).opacity),
+            topBar: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(top, x)),
+            tabBar: [3, window.innerWidth / 2, window.innerWidth - 3].map((x) => covered(bar, x))
+          }
+        })
+        expect(frame.sheetBottom, "the sheet's foot is at the screen's bottom edge").toBeCloseTo(frame.screen.height, 0)
+        expect(frame.sheetLeft, 'the sheet starts on the screen').toBeGreaterThanOrEqual(-0.5)
+        expect(frame.sheetRight, 'the sheet ends on the screen').toBeLessThanOrEqual(frame.screen.width + 0.5)
+        expect(frame.scrim.left, 'the scrim starts at the screen’s left edge').toBeLessThanOrEqual(0.5)
+        expect(frame.scrim.top, 'the scrim starts at the screen’s top edge').toBeLessThanOrEqual(0.5)
+        expect(frame.scrim.right, 'the scrim ends at the screen’s right edge').toBeGreaterThanOrEqual(frame.screen.width - 0.5)
+        expect(frame.scrim.bottom, 'the scrim ends at the screen’s bottom edge').toBeGreaterThanOrEqual(frame.screen.height - 0.5)
+        expect(frame.scrimShown, 'the scrim is drawn').toBeGreaterThan(0)
+        expect(frame.topBar, 'the scrim or the sheet is over the top bar').toEqual([true, true, true])
+        expect(frame.tabBar, 'the scrim or the sheet is over the tab bar').toEqual([true, true, true])
+
+        // The last control is whole inside the screen and clear of the inset, nothing lies over it, and a
+        // tap at its centre reaches it.
+        const last = page.locator(OPEN).locator(CONTROLS).filter({ visible: true }).last()
+        await last.scrollIntoViewIfNeeded()
+        const read = (): Promise<string> =>
+          last.evaluate((node, inset) => {
+            const box = node.getBoundingClientRect()
+            const width = window.innerWidth
+            const height = window.innerHeight
+            const where = `left ${String(box.left)}, right ${String(box.right)}, top ${String(box.top)}, bottom ${String(box.bottom)} of ${String(width)} by ${String(height)}`
+            if (box.left < -0.5 || box.right > width + 0.5 || box.top < -0.5 || box.bottom > height + 0.5) {
+              return `outside the screen (${where})`
+            }
+            if (box.bottom > height - inset + 0.5) return `inside the inset under the page (${where}, inset ${String(inset)})`
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+            if (hit === null || !node.contains(hit)) {
+              return `covered by ${hit === null ? 'nothing' : `${hit.tagName.toLowerCase()}.${hit.className.toString()}`} (${where})`
+            }
+            return 'whole'
+          }, combo.inset)
+        await expect
+          .poll(read, { message: `the last control of the ${scene.name} sheet is whole above the inset`, timeout: 5_000 })
+          .toBe('whole')
+
+        await page.screenshot({ path: screenshotPath(pictureOf(scene.name, surface, combo)) })
+
+        if (scene.acts === undefined) await last.click({ trial: true })
+        else await scene.acts(page, last)
+      })
+    }
+  }
+}
+
+/** The places that the tab bar stands under. */
+const PLACES = ['attention', 'sessions', 'hosts', 'account'] as const
+
+for (const surface of ['ios'] as const) {
+  for (const place of PLACES) {
+    for (const combo of COMBOS) {
+      test(`the last row of the ${place} place comes whole above the bar, ${labelOf(surface, combo)}`, async ({
+        page
+      }) => {
+        await begin(page, surface, combo, `tab=${place}`)
+        await expect(page.locator('.m-main')).toBeVisible()
+        await page.evaluate(() => {
+          const main = document.querySelector('.m-main') as HTMLElement
+          main.scrollTop = main.scrollHeight
+        })
+        // Two frames: the scroll has been drawn, and nothing of the place is still moving.
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                  resolve()
+                })
+              })
+            })
+        )
+        const seen = await page.evaluate(() => {
+          const main = document.querySelector('.m-main') as HTMLElement
+          const bar = (document.querySelector('.m-tabbar') as HTMLElement).getBoundingClientRect()
+          const place = main.getBoundingClientRect()
+          // The last thing the place draws: the last child that is drawn, at each level down.
+          const drawn = (element: Element): boolean => {
+            const style = getComputedStyle(element)
+            if (style.display === 'none' || style.visibility === 'hidden' || style.position === 'fixed') return false
+            const box = element.getBoundingClientRect()
+            return box.width >= 2 && box.height >= 2
+          }
+          let node: Element = main
+          for (;;) {
+            const next = Array.from(node.children)
+              .filter((child) => drawn(child))
+              .at(-1)
+            if (next === undefined) break
+            node = next
+          }
+          const row = node.getBoundingClientRect()
+          return {
+            found: node !== main,
+            row: { top: row.top, bottom: row.bottom },
+            place: { top: place.top, bottom: place.bottom },
+            barTop: bar.top,
+            atEnd: main.scrollTop + main.clientHeight >= main.scrollHeight - 1
+          }
+        })
+        expect(seen.place.bottom, 'the place ends at the bar').toBeLessThanOrEqual(seen.barTop + 0.5)
+        expect(seen.atEnd, 'the place is scrolled to its end').toBe(true)
+        expect(seen.found, 'the place draws something').toBe(true)
+        expect(seen.row.bottom, 'the last row ends above the bar').toBeLessThanOrEqual(seen.barTop + 0.5)
+        expect(seen.row.bottom, 'the last row is in the place').toBeGreaterThan(seen.place.top)
+        await page.screenshot({ path: screenshotPath(pictureOf(`place-${place}`, surface, combo)) })
+      })
+    }
+  }
+}
+
+for (const surface of SURFACES) {
+  for (const combo of COMBOS) {
+    test(`the bar is a low row of targets with the inset less its sink under it, ${labelOf(surface, combo)}`, async ({
+      page
+    }) => {
+      await begin(page, surface, combo, 'tab=sessions')
+      await expect(page.locator('.m-tabbar')).toBeVisible()
+      const bar = await page.evaluate(() => {
+        const element = document.querySelector('.m-tabbar') as HTMLElement
+        const box = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        return {
+          top: box.top,
+          bottom: box.bottom,
+          height: box.height,
+          line: Number.parseFloat(style.borderTopWidth),
+          under: Number.parseFloat(style.paddingBottom),
+          room: Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tabbar-room')),
+          screen: window.innerHeight,
+          tabs: Array.from(element.querySelectorAll<HTMLElement>('.m-tab')).map((tab) => {
+            const edges = tab.getBoundingClientRect()
+            const label = (tab.querySelector('.m-tab-label') as HTMLElement).getBoundingClientRect()
+            return { top: edges.top, bottom: edges.bottom, height: edges.height, label: label.height }
+          })
+        }
+      })
+      expect(bar.tabs, 'the bar holds its three tabs').toHaveLength(3)
+      expect(bar.bottom, 'the bar rests on the screen’s foot').toBeCloseTo(bar.screen, 0)
+
+      // Under the row: the inset less the sink, never below nothing.
+      const under = Math.max(combo.inset - SINK, 0)
+      expect(bar.under, 'the bar pads under its row by the inset less its sink').toBeCloseTo(under, 1)
+      const row = Math.max(...bar.tabs.map((tab) => tab.height))
+      const label = Math.max(...bar.tabs.map((tab) => tab.label))
+      for (const tab of bar.tabs) {
+        expect(bar.bottom - tab.bottom, 'the row has only that under it').toBeCloseTo(under, 0)
+        expect(tab.top - bar.top, 'the line above the row stays and nothing pads above it').toBeCloseTo(bar.line, 0)
+        expect(tab.height, 'each tab is a finger high').toBeGreaterThanOrEqual(TARGET[surface] - 0.5)
+      }
+      expect(bar.line, 'the line above the row stays').toBe(1)
+
+      // The row is at most 49 px at the default text, and a larger text adds the label's line only.
+      if (combo.text.scale === 1) {
+        expect(row, 'the row is at most 49 px at the default text').toBeLessThanOrEqual(ROW_AT_DEFAULT_TEXT)
+        expect(bar.height, 'the bar takes its line, its row and the room under it').toBeLessThanOrEqual(
+          bar.line + ROW_AT_DEFAULT_TEXT + under + 0.5
+        )
+      } else {
+        expect(row - label, 'a larger text adds the label’s line only').toBeLessThanOrEqual(
+          ROW_AT_DEFAULT_TEXT - LABEL_LINE_AT_DEFAULT_TEXT + 0.5
+        )
+      }
+
+      // The room the bar takes is one variable, which the page reads.
+      expect(bar.room, 'the room the bar takes is published').toBeCloseTo(bar.height, 0)
+      await page.screenshot({ path: screenshotPath(pictureOf('bar', surface, combo)) })
+    })
+  }
+}
