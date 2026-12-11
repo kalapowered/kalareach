@@ -268,9 +268,10 @@ struct HostsFile {
     /// not record the computer again. Where the host is listed, the write that removes its record
     /// also writes the mark, so the removal and the mark are one rename; for a host that is not
     /// listed, a write of its own carries the mark. A mark ends when the next attempt is created or
-    /// when a removal of the attempt file is proved; where that end fails, or other hands remove
-    /// the file, the mark stays until the next attempt or clear. It is left out while empty, so a
-    /// file with no mark is byte for byte what it was before the member existed.
+    /// when a removal of the attempt file is proved. Where the write that ends it fails before its
+    /// rename the mark stays; where it fails after the rename it has ended without proof. Where
+    /// other hands remove the file, the mark stays until the next attempt or clear. It is left out
+    /// while empty, so a file with no mark is byte for byte what it was before the member existed.
     ///
     /// Two limits. A build without this member reads a file that holds a mark as an error (some
     /// views show that as no computers) for as long as a mark stands, until the next attempt that

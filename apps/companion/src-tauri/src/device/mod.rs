@@ -1134,9 +1134,8 @@ impl Device {
             .find(|host| hosts::reference_of(host) == reference))
     }
 
-    /// The host this application's commands went to when it last ran or was last told, when this
-    /// computer is still paired with it: none when no host is in use, and none when the one that
-    /// was is no longer listed.
+    /// The host that the settle step last read as in use, found in the list read again now. None
+    /// where the step read none, and none where the pairing it read is no longer listed.
     ///
     /// # Errors
     ///
