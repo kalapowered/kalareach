@@ -35,6 +35,9 @@ const UNANSWERED_MS = 20_000
 /** What is said where a close was pressed and the screen was left before the host was asked. */
 const LEFT_WORDS = 'Not closed. The screen was left.'
 
+/** What is said where the person left the sheet by Back while the session was read, so that no close was sent. */
+const NOT_CLOSED_LEFT_SHEET = 'Not closed.'
+
 /** What is said where nothing was sent: the session screen holds no opening, or the read of the session did not answer. */
 const NOT_CLOSED_WORDS = 'Not closed. Try again.'
 
@@ -184,7 +187,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
   // Over a computer this device is paired with the host serves a close only under the opening of the
   // session screen, so the close carries the opening it was pressed under. After each wait the
   // screen is asked whether it is still on that opening: where it is not, the outcome is one message
-  // in passing and nothing leads anywhere.
+  // in passing and nothing leads anywhere. A Back that closes the sheet while the session is read
+  // stops the close: nothing is sent, and one message says that it was not closed.
   const close = (): void => {
     // A sheet that was told to close stands while it leaves, and a press on it is not a request.
     if (!open || pressed.current) return
@@ -244,6 +248,12 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         if (attempt.ended) return undefined
         if (!stillHere()) {
           if (end()) say(LEFT_WORDS, 'danger')
+          return undefined
+        }
+        // A sheet that the person left before its request went out sends nothing, as the start sheet does.
+        // A close is not undone, so the doubt goes to the person, who is told once that it was not made.
+        if (!inTheSheet()) {
+          if (end()) say(NOT_CLOSED_LEFT_SHEET, 'neutral')
           return undefined
         }
         const subject = { sessionId, sessionEpoch: read.session.session_epoch }
