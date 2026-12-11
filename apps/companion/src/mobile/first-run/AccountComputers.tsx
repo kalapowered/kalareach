@@ -195,8 +195,8 @@ export function AccountComputers({
 
   // A view that has not been read, and a list that has not come back, draw nothing and say they are
   // busy. A sign-in that stands still names the account and offers Sign out while the list waits.
-  // The busy element holds only what waits: the sentence of a sign-out that failed stands beside it,
-  // where a screen reader does not hold it back until the read ends.
+  // The sentence of a sign-out that failed stands beside the busy element, where a screen reader
+  // does not hold it back until the read ends.
   if (shown === null) {
     const waiting = view?.state === 'signed_in' ? (view.name ?? view.email ?? 'Signed in') : null
     return (

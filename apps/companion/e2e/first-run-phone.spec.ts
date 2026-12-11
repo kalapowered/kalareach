@@ -230,7 +230,7 @@ async function showCameraRefusal(page: Page): Promise<void> {
  * What a small phone holds of the first screen, with whatever stands under its text: one measured
  * root, no line past the screen, the address broken after its slash first, no word of the steps cut
  * that would fit, every control that the screen shows at its thumb reached by the page's own scroll
- * with a hit at its centre, and the last of them whole at the page's end.
+ * with a hit at its centre, and the lower edge of the last of them inside the screen at the page's end.
  */
 async function expectSmallPhoneWhole(page: Page, name: string): Promise<void> {
   await picture(page, name)
@@ -244,11 +244,11 @@ async function expectSmallPhoneWhole(page: Page, name: string): Promise<void> {
   const names = (await page.getByRole('button', { name: account, exact: true }).count()) > 0
     ? ['Scan code', 'Enter code', account]
     : ['Scan code', 'Enter code']
-  for (const [index, name] of names.entries()) {
-    const button = page.getByRole('button', { name, exact: true })
-    expect(await reachedByScroll(button, 'middle'), `${name} is reached by the page's scroll`).toBe(true)
+  for (const [index, control] of names.entries()) {
+    const button = page.getByRole('button', { name: control, exact: true })
+    expect(await reachedByScroll(button, 'middle'), `${control} is reached by the page's scroll`).toBe(true)
     if (index === names.length - 1) {
-      expect(await reachedByScroll(button, 'end'), `${name}, the last control, ends inside the screen at the page's end`).toBe(
+      expect(await reachedByScroll(button, 'end'), `${control}, the last control, ends inside the screen at the page's end`).toBe(
         true
       )
     }
@@ -270,7 +270,7 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
       })
 
-      test('shows only pairing, with no tab and two controls a finger tall', async ({ page }) => {
+      test('shows only pairing, with no tab, and Scan code and Enter code a finger tall', async ({ page }) => {
         await expect(page.locator('.m-shell')).toHaveCount(0)
         for (const name of ['Scan code', 'Enter code']) {
           await expectFingerTall(page.getByRole('button', { name, exact: true }), surface, name)
@@ -279,7 +279,7 @@ for (const surface of ['ios', 'android'] as const) {
         expect(await overrunning(page, '.first-run-page')).toEqual([])
       })
 
-      test('says how KalaReach gets onto the computer, with no line past the screen of a small phone and both controls in reach', async ({
+      test('says how KalaReach gets onto the computer, with no line past the screen of a small phone and every control at its thumb in reach', async ({
         page
       }) => {
         await page.setViewportSize({ width: 320, height: 568 })

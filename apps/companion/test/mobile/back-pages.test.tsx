@@ -146,9 +146,9 @@ describe('the first run’s page of the account’s computers', () => {
     await screen.findByRole('heading', { name: 'Listed in your account' })
 
     pressBack(controls)
+    expect(controls.appLeft.count).toBe(0)
     expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Listed in your account' })).toBeNull()
-    expect(controls.appLeft.count).toBe(0)
 
     // The first page holds no item: a Back there leaves the application.
     pressBack(controls)
@@ -162,9 +162,9 @@ describe('the first run’s page of the account’s computers', () => {
     await screen.findByTestId('account-computers-loading')
 
     pressBack(controls)
+    expect(controls.appLeft.count).toBe(0)
     expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
     expect(screen.queryByTestId('account-computers-loading')).toBeNull()
-    expect(controls.appLeft.count).toBe(0)
   })
 
   it('closes the question of a Remove with the first Back, and the page with the next', async () => {
@@ -186,8 +186,8 @@ describe('the first run’s page of the account’s computers', () => {
 
     // The question is gone, so the next Back is the page's own.
     pressBack(controls)
-    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
     expect(controls.appLeft.count).toBe(0)
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
   })
 })
 
