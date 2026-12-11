@@ -1025,8 +1025,8 @@
 }
 
 /*
- * Under the words of an ended terminal its last screen keeps four rows, as the view does (above), and the view scrolls to
- * it. The terminal's own floor is one row, which the words and the ways on would leave it at the largest text. Only an
+ * Under the words of an ended terminal its last screen keeps four rows, and the view scrolls to it. The terminal's own
+ * floor is one row, which the words and the ways on would leave it at the largest text. Only an
  * ended terminal draws a banner as the view's child, so no other screen is reached by this rule.
  */
 .m-session[data-pane='terminal'] .ms-view:has(> .banner) > .m-terminal {

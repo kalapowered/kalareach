@@ -477,8 +477,8 @@ impl Lease {
                     true
                 } else {
                     // Control was given back while the acquire was in flight, or the take now wanted goes
-                    // only where the lease is free and was not read free: the lease goes back, and that
-                    // take reads the lease itself.
+                    // only where the lease is free and this acquire quoted no epoch: the lease goes back,
+                    // and that take reads the lease itself.
                     self.owed.push_back(result.lease.epoch);
                     false
                 }

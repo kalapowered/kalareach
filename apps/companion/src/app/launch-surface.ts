@@ -61,7 +61,8 @@ function settledOrDue(closing: Promise<void>): Promise<void> {
 /**
  * Makes the wait that a read of the surface makes for the close of a terminal view, whose link may still hold the
  * input until the close ends. Each close is waited for once, for one cadence at most: a read that comes after that
- * wait does not wait for the same close again, so a close that never settles holds back one read and adds one handler.
+ * wait does not wait for the same close again. One close makes one bounded wait, and a read that starts during that wait
+ * waits with it; a close that never settles adds one handler and one timer.
  */
 export function closeWaiter(): (closing: Promise<void>) => Promise<void> {
   let waiting: { readonly closing: Promise<void>; readonly done: Promise<void> } | null = null

@@ -344,7 +344,7 @@ test('reaches the way into the output under the sentence of a share with no live
   })
   const said = JSON.stringify(seen)
   // Before the scroll the way is not in view: its centre lies below the view's bottom edge, so the scroll below proves
-  // something. A sliver of the way's top edge above the fold is no fault.
+  // something. Less than half of the way above the fold is no fault.
   expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
   const viewBox = await view.boundingBox()
   const wayBox = await way.boundingBox()

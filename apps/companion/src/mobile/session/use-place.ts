@@ -83,7 +83,7 @@ export function useReaderPlace({
     latest.current = { ids, view, following }
     if (ids.length > 0) awayFromEmpty.current = false
   })
-  // The mark belongs to one log: it goes with a change of scope, and with no other change.
+  // The mark belongs to one log: it goes with a change of scope (the first row and a scroll clear it too).
   useLayoutEffect(() => {
     awayFromEmpty.current = false
   }, [scope])

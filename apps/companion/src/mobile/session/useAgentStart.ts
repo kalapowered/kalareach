@@ -19,8 +19,9 @@
  * No view is kept open under the conversation, and no launch is made that needs no control. The offer is
  * armed for ten seconds; one that cannot be made in that time says the surface's reason, where it has
  * one, and makes no launch. Leaving the terminal, a change of session or of opening, the end of the view
- * or of the opening, a refused take and the person's own input disarm it, before any take or launch. While
- * a launch of this screen is pending (the flight that the row and the palette share), no press arms anything.
+ * or of the opening, a refused take and the person's own input disarm it; after that it makes no take and no
+ * launch. While a launch of this screen is pending (the flight that the row and the palette share), no press
+ * arms anything.
  *
  * One hook owns the armed offer for the palette; the flight itself is the row's (`useLaunchChips`),
  * which this hook is given, since two instances would each have a guard of their own.
