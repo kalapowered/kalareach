@@ -30,6 +30,9 @@ use tokio::net::{TcpListener, TcpStream};
 /// The code the stand-in exchanges for tokens: the one it sent the browser back with.
 const CODE: &str = "the-code";
 
+/// Where the service takes a sign-in's ending.
+const REVOKE_PATH: &str = "/auth/oauth2/revoke";
+
 /// What the service's metadata document says.
 #[derive(Clone)]
 enum Offers {
@@ -106,6 +109,8 @@ struct AccountServer {
     origin: String,
     seen: Arc<Mutex<Vec<Seen>>>,
     state: Arc<Mutex<State>>,
+    /// When there is one, a revocation waits for a permit of it before the service answers.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -117,6 +122,16 @@ impl Drop for AccountServer {
 
 impl AccountServer {
     async fn start(offers: Offers) -> Self {
+        Self::serving(offers, None).await
+    }
+
+    /// A service that takes a revocation late: each one waits until [`Self::release_revocations`]
+    /// lets it go.
+    async fn holding_revocations(offers: Offers) -> Self {
+        Self::serving(offers, Some(Arc::new(tokio::sync::Semaphore::new(0)))).await
+    }
+
+    async fn serving(offers: Offers, gate: Option<Arc<tokio::sync::Semaphore>>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback port");
@@ -134,11 +149,13 @@ impl AccountServer {
             refresh: String::new(),
         }));
         let (record, held) = (Arc::clone(&seen), Arc::clone(&state));
+        let waiting = gate.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (record, held) = (Arc::clone(&record), Arc::clone(&held));
+                let waiting = waiting.clone();
                 tokio::spawn(async move {
-                    answer(stream, &record, &held).await;
+                    answer(stream, &record, &held, waiting.as_deref()).await;
                 });
             }
         });
@@ -146,12 +163,28 @@ impl AccountServer {
             origin,
             seen,
             state,
+            gate,
             task,
         }
     }
 
     fn seen(&self) -> Vec<Seen> {
         self.seen.lock().expect("what was seen").clone()
+    }
+
+    /// Lets `count` held revocations go: the service takes them.
+    fn release_revocations(&self, count: usize) {
+        if let Some(gate) = &self.gate {
+            gate.add_permits(count);
+        }
+    }
+
+    /// How many revocations the service was asked to take.
+    fn revocations_asked(&self) -> usize {
+        self.seen()
+            .iter()
+            .filter(|seen| seen.path == REVOKE_PATH)
+            .count()
     }
 
     /// How many times the service was asked what it offers.
@@ -179,7 +212,12 @@ impl AccountServer {
 }
 
 /// Reads one request and answers it as the account system does.
-async fn answer(mut stream: TcpStream, record: &Mutex<Vec<Seen>>, state: &Mutex<State>) {
+async fn answer(
+    mut stream: TcpStream,
+    record: &Mutex<Vec<Seen>>,
+    state: &Mutex<State>,
+    gate: Option<&tokio::sync::Semaphore>,
+) {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 4096];
     let (head_end, length) = loop {
@@ -225,6 +263,14 @@ async fn answer(mut stream: TcpStream, record: &Mutex<Vec<Seen>>, state: &Mutex<
         path: path.clone(),
         form: form.clone(),
     });
+    if path == REVOKE_PATH
+        && let Some(gate) = gate
+    {
+        gate.acquire()
+            .await
+            .expect("a gate that stays open")
+            .forget();
+    }
     let (status, body) = account_answer(state, &path, authorization.as_deref(), &form);
     let body = serde_json::to_vec(&body).expect("json");
     let mut out = format!(
@@ -287,7 +333,7 @@ fn account_answer(
                 serde_json::json!({"sub": "account-1", "email": "owner@example.test"}),
             )
         }
-        "/auth/oauth2/revoke" => (200, serde_json::json!({})),
+        REVOKE_PATH => (200, serde_json::json!({})),
         _ => (404, serde_json::json!({"error": "not_found"})),
     }
 }
@@ -716,4 +762,90 @@ async fn no_publish_token_is_handed_to_another_service_or_from_another_account()
         "the storage service was asked for nothing"
     );
     host.stop().await;
+}
+
+/// What the listing keeper reads first, the sign-ins this host holds or still owes an ending for,
+/// comes after the recovery of an earlier run. A host that starts with an ending still queued,
+/// which the service takes late, names nothing while the service has not taken it, and nothing
+/// once it has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sign_ins_held_wait_for_a_queued_ending_that_the_service_takes_late() {
+    use kr_client::services::AccountToken;
+    use kr_client::services::account::{IssuedGrant, RefreshToken};
+    use kr_controller::account::{HostAccount, Service};
+    use kr_controller::config::Outbound;
+    use kr_protocol::service::GatewayOrigin;
+
+    let managed = AccountServer::holding_revocations(Offers::These(vec![
+        "openid",
+        "voice",
+        "relay.lease",
+        "machine.publish",
+    ]))
+    .await;
+    let origin = GatewayOrigin::new(managed.origin.clone()).expect("an origin");
+    let temporary = kr_ipc::testing::TempHost::create();
+    let environment = temporary.environment();
+    environment.create().expect("the environment's directories");
+    let opened = kr_crypto::store::open_store_in(&environment.secrets_dir())
+        .expect("the daemon's secret store");
+    let store: Arc<dyn kr_crypto::store::SecretStore> = Arc::from(opened.store);
+    let account = |outbound: Outbound| {
+        Arc::new(HostAccount::new(
+            Arc::clone(&store),
+            temporary.environment_id(),
+            environment.runtime_root(),
+            Ok(Service::at_origin(&origin, Vec::new(), outbound)),
+            None,
+        ))
+    };
+
+    // A sign-out that could not reach the service leaves its ending queued.
+    let earlier = account(Outbound::Closed("the service is not asked".to_owned()));
+    earlier
+        .keep_for_test(IssuedGrant {
+            client: Client::Desktop,
+            access_token: AccountToken::new("a-token").expect("a token"),
+            expires_in_seconds: 3600,
+            refresh_token: RefreshToken::new("a-token-refresh".to_owned()).expect("a token"),
+            scopes: vec!["openid".to_owned(), "machine.publish".to_owned()],
+            subject: "account-1".to_owned(),
+        })
+        .await;
+    earlier
+        .sign_out(&|| Ok(()))
+        .await
+        .expect("the host signs out");
+    drop(earlier);
+    assert_eq!(managed.revocations_asked(), 0, "the first run sent nothing");
+
+    // The host starts again over an open route, and its look begins at once.
+    let restarted = account(Outbound::Direct);
+    let looking = {
+        let restarted = Arc::clone(&restarted);
+        tokio::spawn(async move { restarted.sign_ins_held().await })
+    };
+    let mut waited = 0;
+    while managed.revocations_asked() == 0 {
+        assert!(
+            waited < 2_000,
+            "the service is never asked to take the ending"
+        );
+        waited += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        !looking.is_finished(),
+        "the look waits while the service has not taken the ending"
+    );
+    managed.release_revocations(8);
+    let held = tokio::time::timeout(std::time::Duration::from_secs(60), looking)
+        .await
+        .expect("the look ends once the service has taken the ending")
+        .expect("a task")
+        .expect("the endings are read");
+    assert!(
+        held.is_empty(),
+        "no sign-in is held after the service took the ending: {held:?}"
+    );
 }
