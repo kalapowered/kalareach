@@ -2005,9 +2005,9 @@ struct PendingEntry {
     grant_id: String,
     refresh_token: String,
     /// Always written. An entry kept by a build that did not know the field has none; it is read
-    /// as the carrier's own client and written back whole when a store is opened
-    /// ([`SignedInAccount::recover`]). This reader goes when no supported build can still write an
-    /// entry without the field.
+    /// as the client its embedder used then ([`SignedInAccount::with_client_of_old_entries`]) and
+    /// written back whole when a store is opened ([`SignedInAccount::recover`]). This reader goes
+    /// when no supported build can still write an entry without the field.
     #[serde(default)]
     client_id: Option<String>,
     queued_at_ms: u64,
@@ -2172,6 +2172,11 @@ pub struct SignedInAccount {
     /// stored grant that names another is refused.
     issuer: String,
     client: Client,
+    /// The client an entry of the revocation queue that names none is read as: the one this
+    /// embedder used before entries named theirs. It is its own value and is never taken from
+    /// [`Self::client`], the default of a request, which a later release may change. Without it
+    /// such an entry cannot be read, and the read is refused whole.
+    client_of_old_entries: Option<Client>,
     lock: tokio::sync::Mutex<()>,
     shared_lock: Option<PathBuf>,
     /// Told whenever this account finds the shared lock held by another process and is about to
@@ -2262,6 +2267,7 @@ impl SignedInAccount {
             store,
             issuer: issuer_of(origin),
             client,
+            client_of_old_entries: None,
             lock: tokio::sync::Mutex::new(()),
             shared_lock: None,
             #[cfg(feature = "testing")]
@@ -2273,6 +2279,21 @@ impl SignedInAccount {
             unsettled: Mutex::new(Vec::new()),
             status,
         }
+    }
+
+    /// Reads an entry of the revocation queue that names no client as `client`: the client this
+    /// embedder's requests went out as before entries named theirs, whichever client its requests
+    /// go out as now. The service ends a grant only for a revocation made as the client the grant
+    /// was issued to, so an old entry sent as any other client is taken and ends nothing.
+    ///
+    /// Every opener of a store that an earlier release kept gives it. Without it an old entry makes
+    /// the queue unreadable: recovery and sign-out stop. It goes, with the reader of an entry that
+    /// names no client, when no supported upgrade path skips the release that made entries name
+    /// their client.
+    #[must_use]
+    pub fn with_client_of_old_entries(mut self, client: Client) -> Self {
+        self.client_of_old_entries = Some(client);
+        self
     }
 
     /// Keeps the grant under items named inside `scope`, for a store that more than one holder of
@@ -2458,7 +2479,8 @@ impl SignedInAccount {
     }
 
     /// The queue as the store holds it, and whether any entry was written without a client, which
-    /// is read as this account's own client: the carrier's client at the time of the write.
+    /// is read as [`Self::with_client_of_old_entries`] says: the client this embedder used at the
+    /// time of the write, and never [`Self::client`], the default of a request.
     fn read_pending_marked(&self) -> Result<(Vec<PendingRevocation>, bool)> {
         let Some(bytes) = self.store.get(&self.name(PENDING_ITEM)?).map_err(|error| {
             storage(crate::shown!(
@@ -2487,7 +2509,12 @@ impl SignedInAccount {
                     })?,
                     None => {
                         carried = true;
-                        self.client
+                        self.client_of_old_entries.ok_or_else(|| {
+                            storage(
+                                "a pending revocation names no client and this account was not \
+                                 told which one it was made as",
+                            )
+                        })?
                     }
                 };
                 Ok(PendingRevocation {

@@ -387,8 +387,11 @@ fn build_account(
         client,
     ));
     let store = companion_platform::secrets::open(app).map_err(|error| error.to_string())?;
+    // A queue an earlier release kept names no client: the application's requests went out as its
+    // own client, the one it still uses.
     #[allow(unused_mut, reason = "a desktop also locks across processes")]
-    let mut signed_in = SignedInAccount::new(Arc::clone(&service), store, client);
+    let mut signed_in = SignedInAccount::new(Arc::clone(&service), store, client)
+        .with_client_of_old_entries(client);
     #[cfg(desktop)]
     {
         use tauri::Manager as _;

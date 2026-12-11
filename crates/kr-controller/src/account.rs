@@ -753,6 +753,9 @@ impl HostAccount {
                     store,
                     Client::Desktop,
                 )
+                // A queue an earlier release kept names no client: its requests went out as the
+                // desktop's, whichever client a request is made as now.
+                .with_client_of_old_entries(Client::Desktop)
                 .in_scope(scope_of(environment_id, &service.origin));
                 (
                     Some(Held {

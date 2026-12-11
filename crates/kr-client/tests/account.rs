@@ -1252,14 +1252,28 @@ fn account(stub: &Arc<Stub>, store: &Arc<MemoryStore>) -> Arc<SignedInAccount> {
     account_as(Client::Desktop, stub, store)
 }
 
-/// An account whose own client, the one it signs in as by default, is `client`.
+/// An account whose own client, the one it signs in as by default, is `client`, and whose old
+/// queue entries were made as that client too.
 fn account_as(client: Client, stub: &Arc<Stub>, store: &Arc<MemoryStore>) -> Arc<SignedInAccount> {
+    account_upgraded(client, client, stub, store)
+}
+
+/// An account that signs in as `default` by default and reads a queue entry that names no client
+/// as `old`: the opener of a store that an earlier release kept, whose requests now go out as
+/// another client than they did.
+fn account_upgraded(
+    default: Client,
+    old: Client,
+    stub: &Arc<Stub>,
+    store: &Arc<MemoryStore>,
+) -> Arc<SignedInAccount> {
     Arc::new(
         SignedInAccount::new(
             Arc::clone(stub) as Arc<dyn AccountService>,
             Arc::clone(store) as Arc<dyn SecretStore>,
-            client,
+            default,
         )
+        .with_client_of_old_entries(old)
         .with_clock(clock_ms),
     )
 }
@@ -1611,14 +1625,22 @@ async fn the_token_of_a_refused_refresh_is_revoked_as_the_stored_client() {
     rewind();
 }
 
-/// An entry written before the queue held a client is read as the client of the account that
-/// opens the store, and a recovery writes the whole queue back with the client in every entry, so
-/// none is left to be read as another client when a later release changes the account's own.
+/// An entry written before the queue held a client is read as the client its embedder used then,
+/// which the opener of the store says and which is not the client the account signs in as now, and
+/// a recovery writes the whole queue back with the client in every entry, so none is left to be
+/// read as another client when a later release changes the account's own.
 #[tokio::test]
 async fn an_entry_without_a_client_is_carried_forward_when_the_store_is_opened() {
     let _clock = CLOCK.lock().await;
     rewind();
     for carrier in [Client::Desktop, Client::Mobile, Client::Host] {
+        // The account's default is never the carrier's earlier client here, so an old entry read
+        // as the default of a request is written back as a client that is not the carrier's.
+        let default = if carrier == Client::Host {
+            Client::Desktop
+        } else {
+            Client::Host
+        };
         let stub = Arc::new(Stub::new());
         stub.revoke_works.store(false, Ordering::SeqCst);
         let store = Arc::new(MemoryStore::new());
@@ -1636,7 +1658,7 @@ async fn an_entry_without_a_client_is_carried_forward_when_the_store_is_opened()
                 &serde_json::to_vec(&pending).expect("json"),
             )
             .expect("a write");
-        let opened = account_as(carrier, &stub, &store);
+        let opened = account_upgraded(default, carrier, &stub, &store);
         assert_eq!(opened.recover().await.expect("a recovery"), 3, "none sent");
         let entries = queue_entries(&store);
         let held: Vec<(&str, &str)> = entries
@@ -1672,6 +1694,79 @@ async fn an_entry_without_a_client_is_carried_forward_when_the_store_is_opened()
             ]
         );
     }
+}
+
+/// A direct upgrade: a store whose queue an earlier release kept, opened for the first time by an
+/// account whose requests go out as the host's client. The service ends a grant only for a
+/// revocation made as the client it was issued to, so an old entry sent as the host's client
+/// would be taken and end nothing: it goes out as the client its embedder used before.
+#[tokio::test]
+async fn an_old_entry_goes_out_as_the_earlier_client_when_requests_go_out_as_the_hosts() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::new());
+    *stub.ends_only_as.lock().expect("the plan") = Some(Client::Desktop);
+    let store = Arc::new(MemoryStore::new());
+    let pending = serde_json::json!({"entries": [
+        {"grantId": "old-1", "refreshToken": "grant-a", "queuedAtMs": NOW * 1000},
+        {"grantId": "old-2", "refreshToken": "grant-b", "queuedAtMs": NOW * 1000}
+    ]});
+    store
+        .set(
+            &SecretName::new("account/revoke").expect("a name"),
+            &serde_json::to_vec(&pending).expect("json"),
+        )
+        .expect("a write");
+    let opened = account_upgraded(Client::Host, Client::Desktop, &stub, &store);
+    assert_eq!(opened.recover().await.expect("a recovery"), 0);
+    // The stand-in takes a revocation made as another client and ends nothing: only a revocation
+    // made as the earlier client is recorded as ending a grant.
+    assert_eq!(
+        stub.revoked_as(),
+        [
+            ("grant-a".to_owned(), Client::Desktop),
+            ("grant-b".to_owned(), Client::Desktop),
+        ]
+    );
+    assert!(queue_entries(&store).is_empty());
+}
+
+/// An account that was not told which client its old queue entries were made as refuses the read
+/// of a queue that holds one, whole, and takes none from the default of a request: nothing is sent
+/// and the queue is left as it was.
+#[tokio::test]
+async fn an_old_entry_is_refused_whole_by_an_account_not_told_its_earlier_client() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::new());
+    let store = Arc::new(MemoryStore::new());
+    let pending = serde_json::json!({"entries": [
+        {
+            "grantId": "new-1", "refreshToken": "grant-a",
+            "clientId": Client::Desktop.id(), "queuedAtMs": NOW * 1000
+        },
+        {"grantId": "old-1", "refreshToken": "grant-b", "queuedAtMs": NOW * 1000}
+    ]});
+    let bytes = serde_json::to_vec(&pending).expect("json");
+    store
+        .set(&SecretName::new("account/revoke").expect("a name"), &bytes)
+        .expect("a write");
+    let opened = Arc::new(
+        SignedInAccount::new(
+            Arc::clone(&stub) as Arc<dyn AccountService>,
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            Client::Host,
+        )
+        .with_clock(clock_ms),
+    );
+    let error = opened.recover().await.expect_err("refused whole");
+    assert_eq!(error.code(), ErrorCode::StorageUnavailable);
+    assert!(stub.revoked().is_empty(), "nothing was sent");
+    let held = store
+        .get(&SecretName::new("account/revoke").expect("a name"))
+        .expect("a read")
+        .expect("the queue stands");
+    assert_eq!(held.expose(), bytes.as_slice(), "left as it was");
 }
 
 /// An entry that names a client this build does not know is refused as the stored sign-in that
