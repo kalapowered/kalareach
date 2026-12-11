@@ -96,29 +96,49 @@ describe('the first run’s typed-code page', () => {
   })
 })
 
-describe('the first run’s pages that a person can cancel', () => {
-  const IN_FIVE_MINUTES = Date.now() + 5 * 60_000
-  const AWAITING: AttemptState = {
-    state: 'awaiting_approval',
-    value: 'f3c1 46fd',
-    expires_at_ms: IN_FIVE_MINUTES,
-    rights: ['view'],
-    authority: 'answer questions',
-    grant_expires_at_ms: null
+const IN_FIVE_MINUTES = Date.now() + 5 * 60_000
+const AWAITING: AttemptState = {
+  state: 'awaiting_approval',
+  value: 'f3c1 46fd',
+  expires_at_ms: IN_FIVE_MINUTES,
+  rights: ['view'],
+  authority: 'answer questions',
+  grant_expires_at_ms: null
+}
+const RECONNECTING: AttemptState = { state: 'reconnecting', value: 'f3c1 46fd', expires_at_ms: IN_FIVE_MINUTES }
+const PASTED: Partial<PairingView> = {
+  invitation: {
+    mode: 'code',
+    origin_host: 'reach.kala.to',
+    names_another_origin: false,
+    rights: null,
+    authority: null,
+    grant_expires_at_ms: null,
+    expires_at_ms: null
   }
-  const RECONNECTING: AttemptState = { state: 'reconnecting', value: 'f3c1 46fd', expires_at_ms: IN_FIVE_MINUTES }
-  const PASTED: Partial<PairingView> = {
-    invitation: {
-      mode: 'code',
-      origin_host: 'reach.kala.to',
-      names_another_origin: false,
-      rights: null,
-      authority: null,
-      grant_expires_at_ms: null,
-      expires_at_ms: null
-    }
-  }
+}
+const PAIRED: AttemptState = {
+  state: 'paired',
+  host: { name: 'studio', owner: false, authority: 'answer questions', grant_expires_at_ms: null }
+}
 
+function attempt(controls: FakeHostControls, change: Partial<PairingView>): void {
+  act(() => {
+    controls.setPairing(change)
+  })
+}
+
+/**
+ * Each page of a pairing that ends with a stop of its own: the page, its state, its heading and its
+ * stop control. The first run and the Computers place's column draw the same three.
+ */
+const PAGES = [
+  ['the wait for an approval', { state: AWAITING }, 'Type this value on your computer', 'stop-waiting'],
+  ['the reconnection', { state: RECONNECTING }, 'Type this value on your computer', 'stop-waiting'],
+  ['a pasted invitation', PASTED, 'Pair with this code?', 'cancel-invitation']
+] as const
+
+describe('the first run’s pages that a person can cancel', () => {
   /** The first run on Android with nothing paired, on its first page. */
   async function startFirstRun(): Promise<FakeHostControls> {
     const { port, controls } = fakeHost()
@@ -135,19 +155,6 @@ describe('the first run’s pages that a person can cancel', () => {
     await screen.findByRole('heading', { name: 'Pair your computer' })
     return controls
   }
-
-  function attempt(controls: FakeHostControls, change: Partial<PairingView>): void {
-    act(() => {
-      controls.setPairing(change)
-    })
-  }
-
-  /** Each page that ends with a stop of its own: the page, its state, its heading and its stop control. */
-  const PAGES = [
-    ['the wait for an approval', { state: AWAITING }, 'Type this value on your computer', 'stop-waiting'],
-    ['the reconnection', { state: RECONNECTING }, 'Type this value on your computer', 'stop-waiting'],
-    ['a pasted invitation', PASTED, 'Pair with this code?', 'cancel-invitation']
-  ] as const
 
   it.each(PAGES)('stops %s on a Back, as its own control does, and the next Back leaves', async (_page, change, title) => {
     const controls = await startFirstRun()
@@ -216,6 +223,105 @@ describe('the first run’s pages that a person can cancel', () => {
       expect(controls.appLeft.count).toBe(0)
     }
   )
+
+  it('gives no answer to the question about notifications on a Back, and the Back leaves', async () => {
+    const controls = await startFirstRun()
+    attempt(controls, { state: PAIRED, hosts: [STUDIO] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Set up notifications' }))
+    await screen.findByRole('heading', { name: 'Tell me when an agent needs me' })
+
+    // A Back answers no question for a person: nothing is turned on, the question stays, and with no
+    // page below it the application goes to the background.
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
+    expect(controls.pushEnabled).toEqual([])
+    expect(screen.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeInTheDocument()
+    expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+})
+
+describe('the Computers place’s pairing column', () => {
+  /** The Computers place on Android with one computer paired, on the column that pairs another. */
+  async function openColumn(): Promise<FakeHostControls> {
+    const { port, controls } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <BackStackProvider source={port}>
+          <MobileApp surface="android" storage={null} />
+        </BackStackProvider>
+      </AppProvider>
+    )
+    attempt(controls, { hosts: [STUDIO] })
+    await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
+    await userEvent.click(await screen.findByTestId('pair-another'))
+    await screen.findByRole('heading', { name: 'Pair another computer' })
+    return controls
+  }
+
+  it.each(PAGES)(
+    'stops %s on a Back, as its own control does, and the next Back returns to the computers',
+    async (_page, change, title) => {
+      const controls = await openColumn()
+      attempt(controls, change)
+      await screen.findByRole('heading', { name: title })
+
+      pressBack(controls)
+      expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
+      expect(controls.stops.count).toBe(1)
+      expect(controls.appLeft.count).toBe(0)
+
+      // The column's own item is below the page's: it takes the computers' place back.
+      pressBack(controls)
+      expect(await screen.findByTestId('computer-cards')).toBeInTheDocument()
+      expect(screen.queryByTestId('pairing-back')).toBeNull()
+      expect(controls.stops.count).toBe(1)
+      expect(controls.appLeft.count).toBe(0)
+    }
+  )
+
+  it.each(PAGES)(
+    'asks for %s’s stop anew on a Back once the computer has refused it, and never leaves',
+    async (_page, change, title, stopTestId) => {
+      const controls = await openColumn()
+      attempt(controls, change)
+      await screen.findByRole('heading', { name: title })
+      const stopControl = screen.getByTestId(stopTestId)
+      const held = controls.holdStop()
+
+      // The stop is out: a second Back asks for nothing more and does not return to the computers.
+      pressBack(controls)
+      expect(controls.stops.count).toBe(1)
+      expect(stopControl).toHaveAttribute('aria-disabled', 'true')
+      pressBack(controls)
+      expect(controls.stops.count).toBe(1)
+      expect(controls.appLeft.count).toBe(0)
+      expect(screen.queryByTestId('computer-cards')).toBeNull()
+
+      await act(async () => {
+        held.refuse('The computer did not answer.')
+        await Promise.resolve()
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId(stopTestId)).toHaveAttribute('aria-disabled', 'false')
+      })
+      expect(screen.getByRole('heading', { name: title })).toBeInTheDocument()
+
+      pressBack(controls)
+      expect(controls.stops.count).toBe(2)
+      expect(await screen.findByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
+      expect(controls.appLeft.count).toBe(0)
+    }
+  )
+
+  it('asks for no stop on the confirmation of a pairing, which has no stop item', async () => {
+    const controls = await openColumn()
+    attempt(controls, { state: PAIRED })
+    await screen.findByRole('heading', { name: 'Paired with studio' })
+
+    pressBack(controls)
+    expect(controls.stops.count).toBe(0)
+    expect(controls.appLeft.count).toBe(0)
+  })
 })
 
 describe('the Computers place’s question about forgetting a computer', () => {

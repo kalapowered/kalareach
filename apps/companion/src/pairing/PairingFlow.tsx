@@ -46,6 +46,7 @@ import {
 } from '../host/port'
 import type { Notifications } from '../mobile/model/push'
 import { SetupGuideAddress } from './SetupGuideAddress'
+import { usePairingStopBack } from './stopBack'
 import { VerificationValue } from './VerificationValue'
 import {
   actionLabel,
@@ -565,6 +566,16 @@ export function PairingFlow({
       say('Stopped. Your computer keeps the request until it expires or its owner declines it.')
     })
   }
+
+  // On a phone the platform's Back is the stop control of the column's wait, its reconnection and its
+  // pasted invitation. The screens that `drawn` puts in place of the column stand their own items. The
+  // protected confirmation and the working step have none.
+  const ownsBack = drawn === undefined
+  const stopOut = stopping !== null
+  usePairingStopBack(ownsBack && (screen === 'awaiting' || screen === 'reconnecting'), stopOut, stopWaiting)
+  usePairingStopBack(ownsBack && screen === 'pasted', stopOut, () => {
+    stop()
+  })
 
   // The form that changes the service codes go through, drawn by the column and by the screens that
   // `drawn` puts in its place.
