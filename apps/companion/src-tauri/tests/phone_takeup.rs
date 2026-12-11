@@ -1511,23 +1511,28 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
         "hosts_forget",
         json!({ "reference": reference_for(companion, &listed) }),
     );
-    let refused = tokio::time::timeout(TAKEN_WITHIN, async {
+    // The forget has taken its place when the device refuses a change of the service for it. The
+    // change asked for here names no origin, so a request that the device admits before that fails
+    // and changes nothing: a start asked for in its place would be admitted and would take the
+    // invitation that is held.
+    let under_way = tokio::time::timeout(TAKEN_WITHIN, async {
         loop {
-            match companion.call("pairing_start_read", json!({})) {
-                Err(refusal) if refusal.to_string().contains("is being forgotten") => {
-                    return refusal;
-                }
+            match companion.call("pairing_set_origin", json!({ "origin": "no scheme here" })) {
+                Err(refusal) if refusal.to_string().contains("is being forgotten") => return,
                 _ => tokio::time::sleep(Duration::from_millis(25)).await,
             }
         }
     })
-    .await
-    .ok();
+    .await;
+    assert!(under_way.is_ok(), "the forget takes its place");
+    let refused = companion.call("pairing_start_read", json!({}));
     assert!(
-        refused.is_some(),
-        "a start is refused while the forget is under way"
+        refused
+            .as_ref()
+            .is_err_and(|refusal| refusal.to_string().contains("is being forgotten")),
+        "a start is refused while the forget is under way: {refused:?}"
     );
-    let Some(refused) = refused else {
+    let Err(refused) = refused else {
         return;
     };
     assert!(
@@ -1543,13 +1548,14 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
         .expect("the host is forgotten");
     holder.await.expect("the holder ends");
     assert!(listed_by(companion).is_empty(), "the host is forgotten");
-    let started = companion
+    // The invitation was held through the forget, since no start took it, so the start that is
+    // allowed now takes it and begins an attempt.
+    companion
         .call("pairing_start_read", json!({}))
-        .expect_err("no invitation is held");
-    assert!(
-        !started.to_string().contains("is being forgotten"),
-        "a start is no longer refused for the forget: {started}"
-    );
+        .expect("a start is allowed once the forget is done");
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the attempt that the start began is stopped");
     listed.stop().await;
     other.stop().await;
 }
