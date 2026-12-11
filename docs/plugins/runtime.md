@@ -1156,8 +1156,9 @@ package that cannot arrive. A cached file counts only when its bytes are the one
 A build can trust one more signing root beside the production and the development roots: the tester
 root, which signs the two agent packages that a tester build carries. A build knows the tester set
 only when it is built with the feature `tester-trust`. Without the feature no tester key is compiled
-and the mark below is never written. The product's tester set is empty until the tester root
-exists. A production build never trusts the tester root automatically, and an owner's own enrolment
+and the mark below is never written. With the feature the build compiles the tester root's key and
+the tester bundle that the root signed. A production build never trusts the tester root
+automatically, and an owner's own enrolment
 of a repository stays the owner's act: the host does not read an enrolment's name, kind or address
 to decide that it belongs to the tester catalogue.
 
@@ -1242,8 +1243,9 @@ a numbered root that a later cut's bundle carries is followed only where the bui
 the seed decides. Each refusal says why: the tester catalogue changes only with a new KalaReach
 release.
 
-**The pin.** A tester package is held to the pin that the build compiles from the tester bundle's
-own lock and index. The check compares the package's identifier, version and manifest digest, then
+**The pin.** A tester package is held to the pin that the build makes from the entries of the tester
+bundle's signed index. Where the bundle's lock does not name exactly those entries, the build knows
+no tester set. The check compares the package's identifier, version and manifest digest, then
 the complete build records of its index entry as an unordered set of typed values, before any filter
 by platform; a record that is absent refuses, and so does one the pin does not name. The seed, the
 install and admission each hold the package to it, and at admission a package that differs gets an
