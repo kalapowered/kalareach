@@ -36,7 +36,8 @@ use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::invitation::{Invitation, InvitationSummary, origin_host, read_invitation};
 use kr_client::pairing::link::{EndpointPool, HostLink, IrohLink};
 use kr_client::pairing::paired::{
-    AttemptKey, ForgetOutcome, PairedHost, PairedHosts, Records, Resumable, StopOutcome,
+    AttemptKey, ClearFailure, ForgetOutcome, PairedHost, PairedHosts, Records, Resumable,
+    StopOutcome,
 };
 use kr_client::pairing::room::RoomConnector;
 use kr_client::services::matrix::Pins;
@@ -254,9 +255,9 @@ enum Ended {
     Cleared,
     /// The task ended and the records refused to clear what it stored.
     Refused(CommandError),
-    /// The task ended, the stop is not proved: the stored attempt was not marked as stopped and
-    /// what it stored could not be cleared, so a later start may take the attempt up. The words
-    /// are the store's own.
+    /// The task ended, the stop is not proved: the stored attempt was not marked as stopped, and
+    /// the removal of what it stored ran and is not proved durable, so a later start may take the
+    /// attempt up. The words are the store's own.
     NotProved(CommandError),
     /// The task ended but the owner stopped before it knew whether the clear was done.
     Unconfirmed,
@@ -329,8 +330,9 @@ impl Ending {
         // the next decision.
         //
         // The stop is protected where the mark is durable or the file is durably absent: a clear
-        // that then fails leaves a file that a later start ends. Where it is not, a clear that
-        // fails leaves a stop that is not proved.
+        // that then fails leaves a file that a later start ends. Where it is not, a clear whose
+        // removal ran and whose proof failed leaves a stop that is not proved; a clear whose
+        // removal did not run is refused, with the error that it was.
         let protected = matches!(stopped, StopOutcome::Marked(_) | StopOutcome::Absent);
         self.outcome = Some(match stopped {
             StopOutcome::Marked(key)
@@ -616,13 +618,14 @@ impl UseWrite {
 /// Runs the work it is given once, under a lock that the application holds.
 type Gate = Box<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
 
-/// What an attempt's clear came to, as a stop tells it: a clear that failed after a stop that is
-/// not protected leaves a stop that is not proved.
-fn cleared(result: std::result::Result<(), PairingFailure>, protected: bool) -> Ended {
+/// What an attempt's clear came to, as a stop tells it: a clear whose removal ran and whose proof
+/// failed, after a stop that is not protected, leaves a stop that is not proved. A clear whose
+/// removal did not run is refused, as the error it was, protected or not.
+fn cleared(result: std::result::Result<(), ClearFailure>, protected: bool) -> Ended {
     match result {
         Ok(()) => Ended::Cleared,
-        Err(failure) if protected => Ended::Refused(failed(&failure)),
-        Err(failure) => Ended::NotProved(failed(&failure)),
+        Err(clear) if clear.removed && !protected => Ended::NotProved(failed(&clear.failure)),
+        Err(clear) => Ended::Refused(failed(&clear.failure)),
     }
 }
 

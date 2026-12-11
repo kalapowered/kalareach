@@ -13,8 +13,8 @@
 
 use kr_client::pairing::failure::{FailureKind, PairingFailure};
 use kr_client::pairing::paired::{
-    AttemptKey, AttemptMode, FirstWrite, PairedHost, PairedHosts, PendingAttempt, Resumable,
-    StopOutcome,
+    AttemptKey, AttemptMode, ClearFailure, FirstWrite, PairedHost, PairedHosts, PendingAttempt,
+    Resumable, StopOutcome,
 };
 use kr_crypto::keys::DeviceKeys;
 use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
@@ -524,7 +524,7 @@ fn stand(records: &PairedHosts, attempt: &PendingAttempt, file: &str) {
 /// said, and the removal stands.
 #[test]
 fn kr_req_13_12_every_removal_of_the_attempt_file_ends_with_a_flush_of_its_folder() {
-    type Clear = fn(&PairedHosts, &AttemptKey) -> Result<(), PairingFailure>;
+    type Clear = fn(&PairedHosts, &AttemptKey) -> Result<(), ClearFailure>;
     let clears: [(&str, Clear, &[&str]); 3] = [
         (
             "a clear",
@@ -552,7 +552,10 @@ fn kr_req_13_12_every_removal_of_the_attempt_file_ends_with_a_flush_of_its_folde
             let flush = records.fail_folder_flush();
             let refused = clear(&records, &attempt.key());
             drop(flush);
-            assert!(refused.is_err(), "{what}: a flush that fails is said");
+            assert!(
+                refused.as_ref().is_err_and(|failure| failure.removed),
+                "{what}: a flush that fails is said as a removal that ran"
+            );
             assert!(
                 !attempt_file(&records).exists(),
                 "{what}: the removal stands"
@@ -564,5 +567,41 @@ fn kr_req_13_12_every_removal_of_the_attempt_file_ends_with_a_flush_of_its_folde
             });
             assert!(!attempt_file(&records).exists(), "{what}: it is removed");
         }
+    }
+}
+
+/// KR-REQ-13.12: a clear whose removal does not run says so, and leaves the file as it stood: the
+/// failure is not the one of a removal that ran and whose flush failed.
+#[test]
+fn kr_req_13_12_a_clear_whose_removal_does_not_run_says_the_file_was_not_removed() {
+    type Clear = fn(&PairedHosts, &AttemptKey) -> Result<(), ClearFailure>;
+    let clears: [(&str, Clear); 3] = [
+        ("a clear", |records, _| records.clear_attempt()),
+        ("a clear of a key", |records, key| {
+            records.clear_attempt_of(key)
+        }),
+        ("the stop owner's clear", |records, key| {
+            records.clear_stopped_attempt_of(key)
+        }),
+    ];
+    for (name, clear) in clears {
+        let (_directory, records) = store();
+        let attempt = waiting(&host(1), 1, AttemptMode::Code);
+        stand(&records, &attempt, "unmarked");
+        let before = bytes(&records);
+
+        let removal = records.fail_attempt_removal();
+        let refused = clear(&records, &attempt.key());
+        drop(removal);
+        assert!(
+            refused.as_ref().is_err_and(|failure| !failure.removed),
+            "{name}: a removal that did not run is not said as one that ran"
+        );
+        assert_eq!(bytes(&records), before, "{name}: the file stands as it did");
+
+        clear(&records, &attempt.key()).unwrap_or_else(|failure| {
+            panic!("{name}: the clear goes through once the removal can run: {failure:?}")
+        });
+        assert!(!attempt_file(&records).exists(), "{name}: it is removed");
     }
 }

@@ -2530,6 +2530,47 @@ async fn a_stop_whose_mark_is_refused_still_ends_the_attempt_and_clears_the_file
     }
 }
 
+/// A stop that no mark protects is not proved only where its clear removed the file and the proof
+/// of that failed: the forget that orders the attempt's end does not go on over it, and the file is
+/// gone. Where the removal did not run, the stop is refused with the error that it was, the file
+/// stands, and the forget goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_stops_at_a_removal_that_ran_and_is_not_proved_and_not_at_one_that_did_not_run() {
+    for removal_ran in [false, true] {
+        let data = tempfile::tempdir().expect("a directory");
+        let real = real_attempt(data.path()).await;
+        let device = &real.device;
+        let hosts = &device.pairing().hosts;
+        let _refused_mark = (!removal_ran).then(|| hosts.fail_attempt_mark());
+        let _refused_removal = (!removal_ran).then(|| hosts.fail_attempt_removal());
+        let _refused_flush =
+            removal_ran.then(|| kr_flush::testing::refuse_flushes_of(hosts.directory()));
+
+        let order = tokio::time::timeout(STOP_CASE, device.order_forget())
+            .await
+            .expect("the order answers within the case's bound");
+        if removal_ran {
+            assert!(
+                order.is_err(),
+                "a removal that ran and is not proved holds the forget back"
+            );
+            assert!(
+                matches!(hosts.waiting_attempt(), Ok(None)),
+                "the file is gone"
+            );
+        } else {
+            assert!(
+                order.is_ok(),
+                "a removal that did not run is the error it was, and the forget goes on"
+            );
+            assert!(
+                matches!(hosts.waiting_attempt(), Ok(Some(_))),
+                "the file stands, as the removal left it"
+            );
+        }
+    }
+}
+
 /// A start of the device again, while an attempt runs over a file that is marked, ends nothing:
 /// the attempt is a command's that came between the device's publication and its start, and the
 /// creation of its file replaces the mark.

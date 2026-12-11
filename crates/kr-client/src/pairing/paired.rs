@@ -403,6 +403,26 @@ pub enum StopOutcome {
 
 crate::debug_as_name!(StopOutcome);
 
+/// How a clear of the attempt file failed, and whether the removal ran before it did.
+pub struct ClearFailure {
+    /// What failed.
+    pub failure: PairingFailure,
+    /// Whether the file is gone or was already absent, so that only the proof is missing: the flush
+    /// of the folder failed, or the write that ended the marks did. It is false where the removal
+    /// itself did not run: the file stands as it did.
+    pub removed: bool,
+}
+
+crate::debug_as_name!(ClearFailure);
+
+impl ClearFailure {
+    /// The failure alone, for a caller that does not tell the two apart.
+    #[must_use]
+    pub fn into_failure(self) -> PairingFailure {
+        self.failure
+    }
+}
+
 /// What the paired-host file holds, as one read finds it.
 pub enum Records {
     /// There is no file: this device has recorded no host.
@@ -813,9 +833,10 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed, and when the flush of the
-    /// folder after the removal fails: the file is then gone, and its removal is not proved durable.
-    pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
+    /// Returns a [`ClearFailure`] of kind [`FailureKind::StoreFailed`]. Its `removed` is false when
+    /// the file could not be removed, and true when the flush of the folder after the removal
+    /// failed: the file is then gone, and its removal is not proved durable.
+    pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), ClearFailure> {
         self.clear_of(key, false)
     }
 
@@ -824,15 +845,14 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed, and when the flush of the
-    /// folder after the removal fails: the file is then gone, and its removal is not proved durable.
-    pub fn clear_stopped_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
+    /// Returns what [`Self::clear_attempt_of`] returns.
+    pub fn clear_stopped_attempt_of(&self, key: &AttemptKey) -> Result<(), ClearFailure> {
         self.clear_of(key, true)
     }
 
     /// The clear of the attempt `key`: another attempt's file stays, and a marked file of `key`
     /// stays unless `owner_of_the_stop` clears it.
-    fn clear_of(&self, key: &AttemptKey, owner_of_the_stop: bool) -> Result<(), PairingFailure> {
+    fn clear_of(&self, key: &AttemptKey, owner_of_the_stop: bool) -> Result<(), ClearFailure> {
         #[cfg(any(test, feature = "testing"))]
         seams::pass(&self.seams.before_attempt_write);
         let _writing = self.lock();
@@ -993,23 +1013,27 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed, and when the flush of the
-    /// folder after the removal fails, also where no file stood: the file is then gone, and its
-    /// removal is not proved durable.
-    pub fn clear_attempt(&self) -> Result<(), PairingFailure> {
+    /// Returns a [`ClearFailure`] of kind [`FailureKind::StoreFailed`]. Its `removed` is false when
+    /// the file could not be removed, and true when the flush of the folder after the removal
+    /// failed, also where no file stood: the file is then gone, and its removal is not proved
+    /// durable.
+    pub fn clear_attempt(&self) -> Result<(), ClearFailure> {
         let _writing = self.lock();
         self.remove_attempt_file()
     }
 
     /// The removal of the attempt file, whose name is fixed, with the lock held. A file that was
     /// already absent is a removal too: both end with the flush of the folder.
-    fn remove_attempt_file(&self) -> Result<(), PairingFailure> {
+    fn remove_attempt_file(&self) -> Result<(), ClearFailure> {
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.attempt_removal_fault) {
-            return Err(store_failed(crate::shown!(
-                "{}: a test made this removal fail",
-                Shown::within(&self.directory, ATTEMPT_FILE)
-            )));
+            return Err(ClearFailure {
+                failure: store_failed(crate::shown!(
+                    "{}: a test made this removal fail",
+                    Shown::within(&self.directory, ATTEMPT_FILE)
+                )),
+                removed: false,
+            });
         }
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.attempt_removal_panic) {
@@ -1020,14 +1044,21 @@ impl PairedHosts {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(store_failed(crate::shown!(
-                    "{}: {}",
-                    Shown::within(&self.directory, ATTEMPT_FILE),
-                    Shown::io(&error)
-                )));
+                return Err(ClearFailure {
+                    failure: store_failed(crate::shown!(
+                        "{}: {}",
+                        Shown::within(&self.directory, ATTEMPT_FILE),
+                        Shown::io(&error)
+                    )),
+                    removed: false,
+                });
             }
         }
         self.end_marks_after_removal()
+            .map_err(|failure| ClearFailure {
+                failure,
+                removed: true,
+            })
     }
 
     /// What the paired-host file holds. It takes no lock: a reader that acts on what it reads asks

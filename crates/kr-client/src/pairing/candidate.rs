@@ -70,7 +70,9 @@ use super::checkpoint::{
 use super::failure::{FailureKind, PairingFailure, consumed, refused_by_host};
 use super::invitation::origin_host;
 use super::link::{ConnectionPeer, HostLink, LinkError, Preauth};
-use super::paired::{AttemptMode, FirstWrite, Naming, PairedHost, PairedHosts, PendingAttempt};
+use super::paired::{
+    AttemptMode, ClearFailure, FirstWrite, Naming, PairedHost, PairedHosts, PendingAttempt,
+};
 use super::room::{RoomConnector, RoomError, RoomRole, RoomSocket};
 use crate::session::Session;
 use crate::shown::{Said, Shown};
@@ -1441,7 +1443,9 @@ impl Pairing {
                 Naming::Replaced => return Err(self.paired_again(pending)),
                 Naming::Gone => return Err(self.removed(pending)),
             }
-            self.hosts.clear_attempt_of(&pending.key())?;
+            self.hosts
+                .clear_attempt_of(&pending.key())
+                .map_err(ClearFailure::into_failure)?;
             progress.send_replace(AttemptState::Paired {
                 host: HostView::of(&host),
             });
