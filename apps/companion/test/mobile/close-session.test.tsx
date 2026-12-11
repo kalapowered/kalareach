@@ -968,7 +968,9 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     expect(closes).toHaveLength(1)
     expect(onClosed).not.toHaveBeenCalled()
   })
+})
 
+describe('an answer that comes after the sheet was closed by a Back', () => {
   it('moves nobody where the answer comes after the Back', async () => {
     let answered = false
     const { host, hold, closes, onClosed } = draw({
@@ -993,14 +995,15 @@ describe('an answer that comes after the sheet was closed by a Back and opened a
     // sitting is over, before the answer arrives. The Back is given to the page as the host gives it.
     await act(async () => {
       host.controls.pressBack()
-      expect(host.controls.appLeft.count, 'the sheet took the Back, and the application did not leave').toBe(0)
+      expect(sheet, 'the Back closed the sheet at once').toHaveAttribute('data-open', 'false')
+      expect(host.controls.appLeft.count, 'the application was not left').toBe(0)
       release()
       await vi.waitFor(() => {
         expect(answered, 'the host answered').toBe(true)
       })
       // The rest of the answer's way is microtasks, which all run before this timer does.
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(onClosed, 'nothing led anywhere before anything was drawn').not.toHaveBeenCalled()
+      expect(onClosed, 'the answer that came after the Back led nowhere').not.toHaveBeenCalled()
     })
     await saidOnce(`Session ${read.session.display_number} closed.`)
     expect(sheet).toHaveAttribute('data-open', 'false')

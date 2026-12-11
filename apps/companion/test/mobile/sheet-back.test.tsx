@@ -21,7 +21,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { Shell } from '../../src/mobile/entry'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import { ANSWER_BOUND_MS, NewSessionSheet } from '../../src/mobile/places/new-session'
+import { ANSWER_BOUND_MS, NOT_KNOWN, NOT_STARTED, NewSessionSheet } from '../../src/mobile/places/new-session'
 import type { Connection } from '../../src/mobile/places/reach'
 
 afterEach(() => {
@@ -71,8 +71,15 @@ async function arrived(sheet: HTMLElement): Promise<void> {
   })
 }
 
-/** The phone application on Android, with a person ready to drive it. */
-function startApp(answer?: 'held' | 'unknown', told: string[] = []) {
+/**
+ * The phone application on Android, with a person ready to drive it. `through` stands between the page
+ * and the scripted host, where a case slows or changes what the host answers.
+ */
+function startApp(
+  answer?: 'held' | 'unknown',
+  told: string[] = [],
+  through: (port: HostPort) => HostPort = (port) => port
+) {
   const { port, controls } = fakeHost()
   controls.withDefaultShell('managed', 'default')
   if (answer !== undefined) controls.withCreateAnswer(answer)
@@ -80,9 +87,10 @@ function startApp(answer?: 'held' | 'unknown', told: string[] = []) {
   press = () => {
     controls.pressBack()
   }
+  const shown = through(port)
   render(
-    <AppProvider port={port}>
-      <BackStackProvider source={port}>
+    <AppProvider port={shown}>
+      <BackStackProvider source={shown}>
         <MobileApp surface="android" storage={null} />
       </BackStackProvider>
       <Told into={told} />
@@ -717,7 +725,7 @@ describe('the sheet that starts a session, where the person leaves by Back befor
       })
       // The rest of the answer's way is microtasks, which all run before this timer does.
       await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(controls.sessionCreates, 'nothing was sent before anything was drawn').toHaveLength(0)
+      expect(controls.sessionCreates, 'the answer that came after the Back sent nothing').toHaveLength(0)
     })
     await toldExactly(() => told, ['Not started.'])
     expect(sheet).toHaveAttribute('data-open', 'false')
@@ -777,6 +785,40 @@ describe('the platform’s Back while a sheet holds its own controls', () => {
     // One message says the session started.
     await toldExactly(started, [expect.stringMatching(/^Session \d+ started\.$/)])
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(controls.sessionCreates).toHaveLength(1)
+  })
+
+  it('closes the sheet that starts a session while the host is asked, says once that nobody knows what became of it, and leaves the sheet that was opened again alone', async () => {
+    const told: string[] = []
+    const answer = gate()
+    // The request leaves, and the host settles nothing once it answers: the outcome is unknown.
+    const { person, controls } = startApp('unknown', told, (port) => ({
+      ...port,
+      sessionCreate: (...call: Parameters<HostPort['sessionCreate']>) =>
+        answer.promise.then(() => port.sessionCreate(...call))
+    }))
+    const sheet = await openNewSession(person)
+    await person.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await within(sheet).findByRole('button', { name: 'Starting…' })
+    pressBack()
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'New session' })).toBeNull()
+    })
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    // The sheet is opened again while the request is still out.
+    await person.click(await screen.findByTestId('new-session-control'))
+    const again = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(again)
+    await act(async () => {
+      answer.open()
+    })
+    const known = (): string[] => told.filter((text) => text.startsWith('Not known whether'))
+    // One message says that it is not known, in passing, in the words of an outcome that nobody knows.
+    await toldExactly(known, [NOT_KNOWN])
+    // Nobody is moved, the sheet that was opened again stays open, and the old answer wrote nothing in it.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
+    expect(again).toHaveAttribute('data-open', 'true')
+    expect(within(again).queryByText(NOT_STARTED)).toBeNull()
     expect(controls.sessionCreates).toHaveLength(1)
   })
 })
