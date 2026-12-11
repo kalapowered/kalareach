@@ -856,14 +856,16 @@ test.describe('the status row', () => {
 // A press that begins on a control of the foot ends on that control at the same place: the foot's top edge is read on
 // every frame, because two readings miss a foot that moves and comes back.
 test.describe('the foot under a thumb', () => {
-  // The row of agent starts follows control wherever this phone can take it: three sequences of what the host reads
-  // before the row's controls go live. Each is a take of control, and the foot's top edge holds through all of it.
+  // The row of agent starts follows control wherever this phone can take it: four sequences of what the host reads
+  // before the row's controls go live. Each is a take of control, and the foot's top edge holds through all of it. At
+  // every take the host's first reading is 'held here, no fence' and the verified one follows. The last sequence holds
+  // the fence until that reading has reached the page (the row dimmed in its place) and lets it go then.
   interface Take {
     readonly name: string
     /** What the stand-in host is told before the terminal's view opens. */
     readonly before?: (page: Page) => Promise<void>
-    /** What it is told after the take, to let the reader prove its fence. */
-    readonly after?: (page: Page) => Promise<void>
+    /** Whether the host holds the fence of the view that takes the input, until the case lets it go. */
+    readonly holdsFence?: boolean
   }
   const TAKES: readonly Take[] = [
     { name: 'control is free and the take brings the prompt' },
@@ -876,19 +878,34 @@ test.describe('the foot under a thumb', () => {
       }
     },
     {
-      name: 'the phone holds the input and the fence is exchanged after the take',
+      name: 'the computer’s window holds the input and its prompt is not verified, and the phone takes it over',
       before: async (page) => {
         await page.evaluate(() => {
-          window.krTestHost?.holdFence(true)
-        })
-      },
-      after: async (page) => {
-        await page.evaluate(() => {
-          window.krTestHost?.holdFence(false)
+          window.krTestHost?.computerHoldsInput(true, false)
         })
       }
-    }
+    },
+    { name: 'the phone holds the input and the fence is exchanged after the take', holdsFence: true }
   ]
+  /** Has the stand-in host hold the fence of a view that holds the input, or let it go. */
+  async function holdFence(page: Page, on: boolean): Promise<void> {
+    await page.evaluate((hold) => {
+      window.krTestHost?.holdFence(hold)
+    }, on)
+  }
+  /** Waits for two frames, so that a reading that the page took is drawn. */
+  async function twoFrames(page: Page): Promise<void> {
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              done()
+            })
+          })
+        })
+    )
+  }
   for (const take of TAKES) {
     test(`keeps its top edge on every frame while control is taken, with its place for the program’s field: ${take.name}`, async ({ page }) => {
       await foot(page, take)
@@ -896,7 +913,10 @@ test.describe('the foot under a thumb', () => {
   }
 
   async function foot(page: Page, take: Take): Promise<void> {
-    await openTerminal(page, 390, 844, () => take.before?.(page) ?? Promise.resolve())
+    await openTerminal(page, 390, 844, async () => {
+      await take.before?.(page)
+      if (take.holdsFence === true) await holdFence(page, true)
+    })
     // The row of agent starts follows control: it stands in its place before control, dimmed, once the host has said so.
     // That reading is the start of the watch, not what it watches: the take is.
     const start = page.getByRole('button', { name: 'Start Claude Code' })
@@ -916,21 +936,25 @@ test.describe('the foot under a thumb', () => {
     expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is there before control').toBeLessThanOrEqual(1.5)
     await takeControl(page)
     await expect(page.getByLabel('Type to the program')).toHaveCount(1)
-    // Where the reader proves its fence only after the take, the controls stay dimmed until it has.
-    await take.after?.(page)
-    // The host's answer to the take makes the row's controls live: they go live where they stand.
+    // The host's first reading after the take says that this phone holds the input and has no verified prompt: the host
+    // has given it when it counts it, and two frames later the page has taken it.
+    await expect
+      .poll(() => page.evaluate(() => window.krTestHost?.launchUnprovedReads ?? 0), {
+        message: 'the reading held here, no fence, answered by the host'
+      })
+      .toBeGreaterThan(0)
+    await twoFrames(page)
+    if (take.holdsFence === true) {
+      // The reading reached the page, and the host holds the fence: the row stands in its place, dimmed, and the words of
+      // the switch that gives the control are not on it, since control is held.
+      await expect(start).toBeDisabled()
+      await expect(start).not.toHaveAttribute('aria-describedby')
+      await holdFence(page, false)
+    }
+    // The host's next reading, the verified one, makes the row's controls live: they go live where they stand.
     await expect(start).toBeEnabled()
     // Two frames after the program's field is there, so that a foot that moved late would show.
-    await page.evaluate(
-      () =>
-        new Promise<void>((done) => {
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              done()
-            })
-          })
-        })
-    )
+    await twoFrames(page)
     const tops = await page.evaluate(() => {
       const watch = window as unknown as { tops: number[]; watching: boolean }
       watch.watching = false
