@@ -1479,18 +1479,17 @@ async fn a_refused_choice_still_ends_the_connection_that_the_file_does_not_name(
 }
 
 /// The step compares pairings and never hosts: a connection for the earlier pairing of a host ends
-/// when the file names the host's later pairing, though the host is the same.
+/// when the file names the host's later pairing, though the host is the same. The first pairing is
+/// made by the pairing flow, so that the host knows this device and the connection is really up; a
+/// record that the host never issued is never reached.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_connection_for_the_earlier_pairing_of_a_host_ends_when_the_file_names_its_later_pairing()
 {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
-    let data = tempfile::tempdir().expect("a directory");
-    the_first_start_wrote_its_file(data.path());
-    let first = list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
     let companion = &phone.companion;
-    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
         Some(declared_by(&host)),
@@ -1501,6 +1500,9 @@ async fn a_connection_for_the_earlier_pairing_of_a_host_ends_when_the_file_names
         until_connected(companion, TAKEN_WITHIN).await,
         "the connection for the first pairing is up"
     );
+    let first = listed_by(companion)
+        .pop()
+        .expect("the first pairing is listed");
     let old = PairingId::of(&first);
     let state = companion.app.state::<companion_tauri::AppState>();
     assert!(
