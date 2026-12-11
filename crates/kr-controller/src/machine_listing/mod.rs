@@ -14,24 +14,35 @@
 //! sign-in's token names. The request also carries the host's public key, a signature with its time
 //! and a nonce, the sign-in's token, and the build's version in a header, and the service sees the
 //! network address that the request comes from. No name, user name, path or relay of this host is
-//! sent.
+//! sent. A sign-in that was not given the scope that lists computers sends no `publish`: it sends
+//! one read of the service's public metadata, with no body and no token, to learn whether the
+//! service offers the scope.
 //!
 //! # When it asks
 //!
 //! A try is made after a sign-in has finished, at the start of a daemon that is signed in, and
-//! whenever the grant the host holds is another one than the last try was made under. Two tries are
-//! at least [`MIN_ASK_GAP`] apart, whatever woke the keeper. What follows an answer is
+//! whenever the sign-in the host holds is another one than the last try was made under, or has other
+//! scopes. A sign-in that only gains its address or its name is the same one, and is not tried
+//! again. Two tries are at least [`MIN_ASK_GAP`] apart, whatever woke the keeper. What follows an
+//! answer is
 //! [`next_after`]'s table: nothing until the grant changes after an answer that lists or removes
 //! the computer, so no timer runs after a success and nothing beats like a heartbeat; another try
 //! after [`STANDING_RETRY`] when the account is full, when the request failed or was cut, and when
 //! the service says the person must sign in; another after [`MIN_ASK_GAP`] when a sign-out
 //! cancelled the try; and nothing when the sign-in was not given the scope, the service does not
 //! offer it, or the configuration the daemon started with names no account service that this host
-//! signs in at (the daemon reads it once, when it starts). The keeper looks again
-//! whenever the account changes or publishes another state, as when the service ends the sign-in
-//! during the request of another caller, and its first look comes after what an earlier run left
-//! has been settled, so that the endings it reads are the ones the service has not taken. No
-//! timer is set for a look.
+//! signs in at (the daemon reads it once, when it starts).
+//!
+//! A look reads the sign-ins the host holds or owes an ending for, lets go of the rows of the
+//! others, and makes a try when one is due. The keeper looks at its start, after what an earlier
+//! run left has been settled, so that the endings it reads are the ones the service has not taken;
+//! when what matters for a listing changes in the account's state (whether a sign-in stands, which
+//! one it is, and its scopes); when the queue of endings lets one go because the service took it;
+//! and at its timers. It looks at nothing else: not at a state that is published again with the
+//! same value, and not at an address or a name that arrives later for the same sign-in. A look that
+//! could not read what is held does not start the next one: the keeper waits for one of those
+//! four. Its timers are the ones named above: [`STANDING_RETRY`], [`MIN_ASK_GAP`], and the rest of
+//! the gap when a change comes inside it.
 //!
 //! # What it keeps
 //!
@@ -569,21 +580,45 @@ impl Drop for Keeper {
     }
 }
 
+/// What a listing depends on in the account: none while no sign-in stands, otherwise the name of
+/// the sign-in and its scopes. The address and the name on the account are not in it.
+type Standing = Option<(String, Vec<String>)>;
+
+fn standing_of(mark: &GrantMark) -> Standing {
+    mark.standing()
+        .map(|(sign_in, scopes)| (sign_in.to_owned(), scopes.to_vec()))
+}
+
 /// What the keeper does for as long as the daemon lives.
+///
+/// The keeper LOOKS: it reads the sign-ins the host holds or owes an ending for, lets go of the
+/// rows of the others, and makes a try when one is due. It looks (1) at its start; (2) when what
+/// matters for a listing changes in the account's state, which is whether a sign-in stands, which
+/// sign-in it is, and its scopes; (3) when the queue of endings lets one go because the service
+/// took it, which the queue says by a signal of its own; and (4) at its timers: the standing retry
+/// after a request that failed, was cut, found the account full or asked for a new sign-in, the
+/// least gap after a try that a sign-out cancelled, and the rest of the gap after a try when a
+/// change came inside it. It looks at nothing else. A state that is published again with the same
+/// value is not a change, and neither is an address or a name that arrives later for the same
+/// sign-in. A look that could not read what is held starts no look at once: the keeper waits at
+/// the end of every look for (2), (3) or (4). Dropping the keeper ends the wait, and the keeper
+/// then returns without a look.
 async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
     let mut changes = shared.account.changes();
     let mut states = shared.account.statuses();
-    // The grant the last try was made under, when it began, and when the answer asked for another.
-    let mut tried: Option<GrantMark> = None;
+    let mut settled = shared.account.settled();
+    // What the last try was made under, when it began, and when the answer asked for another.
+    let mut tried: Standing = None;
     let mut last_try: Option<Instant> = None;
     let mut due: Option<Instant> = None;
     loop {
         if shared.stopped() {
             return;
         }
-        // A change of the account after this point is seen by the wait below.
+        // A change after this point is seen by the wait below.
         let _ = changes.borrow_and_update();
         let _ = states.borrow_and_update();
+        let _ = settled.borrow_and_update();
         shared.forget_ended().await;
         // The look's wait may have lasted past the keeper's drop, which starts no new try.
         if shared.stopped() {
@@ -591,17 +626,18 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         }
         let now = shared.timer.now();
         let mark = shared.account.mark();
-        let signed_in = mark.is_signed_in();
+        let standing = standing_of(&mark);
+        let signed_in = standing.is_some();
         if !signed_in {
             // A host that is signed out lists nothing, and its next sign-in is a new grant.
             tried = None;
             due = None;
         }
-        let triggered = signed_in && tried.as_ref() != Some(&mark);
+        let triggered = signed_in && tried != standing;
         let left = match step(now, last_try, triggered, due) {
             Step::Try => {
                 let sign_in = mark.sign_in().map(str::to_owned);
-                tried = Some(mark);
+                tried = standing;
                 last_try = Some(now);
                 let answer = shared.try_once(endpoint, sign_in).await;
                 due = match next_after(answer) {
@@ -620,21 +656,39 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
                 None => std::future::pending().await,
             }
         };
-        let changed = async {
-            if changes.changed().await.is_err() {
-                std::future::pending::<()>().await;
+        // (2): the account's signals are read, and only a change of what matters ends the wait.
+        let mattered = async {
+            loop {
+                if standing_of(&shared.account.mark()) != standing {
+                    return;
+                }
+                let changed = async {
+                    if changes.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                let state_changed = async {
+                    if states.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                tokio::select! {
+                    () = changed => {}
+                    () = state_changed => {}
+                }
             }
         };
-        let state_changed = async {
-            if states.changed().await.is_err() {
+        // (3): the queue let go of an ending the service took.
+        let took_an_ending = async {
+            if settled.changed().await.is_err() {
                 std::future::pending::<()>().await;
             }
         };
         let woken = shared.wake.notified();
         tokio::select! {
             () = sleeping => {}
-            () = changed => {}
-            () = state_changed => {}
+            () = mattered => {}
+            () = took_an_ending => {}
             () = woken => {}
         }
     }
