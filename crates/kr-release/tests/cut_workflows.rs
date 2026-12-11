@@ -1,0 +1,210 @@
+//! The release workflows build the controller with the tester catalogue root in a tester cut and in
+//! no other, and ask the release tool, not a file of their own, which plugins commit a cut was made
+//! from.
+//!
+//! The cases read this repository's workflow files and manifests as text, and ask `cargo tree` what
+//! the release programs link.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The feature, in the form a build line gives it: the one of the controller's build step.
+const FEATURE: &str = "kr-plugin-catalogue/tester-trust";
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn workflow(name: &str) -> String {
+    std::fs::read_to_string(repository().join(".github/workflows").join(name))
+        .unwrap_or_else(|error| panic!("{name} cannot be read: {error}"))
+}
+
+/// Every workflow file of the repository, with its name.
+fn workflows() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(repository().join(".github/workflows")).expect("the workflows") {
+        let name = entry
+            .expect("an entry")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if name.ends_with(".yml") {
+            let text = workflow(&name);
+            found.push((name, text));
+        }
+    }
+    found
+}
+
+/// Where the feature is set: the one build step of the controller, in the branch for a tester cut.
+/// No other workflow line holds it, and in that step it stands alone between the test of the kind
+/// and of the program and the end of that branch.
+#[test]
+fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
+    let mut places = Vec::new();
+    for (name, text) in workflows() {
+        for (number, line) in text.lines().enumerate() {
+            if line.contains(FEATURE) {
+                places.push((name.clone(), number));
+            }
+        }
+    }
+    assert_eq!(places.len(), 1, "the feature is named in {places:?}");
+    assert_eq!(places[0].0, "release-tree.yml");
+
+    let text = workflow("release-tree.yml");
+    let lines: Vec<&str> = text.lines().collect();
+    let at = places[0].1;
+    assert_eq!(
+        lines[at - 1].trim(),
+        r#"if [ "$CUT" = tester ] && [ "$executable" = kr-controller/kr-controller ]; then"#
+    );
+    assert_eq!(lines[at + 1].trim(), "fi");
+    let step = lines[..at]
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("- name:"))
+        .expect("the step that holds the line");
+    assert_eq!(lines[step].trim(), "- name: Build the host executables");
+}
+
+/// The release tool is built, and the kind of the cut settled, before the first program is built:
+/// the build step reads the kind from the step that settles it.
+#[test]
+fn the_kind_of_the_cut_is_settled_before_any_program_is_built() {
+    let text = workflow("release-tree.yml");
+    let at = |name: &str| {
+        text.find(&format!("- name: {name}\n"))
+            .unwrap_or_else(|| panic!("no step {name}"))
+    };
+    let tool = at("Build the release tool");
+    let settled = at("Settle the kind of this cut");
+    let built = at("Build the host executables");
+    assert!(tool < settled, "the tool is built first");
+    assert!(settled < built, "the kind is settled before the programs");
+    assert_eq!(text.matches("kr-release cut").count(), 1);
+}
+
+/// No release workflow types the lock of a bundled catalogue: each names the plugins commit through
+/// the tool, which reads the lock of the cut's own bundle, and the host's workflow stops unless
+/// the tool says the cut is a tester cut.
+#[test]
+fn no_release_workflow_names_a_bundled_lock() {
+    for (name, asks) in [
+        ("release-tree.yml", 2),
+        ("release-host.yml", 1),
+        ("release-windows.yml", 1),
+    ] {
+        let text = workflow(name);
+        assert!(
+            !text.contains("bundled-plugins"),
+            "{name} names a bundled catalogue"
+        );
+        assert_eq!(
+            text.matches("plugins-commit --checkout").count(),
+            asks,
+            "{name}"
+        );
+    }
+    let host = workflow("release-host.yml");
+    assert!(host.contains(r#"[ "$cut" = tester ] ||"#));
+    let seal = host
+        .find("- name: Seal each tree")
+        .expect("the step that seals");
+    let held = host
+        .find("- name: Hold the cut to the tester's")
+        .expect("the step that holds the cut");
+    assert!(held < seal, "the cut is held before the trees are sealed");
+}
+
+/// Every `Cargo.toml` of the repository below `directory`, but those of build folders.
+fn manifests(directory: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(directory).expect("a directory") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name();
+        if entry.file_type().expect("a type").is_dir() {
+            let hidden = name.to_string_lossy().starts_with('.');
+            if !hidden && !matches!(name.to_str(), Some("target" | "node_modules")) {
+                manifests(&entry.path(), found);
+            }
+        } else if name == "Cargo.toml" {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// No manifest but the catalogue's own names the feature: no program, test or workspace member sets
+/// it, and the catalogue's manifest does define it, which is the control of the search.
+#[test]
+fn no_manifest_but_the_catalogues_own_names_the_tester_feature() {
+    let mut found = Vec::new();
+    manifests(&repository(), &mut found);
+    assert!(
+        found.len() > 10,
+        "the search reads the repository's manifests"
+    );
+    let own = repository().join("crates/kr-plugin-catalogue/Cargo.toml");
+    let mut naming = Vec::new();
+    for path in &found {
+        let text = std::fs::read_to_string(path).expect("a manifest");
+        if text.contains("tester-trust") {
+            naming.push(
+                path.strip_prefix(repository())
+                    .unwrap_or(path)
+                    .display()
+                    .to_string(),
+            );
+        }
+    }
+    let own_shown = own
+        .strip_prefix(repository())
+        .unwrap_or(&own)
+        .display()
+        .to_string();
+    assert_eq!(naming, [own_shown], "the manifests that name the feature");
+}
+
+/// Of the packages that the release programs are built from, only the controller's links the
+/// catalogue the feature belongs to: the tester root enters no other program, whichever build line
+/// it is built by.
+#[test]
+fn only_the_controller_of_the_release_programs_links_the_catalogue() {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["tree", "--locked", "--offline", "--workspace"])
+        .args(["--invert", "kr-plugin-catalogue", "--edges", "normal,build"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .current_dir(repository())
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "cargo tree failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let dependents: BTreeSet<String> = String::from_utf8(output.stdout)
+        .expect("the tree is text")
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        dependents.contains("kr-plugin-catalogue"),
+        "the tree starts at the catalogue"
+    );
+
+    let programs: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repository().join("scripts/release-programs.json")).expect("the programs"),
+    )
+    .expect("JSON");
+    let linking: BTreeSet<String> = programs["programs"]
+        .as_array()
+        .expect("programs")
+        .iter()
+        .filter_map(|program| program["package"].as_str())
+        .filter(|package| dependents.contains(*package))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(linking, BTreeSet::from(["kr-controller".to_owned()]));
+}

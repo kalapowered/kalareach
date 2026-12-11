@@ -401,9 +401,19 @@ jobs:
             (cd "$(dirname "$sums")" && sha256sum -c "$(basename "$sums")")
           done
 
+      # This job seals with the tester channel's root (CHANNEL_ROOT), so it goes on for a tester cut
+      # alone. The tool reads the kind of the cut from the channel folder the checkout carries; the
+      # four trees are of one kind, so one of their targets names it.
+      - name: Hold the cut to the tester's
+        run: |
+          cut="$("$RUNNER_TEMP/tool/kr-release" cut --checkout . --target x86_64-unknown-linux-gnu)"
+          [ "$cut" = tester ] || { echo "::error::this checkout makes a $cut cut, and this run seals with the tester channel's root"; exit 1; }
+
       - name: Name the plugins commit the bundled catalogue was taken from
         id: plugins
-        run: echo "commit=$(python3 -I -c 'import json; print(json.load(open("bundled-plugins.lock"))["source"]["commit"])')" >> "$GITHUB_OUTPUT"
+        run: |
+          commit="$("$RUNNER_TEMP/tool/kr-release" plugins-commit --checkout . --target x86_64-unknown-linux-gnu)"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
       - name: Check out the plugins repository at that commit
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
