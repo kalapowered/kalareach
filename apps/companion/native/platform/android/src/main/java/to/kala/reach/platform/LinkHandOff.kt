@@ -21,7 +21,8 @@ enum class LinkHandOff(val kind: String) {
 
     /**
      * The phone has no single browser to hand an address to: the system found none, offers a
-     * chooser or a forward to another profile, or the only match takes some web addresses and not
+     * chooser or a forward to another profile, the activity it found cannot be used (not exported,
+     * disabled or suspended), or the only match takes one site only or some web addresses and not
      * every one. The person can act on it, by choosing or installing a browser.
      */
     NO_BROWSER("no_browser"),

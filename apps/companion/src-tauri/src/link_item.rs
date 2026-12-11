@@ -165,8 +165,10 @@ pub enum LinkRefusalKind {
     /// An open of the item is already running, or has been taken. A new item meets it too where the
     /// desk holds only opens of that kind and has no room.
     Busy,
-    /// The phone has no default browser: none, the system's chooser, or a forward to another
-    /// profile. The person can act on it, so the item stays and nothing is ended.
+    /// The phone has no default browser that takes the address: the system's choice for a web
+    /// address is none, its chooser, a forward to another profile, an activity that cannot be used
+    /// (not exported, disabled or suspended), or an application that takes one site only. The person
+    /// can act on it, so the item stays and nothing is ended.
     NoBrowser,
     /// The platform did not take the address.
     HandOffFailed,
