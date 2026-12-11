@@ -172,6 +172,27 @@ fn require_local(flags: u32, local: u32) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+use libc::{EINVAL, ENOTSUP};
+
+/// The numbers of these two errors in macOS's header. Only the tests of the other platforms compile
+/// [`offers_no_uuid`], and they run it over these numbers.
+#[cfg(all(test, not(target_os = "macos")))]
+const EINVAL: i32 = 22;
+#[cfg(all(test, not(target_os = "macos")))]
+const ENOTSUP: i32 = 45;
+
+/// Whether `raw`, the number of the error that the query for a mount's UUID failed with, says that
+/// the volume offers no UUID: `ENOTSUP` where the volume does not support the query, and `EINVAL`
+/// where it answers no volume attribute at all, as the device file system does. The attributes the
+/// query asks for are fixed and valid and its path is a mount's root, so `EINVAL` leaves only a
+/// mount that went between the two calls, which has no identity to give either. Any other number,
+/// or none, is a read that failed.
+#[cfg(any(test, target_os = "macos"))]
+fn offers_no_uuid(raw: Option<i32>) -> bool {
+    matches!(raw, Some(EINVAL | ENOTSUP))
+}
+
 /// The identities that the reads of the mounts gave, and whether every read gave an answer: an
 /// identity, or the word that the mount has none ([`has_no_identity`]). A read that failed leaves
 /// the table in part, since an absence proves nothing of a table that skipped a mount.
@@ -685,8 +706,8 @@ mod platform {
         };
         if status != 0 {
             let error = io::Error::last_os_error();
-            // A volume that refuses the query offers no UUID: that is no failed read.
-            return Err(if error.raw_os_error() == Some(libc::ENOTSUP) {
+            // A volume that offers no UUID is no failed read; any other error is.
+            return Err(if super::offers_no_uuid(error.raw_os_error()) {
                 io::Error::new(io::ErrorKind::Unsupported, "the volume has no UUID to read")
             } else {
                 error
@@ -828,6 +849,48 @@ mod tests {
                 ));
             }
         }
+    }
+
+    /// The mount of the device file system answers no volume attribute, so it has no identity to
+    /// give. On macOS only: no other platform mounts it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mount_of_the_device_file_system_has_no_identity() {
+        let error = super::volume_of(std::path::Path::new("/dev"))
+            .expect_err("the device file system has no identity");
+        assert!(
+            super::has_no_identity(&error),
+            "its answer is the answer of a volume with no identity: {error}"
+        );
+    }
+
+    /// A volume that answers the query for its UUID with `EINVAL` (the device file system does) or
+    /// `ENOTSUP` has none to read; any other error, or one with no number, is a read that failed.
+    /// Every platform runs it, over the numbers of macOS's header.
+    #[test]
+    fn a_volume_that_answers_invalid_or_unsupported_has_no_uuid_and_any_other_error_is_a_failed_read()
+     {
+        const EPERM: i32 = 1;
+        const ENOENT: i32 = 2;
+        const EIO: i32 = 5;
+        const EACCES: i32 = 13;
+        const EBUSY: i32 = 16;
+        for number in [super::EINVAL, super::ENOTSUP] {
+            assert!(
+                super::offers_no_uuid(Some(number)),
+                "error {number} says the volume offers no UUID"
+            );
+        }
+        for number in [EACCES, EPERM, EIO, EBUSY, ENOENT] {
+            assert!(
+                !super::offers_no_uuid(Some(number)),
+                "error {number} is a failed read"
+            );
+        }
+        assert!(
+            !super::offers_no_uuid(None),
+            "an error with no number is a failed read"
+        );
     }
 
     #[test]
