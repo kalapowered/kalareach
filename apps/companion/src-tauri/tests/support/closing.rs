@@ -140,6 +140,7 @@ async fn closed_account_with(origin: &str, service_http: Arc<Closing>) -> Arc<Ac
     signed_in
         .commit(
             IssuedGrant {
+                client: Client::Desktop,
                 access_token: AccountToken::new("an-access-token").expect("a token"),
                 expires_in_seconds: 600,
                 refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),

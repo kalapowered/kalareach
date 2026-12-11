@@ -7943,6 +7943,7 @@ async fn select_the_storage_service_at(
     );
     account
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new(kr_service_stand_in::TOKEN).expect("a token"),
             expires_in_seconds: 3600,
             refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),

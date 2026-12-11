@@ -207,6 +207,7 @@ fn issued(subject: &str, refresh: &str) -> IssuedGrant {
         refresh_token: RefreshToken::new(refresh).expect("a token"),
         scopes: vec!["openid".to_owned(), "voice".to_owned()],
         subject: subject.to_owned(),
+        client: Client::Desktop,
     }
 }
 

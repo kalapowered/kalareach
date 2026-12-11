@@ -171,6 +171,7 @@ fn document(
 /// A grant the account service issued, as a finished browser sign-in leaves it.
 fn grant(access: &str, scopes: &[&str]) -> IssuedGrant {
     IssuedGrant {
+        client: kr_client::services::account::Client::Desktop,
         access_token: AccountToken::new(access).expect("a token"),
         expires_in_seconds: 3600,
         refresh_token: RefreshToken::new(format!("{access}-refresh")).expect("a token"),

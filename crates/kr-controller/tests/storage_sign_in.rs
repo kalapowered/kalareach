@@ -312,6 +312,7 @@ fn document(
 /// A grant the managed account service issued, as a finished browser sign-in leaves it.
 fn managed_grant() -> IssuedGrant {
     IssuedGrant {
+        client: kr_client::services::account::Client::Desktop,
         access_token: AccountToken::new("the-managed-access-token").expect("a token"),
         expires_in_seconds: 86_400,
         refresh_token: RefreshToken::new("the-managed-refresh-token").expect("a token"),
@@ -714,6 +715,7 @@ async fn a_storage_sign_out_that_waits_for_a_token_refresh_and_meets_a_fence_rem
     let account = Arc::clone(host.controller().storage_account());
     account
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new("the-storage-access-token").expect("a token"),
             expires_in_seconds: 0,
             refresh_token: RefreshToken::new("the-storage-refresh-token").expect("a token"),

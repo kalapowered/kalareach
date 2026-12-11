@@ -447,6 +447,7 @@ async fn a_daemon_started_over_a_document_it_cannot_use_keeps_the_account_local(
     signed_in
         .host_account()
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new("access").expect("a token"),
             expires_in_seconds: 3600,
             refresh_token: RefreshToken::new("refresh").expect("a token"),

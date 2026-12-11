@@ -37,6 +37,7 @@ pub const HOST_TOKEN: &str = "host-access-token";
 /// outlives the access token is refused, not refreshed.
 pub fn grant_for_token(token: &str) -> IssuedGrant {
     IssuedGrant {
+        client: kr_client::services::account::Client::Desktop,
         access_token: AccountToken::new(token).expect("a token"),
         expires_in_seconds: 3600,
         refresh_token: RefreshToken::new("host-refresh-token").expect("a token"),

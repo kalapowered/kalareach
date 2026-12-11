@@ -148,6 +148,7 @@ impl AccountService for Service {
 
 fn issued(refresh: &str) -> IssuedGrant {
     IssuedGrant {
+        client: Client::Desktop,
         access_token: AccountToken::new("an-access-token").expect("a token"),
         expires_in_seconds: 600,
         refresh_token: RefreshToken::new(refresh).expect("a token"),

@@ -203,6 +203,7 @@ struct RunAccounts {
 impl RunAccounts {
     fn grant(&self) -> IssuedGrant {
         IssuedGrant {
+            client: Client::Mobile,
             access_token: AccountToken::new(self.token.clone()).expect("a token"),
             expires_in_seconds: 3600,
             refresh_token: RefreshToken::new("harness-refresh-token").expect("a token"),

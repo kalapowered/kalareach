@@ -69,6 +69,7 @@ impl SignIn {
 
     fn issued(&self) -> IssuedGrant {
         IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new(&self.access).expect("a token"),
             expires_in_seconds: 3600,
             refresh_token: RefreshToken::new(&self.refresh).expect("a token"),

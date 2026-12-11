@@ -316,6 +316,10 @@ pub enum Client {
     Mobile,
     /// The macOS, Windows and Linux application.
     Desktop,
+    /// The program that runs on a computer and serves it: the one that lists the computer in the
+    /// account. It has the desktop's loopback redirect and is a client of its own, so that what a
+    /// grant may do follows from the client the grant was issued to.
+    Host,
 }
 
 impl Client {
@@ -325,6 +329,7 @@ impl Client {
         match self {
             Self::Mobile => "kalareach-mobile",
             Self::Desktop => "kalareach-desktop",
+            Self::Host => "kalareach-host",
         }
     }
 
@@ -333,7 +338,7 @@ impl Client {
     pub const fn redirects(self) -> &'static [Redirect] {
         match self {
             Self::Mobile => &[Redirect::AppLink, Redirect::PrivateUse],
-            Self::Desktop => &[Redirect::Loopback],
+            Self::Desktop | Self::Host => &[Redirect::Loopback],
         }
     }
 
@@ -346,7 +351,7 @@ impl Client {
     /// The client a registered identifier names.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
-        [Self::Mobile, Self::Desktop]
+        [Self::Mobile, Self::Desktop, Self::Host]
             .into_iter()
             .find(|client| client.id() == id)
     }
@@ -994,6 +999,10 @@ pub struct IssuedGrant {
     pub scopes: Vec<String>,
     /// The account the ID token names.
     pub subject: String,
+    /// The client the request that led to these tokens was made as: the one the service checked
+    /// them against, and the one a kept grant is stored under for every later refresh and
+    /// revocation.
+    pub client: Client,
 }
 
 impl fmt::Debug for IssuedGrant {
@@ -1295,6 +1304,7 @@ impl ManagedAccountService {
             refresh_token,
             scopes,
             subject,
+            client: expected.client,
         })
     }
 
@@ -2257,7 +2267,8 @@ impl SignedInAccount {
         self
     }
 
-    /// The client this account signs in as.
+    /// The client this account's sign-in requests are made as by default. A kept grant holds the
+    /// client of the request that made it ([`Self::commit`]), which another caller may have chosen.
     #[must_use]
     pub const fn client(&self) -> Client {
         self.client
@@ -2556,6 +2567,10 @@ impl SignedInAccount {
 
     /// Keeps a sign-in's tokens, replacing any grant this device held, whose revocation is queued.
     ///
+    /// The grant is stored under the client the request that led to the tokens used
+    /// ([`IssuedGrant::client`]): every later refresh and revocation of it names that client,
+    /// whichever client this account signs in as by default ([`Self::client`]).
+    ///
     /// `stands` says whether the caller's authority for the sign-in still holds: it gives a guard
     /// where it does, and none where it does not. The guard is held until the write that the ask
     /// stands before has returned, so that what the caller's authority rests on is not let go of
@@ -2599,8 +2614,8 @@ impl SignedInAccount {
             if stands().is_none() {
                 return Ok(Commit::Withheld);
             }
-            let grant =
-                StoredGrant::new(&self.issuer, issued, self.client, nonce, (self.clock_ms)())?;
+            let client = issued.client;
+            let grant = StoredGrant::new(&self.issuer, issued, client, nonce, (self.clock_ms)())?;
             let replaced = self.read_grant()?;
             // The queue as it is, to be put back whole if the new grant is not written: the old
             // grant is the one still kept then, and its revocation is not owed.
@@ -3255,6 +3270,7 @@ mod tests {
             refresh_token: RefreshToken::new(refresh).expect("a token"),
             scopes: vec!["openid".to_owned(), USAGE_SCOPE.to_owned()],
             subject: "an-account".to_owned(),
+            client: Client::Desktop,
         }
     }
 

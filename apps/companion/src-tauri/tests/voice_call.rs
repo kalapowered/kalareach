@@ -122,6 +122,7 @@ struct PhoneService {
 
 fn phone_grant(access: &str, expires_in_seconds: u64) -> IssuedGrant {
     IssuedGrant {
+        client: Client::Mobile,
         access_token: AccountToken::new(access).expect("a token"),
         expires_in_seconds,
         refresh_token: RefreshToken::new(format!("refresh-for-{access}")).expect("a token"),

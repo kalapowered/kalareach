@@ -372,6 +372,7 @@ impl Rig {
         self.controller
             .host_account()
             .keep_for_test(IssuedGrant {
+                client: kr_client::services::account::Client::Desktop,
                 access_token: AccountToken::new(TOKEN).expect("a token"),
                 expires_in_seconds: 3600,
                 refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),
@@ -395,6 +396,7 @@ impl Rig {
         self.controller
             .host_account()
             .keep_for_test(IssuedGrant {
+                client: kr_client::services::account::Client::Desktop,
                 access_token: AccountToken::new(token).expect("a token"),
                 expires_in_seconds: 3600,
                 refresh_token: RefreshToken::new("another-refresh-token").expect("a token"),
@@ -899,6 +901,7 @@ async fn keep_sign_in(
     );
     account
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new(access).expect("a token"),
             expires_in_seconds,
             refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),
@@ -2567,6 +2570,7 @@ async fn the_cleanup_privacy_mode_owes_ends_the_work_in_hand_whatever_the_token_
     rig.controller
         .host_account()
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new("a-token-without-the-scope").expect("a token"),
             expires_in_seconds: 3600,
             refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),

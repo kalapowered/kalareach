@@ -50,8 +50,10 @@ impl AccountService for Stub {
             .lock()
             .expect("the record")
             .push((grant.redirect(), grant.verifier().to_owned()));
-        Box::pin(async {
+        let client = grant.client();
+        Box::pin(async move {
             Ok(Exchanged::Issued(IssuedGrant {
+                client,
                 access_token: AccountToken::new("a-stub-access-token").expect("a token"),
                 expires_in_seconds: 600,
                 refresh_token: RefreshToken::new("a-stub-refresh-token").expect("a token"),

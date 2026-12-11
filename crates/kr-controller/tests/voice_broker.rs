@@ -273,6 +273,7 @@ impl Broker {
         account.expires_in = expires_in;
         let answer = account.issue(false);
         IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new(answer["access_token"].as_str().expect("a token"))
                 .expect("a token"),
             expires_in_seconds: expires_in,
@@ -666,6 +667,7 @@ async fn sign_in_with(host: &net_support::Host, grant: IssuedGrant) {
 /// A sign-in at a service the test has no stand-in for.
 fn grant(access: &str, refresh: &str, expires_in_seconds: u64) -> IssuedGrant {
     IssuedGrant {
+        client: kr_client::services::account::Client::Desktop,
         access_token: AccountToken::new(access).expect("a token"),
         expires_in_seconds,
         refresh_token: RefreshToken::new(refresh).expect("a token"),

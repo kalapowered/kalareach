@@ -480,6 +480,7 @@ async fn keep_sign_in(host: &kr_ipc::testing::TempHost, origin: &str) {
     );
     account
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new(TOKEN).expect("a token"),
             expires_in_seconds: 86_400,
             refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),

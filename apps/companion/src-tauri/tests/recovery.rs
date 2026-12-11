@@ -127,6 +127,7 @@ async fn account_named(
         signed_in
             .commit(
                 IssuedGrant {
+                    client: Client::Desktop,
                     access_token: AccountToken::new(TOKEN).expect("a token"),
                     expires_in_seconds: 600,
                     refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),
@@ -3984,6 +3985,7 @@ async fn a_record_is_noted_as_the_account_whose_token_wrote_the_bundle_though_an
         .tokens()
         .commit(
             IssuedGrant {
+                client: Client::Desktop,
                 access_token: AccountToken::new(TOKEN).expect("a token"),
                 expires_in_seconds: 600,
                 refresh_token: RefreshToken::new("another-refresh-token").expect("a token"),

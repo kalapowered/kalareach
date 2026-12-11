@@ -133,6 +133,7 @@ const SCOPES: [&str; 2] = ["openid", "organisation.lease"];
 /// The sign-in grant of `account` in the account system, and the tokens it holds for it.
 fn grant_of(account: &str) -> IssuedGrant {
     IssuedGrant {
+        client: Client::Mobile,
         access_token: AccountToken::new(format!("{account}-access-token")).expect("a token"),
         expires_in_seconds: 3600,
         refresh_token: RefreshToken::new(format!("{account}-refresh-token")).expect("a token"),

@@ -445,6 +445,7 @@ async fn keep_sign_in(host: &kr_ipc::testing::TempHost, origin: &str) {
     );
     account
         .keep_for_test(IssuedGrant {
+            client: kr_client::services::account::Client::Desktop,
             access_token: AccountToken::new(TOKEN).expect("a token"),
             // Long enough that a slow run is not ended by a token that nothing here can renew.
             expires_in_seconds: 86_400,

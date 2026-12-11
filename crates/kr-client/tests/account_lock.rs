@@ -361,6 +361,7 @@ async fn seed(directory: &Path, origin: &str) {
                 refresh_token: RefreshToken::new("original").expect("a token"),
                 scopes: vec!["openid".to_owned(), "voice".to_owned()],
                 subject: "account-1".to_owned(),
+                client: Client::Desktop,
             },
             "a-nonce",
             || Some(()),

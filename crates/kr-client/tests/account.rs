@@ -62,6 +62,7 @@ fn a_request_names_the_fixed_origin_and_exactly_its_parameters() {
         (Client::Mobile, Redirect::AppLink),
         (Client::Mobile, Redirect::PrivateUse),
         (Client::Desktop, Redirect::Loopback),
+        (Client::Host, Redirect::Loopback),
     ] {
         let request = AuthorisationRequest::new(client, redirect).expect("a request");
         let url = Url::parse(&request.url()).expect("an address");
@@ -126,6 +127,35 @@ fn a_redirect_another_client_registered_is_refused() {
     assert!(AuthorisationRequest::new(Client::Mobile, Redirect::Loopback).is_err());
     assert!(AuthorisationRequest::new(Client::Desktop, Redirect::AppLink).is_err());
     assert!(AuthorisationRequest::new(Client::Desktop, Redirect::PrivateUse).is_err());
+    assert!(AuthorisationRequest::new(Client::Host, Redirect::AppLink).is_err());
+    assert!(AuthorisationRequest::new(Client::Host, Redirect::PrivateUse).is_err());
+}
+
+/// The three registered clients, each by the identifier the service registered, and no other
+/// identifier names one.
+#[test]
+fn each_registered_client_is_named_by_its_own_identifier_alone() {
+    let named = [
+        (Client::Mobile, "kalareach-mobile"),
+        (Client::Desktop, "kalareach-desktop"),
+        (Client::Host, "kalareach-host"),
+    ];
+    for (client, id) in named {
+        assert_eq!(client.id(), id);
+        assert_eq!(Client::from_id(id), Some(client));
+    }
+    for other in [
+        "",
+        "kalareach",
+        "kalareach-hosts",
+        "KALAREACH-HOST",
+        "kalareach-host ",
+    ] {
+        assert_eq!(Client::from_id(other), None, "{other:?}");
+    }
+    assert!(Client::Host.owns(Redirect::Loopback));
+    assert!(!Client::Host.owns(Redirect::AppLink));
+    assert!(!Client::Host.owns(Redirect::PrivateUse));
 }
 
 /* ---- The answer ---------------------------------------------------------------------------- */
@@ -550,6 +580,7 @@ async fn a_good_exchange_is_issued_and_sends_the_form_the_service_redeems() {
     for (client, redirect) in [
         (Client::Mobile, Redirect::PrivateUse),
         (Client::Desktop, Redirect::Loopback),
+        (Client::Host, Redirect::Loopback),
     ] {
         let grant = granted(client, redirect);
         let http = Scripted::answering(vec![(200, token_answer(&claims(client, grant.nonce())))]);
@@ -561,6 +592,10 @@ async fn a_good_exchange_is_issued_and_sends_the_form_the_service_redeems() {
             panic!("a good answer is issued");
         };
         assert_eq!(issued.subject, "account-1");
+        assert_eq!(
+            issued.client, client,
+            "the tokens name the request's client"
+        );
         assert_eq!(issued.expires_in_seconds, 600);
         assert!(issued.scopes.iter().any(|scope| scope == USAGE_SCOPE));
         let seen = http.seen();
@@ -837,6 +872,7 @@ fn stored(client: Client) -> StoredGrant {
             refresh_token: RefreshToken::new("a-refresh-token").expect("a token"),
             scopes: vec!["openid".to_owned(), "voice".to_owned()],
             subject: "account-1".to_owned(),
+            client,
         },
         client,
         "the-sign-in-nonce",
@@ -1066,6 +1102,7 @@ fn issued_for(subject: &str, refresh: &str, scopes: &[&str]) -> IssuedGrant {
         refresh_token: RefreshToken::new(refresh).expect("a token"),
         scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
         subject: subject.to_owned(),
+        client: Client::Desktop,
     }
 }
 
@@ -1219,6 +1256,55 @@ fn expire() {
 
 fn rewind() {
     CLOCK_MS.store(NOW * 1000, Ordering::SeqCst);
+}
+
+/// A kept grant holds the client of the request that made it, whichever client its account signs
+/// in as by default, and its first refresh names that client.
+#[tokio::test]
+async fn a_kept_grant_holds_the_client_of_its_request_and_refreshes_as_it() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for (requested, by_default) in [
+        (Client::Host, Client::Desktop),
+        (Client::Desktop, Client::Host),
+        (Client::Mobile, Client::Desktop),
+    ] {
+        let grant = granted(requested, requested.redirects()[0]);
+        let http = Scripted::answering(vec![
+            (200, token_answer(&claims(requested, grant.nonce()))),
+            (200, refresh_answer(None)),
+        ]);
+        let managed = Arc::new(service(&http, by_default));
+        let Exchanged::Issued(issued) = managed.exchange(&grant).await.expect("an answer") else {
+            panic!("a good answer is issued");
+        };
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = SignedInAccount::new(
+            managed,
+            Arc::clone(&store) as Arc<dyn SecretStore>,
+            by_default,
+        )
+        .with_clock(clock_ms);
+        signed_in
+            .commit(issued, grant.nonce(), || Some(()))
+            .await
+            .expect("a sign-in");
+        let bytes = store
+            .get(&SecretName::new("account/session").expect("a name"))
+            .expect("a read")
+            .expect("a grant");
+        let document: serde_json::Value = serde_json::from_slice(bytes.expose()).expect("json");
+        assert_eq!(document["clientId"], requested.id());
+
+        expire();
+        signed_in.token("voice").await.expect("a token");
+        let seen = http.seen();
+        assert_eq!(seen.len(), 2, "the exchange, then one refresh");
+        let refresh = form_fields(&seen[1].2);
+        assert_eq!(refresh["grant_type"], "refresh_token");
+        assert_eq!(refresh["client_id"], requested.id());
+        rewind();
+    }
 }
 
 /// An expired token is refreshed once, and the rotation is kept before the token is handed out.
