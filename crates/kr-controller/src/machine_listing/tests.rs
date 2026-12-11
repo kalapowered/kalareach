@@ -128,6 +128,14 @@ struct Account {
     offers: Mutex<Option<bool>>,
     /// The sign-ins the host owes the service an ending for, beside the one it holds.
     owed: Mutex<Vec<String>>,
+    /// Where the next token waits for the case before it reads the sign-in the host holds.
+    gate: Mutex<Option<Arc<TokenGate>>>,
+}
+
+/// Where a token waits until the case lets it go.
+struct TokenGate {
+    reached: watch::Sender<bool>,
+    release: Notify,
 }
 
 impl Account {
@@ -139,7 +147,19 @@ impl Account {
             tokens: AtomicUsize::new(0),
             offers: Mutex::new(Some(true)),
             owed: Mutex::default(),
+            gate: Mutex::default(),
         }
+    }
+
+    /// The next token waits for the case before it reads the sign-in. The receiver says that the
+    /// token has reached the wait, and the gate lets it go.
+    fn holds_the_next_token(&self) -> (watch::Receiver<bool>, Arc<TokenGate>) {
+        let gate = Arc::new(TokenGate {
+            reached: watch::channel(false).0,
+            release: Notify::new(),
+        });
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
+        (gate.reached.subscribe(), gate)
     }
 
     /// The service has not acknowledged the ending of the sign-in named `sign_in`.
@@ -184,6 +204,15 @@ impl SignIn for Account {
     fn token<'a>(&'a self, _origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {
         Box::pin(async move {
             self.tokens.fetch_add(1, Ordering::SeqCst);
+            let gate = self
+                .gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(gate) = gate {
+                gate.reached.send_replace(true);
+                within("the held token", gate.release.notified()).await;
+            }
             if let Some(error) = self
                 .refusals
                 .lock()
@@ -575,6 +604,35 @@ async fn a_cancelled_try_leaves_what_the_last_answer_was() {
         "the cancelled try of the next sign-in said nothing of it"
     );
     assert_eq!(rig.row("one").last_accepted_ms, accepted);
+}
+
+#[tokio::test]
+async fn an_answer_is_kept_under_the_sign_in_whose_token_carried_the_request() {
+    let rig = rig(vec![Err(refused(
+        ErrorCode::PermissionDenied,
+        Some(SIGN_IN_REQUIRED),
+    ))]);
+    let (mut reached, gate) = rig.account.holds_the_next_token();
+    rig.run();
+    within("the token's wait", reached.wait_for(|reached| *reached))
+        .await
+        .expect("the gate lives");
+    // The sign-in is replaced while the token is awaited, so the token reads the new one.
+    rig.account.signs_in_as("two");
+    gate.release.notify_one();
+    rig.waits(1).await;
+
+    assert_eq!(rig.service.publishes(), 1);
+    let observed = rig.keeper.observed();
+    assert_eq!(observed.sign_in.as_deref(), Some("two"));
+    assert_eq!(observed.last, Some(Answer::SignInRefused));
+    assert_eq!(rig.keeper.row_of("one").expect("reads"), None);
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not confirmed: the service asks for a new sign-in. Sign in again at this computer."
+    );
 }
 
 #[tokio::test]

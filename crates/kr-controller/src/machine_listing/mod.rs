@@ -279,18 +279,27 @@ impl Shared {
     }
 
     /// One try: the token, then the request. Nothing is around either, so nothing can drop a
-    /// refresh half way. `sign_in` is the name of the sign-in the keeper held when it began.
-    async fn try_once(&self, endpoint: EndpointKey, sign_in: Option<String>) -> Answer {
-        let answer = self.ask(endpoint).await;
-        self.note(sign_in, answer);
+    /// refresh half way. `held` is the name of the sign-in the keeper held when it began. An answer
+    /// is kept under the sign-in whose token carried the request, which is another one when the
+    /// sign-in was replaced while the token was awaited; `held` stands for a try that had no token.
+    async fn try_once(&self, endpoint: EndpointKey, held: Option<String>) -> Answer {
+        let (answer, carried) = self.ask(endpoint).await;
+        self.note(carried.or(held), answer);
         answer
     }
 
-    async fn ask(&self, endpoint: EndpointKey) -> Answer {
+    /// The answer of one try, and the name of the sign-in of the token it was made with, when a
+    /// token was had.
+    async fn ask(&self, endpoint: EndpointKey) -> (Answer, Option<String>) {
         let token = match self.account.token(&self.origin).await {
             Ok(token) => token,
-            Err(error) => return self.after_no_token(&error).await,
+            Err(error) => return (self.after_no_token(&error).await, None),
         };
+        let answer = self.publish_with(&token, endpoint).await;
+        (answer, Some(token.generation))
+    }
+
+    async fn publish_with(&self, token: &TokenOfAccount, endpoint: EndpointKey) -> Answer {
         let Ok(request) = PublishRequest::new(&token.account_id, endpoint, platform()) else {
             return Answer::Failed;
         };
