@@ -36,7 +36,7 @@ use kr_protocol::ids::{BuildId, GrantId, RequestId, SessionId};
 use kr_protocol::input::{InputAcquireParams, InputContent, InputReleaseParams, InputWriteParams};
 use kr_protocol::local::LocalBuild;
 use kr_protocol::method::{Method, MethodVersion};
-use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
+use kr_protocol::recovery::{EventStream, EventsSnapshotParams, EventsSubscribeParams};
 use kr_protocol::root::{ShellLaunchResult, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult};
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable, U64};
 use kr_protocol::session::{
@@ -195,8 +195,15 @@ pub(super) async fn run(
                     // Nothing is attached yet, so nothing is controlled and nothing is written.
                     Some(Command::Input(input, answer)) => {
                         let _ = answer.send(match input {
-                            Input::Take { number } => {
-                                lease.request(number, true);
+                            Input::Take {
+                                number,
+                                only_if_free,
+                            } => {
+                                if only_if_free {
+                                    lease.request_if_free(number);
+                                } else {
+                                    lease.request(number, true);
+                                }
                                 window.drop_queued_restore();
                                 Ok(())
                             }
@@ -1010,12 +1017,32 @@ impl View {
         while let Some(owed) = self.lease.owed() {
             let request_id = self.next_id();
             let sent = match owed {
+                Owed::ReadLease => {
+                    // The lease as the session holds it now, on this view's own link: a take that goes only
+                    // where the lease is free quotes the epoch of this read.
+                    let params = EventsSnapshotParams {
+                        session_id: self.session_id,
+                        agent_resources_from: Nullable::null(),
+                    };
+                    let Ok(params) = ParamsValue::from_typed(&params) else {
+                        return Some(Ending::ended("This view's request could not be written."));
+                    };
+                    let request = Request {
+                        request_id,
+                        method: Method::EventsSnapshot.into(),
+                        method_version: MethodVersion::V1,
+                        params,
+                    };
+                    self.wire.send(&ControlFrame::Request(request)).await
+                }
                 Owed::Acquire => {
-                    // An immediate takeover: whoever holds the lease loses it, without being asked.
+                    // Without an expected epoch, an immediate takeover: whoever holds the lease loses it,
+                    // without being asked. A take that read the lease free quotes the epoch it read, and the
+                    // session refuses it where a holder has come in since.
                     let params = InputAcquireParams {
                         session_id: self.session_id,
                         attachment_id: self.attachment.attachment_id,
-                        expected_epoch: Nullable::null(),
+                        expected_epoch: Nullable(self.lease.expected_epoch()),
                     };
                     self.mutation(request_id, Method::InputAcquire, &params)
                         .await
@@ -1048,8 +1075,16 @@ impl View {
     /// and returns how the loop ended when writing it lost the link.
     async fn input(&mut self, input: Input, taken: Taken) -> Option<Ending> {
         match input {
-            Input::Take { number } => {
-                if self.lease.request(number, true) {
+            Input::Take {
+                number,
+                only_if_free,
+            } => {
+                let changed = if only_if_free {
+                    self.lease.request_if_free(number)
+                } else {
+                    self.lease.request(number, true)
+                };
+                if changed {
                     self.control_changed();
                 }
                 self.window.drop_queued_restore();

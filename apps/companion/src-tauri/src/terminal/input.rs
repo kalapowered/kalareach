@@ -29,6 +29,7 @@ use kr_protocol::envelope::ParamsValue;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::ids::{InputLeaseEpoch, InputSequence, RequestId};
 use kr_protocol::input::InputAcquireResult;
+use kr_protocol::recovery::EventsSnapshotResult;
 use serde::Deserialize;
 
 use super::keys::{
@@ -90,6 +91,11 @@ pub enum Input {
     Take {
         /// The page's number for this request.
         number: u64,
+        /// Whether the take goes only where the session's lease is free as this view reads it on its
+        /// own link: the acquire then quotes the epoch of that read, and a holder in the read, or one
+        /// that came in since, ends the take. Left out, the take is an immediate takeover.
+        #[serde(default)]
+        only_if_free: bool,
     },
     /// Give control back, as the page's control request `number`.
     Release {
@@ -295,6 +301,8 @@ struct Held {
 /// A call the lease owes the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owed {
+    /// Read the session's lease, which a take that goes only where it is free waits for.
+    ReadLease,
     /// Ask for the lease.
     Acquire,
     /// Give back the lease at this epoch.
@@ -324,6 +332,12 @@ pub struct Lease {
     held: Option<Held>,
     /// The acquire in flight.
     acquiring: Option<RequestId>,
+    /// Whether the take in force goes only where the session's lease is free as this view reads it.
+    only_if_free: bool,
+    /// The read of the lease in flight, which such a take waits for.
+    reading: Option<RequestId>,
+    /// The epoch of the lease as that read showed it free: the acquire quotes it.
+    expected: Option<InputLeaseEpoch>,
     /// Leases the view holds and has to give back, oldest first.
     owed: VecDeque<InputLeaseEpoch>,
     /// The releases in flight. Their answers change nothing: a release the session refuses is of a
@@ -345,6 +359,8 @@ impl Lease {
         }
         self.asked = number;
         self.wanted = take;
+        self.only_if_free = false;
+        self.expected = None;
         self.ended = None;
         if !take && let Some(held) = self.held.take() {
             self.owed.push_back(held.epoch);
@@ -352,18 +368,43 @@ impl Lease {
         true
     }
 
+    /// The page's take `number`, made only where the session's lease is free as this view reads it:
+    /// the view reads the lease first, and the acquire quotes the epoch of that read, so that a
+    /// holder that came in since makes the session refuse it. Returns whether control changed.
+    pub fn request_if_free(&mut self, number: u64) -> bool {
+        let changed = self.request(number, true);
+        if changed {
+            self.only_if_free = true;
+        }
+        changed
+    }
+
     /// The next call the lease owes the session, if any: leases to give back first, then the one
-    /// acquire a take needs.
+    /// acquire a take needs, after the read of the lease that a take only where it is free needs.
     pub fn owed(&mut self) -> Option<Owed> {
         if let Some(epoch) = self.owed.pop_front() {
             return Some(Owed::Release(epoch));
         }
-        (self.wanted && self.held.is_none() && self.acquiring.is_none()).then_some(Owed::Acquire)
+        if !(self.wanted && self.held.is_none() && self.acquiring.is_none()) {
+            return None;
+        }
+        if self.only_if_free && self.expected.is_none() {
+            return self.reading.is_none().then_some(Owed::ReadLease);
+        }
+        Some(Owed::Acquire)
+    }
+
+    /// The epoch the next acquire quotes: the one that a take only where the lease is free read
+    /// free, and none for any other take.
+    #[must_use]
+    pub const fn expected_epoch(&self) -> Option<InputLeaseEpoch> {
+        self.expected
     }
 
     /// The view sent the call `owed` handed it, under `request`.
     pub fn sent(&mut self, call: Owed, request: RequestId) {
         match call {
+            Owed::ReadLease => self.reading = Some(request),
             Owed::Acquire => self.acquiring = Some(request),
             Owed::Release(_) => {
                 self.releasing.insert(request);
@@ -375,6 +416,7 @@ impl Lease {
     #[must_use]
     pub fn owns(&self, request: RequestId) -> bool {
         self.acquiring == Some(request)
+            || self.reading == Some(request)
             || self.releasing.contains(&request)
             || self.writes.contains_key(&request)
     }
@@ -385,8 +427,13 @@ impl Lease {
         request: RequestId,
         outcome: Result<ParamsValue, ProtocolError>,
     ) -> bool {
+        if self.reading == Some(request) {
+            self.reading = None;
+            return self.read(outcome);
+        }
         if self.acquiring == Some(request) {
             self.acquiring = None;
+            self.expected = None;
             return self.acquired(outcome);
         }
         if self.releasing.remove(&request) {
@@ -425,9 +472,30 @@ impl Lease {
                     false
                 }
             }
-            Ok(Err(_)) => self.refused(
-                "This view cannot take control: the session's answer could not be read.".to_owned(),
-            ),
+            Ok(Err(_)) => self.refused(UNREAD_TAKE.to_owned()),
+            Err(refusal) => self.refused(refused_take(&refusal)),
+        }
+    }
+
+    /// The session answered the read of its lease that a take only where it is free waits for. A
+    /// lease with no holder lets the acquire go, quoting the epoch read; a holder in the read ends
+    /// the take with no acquire, in the words of the session's refusal of a stale epoch. Returns
+    /// whether control changed.
+    fn read(&mut self, outcome: Result<ParamsValue, ProtocolError>) -> bool {
+        if !(self.wanted && self.only_if_free && self.held.is_none()) {
+            // The take this read was made for is gone, or no longer asks for it.
+            return false;
+        }
+        match outcome.map(|value| value.to_typed::<EventsSnapshotResult>()) {
+            Ok(Ok(snapshot)) if snapshot.lease.holder.0.is_none() => {
+                self.expected = Some(snapshot.lease.epoch);
+                false
+            }
+            Ok(Ok(_)) => self.refused(refused_take(&ProtocolError::new(
+                ErrorCode::LeaseLost,
+                LEASE_MOVED_ON,
+            ))),
+            Ok(Err(_)) => self.refused(UNREAD_TAKE.to_owned()),
             Err(refusal) => self.refused(refused_take(&refusal)),
         }
     }
@@ -523,6 +591,13 @@ impl Lease {
         }
     }
 }
+
+/// What the take says when the session's answer to it, or to the read of its lease, cannot be read.
+const UNREAD_TAKE: &str = "This view cannot take control: the session's answer could not be read.";
+
+/// The words of the session's refusal of an acquire that quotes an epoch that has moved on, which a
+/// take ends in too where its read of the lease shows a holder.
+const LEASE_MOVED_ON: &str = "the input lease has moved on";
 
 /// Why a take was refused, in words for the person.
 fn refused_take(refusal: &ProtocolError) -> String {
@@ -660,7 +735,22 @@ mod tests {
         let read = |value: serde_json::Value| serde_json::from_value::<Input>(value);
         assert_eq!(
             read(serde_json::json!({"kind": "take", "number": 3})).expect("a take"),
-            Input::Take { number: 3 }
+            Input::Take {
+                number: 3,
+                only_if_free: false
+            }
+        );
+        assert_eq!(
+            read(serde_json::json!({"kind": "take", "number": 3, "only_if_free": true}))
+                .expect("a take only where the lease is free"),
+            Input::Take {
+                number: 3,
+                only_if_free: true
+            }
+        );
+        assert!(
+            read(serde_json::json!({"kind": "take", "number": 3, "only_if_free": 1})).is_err(),
+            "the condition is a flag"
         );
         assert!(
             read(serde_json::json!({"kind": "take", "number": 3, "view": "1"})).is_err(),
@@ -875,5 +965,198 @@ mod tests {
         assert!(lease.request(2, true));
         assert_eq!(lease.control().ended, None);
         assert_eq!(lease.owed(), Some(Owed::Acquire));
+    }
+
+    /// The session's snapshot as a take only where the lease is free reads it: the lease at `epoch`,
+    /// held by another attachment when `held`.
+    fn snapshot(epoch: u64, held: bool) -> Result<ParamsValue, ProtocolError> {
+        use kr_protocol::attachment::GeometryState;
+        use kr_protocol::ids::{
+            AttachmentId, EnvironmentId, GeometryEpoch, SessionEpoch, SessionId,
+        };
+        use kr_protocol::projection::{AgentInstanceList, AgentResourceSnapshot};
+        use kr_protocol::scalars::TimestampMs;
+        use kr_protocol::session::{
+            Dimensions, DisplayNumber, SessionState, SessionSummary, ShellMode,
+        };
+
+        Ok(ParamsValue::from_typed(&EventsSnapshotResult {
+            cursor: U64::new(40),
+            session: SessionSummary {
+                session_id: SessionId::new(kr_ipc::new_uuid()),
+                session_epoch: SessionEpoch::V1,
+                environment_id: EnvironmentId::new(kr_ipc::new_uuid()),
+                display_number: DisplayNumber::new(1),
+                state: SessionState::Live,
+                shell_mode: ShellMode::Managed,
+                shell_path: "/bin/zsh".to_owned(),
+                cwd: "/tmp".to_owned(),
+                worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+                desktop: kr_protocol::identity::DesktopBinding::none(),
+                created_at_ms: TimestampMs::new(1),
+                dimensions: Dimensions::new(80, 24),
+                attachment_count: U64::ZERO,
+                application_state: Nullable::null(),
+                root_process: Nullable::null(),
+                closure: Nullable::null(),
+                environment_sources: None,
+                root: None,
+                application: None,
+            },
+            geometry: GeometryState {
+                owner: Nullable::null(),
+                epoch: GeometryEpoch::new(1),
+                dimensions: Dimensions::new(80, 24),
+            },
+            lease: InputLeaseState {
+                epoch: InputLeaseEpoch::new(epoch),
+                holder: if held {
+                    Nullable::some(AttachmentId::new(kr_ipc::new_uuid()))
+                } else {
+                    Nullable::null()
+                },
+                connection_id: Nullable::null(),
+                next_sequence: InputSequence::new(0),
+            },
+            attachments: Vec::new(),
+            oldest_retained_cursor: U64::ZERO,
+            taken_at_ms: TimestampMs::new(2),
+            agent_resources: AgentResourceSnapshot {
+                snapshot_id: U64::new(1),
+                stream_generation: U64::new(1),
+                cursor: U64::new(9),
+                resources: Vec::new(),
+                continue_after: Nullable::null(),
+            },
+            agent_instances: AgentInstanceList {
+                sequence: U64::new(1),
+                instances: Vec::new(),
+            },
+        })
+        .expect("an answer"))
+    }
+
+    /// A take with no condition owes the one acquire as before: it reads nothing and quotes nothing.
+    #[test]
+    fn a_take_with_no_condition_owes_an_acquire_that_quotes_no_epoch() {
+        let mut lease = Lease::default();
+        assert!(lease.request(1, true));
+        assert_eq!(lease.owed(), Some(Owed::Acquire));
+        assert_eq!(lease.expected_epoch(), None);
+    }
+
+    /// A take only where the lease is free reads the lease first, and its acquire quotes the epoch
+    /// that read showed.
+    #[test]
+    fn a_take_only_where_the_lease_is_free_quotes_the_epoch_it_read() {
+        let mut lease = Lease::default();
+        assert!(lease.request_if_free(1));
+        assert_eq!(lease.control().state, ControlState::Taking);
+        assert_eq!(lease.owed(), Some(Owed::ReadLease));
+        lease.sent(Owed::ReadLease, RequestId::new(10));
+        assert_eq!(lease.owed(), None, "one read in flight at a time");
+        assert!(lease.owns(RequestId::new(10)));
+        assert!(
+            !lease.answered(RequestId::new(10), snapshot(7, false)),
+            "a free lease changes nothing yet"
+        );
+        assert_eq!(lease.owed(), Some(Owed::Acquire));
+        assert_eq!(lease.expected_epoch(), Some(InputLeaseEpoch::new(7)));
+        lease.sent(Owed::Acquire, RequestId::new(11));
+        assert!(lease.answered(RequestId::new(11), acquired(8)));
+        assert_eq!(lease.control().state, ControlState::Controlling);
+        assert_eq!(lease.expected_epoch(), None, "quoted once");
+        assert_eq!(lease.owed(), None);
+    }
+
+    /// A holder in the read ends the take with no acquire, in the words of the session's refusal of
+    /// a stale epoch.
+    #[test]
+    fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_shows_a_holder() {
+        let mut lease = Lease::default();
+        assert!(lease.request_if_free(1));
+        assert_eq!(lease.owed(), Some(Owed::ReadLease));
+        lease.sent(Owed::ReadLease, RequestId::new(10));
+        assert!(lease.answered(RequestId::new(10), snapshot(7, true)));
+        let control = lease.control();
+        assert_eq!(control.state, ControlState::Watching);
+        assert_eq!(
+            control.ended.as_deref(),
+            Some("This view cannot take control: the input lease has moved on")
+        );
+        assert_eq!(lease.owed(), None, "no acquire, and no second read");
+        assert_eq!(lease.expected_epoch(), None);
+        assert!(lease.request(2, true), "the person's own take still goes");
+        assert_eq!(lease.owed(), Some(Owed::Acquire));
+        assert_eq!(lease.expected_epoch(), None, "an immediate takeover");
+    }
+
+    /// The session refuses the acquire that quotes an epoch that has moved on: the take is refused,
+    /// in the session's words, and is not asked again by itself.
+    #[test]
+    fn the_session_refusing_the_epoch_ends_the_take_as_a_refused_take() {
+        let mut lease = Lease::default();
+        assert!(lease.request_if_free(1));
+        lease.owed();
+        lease.sent(Owed::ReadLease, RequestId::new(10));
+        assert!(!lease.answered(RequestId::new(10), snapshot(7, false)));
+        assert_eq!(lease.owed(), Some(Owed::Acquire));
+        lease.sent(Owed::Acquire, RequestId::new(11));
+        assert!(lease.answered(
+            RequestId::new(11),
+            Err(ProtocolError::new(
+                ErrorCode::LeaseLost,
+                "the input lease has moved on"
+            ))
+        ));
+        let control = lease.control();
+        assert_eq!(control.state, ControlState::Watching);
+        assert_eq!(
+            control.ended.as_deref(),
+            Some("This view cannot take control: the input lease has moved on")
+        );
+        assert_eq!(lease.owed(), None);
+        assert_eq!(lease.expected_epoch(), None);
+    }
+
+    /// A read the session refuses, or answers in a form this view cannot read, ends the take with no
+    /// acquire.
+    #[test]
+    fn a_read_the_session_refuses_or_garbles_ends_the_take_with_no_acquire() {
+        let mut lease = Lease::default();
+        assert!(lease.request_if_free(1));
+        lease.owed();
+        lease.sent(Owed::ReadLease, RequestId::new(10));
+        assert!(lease.answered(RequestId::new(10), refusal(ErrorCode::PermissionDenied)));
+        assert_eq!(
+            lease.control().ended.as_deref(),
+            Some("This view cannot take control: no")
+        );
+        assert_eq!(lease.owed(), None);
+        assert!(lease.request_if_free(2));
+        lease.owed();
+        lease.sent(Owed::ReadLease, RequestId::new(11));
+        assert!(lease.answered(RequestId::new(11), written()));
+        assert_eq!(
+            lease.control().ended.as_deref(),
+            Some("This view cannot take control: the session's answer could not be read.")
+        );
+        assert_eq!(lease.owed(), None);
+    }
+
+    /// A read that answers after the take it was made for was given back, or was followed by the
+    /// person's own immediate take, changes nothing and quotes nothing.
+    #[test]
+    fn a_read_that_answers_after_its_take_is_gone_changes_nothing() {
+        let mut lease = Lease::default();
+        assert!(lease.request_if_free(1));
+        lease.owed();
+        lease.sent(Owed::ReadLease, RequestId::new(10));
+        assert!(lease.request(2, false));
+        assert!(!lease.answered(RequestId::new(10), snapshot(7, true)));
+        assert_eq!(lease.control().ended, None);
+        assert!(lease.request(3, true));
+        assert_eq!(lease.owed(), Some(Owed::Acquire));
+        assert_eq!(lease.expected_epoch(), None, "an immediate takeover");
     }
 }

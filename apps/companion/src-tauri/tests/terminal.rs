@@ -25,7 +25,9 @@ use kr_protocol::projection::{
     PROJECTION_DELTA_EVENT, PROJECTION_RESET_EVENT, PROJECTION_ROWS_EVENT,
     PROJECTION_SNAPSHOT_EVENT, ProjectionResetReason,
 };
-use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
+use kr_protocol::recovery::{
+    EventStream, EventsSnapshotParams, EventsSnapshotResult, EventsSubscribeParams,
+};
 use kr_protocol::session::Dimensions;
 use scripted_worker::{
     CallKind, Challenge, FirstRow, Frame, Keys, Link, Mouse, Negotiated, ScriptedWorker, Stated,
@@ -2318,6 +2320,16 @@ impl Page {
             .expect("the take is taken");
     }
 
+    /// Takes control of `view` as the page's control request `number`, only where the session's
+    /// lease is free as the view reads it.
+    fn take_if_free(&self, view: &str, number: u64) {
+        self.input(
+            view,
+            json!({"kind": "take", "number": number, "only_if_free": true}),
+        )
+        .expect("the take is taken");
+    }
+
     /// Gives control of `view` back as the page's control request `number`.
     fn release(&self, view: &str, number: u64) {
         self.input(view, json!({"kind": "release", "number": number}))
@@ -2461,6 +2473,176 @@ async fn taking_control_acquires_once() {
         link.quiet_for(QUIET).await,
         "and nothing more once it is held"
     );
+}
+
+/// The session's snapshot as the worker answers a read of it, showing `lease` as the lease: the
+/// member that a take only where the lease is free takes from it.
+fn snapshot_of(worker: &ScriptedWorker, lease: &WorkerLease) -> EventsSnapshotResult {
+    use kr_protocol::ids::{GeometryEpoch, InputLeaseEpoch, InputSequence};
+    use kr_protocol::scalars::{Nullable, TimestampMs, U64};
+    use kr_protocol::session::{DisplayNumber, SessionState, SessionSummary, ShellMode};
+
+    EventsSnapshotResult {
+        cursor: U64::new(40),
+        session: SessionSummary {
+            session_id: worker.session_id,
+            session_epoch: worker.descriptor.session_epoch,
+            environment_id: worker.descriptor.environment_id,
+            display_number: DisplayNumber::new(1),
+            state: SessionState::Live,
+            shell_mode: ShellMode::Managed,
+            shell_path: "/bin/zsh".to_owned(),
+            cwd: "/tmp".to_owned(),
+            worker_profile: kr_protocol::identity::WorkerProfile::HeadlessUser,
+            desktop: kr_protocol::identity::DesktopBinding::none(),
+            created_at_ms: TimestampMs::new(1),
+            dimensions: Dimensions::new(80, 24),
+            attachment_count: U64::ZERO,
+            application_state: Nullable::null(),
+            root_process: Nullable::null(),
+            closure: Nullable::null(),
+            environment_sources: None,
+            root: None,
+            application: None,
+        },
+        geometry: kr_protocol::attachment::GeometryState {
+            owner: Nullable::null(),
+            epoch: GeometryEpoch::new(1),
+            dimensions: Dimensions::new(80, 24),
+        },
+        lease: kr_protocol::input::InputLeaseState {
+            epoch: InputLeaseEpoch::new(lease.epoch),
+            holder: Nullable(lease.holder),
+            connection_id: Nullable(lease.connection),
+            next_sequence: InputSequence::new(lease.next),
+        },
+        attachments: Vec::new(),
+        oldest_retained_cursor: U64::ZERO,
+        taken_at_ms: TimestampMs::new(2),
+        agent_resources: kr_protocol::projection::AgentResourceSnapshot {
+            snapshot_id: U64::new(1),
+            stream_generation: U64::new(1),
+            cursor: U64::new(9),
+            resources: Vec::new(),
+            continue_after: Nullable::null(),
+        },
+        agent_instances: kr_protocol::projection::AgentInstanceList {
+            sequence: U64::new(1),
+            instances: Vec::new(),
+        },
+    }
+}
+
+/// KR-REQ-13.18: a take only where the lease is free reads the lease on the view's own link first, and
+/// sends its one acquire with the epoch that read showed; the session grants it, and the page is told
+/// that the view controls the program.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_only_where_the_lease_is_free_quotes_the_epoch_it_read() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page_view = Page::new(worker.paths());
+    let (view, mut link) = panned(&page_view, &mut worker, 3, &reporting(Mouse::Sgr)).await;
+    page_view.take_if_free(&view, 1);
+    let taking = page_view
+        .newest(3, |state| control(state) == (1, "taking".to_owned()))
+        .await;
+    assert_eq!(taking["state"], "showing", "the screen goes on showing");
+    let read = link.expect(Method::EventsSnapshot).await;
+    assert_eq!(read.kind, CallKind::Request, "a read, not a mutation");
+    let asked_read: EventsSnapshotParams = read.params();
+    assert_eq!(asked_read.session_id, worker.session_id);
+    assert_eq!(
+        asked_read.agent_resources_from.0, None,
+        "the first page only"
+    );
+    assert!(
+        link.quiet_for(QUIET).await,
+        "no acquire before the read is answered"
+    );
+    let mut lease = WorkerLease::at(4);
+    link.answer(&read, &snapshot_of(&worker, &lease)).await;
+    let acquire = link.expect(Method::InputAcquire).await;
+    assert_eq!(acquire.kind, CallKind::Mutation);
+    let asked: InputAcquireParams = acquire.params();
+    assert_eq!(
+        asked.expected_epoch.0.map(|epoch| epoch.get()),
+        Some(4),
+        "the epoch the read showed"
+    );
+    lease.answer(&mut link, &acquire).await;
+    let held = page_view
+        .newest(3, |state| control(state) == (1, "controlling".to_owned()))
+        .await;
+    assert_eq!(held["control"]["ended"], Value::Null);
+    assert_eq!(lease.holder, Some(asked.attachment_id));
+    assert!(
+        link.quiet_for(QUIET).await,
+        "and nothing more once it is held"
+    );
+}
+
+/// KR-REQ-13.18: a holder in the view's read ends a take only where the lease is free with no acquire
+/// at all, in the words of the session's refusal of a stale epoch; the person's own take, which names
+/// no condition, still takes the input from that holder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_shows_a_holder() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page_view = Page::new(worker.paths());
+    let (view, mut link) = panned(&page_view, &mut worker, 3, &reporting(Mouse::Sgr)).await;
+    let mut lease = WorkerLease::at(4);
+    lease.taken_over();
+    page_view.take_if_free(&view, 1);
+    let read = link.expect(Method::EventsSnapshot).await;
+    link.answer(&read, &snapshot_of(&worker, &lease)).await;
+    let refused = page_view
+        .newest(3, |state| {
+            control(state) == (1, "watching".to_owned()) && !state["control"]["ended"].is_null()
+        })
+        .await;
+    assert_eq!(
+        refused["control"]["ended"],
+        "This view cannot take control: the input lease has moved on"
+    );
+    assert!(
+        link.quiet_for(QUIET).await,
+        "no acquire, and no second read"
+    );
+    page_view.take(&view, 2);
+    let acquire = link.expect(Method::InputAcquire).await;
+    let asked: InputAcquireParams = acquire.params();
+    assert_eq!(asked.expected_epoch.0, None, "an immediate takeover");
+    lease.answer(&mut link, &acquire).await;
+    page_view
+        .newest(3, |state| control(state) == (2, "controlling".to_owned()))
+        .await;
+}
+
+/// KR-REQ-13.18: a holder that comes in after the view's read makes the session refuse the acquire
+/// that quotes the epoch the read showed, and the page is told that the take was refused, in the
+/// session's words; nothing is asked again by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holder_that_comes_in_after_the_read_makes_the_session_refuse_the_take() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page_view = Page::new(worker.paths());
+    let (view, mut link) = panned(&page_view, &mut worker, 3, &reporting(Mouse::Sgr)).await;
+    let mut lease = WorkerLease::at(4);
+    page_view.take_if_free(&view, 1);
+    let read = link.expect(Method::EventsSnapshot).await;
+    link.answer(&read, &snapshot_of(&worker, &lease)).await;
+    let acquire = link.expect(Method::InputAcquire).await;
+    // Another view takes the input before the session handles the acquire.
+    lease.taken_over();
+    lease.answer(&mut link, &acquire).await;
+    let refused = page_view
+        .newest(3, |state| {
+            control(state) == (1, "watching".to_owned()) && !state["control"]["ended"].is_null()
+        })
+        .await;
+    assert_eq!(
+        refused["control"]["ended"], "This view cannot take control: the lease has moved on",
+        "the scripted session's words for a stale epoch"
+    );
+    assert!(lease.holder.is_some(), "the other view still holds it");
+    assert!(link.quiet_for(QUIET).await, "nothing is asked again");
 }
 
 /// KR-REQ-08.76, KR-REQ-13.18: a wheel turn at a canonical cell is one wheel event there, never an
