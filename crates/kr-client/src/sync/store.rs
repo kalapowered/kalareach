@@ -87,6 +87,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SyncObject;
 use crate::drafts::DraftStore;
+use crate::error::{Evidence, Known};
 use crate::retry::UserAction;
 use crate::services::{SyncPosition, SyncRecoveryId, names_no_recovery};
 use crate::shown::{IoFault, Shown};
@@ -1178,6 +1179,41 @@ impl SyncError {
             // answer to the call that is out rather than another one beside it.
             Self::InFlight { .. } => ErrorCode::OutcomeUnknown,
             Self::Client(error) => error.code(),
+        }
+    }
+
+    /// What is known of the request that failed with this error, from the error alone.
+    ///
+    /// The one sort of these failures by what is known, which the settings commands tell a person.
+    /// It names every variant and has no arm for the rest, so a new variant does not compile until
+    /// it has a value. Only the refusals that the store gives from what it already holds, before
+    /// anything is sent, are [`Known::NotSent`]: an object too large to encode, and production
+    /// that privacy mode fences. A failure of the client has the value its error gives where its
+    /// stage is lost. Every other failure may come at or after a send, and the store also raises
+    /// two of them after the service answered, when it settles the answer (a dispatch of another
+    /// request, and a draft where a settings object belongs), so the stage is not known: they
+    /// are [`Known::Unknown`].
+    #[must_use]
+    pub fn known(&self) -> Known {
+        match self {
+            Self::TooLarge { .. } | Self::Fenced { .. } => Known::NotSent,
+            Self::Client(error) => error.known(Evidence::Unplaced),
+            Self::Storage { .. }
+            | Self::Unknown { .. }
+            | Self::Corrupt { .. }
+            | Self::NotThatObject { .. }
+            | Self::AlreadyDispatched { .. }
+            | Self::InFlight { .. }
+            | Self::OtherRequest { .. }
+            | Self::DraftElsewhere { .. }
+            | Self::LateResult { .. }
+            | Self::StaleCheckpoint { .. }
+            | Self::NotAWrite { .. }
+            | Self::ForkedHistory { .. }
+            | Self::UnfollowedHistory { .. }
+            | Self::SignedBeforeCutoff { .. }
+            | Self::Encoding(_)
+            | Self::Crypto(_) => Known::Unknown,
         }
     }
 
@@ -3926,5 +3962,105 @@ mod tests {
             "a dispatch that has ended is a request this device may ask about"
         );
         drop(inherited);
+    }
+
+    /// Every failure of the store has a value of what is known of the request, with no arm for the
+    /// rest: only what the store refuses from what it holds, before anything is sent, is not sent,
+    /// and the failures it raises after a service answered, or cannot place, are unknown.
+    #[test]
+    fn every_failure_of_the_store_says_what_is_known_of_the_request() {
+        let object_id = SyncObjectId::new(Uuid::from_bytes([0x11; 16]));
+        let work_id = Uuid::from_bytes([0x44; 16]);
+        let said = || Shown::said("a reason");
+        let removal = SyncPosition {
+            write_sequence: 3,
+            revision: Nullable::null(),
+            recovery: Nullable::null(),
+        };
+        for (error, known) in [
+            (SyncError::TooLarge { len: 9, limit: 8 }, Known::NotSent),
+            (SyncError::Fenced { generation: 2 }, Known::NotSent),
+            (
+                SyncError::Client(Box::new(crate::ClientError::Withheld)),
+                Known::NotSent,
+            ),
+            (
+                SyncError::Client(Box::new(crate::ClientError::ConnectionEnded)),
+                Known::Unknown,
+            ),
+            // The two that the store raises after the service answered, as it settles the answer.
+            (
+                SyncError::OtherRequest {
+                    holding: work_id,
+                    wanted: work_id,
+                },
+                Known::Unknown,
+            ),
+            (
+                SyncError::DraftElsewhere { collection: said() },
+                Known::Unknown,
+            ),
+            (
+                SyncError::Storage {
+                    path: said(),
+                    fault: IoFault::from(std::io::Error::other("a fault")),
+                },
+                Known::Unknown,
+            ),
+            (SyncError::Unknown { object_id }, Known::Unknown),
+            (
+                SyncError::Corrupt {
+                    path: said(),
+                    reason: said(),
+                },
+                Known::Unknown,
+            ),
+            (
+                SyncError::NotThatObject {
+                    collection: said(),
+                    found: object_id,
+                    expected: object_id,
+                },
+                Known::Unknown,
+            ),
+            (SyncError::AlreadyDispatched { work_id }, Known::Unknown),
+            (SyncError::InFlight { work_id }, Known::Unknown),
+            (
+                SyncError::LateResult {
+                    produced_under: 1,
+                    current: 2,
+                },
+                Known::Unknown,
+            ),
+            (
+                SyncError::StaleCheckpoint {
+                    object_id,
+                    expected: 4,
+                    found: 3,
+                },
+                Known::Unknown,
+            ),
+            (
+                SyncError::NotAWrite {
+                    object_id,
+                    found: removal,
+                },
+                Known::Unknown,
+            ),
+            (
+                SyncError::ForkedHistory {
+                    object_id,
+                    expected: removal,
+                    found: removal,
+                },
+                Known::Unknown,
+            ),
+            (SyncError::UnfollowedHistory { object_id }, Known::Unknown),
+            (SyncError::SignedBeforeCutoff { object_id }, Known::Unknown),
+            (SyncError::Encoding(said()), Known::Unknown),
+            (SyncError::Crypto(said()), Known::Unknown),
+        ] {
+            assert_eq!(error.known(), known, "{error}");
+        }
     }
 }

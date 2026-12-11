@@ -1681,37 +1681,19 @@ fn installation_id_of(device: &Device) -> String {
 
 /// What a sync failure is to the person.
 pub(super) fn sync_failure(error: SyncError) -> CommandError {
+    // What is known of the request is the library's one account of it, never a map of this file's.
+    let outcome = error.known();
     match error {
         // A failure of the service is told as every refusal of a service is.
-        SyncError::Client(error) => CommandError::from(*error),
+        SyncError::Client(error) => CommandError::from(*error).with_outcome(outcome),
         error => CommandError {
             code: error.code(),
             user_action: error.user_action().as_str().into(),
             message: error.to_string(),
             retry: error.code().retry_category(),
-            outcome: local_sync_outcome(&error),
+            outcome,
             start_again_for: None,
         },
-    }
-}
-
-/// What is known of a request that this device's own sync store refused.
-///
-/// Only a refusal that the store gives from what it holds, before anything is sent, is `NotSent`: an
-/// object too large to encode, a decision for another request's dispatch, a draft where a settings
-/// object belongs, and production that privacy mode fences. The others (a file that could not be
-/// used, a request already dispatched or in flight, an answer that came back late or behind the
-/// service's own record) may come at or after a send, so the stage is not known and they are
-/// `Unknown`, as is every variant that a later release adds.
-fn local_sync_outcome(error: &SyncError) -> kr_client::error::Known {
-    use kr_client::error::Known;
-
-    match error {
-        SyncError::TooLarge { .. }
-        | SyncError::OtherRequest { .. }
-        | SyncError::DraftElsewhere { .. }
-        | SyncError::Fenced { .. } => Known::NotSent,
-        _ => Known::Unknown,
     }
 }
 
@@ -1931,5 +1913,42 @@ mod tests {
             !after.contains("retry") && !after.contains("seconds") && !after.contains("600"),
             "the sentence added names no delay: {after}"
         );
+    }
+
+    /// What a sync failure says of the request is the library's one account of it: a refusal that
+    /// the store gives from what it holds is not sent, the two that it raises after the service
+    /// answered are unknown, and a service's own refusal is a refusal.
+    #[test]
+    fn a_sync_failure_says_what_the_library_knows_of_the_request() {
+        use kr_client::error::Known;
+
+        let work = kr_protocol::scalars::Uuid::from_bytes([7; 16]);
+        for (error, known) in [
+            (SyncError::TooLarge { len: 9, limit: 8 }, Known::NotSent),
+            (SyncError::Fenced { generation: 1 }, Known::NotSent),
+            (
+                SyncError::OtherRequest {
+                    holding: work,
+                    wanted: work,
+                },
+                Known::Unknown,
+            ),
+            (
+                SyncError::DraftElsewhere {
+                    collection: kr_client::shown::Shown::said("a collection"),
+                },
+                Known::Unknown,
+            ),
+            (refused(&[]), Known::Refused),
+            (
+                SyncError::Client(Box::new(kr_client::ClientError::ConnectionEnded)),
+                Known::Unknown,
+            ),
+        ] {
+            let expected = error.known();
+            let told = sync_failure(error);
+            assert_eq!(told.outcome, known, "{told}");
+            assert_eq!(told.outcome, expected);
+        }
     }
 }
