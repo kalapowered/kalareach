@@ -117,8 +117,8 @@ impl Step {
 
 /// What an outcome says, and the commands that go with it. The closing's list is made from the
 /// commands alone: an outcome whose words name commands carries those commands, in the order that
-/// the words name them. The one way to make words that name commands is [`named!`], which makes the
-/// text and the list from the same expressions.
+/// the words name them. The one way to make words that name commands is the `named!` macro, which
+/// makes the text and the list from the same expressions.
 #[derive(Clone, Debug)]
 pub struct Words {
     /// What the step line says after the outcome's word, where it says anything: a step whose own

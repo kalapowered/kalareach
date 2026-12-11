@@ -5723,6 +5723,14 @@ fn a_sign_in_that_ended_without_a_sign_in_ends_the_wait_and_the_run_goes_on() {
 /// What setup says where a sign-in is open and it has no address for it.
 const NO_ADDRESS_WORDS: &str = "A sign-in is open, but setup has no address for it. Run `kr account sign-in` for a new one, then `kr setup` again.";
 
+/// The step's line that carries them: the step's name, its word, and the words.
+fn no_address_line() -> String {
+    format!(
+        "{}: not done yet: {NO_ADDRESS_WORDS}",
+        Step::Account.title()
+    )
+}
+
 #[test]
 fn a_sign_in_that_is_open_with_no_address_is_not_waited_for_in_any_of_its_three_states() {
     let world = World::new();
@@ -5754,10 +5762,9 @@ fn a_sign_in_that_is_open_with_no_address_is_not_waited_for_in_any_of_its_three_
             &mut Record::default(),
         );
         let said = stand.said();
+        let line = no_address_line();
         assert_eq!(
-            said.iter()
-                .filter(|line| line.as_str() == NO_ADDRESS_WORDS)
-                .count(),
+            said.iter().filter(|said| **said == line).count(),
             1,
             "{name}: {said:?}"
         );
@@ -5805,7 +5812,10 @@ fn a_sign_in_that_is_finishing_with_no_address_is_still_waited_for() {
         1,
         "{said:?}"
     );
-    assert!(said.iter().all(|line| line != NO_ADDRESS_WORDS), "{said:?}");
+    assert!(
+        said.iter().all(|line| !line.contains(NO_ADDRESS_WORDS)),
+        "{said:?}"
+    );
 }
 
 #[test]
@@ -6492,34 +6502,42 @@ fn a_device_list_that_cannot_be_read_starts_no_pairing_and_the_step_is_not_done_
 fn a_read_that_failed_shows_what_it_wrote_on_its_errors_where_a_step_says_it_could_not_read() {
     let world = World::new();
     let host = world.with_everything();
-    // The shell's status, an agent's status and the pairing's own read after the start.
+    // The shell's status, an agent's status and the pairing's own read after the start. The agent
+    // beside the one whose status could not be read is connected by this run, so that step is
+    // partly done and its line says only its word: each agent's own line said the rest.
     for (what, command, step, sentence) in [
         (
             "the shell",
             "kr shell install",
             Step::Shell,
-            "nothing was changed",
+            Some("nothing was changed"),
         ),
         (
             "an agent",
             "kr skill install --agent claude-code --scope user",
             Step::Agents,
-            "nothing was changed",
+            None,
         ),
         (
             "the pairing",
             "kr device list",
             Step::Pair,
-            "no pairing was started",
+            Some("no pairing was started"),
         ),
     ] {
         let stand = Stand::new().unreadable_saying(command, "kr: the read was refused\n");
         let results = execute(&host, &asking(), &stand, &mut Record::default());
-        let detail = outcome(&results, step)
-            .detail()
-            .expect("a detail")
-            .to_string();
-        assert!(detail.contains(sentence), "{what}: {detail}");
+        let found = outcome(&results, step);
+        match sentence {
+            Some(sentence) => {
+                let detail = found.detail().expect("a detail").to_string();
+                assert!(detail.contains(sentence), "{what}: {detail}");
+            }
+            None => assert!(
+                matches!(found, Outcome::PartlyDone(_)) && found.detail().is_none(),
+                "{what}: {found:?}"
+            ),
+        }
         let said = stand.said();
         assert_eq!(
             said.iter()
