@@ -7,14 +7,24 @@
 //! what it drops, and which kept rows are the ones this device is already paired with. What the
 //! page is told of a row holds no key and nothing it could build a request from.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use kr_client::pairing::paired::PairedHost;
-use kr_client::services::machines::{ListingId, MAX_MACHINES, MachineList};
+use kr_client::services::ServiceFuture;
+use kr_client::services::account::{MachineRemoval, ManagedAccountService, SignedInAccount};
+use kr_client::services::machines::{
+    ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, OfferedScopes,
+};
+use kr_crypto::kdf::hmac_sha256;
+use kr_crypto::secret::SymmetricKey;
+use kr_protocol::error::ErrorCode;
 use kr_protocol::scalars::{AuthorisationKey, EndpointKey};
+use serde::Serialize;
 
 use crate::device::hosts::mark_of;
+use crate::error::CommandError;
 
 /// The longest word a listed row may give for its platform.
 const MAX_PLATFORM_WORD: usize = 16;
@@ -165,12 +175,289 @@ pub fn guard(list: &MachineList, pairings: &[Pairing]) -> Option<Vec<Kept>> {
     Some(kept)
 }
 
+/// The domain of the keyed digest a listed row is named by.
+const REFERENCE_DOMAIN: &str = "kalareach listed row reference";
+
+/// How many bytes of the digest a reference keeps: 12, shown as 24 hexadecimal characters.
+const REFERENCE_BYTES: usize = 12;
+
+/// A listed row as the page is told of it. It holds no key, no listing identifier and nothing the
+/// page could build a request from: the reference names the row to this application, and to no one
+/// else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListedRow {
+    /// What the page names the row by when it asks to remove it. It is a keyed digest of the
+    /// service, the sign-in that read the list, the computer's key and the listing's identifier, so
+    /// a fresh read that still names the same listing gives the same reference and a changed listing
+    /// gives another.
+    pub reference: String,
+    /// The platform, in the application's own word for it.
+    pub platform: &'static str,
+    /// What tells this computer from another: a display aid, not an identity.
+    pub mark: String,
+    /// True only when this device is paired with this computer: both its key and its endpoint.
+    pub here: bool,
+    /// When the service made the entry, in UTC milliseconds by its clock.
+    pub listed_at_ms: u64,
+}
+
+/// The rows of the latest read, under their references.
+struct Latest {
+    /// The sign-in that read them, as the account view names it.
+    generation: String,
+    rows: HashMap<String, ListingId>,
+}
+
+/// The rows of the latest read of the account's computers, kept under their references.
+///
+/// The key that makes a reference is made when this is, so a reference means nothing in another run
+/// and the page cannot make one. A read replaces the rows of the one before it: a reference of an
+/// earlier read that the latest read does not name again is not found.
+pub struct Listed {
+    key: SymmetricKey,
+    latest: Mutex<Option<Latest>>,
+}
+
+impl Listed {
+    /// An empty store with a key of its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when no random key can be made.
+    pub fn new() -> Result<Self, CommandError> {
+        Ok(Self {
+            key: SymmetricKey::random()
+                .map_err(|error| CommandError::local_failure(error.to_string()))?,
+            latest: Mutex::new(None),
+        })
+    }
+
+    /// The reference of the row of the computer `host_key`, listed as `listing`, read by the
+    /// sign-in `generation` from the service at `origin`.
+    fn reference(
+        &self,
+        origin: &str,
+        generation: &str,
+        host_key: &AuthorisationKey,
+        listing: &ListingId,
+    ) -> String {
+        let mut message = Vec::new();
+        for part in [
+            REFERENCE_DOMAIN.as_bytes(),
+            origin.as_bytes(),
+            generation.as_bytes(),
+            host_key.as_bytes(),
+            listing.as_str().as_bytes(),
+        ] {
+            let length = u32::try_from(part.len()).expect("a part of a reference is short");
+            message.extend_from_slice(&length.to_be_bytes());
+            message.extend_from_slice(part);
+        }
+        hmac_sha256(&self.key, &message).as_bytes()[..REFERENCE_BYTES]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Keeps `kept`, read by the sign-in `generation` from the service at `origin`, as the latest
+    /// rows, and gives the page its view of them.
+    pub fn keep(&self, origin: &str, generation: &str, kept: Vec<Kept>) -> Vec<ListedRow> {
+        let mut rows = HashMap::with_capacity(kept.len());
+        let page = kept
+            .into_iter()
+            .map(|row| {
+                let reference = self.reference(origin, generation, &row.host_key, &row.listing);
+                rows.insert(reference.clone(), row.listing);
+                ListedRow {
+                    reference,
+                    platform: row.platform,
+                    mark: row.mark,
+                    here: row.here,
+                    listed_at_ms: row.listed_at_ms,
+                }
+            })
+            .collect();
+        *self.latest.lock().expect("the rows lock is not poisoned") = Some(Latest {
+            generation: generation.to_owned(),
+            rows,
+        });
+        page
+    }
+
+    /// Forgets every row: the latest read showed none.
+    pub fn clear(&self) {
+        *self.latest.lock().expect("the rows lock is not poisoned") = None;
+    }
+
+    /// The listing and the sign-in's generation of the row `reference` names, when the latest read
+    /// has such a row.
+    #[must_use]
+    pub fn find(&self, reference: &str) -> Option<(ListingId, String)> {
+        let latest = self.latest.lock().expect("the rows lock is not poisoned");
+        let latest = latest.as_ref()?;
+        let listing = latest.rows.get(reference)?;
+        Some((listing.clone(), latest.generation.clone()))
+    }
+
+    /// Forgets the row `reference` names: it was removed.
+    pub fn forget(&self, reference: &str) {
+        if let Some(latest) = self
+            .latest
+            .lock()
+            .expect("the rows lock is not poisoned")
+            .as_mut()
+        {
+            latest.rows.remove(reference);
+        }
+    }
+}
+
+/// What a read of the account's computers gave the page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MachinesView {
+    /// The service's list, after the guard.
+    Listed {
+        /// The sign-in that read it, as the signed-in account view names it, so a result for
+        /// another sign-in is never shown for this one.
+        generation: String,
+        /// The rows that stayed, with no key.
+        rows: Vec<ListedRow>,
+    },
+    /// This sign-in was not granted the right to read the list.
+    NoScope,
+    /// The service does not list computers.
+    NotOffered,
+    /// The list could not be read, or was not one this application reads.
+    CouldNotRead,
+    /// No account is signed in.
+    SignedOut,
+}
+
+/// What a remove of a listed row came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RemovalView {
+    /// The service took the remove. The next read of the list shows what stands.
+    Removed,
+    /// No row of the latest read has that reference: nothing was sent.
+    NotListed,
+    /// The sign-in is not the one whose read showed the row: nothing was sent.
+    AccountChanged,
+    /// The remove did not go through, or its outcome is not known.
+    Failed,
+    /// No account is signed in.
+    SignedOut,
+}
+
+/// What this application asks of the service's own description of itself: which scopes it offers.
+pub trait Offering: Send + Sync {
+    /// The scopes the service offers, or why they could not be read.
+    fn offered(&self) -> ServiceFuture<'_, OfferedScopes>;
+}
+
+impl Offering for ManagedAccountService {
+    fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+        Box::pin(self.offered_scopes())
+    }
+}
+
+/// The account's computers: reading the list, guarding it, and removing a row by its reference.
+pub struct Machines {
+    service: Arc<dyn MachineService>,
+    offering: Arc<dyn Offering>,
+    origin: String,
+    listed: Listed,
+}
+
+impl Machines {
+    /// The computers of the account at the service at `origin`, read and removed through
+    /// `service`, which is told by `offering` what the service offers.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local failure when no random key can be made.
+    pub fn new(
+        service: Arc<dyn MachineService>,
+        offering: Arc<dyn Offering>,
+        origin: &str,
+    ) -> Result<Self, CommandError> {
+        Ok(Self {
+            service,
+            offering,
+            origin: origin.to_owned(),
+            listed: Listed::new()?,
+        })
+    }
+
+    /// Reads the account's computers with the sign-in `account` holds, applies the guard against
+    /// `pairings`, and keeps the rows that stayed for a remove.
+    pub async fn read(&self, account: &SignedInAccount, pairings: &[Pairing]) -> MachinesView {
+        let offered = self.offering.offered().await;
+        match account.machines(&*self.service, offered).await {
+            Ok(MachinesRead::Listed(listed)) => match guard(&listed.list, pairings) {
+                Some(kept) => MachinesView::Listed {
+                    rows: self.listed.keep(&self.origin, &listed.generation, kept),
+                    generation: listed.generation,
+                },
+                None => {
+                    self.listed.clear();
+                    MachinesView::CouldNotRead
+                }
+            },
+            Ok(MachinesRead::NoScope) => {
+                self.listed.clear();
+                MachinesView::NoScope
+            }
+            Ok(MachinesRead::NotOffered) => {
+                self.listed.clear();
+                MachinesView::NotOffered
+            }
+            Err(error) => {
+                self.listed.clear();
+                if error.code() == ErrorCode::HostNotConfigured {
+                    MachinesView::SignedOut
+                } else {
+                    MachinesView::CouldNotRead
+                }
+            }
+        }
+    }
+
+    /// Removes the row `reference` names from the account's list.
+    ///
+    /// Three steps, and no request goes before the third. A reference that is not among the rows of
+    /// the latest read is refused. The sign-in's generation is read again under the account's hold,
+    /// in the client library, and a generation other than the one that read the row is refused. Only
+    /// then does the request go, with the row's listing identifier.
+    pub async fn remove(&self, account: &SignedInAccount, reference: &str) -> RemovalView {
+        let Some((listing, generation)) = self.listed.find(reference) else {
+            return RemovalView::NotListed;
+        };
+        match account
+            .remove_machine(&*self.service, &listing, &generation)
+            .await
+        {
+            Ok(MachineRemoval::Removed) => {
+                self.listed.forget(reference);
+                RemovalView::Removed
+            }
+            Ok(MachineRemoval::AccountChanged) => RemovalView::AccountChanged,
+            Err(error) if error.code() == ErrorCode::HostNotConfigured => RemovalView::SignedOut,
+            Err(_) => RemovalView::Failed,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::collections::VecDeque;
 
     use kr_client::error::Result;
-    use kr_client::services::account::AccountToken;
+    use kr_client::services::NullService;
+    use kr_client::services::account::{
+        AccountService, AccountToken, Client, IssuedGrant, MACHINE_LIST_SCOPE, RefreshToken,
+    };
     use kr_client::services::machines::{MachineService, ManagedMachineService};
     use kr_client::services::{
         ManagedRelayLeaseService, ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer,
@@ -178,52 +465,82 @@ mod tests {
     };
     use kr_crypto::keys::AuthorisationKeyPair;
     use kr_crypto::sign::{SigningTranscript, sign};
+    use kr_crypto::store::{MemoryStore, SecretStore};
     use kr_protocol::scalars::{Signature64, to_base64url};
     use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
 
     use super::*;
 
-    /// A service that answers every request with one body and counts the requests it was sent.
-    #[derive(Debug)]
+    /// A service that answers each request with the next body it was given, and keeps what it was
+    /// sent: the method and the address of each request, and the body.
+    #[derive(Debug, Default)]
     struct Standin {
-        body: String,
-        sent: Mutex<usize>,
+        answers: Mutex<VecDeque<String>>,
+        sent: Mutex<Vec<(&'static str, String, String)>>,
     }
 
     impl Standin {
-        fn answering(body: String) -> Arc<Self> {
-            Arc::new(Self {
-                body,
-                sent: Mutex::new(0),
-            })
+        fn answering(bodies: &[String]) -> Arc<Self> {
+            let standin = Arc::new(Self::default());
+            for body in bodies {
+                standin.push(body);
+            }
+            standin
         }
 
-        fn answer(&self) -> ServiceHttpAnswer {
-            *self.sent.lock().expect("the count") += 1;
+        fn push(&self, body: &str) {
+            self.answers
+                .lock()
+                .expect("the answers")
+                .push_back(body.to_owned());
+        }
+
+        fn answer(&self, method: &'static str, url: &str, body: &[u8]) -> ServiceHttpAnswer {
+            self.sent.lock().expect("the record").push((
+                method,
+                url.to_owned(),
+                String::from_utf8_lossy(body).into_owned(),
+            ));
+            let body = self
+                .answers
+                .lock()
+                .expect("the answers")
+                .pop_front()
+                .expect("the stand-in has an answer for every request");
             ServiceHttpAnswer {
                 status: 200,
-                body: self.body.clone().into_bytes(),
+                body: body.into_bytes(),
             }
+        }
+
+        /// How many requests the service was sent.
+        fn requests(&self) -> usize {
+            self.sent.lock().expect("the record").len()
+        }
+
+        /// The addresses of the requests the service was sent, with their methods.
+        fn sent(&self) -> Vec<(&'static str, String, String)> {
+            self.sent.lock().expect("the record").clone()
         }
     }
 
     impl ServiceHttp for Standin {
         fn post_json<'a>(
             &'a self,
-            _url: &'a str,
-            _body: &'a [u8],
+            url: &'a str,
+            body: &'a [u8],
             _headers: &'a [ServiceHeader<'a>],
         ) -> ServiceFuture<'a, ServiceHttpAnswer> {
-            let answer = self.answer();
+            let answer = self.answer("POST", url, body);
             Box::pin(async move { Ok(answer) })
         }
 
         fn get_json<'a>(
             &'a self,
-            _url: &'a str,
+            url: &'a str,
             _headers: &'a [ServiceHeader<'a>],
         ) -> ServiceFuture<'a, ServiceHttpAnswer> {
-            let answer = self.answer();
+            let answer = self.answer("GET", url, &[]);
             Box::pin(async move { Ok(answer) })
         }
     }
@@ -272,24 +589,38 @@ mod tests {
         )
     }
 
-    /// The list that the client library reads from an answer made of `rows`: the guard is given
-    /// what the reader gives, as it is in the application.
-    async fn read(rows: &[String]) -> MachineList {
-        let body = format!(
+    /// The service's whole answer to a read of the list made of `rows`.
+    fn list_answer(rows: &[String]) -> String {
+        format!(
             r#"{{"ok":true,"data":{{"machines":[{}],"read_at_ms":1790251200000}}}}"#,
             rows.join(",")
-        );
-        let standin = Standin::answering(body);
+        )
+    }
+
+    /// The service's answer to a remove: an empty object.
+    fn removed_answer() -> String {
+        r#"{"ok":true,"data":{}}"#.to_owned()
+    }
+
+    /// The client library's routes over `standin`.
+    fn service_over(standin: &Arc<Standin>) -> Arc<ManagedMachineService> {
         let signer = Arc::new(Signer {
             pair: AuthorisationKeyPair::generate().expect("a key pair"),
         });
         let relay = ManagedRelayLeaseService::new(
             GatewayOrigin::new("https://reach.kala.to").expect("an origin"),
-            Arc::clone(&standin) as Arc<dyn ServiceHttp>,
+            Arc::clone(standin) as Arc<dyn ServiceHttp>,
             signer as Arc<dyn ServiceSigner>,
         );
+        Arc::new(ManagedMachineService::new(Arc::new(relay)))
+    }
+
+    /// The list that the client library reads from an answer made of `rows`: the guard is given
+    /// what the reader gives, as it is in the application.
+    async fn read(rows: &[String]) -> MachineList {
+        let standin = Standin::answering(&[list_answer(rows)]);
         let token = AccountToken::new("the-access-token").expect("a token");
-        ManagedMachineService::new(Arc::new(relay))
+        service_over(&standin)
             .list(&token)
             .await
             .expect("the list is one the reader reads")
@@ -442,6 +773,207 @@ mod tests {
         );
         assert_eq!(platform_of("MACOS"), UNKNOWN_PLATFORM);
         assert_eq!(platform_of(""), UNKNOWN_PLATFORM);
+    }
+
+    /// The account of a device that signed in with `scopes`.
+    async fn signed_in(scopes: &[&str], refresh: &str) -> Arc<SignedInAccount> {
+        let account = Arc::new(SignedInAccount::new(
+            Arc::new(NullService) as Arc<dyn AccountService>,
+            Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+            Client::Desktop,
+        ));
+        keep(&account, scopes, refresh).await;
+        account
+    }
+
+    /// A sign-in that replaces the one the account holds.
+    async fn keep(account: &SignedInAccount, scopes: &[&str], refresh: &str) {
+        let issued = IssuedGrant {
+            access_token: AccountToken::new(format!("{refresh}-access")).expect("a token"),
+            expires_in_seconds: 600,
+            refresh_token: RefreshToken::new(refresh).expect("a token"),
+            scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            subject: "account-1".to_owned(),
+            client: Client::Desktop,
+        };
+        account
+            .commit(issued, "a-nonce", || Some(()))
+            .await
+            .expect("a sign-in");
+    }
+
+    /// The scopes the stand-in service says it offers.
+    struct Offers(Vec<&'static str>);
+
+    impl Offering for Offers {
+        fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+            let document = serde_json::json!({ "scopes_supported": self.0 }).to_string();
+            Box::pin(async move { OfferedScopes::from_metadata(document.as_bytes()) })
+        }
+    }
+
+    fn machines_over(standin: &Arc<Standin>) -> Machines {
+        Machines::new(
+            service_over(standin),
+            Arc::new(Offers(vec![MACHINE_LIST_SCOPE])),
+            "https://reach.kala.to",
+        )
+        .expect("a key")
+    }
+
+    /// The rows a read gave, whatever else it said.
+    async fn rows_of(machines: &Machines, account: &SignedInAccount) -> Vec<ListedRow> {
+        match machines.read(account, &[]).await {
+            MachinesView::Listed { rows, .. } => rows,
+            other => panic!("a list: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reference_is_the_same_for_one_listing_and_changes_with_each_part_of_it() {
+        let list = read(&[row(1, 11, "macos"), row(2, 12, "linux")]).await;
+        let kept = guard(&list, &[]).expect("a list within the bound");
+        let listed = Listed::new().expect("a key");
+        let first = listed.keep("https://a.example", "gen-1", kept.clone());
+        assert_eq!(
+            first,
+            listed.keep("https://a.example", "gen-1", kept.clone())
+        );
+        assert_ne!(first[0].reference, first[1].reference);
+        assert_eq!(first[0].reference.len(), 2 * REFERENCE_BYTES);
+        assert!(
+            first[0]
+                .reference
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit())
+        );
+
+        let mut another_listing = kept.clone();
+        another_listing[0].listing = kept[1].listing.clone();
+        let mut another_key = kept.clone();
+        another_key[0].host_key = key(9);
+        for (name, changed) in [
+            (
+                "sign-in",
+                listed.keep("https://a.example", "gen-2", kept.clone()),
+            ),
+            (
+                "service",
+                listed.keep("https://b.example", "gen-1", kept.clone()),
+            ),
+            (
+                "listing",
+                listed.keep("https://a.example", "gen-1", another_listing),
+            ),
+            (
+                "key",
+                listed.keep("https://a.example", "gen-1", another_key),
+            ),
+            (
+                "process",
+                Listed::new()
+                    .expect("a key")
+                    .keep("https://a.example", "gen-1", kept.clone()),
+            ),
+        ] {
+            assert_ne!(changed[0].reference, first[0].reference, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_page_is_told_of_a_row_with_no_key_and_no_identifier() {
+        let list = read(&[row(1, 11, "macos")]).await;
+        let kept = guard(&list, &[Pairing::new(key(1), endpoint(11))]).expect("a list");
+        let rows = Listed::new()
+            .expect("a key")
+            .keep("https://a.example", "gen-1", kept);
+        let told = serde_json::to_value(&rows).expect("json");
+        let members: Vec<&str> = told[0]
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            members,
+            ["here", "listed_at_ms", "mark", "platform", "reference"]
+        );
+        let text = told.to_string();
+        assert!(!text.contains(&to_base64url(&[1; 32])), "{text}");
+        assert!(!text.contains(&to_base64url(&[11; 32])), "{text}");
+        assert!(!text.contains("00000001-0000"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_remove_of_a_reference_not_among_the_latest_rows_sends_nothing() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[
+            list_answer(&[row(1, 11, "macos")]),
+            list_answer(&[row(2, 12, "linux")]),
+        ]);
+        let machines = machines_over(&standin);
+        assert_eq!(
+            machines.remove(&account, "0123456789abcdef01234567").await,
+            RemovalView::NotListed,
+            "before any read"
+        );
+        let earlier = rows_of(&machines, &account).await;
+        assert_eq!(standin.requests(), 1, "the read alone");
+        let mut near = earlier[0].reference.clone();
+        near.replace_range(0..1, if near.starts_with('0') { "1" } else { "0" });
+        for reference in [near.as_str(), "nonsense", ""] {
+            assert_eq!(
+                machines.remove(&account, reference).await,
+                RemovalView::NotListed,
+                "{reference:?}"
+            );
+        }
+        // A later read that names another listing replaces the rows: the reference of the
+        // earlier read is no longer one.
+        let later = rows_of(&machines, &account).await;
+        assert_ne!(earlier[0].reference, later[0].reference);
+        assert_eq!(
+            machines.remove(&account, &earlier[0].reference).await,
+            RemovalView::NotListed
+        );
+        assert_eq!(standin.requests(), 2, "the two reads alone: no remove left");
+    }
+
+    #[tokio::test]
+    async fn a_remove_after_the_account_changed_sends_nothing() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[list_answer(&[row(1, 11, "macos")])]);
+        let machines = machines_over(&standin);
+        let rows = rows_of(&machines, &account).await;
+        keep(&account, &["openid", MACHINE_LIST_SCOPE], "grant-b").await;
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::AccountChanged
+        );
+        assert_eq!(standin.requests(), 1, "the read alone: no remove left");
+    }
+
+    #[tokio::test]
+    async fn a_remove_of_a_listed_row_sends_one_request_naming_its_listing_and_forgets_it() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let standin = Standin::answering(&[list_answer(&[row(1, 11, "macos")]), removed_answer()]);
+        let machines = machines_over(&standin);
+        let rows = rows_of(&machines, &account).await;
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::Removed
+        );
+        let sent = standin.sent();
+        assert_eq!(sent.len(), 2, "the read and the one remove");
+        assert_eq!(sent[1].0, "POST");
+        assert!(sent[1].1.ends_with("/api/machines/remove"), "{}", sent[1].1);
+        assert!(sent[1].2.contains("00000001-0000-4000-8000-000000000001"));
+        assert_eq!(
+            machines.remove(&account, &rows[0].reference).await,
+            RemovalView::NotListed,
+            "a row that was removed is not listed"
+        );
+        assert_eq!(standin.requests(), 2);
     }
 
     #[tokio::test]
