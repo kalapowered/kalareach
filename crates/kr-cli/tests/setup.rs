@@ -86,6 +86,8 @@ struct Stand {
     /// Whether the next read of the device list ends with a failure: the one after it is the
     /// stand-in's own answer.
     first_device_read_fails: Cell<bool>,
+    /// What the sign-in command prints where it ends with success, in place of its document.
+    sign_in_prints: Option<&'static str>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -162,7 +164,15 @@ impl Stand {
             watched: None,
             record_at_sign_in: RefCell::new(None),
             first_device_read_fails: Cell::new(false),
+            sign_in_prints: None,
         }
+    }
+
+    /// A stand-in whose sign-in command ends with success and prints `text`, which is not its
+    /// document.
+    fn printing_on_sign_in(mut self, text: &'static str) -> Self {
+        self.sign_in_prints = Some(text);
+        self
     }
 
     /// A stand-in whose first read of the device list fails, and whose later reads answer.
@@ -638,11 +648,14 @@ impl Surface for Stand {
         // other command prints what the real one prints. A run at a terminal holds it back: it is
         // given as the command's output, and shown only if the product shows it.
         let output = if *call == Call::AccountSignIn && ran.ok {
-            format!(
-                r#"{{"ok":true,"opened":{},"authorise_url":"{SIGN_IN_ADDRESS}","redirect_address":"127.0.0.1:8765","expires_at_ms":1}}"#,
-                self.browser
-            )
-            .into_bytes()
+            match self.sign_in_prints {
+                Some(text) => text.as_bytes().to_vec(),
+                None => format!(
+                    r#"{{"ok":true,"opened":{},"authorise_url":"{SIGN_IN_ADDRESS}","redirect_address":"127.0.0.1:8765","expires_at_ms":1}}"#,
+                    self.browser
+                )
+                .into_bytes(),
+            }
         } else if *call == Call::LingerEnable {
             ran.output.clone()
         } else {
@@ -3671,9 +3684,11 @@ fn account_runs() -> Vec<AccountRun> {
             as_it_is,
         ),
         // A sign-in command that failed, followed by a state of the read: that state's own words.
+        // A sign-in that is open with no address is not waited for: its one way on is said where
+        // the step runs, and the closing words are the sentence of a sign-in still to do.
         (
             "failed-command-then-waiting",
-            Closes::FirstFix,
+            Closes::SignInSentence,
             asking(),
             Stand::new()
                 .failing("kr account sign-in")
@@ -5792,8 +5807,10 @@ fn where_the_wait_left_its_bound(stand: &Stand) -> Vec<String> {
         found.push("the wait did not read the state".to_owned());
     }
     for (within, began) in reads {
-        if within.is_zero() {
-            found.push(format!("a read began at {began:?} with a bound of zero"));
+        if within < Duration::from_secs(1) {
+            found.push(format!(
+                "a read began at {began:?} with a bound of {within:?}, under a second"
+            ));
         }
         if began + within > bound {
             found.push(format!(
@@ -5885,6 +5902,179 @@ fn a_sign_in_that_ended_without_a_sign_in_ends_the_wait_and_the_run_goes_on() {
         .expect("the closing line")
         .to_string();
     assert!(lines.contains("kr account sign-in"), "{lines}");
+}
+
+/// What setup says where a sign-in is open and it has no address for it.
+const NO_ADDRESS_WORDS: &str = "A sign-in is open, but setup has no address for it. Run `kr account sign-in` for a new one, then `kr setup` again.";
+
+#[test]
+fn a_sign_in_that_is_open_with_no_address_is_not_waited_for_in_any_of_its_three_states() {
+    let world = World::new();
+    let reads = || {
+        vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+        ]
+    };
+    // The command failed; the command was ended at its limit (setup sees a failure that wrote
+    // nothing of its own); the command ended with success and its answer is not its document.
+    let states = [
+        ("failed", Stand::new().failing("kr account sign-in")),
+        (
+            "ended at its limit",
+            Stand::new().failing_with("kr account sign-in", "", "ended at its limit"),
+        ),
+        (
+            "not its document",
+            Stand::new().printing_on_sign_in("signing in\n"),
+        ),
+    ];
+    for (name, stand) in states {
+        let stand = stand.account_says(reads());
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        let said = stand.said();
+        assert_eq!(
+            said.iter()
+                .filter(|line| line.as_str() == NO_ADDRESS_WORDS)
+                .count(),
+            1,
+            "{name}: {said:?}"
+        );
+        assert!(
+            said.iter().all(|line| !line.contains("Setup goes on")),
+            "{name}: {said:?}"
+        );
+        assert_eq!(stand.waited(), Duration::ZERO, "{name}: no wait");
+        assert_eq!(stand.account_reads(), 2, "{name}: one read, then one");
+        let account = outcome(&results, Step::Account);
+        assert!(
+            matches!(account, Outcome::Pending(_)) && !account.fails(),
+            "{name}: {account:?}"
+        );
+        assert!(stand.attached().contains(&Call::Pair), "{name}: goes on");
+    }
+}
+
+#[test]
+fn a_sign_in_that_is_finishing_with_no_address_is_still_waited_for() {
+    let world = World::new();
+    // The person signed in at the browser already: the wait goes on and says its one sentence.
+    let stand = Stand::new()
+        .failing("kr account sign-in")
+        .account_says(vec![
+            account_document("signed_out"),
+            account_document("finishing"),
+            account_document("finishing"),
+            account_document("signed_in"),
+        ]);
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(outcome(&results, Step::Account), Outcome::Done));
+    assert_eq!(stand.waited(), Duration::from_secs(4));
+    let said = stand.said();
+    assert_eq!(
+        said.iter()
+            .filter(|line| line.as_str() == "Setup goes on when you are signed in.")
+            .count(),
+        1,
+        "{said:?}"
+    );
+    assert!(said.iter().all(|line| line != NO_ADDRESS_WORDS), "{said:?}");
+}
+
+#[test]
+fn no_read_of_the_wait_starts_with_less_than_a_second_of_it_left() {
+    let world = World::new();
+    // The first read leaves half a second; and the first read leaves two and a half seconds, so
+    // that the sleep leaves half a second. Neither is followed by a read.
+    for (takes, name) in [
+        (Duration::from_millis(599_500), "after the first read"),
+        (Duration::from_millis(597_500), "after the sleep"),
+    ] {
+        let stand = Stand::new()
+            .account_says(vec![
+                account_document("signed_out"),
+                account_document("waiting_for_browser"),
+            ])
+            .with_slow_reads(takes);
+        let results = execute(
+            &world.with_everything(),
+            &asking(),
+            &stand,
+            &mut Record::default(),
+        );
+        let reads = stand.bounded_reads();
+        assert_eq!(reads.len(), 1, "{name}: {reads:?}");
+        let account = outcome(&results, Step::Account);
+        assert!(
+            matches!(account, Outcome::Blocked(_)) && !account.fails(),
+            "{name}: {account:?}"
+        );
+    }
+}
+
+#[test]
+fn the_last_network_read_keeps_to_the_limit_of_the_wait() {
+    let world = World::new();
+    let answers = || {
+        vec![
+            account_document("signed_out"),
+            account_document("waiting_for_browser"),
+            account_document("signed_in_without_the_right"),
+        ]
+    };
+    let ten_minutes = Duration::from_secs(600);
+    // Three seconds are left when the sign-in is read: the network read has that bound.
+    let stand = Stand::new()
+        .account_says(answers())
+        .with_slow_reads(Duration::from_millis(297_500));
+    execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    let reads = stand.bounded_reads();
+    assert_eq!(
+        reads.last(),
+        Some(&(Duration::from_secs(3), Duration::from_secs(597))),
+        "{reads:?}"
+    );
+    assert!(
+        reads
+            .iter()
+            .all(|(within, began)| *began + *within <= ten_minutes),
+        "{reads:?}"
+    );
+    assert!(stand.waited() <= ten_minutes, "{:?}", stand.waited());
+    // Nothing is left when the sign-in is read: no network read is made, and the words say so.
+    let stand = Stand::new()
+        .account_says(answers())
+        .with_slow_reads(Duration::from_secs(299));
+    let results = execute(
+        &world.with_everything(),
+        &asking(),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(stand.bounded_reads().len(), 2);
+    assert!(
+        !stand
+            .events
+            .borrow()
+            .contains(&Event::Ran(Call::NetworkShow)),
+        "no network read with the wait over"
+    );
+    assert!(blocked_words(&results).contains("could not read this host's network configuration"));
 }
 
 /// Writes the record of an earlier run that did the work of these steps.

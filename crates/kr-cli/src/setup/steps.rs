@@ -1232,16 +1232,23 @@ fn started_here(results: &[(Step, Outcome)]) -> bool {
 /// What to say of a computer that is signed in and holds no right to the relay. The daemon asks for
 /// that right only where the host's configuration names the account service as its relay, so what
 /// the person does depends on what the configuration names. `after_this_sign_in` is whether the
-/// read follows a sign-in that this run started.
+/// read follows a sign-in that this run started: `Some` is the time that is left of the wait for
+/// it, and the network read keeps to that time, and is not made where less than
+/// [`SIGN_IN_LEAST_READ`] is left. `None` is the read of a computer that was signed in before.
 fn without_the_relay_right(
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
-    after_this_sign_in: bool,
+    after_this_sign_in: Option<Duration>,
 ) -> Outcome {
-    match relay_of(&surface.invoke(&Call::NetworkShow)) {
+    let read = match after_this_sign_in {
+        None => surface.invoke(&Call::NetworkShow),
+        Some(left) if left >= SIGN_IN_LEAST_READ => surface.invoke_within(&Call::NetworkShow, left),
+        Some(_) => return network_unread(),
+    };
+    match relay_of(&read) {
         // The host asked with the configuration as it stands, so the right is the service's to
         // give, and a restart would change nothing.
-        Relay::Account if after_this_sign_in && started_here(results) => fewer_rights(),
+        Relay::Account if after_this_sign_in.is_some() && started_here(results) => fewer_rights(),
         Relay::Account => no_relay_right(),
         Relay::Nothing => names_no_relay(),
         // A host whose relay is another service needs no account: the step has nothing to do and
@@ -1382,6 +1389,22 @@ fn no_host_yet() -> Outcome {
 const SIGN_IN_BOUND: Duration = Duration::from_secs(10 * 60);
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
 
+/// The least time of the wait that a read of it is given: no read starts with less of the wait
+/// left, so that a read never ends at its bound before it can answer.
+const SIGN_IN_LEAST_READ: Duration = Duration::from_secs(1);
+
+/// What setup says of a sign-in that is open while it has no address for it: the sign-in command
+/// failed, was ended at its limit, or said something that is not its document. Nobody can reach
+/// that sign-in, so setup does not wait for it. The one way on is a sign-in that starts afresh and
+/// prints its own address, and then setup again.
+fn no_address() -> Shown {
+    shown!(
+        "A sign-in is open, but setup has no address for it. Run `{}` for a new one, then `kr setup` \
+         again.",
+        Call::AccountSignIn.retry()
+    )
+}
+
 /// What setup says once the sign-in is started and a browser page opened.
 const SIGN_IN_WAIT: &str =
     "Sign in on the browser page that opened. Setup goes on when you are signed in.";
@@ -1415,7 +1438,7 @@ fn account(
     }
     match standing(&surface.invoke(&Call::AccountShow)) {
         Standing::SignedIn => return Outcome::AlreadyDone,
-        Standing::NoRelayRight => return without_the_relay_right(surface, results, false),
+        Standing::NoRelayRight => return without_the_relay_right(surface, results, None),
         Standing::Withheld => return withheld(),
         Standing::Unavailable => return unavailable(),
         Standing::Silent => {
@@ -1547,9 +1570,11 @@ const fn is_open(reading: Standing) -> bool {
 /// [`SIGN_IN_BOUND`] has passed. Each read and each sleep is limited to the time that is left, so
 /// the wait never runs past its bound, and no read starts with no time left. What the last read
 /// says is the step's outcome, and its words say what the person does next. `page` is what the
-/// sign-in command said, where it ended with success: the sentence that asks the person to sign in
-/// is said where it did, before the first read of the wait, or, where it did not, after the first
-/// read that shows a sign-in that is open.
+/// sign-in command said, where it ended with success. The sentence that asks the person to sign in
+/// is said before the first read of the wait where the command gave a page or an address. Where it
+/// gave none (it failed, was ended at its limit, or its answer is not its document) a sign-in that
+/// waits for the browser ends the step at once with the one way on, and a sign-in that is finishing
+/// is waited for. No read starts with less than [`SIGN_IN_LEAST_READ`] of the wait left.
 fn wait_for_the_sign_in(
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
@@ -1557,39 +1582,50 @@ fn wait_for_the_sign_in(
 ) -> Outcome {
     let begun = surface.now();
     let left = || SIGN_IN_BOUND.saturating_sub(surface.now().saturating_duration_since(begun));
+    // The person can reach the sign-in only where the command said a page that opened or an address.
+    let reachable = matches!(page, Some(Page::Opened | Page::Address(_)));
     let mut said = false;
-    if let Some(page) = &page {
-        say_how_to_sign_in(surface, page);
+    if let Some(page) = page.filter(|_| reachable) {
+        say_how_to_sign_in(surface, &page);
         said = true;
     }
     let mut reading = standing(&surface.invoke_within(&Call::AccountShow, left()));
     loop {
+        // A sign-in that waits for the browser, with no address that setup can give, is never waited
+        // for: nobody can finish it, so the one way on is said at once.
+        if !reachable && reading == Standing::Waiting {
+            let words = no_address();
+            surface.say(&words);
+            return Outcome::Pending(words);
+        }
         let open = is_open(reading);
         if open && !said {
             say_how_to_sign_in(surface, &Page::Unknown);
             said = true;
         }
-        if !open || left().is_zero() {
-            return sign_in_outcome(reading, surface, results);
+        if !open || left() < SIGN_IN_LEAST_READ {
+            return sign_in_outcome(reading, surface, results, left());
         }
         surface.wait(SIGN_IN_LOOK.min(left()));
         let time_left = left();
-        if time_left.is_zero() {
-            return sign_in_outcome(reading, surface, results);
+        if time_left < SIGN_IN_LEAST_READ {
+            return sign_in_outcome(reading, surface, results, time_left);
         }
         reading = standing(&surface.invoke_within(&Call::AccountShow, time_left));
     }
 }
 
-/// What a read of the sign-in's state comes to as the step's outcome.
+/// What a read of the sign-in's state comes to as the step's outcome. `left` is what is left of the
+/// wait: a read that the outcome needs keeps to it.
 fn sign_in_outcome(
     reading: Standing,
     surface: &dyn Surface,
     results: &[(Step, Outcome)],
+    left: Duration,
 ) -> Outcome {
     match reading {
         Standing::SignedIn => Outcome::Done,
-        Standing::NoRelayRight => without_the_relay_right(surface, results, true),
+        Standing::NoRelayRight => without_the_relay_right(surface, results, Some(left)),
         Standing::Withheld => withheld(),
         Standing::Unavailable => unavailable(),
         Standing::Waiting => waiting_for_the_browser(),
