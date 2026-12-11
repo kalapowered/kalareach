@@ -1891,6 +1891,47 @@ fn the_attach_waits_for_privacy_mode(answer: &kr_protocol::envelope::ControlFram
     )
 }
 
+/// Asserts that exactly one attach reached the stand-in worker, forwarded under `basis` and, where
+/// `history` is given, with the history scope of the grant it was decided under: a case that only
+/// says an attach was not refused for one reason would pass whatever happened to the attach.
+fn one_attach_reached_the_worker(
+    recorded: &crate::service::a_close_a_worker_never_answers::Recorded,
+    history: Option<&kr_protocol::grant::HistoryScope>,
+    basis: kr_protocol::local::ScreenBasis,
+) {
+    let frames = recorded
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let attaches: Vec<_> = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            kr_protocol::envelope::ControlFrame::Forwarded(forwarded)
+                if forwarded.mutation.method.method() == Some(Method::SessionAttach) =>
+            {
+                Some(forwarded)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        attaches.len(),
+        1,
+        "one attach reached the worker: {frames:?}"
+    );
+    if let Some(history) = history {
+        assert_eq!(
+            attaches[0].history.as_ref(),
+            Some(history),
+            "under the history scope of the grant it was decided under"
+        );
+    }
+    assert_eq!(
+        attaches[0].screen_basis,
+        Some(basis),
+        "decided under the basis of its grant"
+    );
+}
+
 /// While privacy mode is on and the session's worker has not taken it, the worker may still hold the
 /// rows that the mode removes, so an attach that is drawn the rows above the live screen is refused
 /// with a transient refusal that says privacy mode has not finished turning on. The daemon's record
@@ -1916,7 +1957,8 @@ async fn an_attach_with_rows_above_is_refused_while_its_worker_has_not_taken_pri
 async fn an_attach_with_rows_above_is_not_refused_once_its_worker_has_taken_privacy_mode() {
     use crate::service::a_close_a_worker_never_answers as fake;
 
-    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let recorded: fake::Recorded = std::sync::Arc::default();
+    let world = fake::fake_worker(Some(std::sync::Arc::clone(&recorded))).await;
     let controller = &world.controller;
     let connection = a_viewing_pairing(controller, 32, 0);
     privacy_mode_is_turned_on(controller).await;
@@ -1925,6 +1967,11 @@ async fn an_attach_with_rows_above_is_not_refused_once_its_worker_has_taken_priv
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "an attach after the worker's answer is not held back: {answer:?}"
+    );
+    one_attach_reached_the_worker(
+        &recorded,
+        Some(&connection.device.grant.history),
+        kr_protocol::local::ScreenBasis::Pairing,
     );
     world.serving.abort();
 }
@@ -1935,7 +1982,8 @@ async fn an_attach_with_rows_above_is_not_refused_once_its_worker_has_taken_priv
 async fn an_attach_without_rows_above_is_not_refused_while_its_worker_has_not_taken_privacy_mode() {
     use crate::service::a_close_a_worker_never_answers as fake;
 
-    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let recorded: fake::Recorded = std::sync::Arc::default();
+    let world = fake::fake_worker(Some(std::sync::Arc::clone(&recorded))).await;
     let controller = &world.controller;
     let connection = a_viewing_pairing(controller, 33, 1);
     privacy_mode_is_turned_on(controller).await;
@@ -1943,6 +1991,11 @@ async fn an_attach_without_rows_above_is_not_refused_while_its_worker_has_not_ta
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "an attach drawn the live screen alone does not wait: {answer:?}"
+    );
+    one_attach_reached_the_worker(
+        &recorded,
+        Some(&connection.device.grant.history),
+        kr_protocol::local::ScreenBasis::Pairing,
     );
     world.serving.abort();
 }
@@ -1955,7 +2008,8 @@ async fn an_attach_without_rows_above_is_not_refused_while_its_worker_has_not_ta
 async fn an_attach_under_a_share_is_not_refused_while_its_worker_has_not_taken_privacy_mode() {
     use crate::service::a_close_a_worker_never_answers as fake;
 
-    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let recorded: fake::Recorded = std::sync::Arc::default();
+    let world = fake::fake_worker(Some(std::sync::Arc::clone(&recorded))).await;
     let controller = &world.controller;
     let connection = a_viewing_pairing(controller, 35, 1);
     let share = a_viewing_share(&world, &connection);
@@ -1965,6 +2019,7 @@ async fn an_attach_under_a_share_is_not_refused_while_its_worker_has_not_taken_p
         !the_attach_waits_for_privacy_mode(&answer),
         "an attach under a share does not wait: {answer:?}"
     );
+    one_attach_reached_the_worker(&recorded, None, kr_protocol::local::ScreenBasis::Share);
     world.serving.abort();
 }
 
@@ -1973,13 +2028,19 @@ async fn an_attach_under_a_share_is_not_refused_while_its_worker_has_not_taken_p
 async fn an_attach_with_rows_above_is_not_refused_while_privacy_mode_is_off() {
     use crate::service::a_close_a_worker_never_answers as fake;
 
-    let world = fake::fake_worker(Some(std::sync::Arc::default())).await;
+    let recorded: fake::Recorded = std::sync::Arc::default();
+    let world = fake::fake_worker(Some(std::sync::Arc::clone(&recorded))).await;
     let controller = &world.controller;
     let connection = a_viewing_pairing(controller, 34, 0);
     let answer = a_pairing_attaches(&world, &connection, 1).await;
     assert!(
         !the_attach_waits_for_privacy_mode(&answer),
         "with privacy mode off an attach is not held back: {answer:?}"
+    );
+    one_attach_reached_the_worker(
+        &recorded,
+        Some(&connection.device.grant.history),
+        kr_protocol::local::ScreenBasis::Pairing,
     );
     world.serving.abort();
 }
