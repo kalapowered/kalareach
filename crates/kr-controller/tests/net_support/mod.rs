@@ -477,9 +477,10 @@ pub struct Waits {
     /// with one also joins the network with its own key store, as a daemon's start does, so the
     /// host key it signs a service's requests with is the one its pairings recorded.
     pub timer: Option<Arc<dyn kr_controller::quiet::Timer>>,
-    /// Whether the reader of the host's own mailbox and the keeper that lists the computer in the
-    /// account wait by `timer` too. When they do not, each waits by a timer of its own that nothing
-    /// releases, so that a suite reading the order of the carriers' waits meets only theirs.
+    /// Whether the reader of the host's own mailbox waits by `timer` too. When it does not, it waits
+    /// by a timer of its own that nothing releases, so that a suite reading the order of the
+    /// carriers' waits meets only theirs. The keeper that lists the computer in the account never
+    /// waits by `timer`: its pace is no wait of a suite's clock.
     pub reader_shares_the_timer: bool,
     /// The signed release matrix as the daemon reads it, when the suite serves one: the key the
     /// daemon verifies it against and the timer the daemon's reads of it wait by.
@@ -1288,10 +1289,15 @@ impl Host {
                     let started = async {
                         match &waits.timer {
                             Some(timer) if waits.reader_shares_the_timer => {
-                                Box::pin(Controller::start_on_clocks_and_timer(
+                                // The keeper's pace is no wait of the suite's clock: it waits by
+                                // a timer of its own that nothing releases.
+                                Box::pin(Controller::start_on_clocks_and_timers(
                                     setup,
                                     clocks.clone(),
                                     Arc::clone(timer),
+                                    Arc::clone(timer),
+                                    Arc::clone(timer),
+                                    kr_controller::testing::HeldTimer::held(),
                                 ))
                                 .await
                             }

@@ -640,7 +640,7 @@ const DAEMON_STARTS: &[Counted] = &[
     Counted {
         file: "crates/kr-controller/tests/net_support/mod.rs",
         places: 3,
-        reason: "its three starts (on the clocks, on the clocks and a timer, on the clocks and three timers) share the setup of every host it makes, which names a worker program that does not exist",
+        reason: "its three starts (on the clocks, and on the clocks and timers, the reader of the mailbox sharing the carriers' timer or not) share the setup of every host it makes, which names a worker program that does not exist",
         removal: "none while the setup names none; the condition is tested",
         holds: |text| text.contains("\"/nonexistent/kr-worker\""),
     },
