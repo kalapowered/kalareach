@@ -4472,9 +4472,11 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
         says(device, &host.record, Acquisition::Told).await,
         "the checkpoint is kept"
     );
-    // Removed at once, so that the next ask is the first look's after `recheck_every`.
-    std::fs::remove_file(watched.file()).expect("the file is removed");
+    // Removed at once, so that the next ask is the first look's after `recheck_every`. The instant
+    // is taken before the removal, so that an ask made at once after it is not taken for one that
+    // came first when this task is slow to run the next line.
     let removed = Instant::now();
+    std::fs::remove_file(watched.file()).expect("the file is removed");
     let second = asks(host, Method::BackupCheckpoint, 2).await;
     assert!(
         second.len() >= 2,
@@ -4501,8 +4503,8 @@ async fn w8_a_removed_file_is_asked_for_again_within_a_recheck() {
         2,
         "a pairing that holds a checkpoint asked the host again"
     );
-    std::fs::remove_file(watched.file()).expect("the file is removed again");
     let removed = Instant::now();
+    std::fs::remove_file(watched.file()).expect("the file is removed again");
     let third = asks(host, Method::BackupCheckpoint, 3).await;
     assert!(
         third.len() >= 3,
