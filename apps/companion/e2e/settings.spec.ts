@@ -14,6 +14,7 @@ import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { overrunning, stopWrapping } from './layout'
+import { pressAtCentre } from './press-at'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -154,12 +155,7 @@ test('answers a press with a small scale, and not when the person asked for less
   const preview = choice.locator('.choice-option .theme-preview').first()
   const transformOf = (): Promise<string> =>
     preview.evaluate((each) => getComputedStyle(each).transform)
-  const pressOn = async (): Promise<void> => {
-    const box = await preview.boundingBox()
-    if (box === null) throw new Error('the version is not drawn')
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-    await page.mouse.down()
-  }
+  const pressOn = (): Promise<void> => pressAtCentre(page, preview, "the first version's preview")
 
   await pressOn()
   await expect.poll(transformOf).toMatch(/^matrix\(0\.9/)
