@@ -7685,8 +7685,6 @@ fn a_definition_that_no_step_reports_is_a_mark_that_ends_the_run_not_ready_with_
     );
     let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
     let off = r#"{"ok":true,"linger":"off","recorded":true}"#;
-    // The start document and the lingering status that each read of the run is answered, and
-    // whether the mark stands at the end.
     let scenes = [
         (
             "the boot step reports the definition",
@@ -7755,7 +7753,6 @@ fn a_start_choice_that_cannot_read_lingering_reports_the_definition_itself() {
         false,
     );
     let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
-    // The lingering reads that the run is answered, and whether the boot step then installs.
     for (name, linger, installs) in [
         ("the start choice cannot read it", [None, Some(on)], true),
         ("neither step can read it", [None, None], false),
@@ -7804,7 +7801,6 @@ fn lingering_that_was_turned_off_after_the_boot_step_read_it_is_left_off_and_not
     let world = World::new();
     let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
     let off = r#"{"ok":true,"linger":"off","recorded":true}"#;
-    // The record that an earlier run left, and whether lingering is turned on again.
     for (name, earlier, enabled) in [
         ("the record holds lingering", &["boot", "linger"][..], false),
         ("the record holds the boot start only", &["boot"][..], true),
@@ -7842,6 +7838,61 @@ fn lingering_that_was_turned_off_after_the_boot_step_read_it_is_left_off_and_not
                 .count(),
             usize::from(!enabled),
             "{name}: {said:?}"
+        );
+        assert!(next_commands(&results).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn keys_in_the_keyring_beside_a_recorded_boot_start_name_no_boot_command() {
+    let world = World::new();
+    for (name, earlier, on, left_off) in [
+        (
+            "both halves, lingering off",
+            &["boot", "linger"][..],
+            false,
+            true,
+        ),
+        (
+            "both halves, lingering on",
+            &["boot", "linger"][..],
+            true,
+            false,
+        ),
+        ("the boot half only", &["boot"][..], false, false),
+    ] {
+        let mut stand = Stand::new().holding("keys-keyring");
+        if on {
+            stand = stand.holding("linger");
+        }
+        let results = execute(
+            &linux(&world, false, false),
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut record_of(earlier),
+        );
+        let boot = outcome(&results, Step::Boot);
+        assert_eq!(
+            matches!(boot, Outcome::LeftOff(_)),
+            left_off,
+            "{name}: {boot:?}"
+        );
+        assert_eq!(
+            matches!(boot, Outcome::NotNeeded),
+            !left_off,
+            "{name}: {boot:?}"
+        );
+        for (step, found) in &results {
+            let words = found.detail().map(ToString::to_string).unwrap_or_default();
+            assert!(!words.contains("--boot"), "{name}: {step:?}: {words}");
+        }
+        for line in stand.said() {
+            assert!(!line.contains("--boot"), "{name}: {line}");
+        }
+        assert!(
+            !stand.actions().contains(&Call::StartupBoot),
+            "{name}: {:?}",
+            stand.actions()
         );
         assert!(next_commands(&results).is_empty(), "{name}");
     }

@@ -559,10 +559,11 @@ enum Late {
 
 /// How the boot step ends once lingering's state is known where the pair asks about it. The record
 /// is history, and the reads of the step are the evidence. The left-off checks come first: a boot
-/// start that the person turned off is left off whatever the definition's word is, and the by-hand
-/// line and every install come after them.
+/// start that the person turned off, where the keys are in the owner-only directory, is left off
+/// whatever the definition's word is, and the by-hand line and every install come after them.
 fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
-    if before.holds(Step::Boot) && boot.absent() {
+    let directory = boot.keys.as_deref() == Some("directory");
+    if before.holds(Step::Boot) && boot.absent() && directory {
         // The boot command alone does not turn lingering on: where both halves are off, the line
         // names each half's command, in the order that sets the pair up again.
         return Late::LeftOff(if linger == Some(Lingering::Off) {
@@ -574,13 +575,10 @@ fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
     if before.holds(Step::Linger) && linger == Some(Lingering::Off) {
         return Late::LeftOff(left_off(Call::LingerEnable.retry()));
     }
-    if let Some(words) = boot.definition.and_then(|state| {
-        by_hand(
-            state,
-            boot.chosen,
-            boot.keys.as_deref() == Some("directory"),
-        )
-    }) {
+    if let Some(words) = boot
+        .definition
+        .and_then(|state| by_hand(state, boot.chosen, directory))
+    {
         return Late::ByHand(words);
     }
     if boot.stands() {
