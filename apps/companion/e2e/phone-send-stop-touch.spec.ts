@@ -51,13 +51,15 @@ async function openInControl(page: Page, phone: Phone): Promise<void> {
   await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
 }
 
-/** One tap of a finger at the centre of a control. */
-async function tap(page: Page, control: Locator): Promise<void> {
+/** One tap of a finger at the centre of a control, which answers the point that it tapped. */
+async function tap(page: Page, control: Locator): Promise<{ readonly x: number; readonly y: number }> {
   await control.scrollIntoViewIfNeeded()
   const box = await control.boundingBox()
   expect(box, 'the control has a box').not.toBeNull()
-  if (box === null) return
-  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+  if (box === null) throw new Error('the control has no box')
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  await page.touchscreen.tap(point.x, point.y)
+  return point
 }
 
 for (const phone of PHONES) {
@@ -103,12 +105,18 @@ for (const phone of PHONES) {
     await field.fill('then run the linter')
     const send = page.getByRole('button', { name: 'Send', exact: true })
     await expect(send).toBeEnabled()
-    await tap(page, send)
+    const first = await tap(page, send)
     // The host takes the text while the turn runs, the field empties, and Stop takes Send's place under the finger.
     const stop = page.getByTestId('composer-interrupt')
     await expect(stop).toBeVisible()
-    // The second tap of the double tap lands on Stop, which has stood there for less than the settle time.
-    await tap(page, stop)
+    // The second tap of the double tap lands on the point of the first, which Stop now holds and has held for less
+    // than the settle time.
+    const held = await stop.boundingBox()
+    expect(held, 'Stop has a box').not.toBeNull()
+    if (held === null) return
+    expect(first.x >= held.x && first.x <= held.x + held.width, 'the first point lies across Stop').toBe(true)
+    expect(first.y >= held.y && first.y <= held.y + held.height, 'the first point lies down Stop').toBe(true)
+    await page.touchscreen.tap(first.x, first.y)
     await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
     await expect.poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(1)
     expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(0)
@@ -155,6 +163,23 @@ test('a finger that stays down on Stop while Send takes its place commits nothin
   const box = await stop.boundingBox()
   expect(box, 'Stop has a box').not.toBeNull()
   if (box === null) return
+  // The clicks that the page sees, so that the case cannot pass where no click came: the words below are also said at
+  // the release, and only a click reaches the commit.
+  const clicks: string[] = []
+  await page.exposeFunction('krRecordClick', (what: string) => {
+    clicks.push(what)
+  })
+  await page.evaluate(() => {
+    document.addEventListener(
+      'click',
+      (event) => {
+        const control = event.target instanceof Element ? event.target.closest('button') : null
+        const record = (window as unknown as { krRecordClick: (what: string) => Promise<void> }).krRecordClick
+        void record(`${control?.textContent ?? ''}:${String(event.detail)}`)
+      },
+      true
+    )
+  })
   const client = await page.context().newCDPSession(page)
   await client.send('Input.dispatchTouchEvent', {
     type: 'touchStart',
@@ -165,6 +190,7 @@ test('a finger that stays down on Stop while Send takes its place commits nothin
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
   await page.waitForTimeout(SETTLE_MS + 150)
   await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect.poll(() => clicks.length, 'the clicks that the page saw').toBeGreaterThan(0)
   await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
   await page.waitForTimeout(SETTLE_MS)
   expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(0)

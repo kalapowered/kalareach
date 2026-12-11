@@ -15,9 +15,9 @@ import userEvent from '@testing-library/user-event'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { GUARD_WAIT_MS, useCompositionGuard } from '../../src/mobile/session/composition-guard'
-import { LONG_PRESS_MS } from '../../src/mobile/session/long-press'
+import { LONG_PRESS_MS, useLongPress } from '../../src/mobile/session/long-press'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
-import { SendControl, createPressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
+import { SendControl, createPressRecord, type PressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
 import { CLICK_WAIT_MS, SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
@@ -514,7 +514,8 @@ function Bare({
   sendOff = false,
   stopOff = false,
   onLeave,
-  typed
+  typed,
+  record
 }: {
   readonly empty: boolean
   readonly log: Log
@@ -526,8 +527,10 @@ function Bare({
   readonly onLeave?: () => void
   /** The mark of a typed letter, which a case sets before a drawing and which the drawing clears. */
   readonly typed?: { current: boolean }
+  /** The screen's record of the press, which a case holds to read it; the control has one of its own otherwise. */
+  readonly record?: PressRecord
 }): ReactNode {
-  const [record] = useState(createPressRecord)
+  const [ownRecord] = useState(createPressRecord)
   const [ownMark] = useState(() => ({ current: false }))
   return (
     <SendControl
@@ -543,7 +546,7 @@ function Bare({
       leaveField={() => onLeave?.()}
       onPress={() => log.pressed.push('press')}
       typedRef={typed ?? ownMark}
-      pressed={record}
+      pressed={record ?? ownRecord}
       onDropped={(dropped) => log.dropped.push(dropped)}
       focusWhenGone={() => null}
     />
@@ -594,16 +597,19 @@ function readyPast(
 }
 
 describe("the phone's record of a press on Send or Stop", () => {
-  /** A press begun on Send, with Stop standing in its place by the time the settle time has passed. */
-  function pressedOnSendThenStop(): { log: Log; stop: HTMLElement } {
+  /**
+   * A press begun on Send, with Stop standing in its place by the time the settle time has passed. A case that
+   * reads the record gives it.
+   */
+  function pressedOnSendThenStop(record?: PressRecord): { log: Log; stop: HTMLElement } {
     vi.useFakeTimers({ toFake: ['performance'] })
     const log = logged()
-    const view = render(<Bare empty={false} log={log} />)
+    const view = render(<Bare empty={false} log={log} record={record} />)
     act(() => {
       vi.advanceTimersByTime(2000)
     })
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
-    view.rerender(<Bare empty log={log} />)
+    view.rerender(<Bare empty log={log} record={record} />)
     act(() => {
       vi.advanceTimersByTime(SETTLE_MS + 100)
     })
@@ -690,10 +696,15 @@ describe("the phone's record of a press on Send or Stop", () => {
   })
 
   it('reads no pointer record for a click with detail zero: it acts by the control that stands there, and uses the record up', () => {
-    const { log, stop } = pressedOnSendThenStop()
+    const record = createPressRecord()
+    const { log, stop } = pressedOnSendThenStop(record)
     fireEvent.pointerUp(stop, FINGER)
+    // The press has ended and its record stands, for a click to find.
+    expect(record.read()).toMatchObject({ role: 'send', by: 'pointer', ended: true })
     fireEvent.click(stop, { detail: 0 })
     expect(log.stopped).toEqual(['stop'])
+    // The click of detail zero used the record up.
+    expect(record.read()).toBeNull()
     // The click of the same press that follows has no record left: it commits nothing.
     fireEvent.click(stop, { detail: 1 })
     expect(log.stopped).toEqual(['stop'])
@@ -1090,20 +1101,24 @@ describe("the phone's click of a press, known by the order of events", () => {
     vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
     const log = logged()
     // Nothing stands behind Send, so the time that passes is no long press and no click is owned by one.
-    const view = render(<Bare empty={false} log={log} choices={false} />)
+    const record = createPressRecord()
+    const view = render(<Bare empty={false} log={log} choices={false} record={record} />)
     act(() => {
       vi.advanceTimersByTime(2000)
     })
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
-    view.rerender(<Bare empty log={log} choices={false} />)
+    view.rerender(<Bare empty log={log} choices={false} record={record} />)
     act(() => {
       vi.advanceTimersByTime(SETTLE_MS + 100)
     })
     const stop = screen.getByRole('button', { name: 'Stop' })
     fireEvent.pointerUp(stop, FINGER)
+    // The press has ended and its record stands, for a click to find, until the click wait has passed.
+    expect(record.read()).toMatchObject({ role: 'send', ended: true })
     act(() => {
       vi.advanceTimersByTime(CLICK_WAIT_MS + 1)
     })
+    expect(record.read()).toBeNull()
     fireEvent.click(stop, { detail: 1 })
     expect(log.stopped).toEqual([])
   })
@@ -1334,6 +1349,26 @@ describe("the phone's press that is judged at its begin", () => {
     expect(log.stopped).toEqual([])
   })
 })
+
+/**
+ * The long press alone, on one button, and what it did with each click that came: `taken` gets true for a click that
+ * the press took as its own and false for one that it left. This reads the mark of the press itself. No outcome of
+ * the control tells that mark from a click that finds no press to end, since both commit nothing.
+ */
+function Marked({ taken }: { readonly taken: boolean[] }): ReactNode {
+  const press = useLongPress({ canOpen: () => true, open: () => true, arm: () => undefined })
+  return (
+    <button
+      type="button"
+      onPointerDown={press.handlers.onPointerDown}
+      onClick={(event) => {
+        taken.push(press.swallowClick(event.nativeEvent))
+      }}
+    >
+      Marked
+    </button>
+  )
+}
 
 describe("the phone's long press on Send", () => {
   it('owns its whole press: a pointer that left and came back sends nothing at its release', async () => {
@@ -1609,6 +1644,19 @@ describe("the phone's long press on Send", () => {
     // The mark is used up, and no press stands: a click with detail above zero commits nothing.
     fireEvent(send, MOUSE_CLICK())
     expect(log.sent).toEqual(['send'])
+
+    // The mark itself: a click with detail zero leaves it (false), the first click with detail above zero takes it (true,
+    // so that it stood), and the next finds none (false).
+    cleanup()
+    const taken: boolean[] = []
+    render(<Marked taken={taken} />)
+    const marked = screen.getByRole('button', { name: 'Marked' })
+    holdLong(marked)
+    fireEvent.pointerUp(marked, ON)
+    fireEvent.click(marked, { detail: 0 })
+    fireEvent.click(marked, { detail: 1 })
+    fireEvent.click(marked, { detail: 1 })
+    expect(taken).toEqual([false, true, false])
   })
 
   it('ends the mark of a click that never came at the next pointer start, and a click with no press then acts', () => {
@@ -1625,6 +1673,21 @@ describe("the phone's long press on Send", () => {
     })
     fireEvent.click(send)
     expect(log.sent).toEqual(['send'])
+
+    // The mark itself: with no pointer start before the click the press takes it (true, so that the mark stood); after a
+    // pointer start the mark is gone and the click is left (false).
+    cleanup()
+    const taken: boolean[] = []
+    render(<Marked taken={taken} />)
+    const marked = screen.getByRole('button', { name: 'Marked' })
+    holdLong(marked)
+    fireEvent.pointerUp(document.body, OFF)
+    fireEvent.click(marked, { detail: 1 })
+    holdLong(marked)
+    fireEvent.pointerUp(document.body, OFF)
+    fireEvent.pointerDown(document.body, SECOND)
+    fireEvent.click(marked, { detail: 1 })
+    expect(taken).toEqual([true, false])
   })
 
   it('ends the mark of a click that never came once the click wait has passed, never sooner, so an activation with no pointer acts once', () => {
@@ -1649,6 +1712,25 @@ describe("the phone's long press on Send", () => {
     })
     fireEvent.click(send)
     expect(log.sent).toEqual(['send'])
+
+    // The mark itself: a click just inside the wait is taken (true, so that the mark stood), and one after it is left (false).
+    cleanup()
+    const taken: boolean[] = []
+    render(<Marked taken={taken} />)
+    const marked = screen.getByRole('button', { name: 'Marked' })
+    holdLong(marked)
+    fireEvent.pointerUp(document.body, OFF)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS - 1)
+    })
+    fireEvent.click(marked, { detail: 1 })
+    holdLong(marked)
+    fireEvent.pointerUp(document.body, OFF)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS + 1)
+    })
+    fireEvent.click(marked, { detail: 1 })
+    expect(taken).toEqual([true, false])
   })
 
   it('reads the control at its resting size: a release at its edge opens, one beyond it opens nothing', () => {

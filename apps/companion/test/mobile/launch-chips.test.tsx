@@ -397,10 +397,14 @@ describe('the row of agent controls', () => {
     const host = scripted()
     draw(host.link)
     const codex = await screen.findByRole('button', { name: 'Start Codex CLI' })
+    const claude = screen.getByRole('button', { name: 'Start Claude Code' })
     settle()
-    // A second press before the first has settled does nothing.
-    activate(codex)
-    activate(codex)
+    // Two presses, on two controls, that reach the screen before a drawing has taken the row away: the launch that
+    // is in flight takes the first, and the second does nothing.
+    act(() => {
+      activate(codex)
+      activate(claude)
+    })
     expect(host.pressed).toEqual([
       {
         command: { arguments: ['codex'] },
