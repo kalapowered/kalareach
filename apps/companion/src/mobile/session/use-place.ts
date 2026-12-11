@@ -38,6 +38,11 @@ function atTheEnd(pane: HTMLElement, ids: readonly string[], view: View): boolea
   return atLogEnd(ids, view, pane.scrollTop, pane.clientHeight, pane.scrollHeight)
 }
 
+/** Whether a change of the rows or of the size takes the reader to the end: not while they have left an empty log. */
+function takesToEnd(now: { readonly ids: readonly string[]; readonly following: boolean }, away: boolean): boolean {
+  return now.following && !(now.ids.length === 0 && away)
+}
+
 export function useReaderPlace({
   root,
   keeper,
@@ -67,8 +72,13 @@ export function useReaderPlace({
   const { view, setView, setKnown, setAnchor, known } = keeper
   const following = view.pinned === null
   const latest = useRef({ ids, view, following })
+  // Whether the reader has left the end of a log that holds no row. A window with no row to pin stays following, since
+  // `pin` has no first row to keep, and with no row there is none for the place to be held by either: the reader is kept
+  // where they scrolled to until a row arrives, and no change of size takes them back to the end.
+  const awayFromEmpty = useRef(false)
   useLayoutEffect(() => {
     latest.current = { ids, view, following }
+    if (ids.length > 0) awayFromEmpty.current = false
   })
   // Where the page itself last put the pane. The scroll event that follows is the page's own: it tells nothing of the
   // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
@@ -98,7 +108,7 @@ export function useReaderPlace({
     const element = root.current
     const pane = paneOf(element)
     if (element === null || pane === null) return
-    settle(element, pane, following, keeper, put)
+    settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
   }, [root, rowsKey, following, keeper])
 
   // A change of size anywhere in the stream (a row above that grew, the pane that a keyboard shrank) puts the place back.
@@ -108,7 +118,7 @@ export function useReaderPlace({
     if (element === null || pane === null) return
     if (typeof ResizeObserver === 'undefined') return
     const watch = new ResizeObserver(() => {
-      settle(element, pane, latest.current.following, keeper, put)
+      settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
     })
     watch.observe(pane)
     watch.observe(element)
@@ -135,6 +145,7 @@ export function useReaderPlace({
       put.current = null
       if (ours) return
       const end = atTheEnd(pane, latest.current.ids, latest.current.view)
+      awayFromEmpty.current = latest.current.ids.length === 0 && !end
       if (end && !latest.current.following && !fingerDown()) {
         setView((current) => unpin(current))
       } else if (!end && latest.current.following) {

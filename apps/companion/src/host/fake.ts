@@ -864,6 +864,11 @@ export interface FakeHostControls {
    */
   addWorkingSession(): string
   /**
+   * Adds one session to the host's list that holds a shell and no agent: nothing in the listing says that an
+   * agent is in front of it or busy. Answers the session's identifier.
+   */
+  addShellSession(): string
+  /**
    * Reaches the host as a paired device does: every read answers as before, and the host refuses
    * the two writes of description setup, which only its own socket may make.
    */
@@ -4753,6 +4758,11 @@ export function fakeHost(
       created.push({ ...summary, application: 'Claude Code', application_state: 'agent_busy' })
       records.startShell(summary.session_id)
       return summary.session_id
+    },
+    addShellSession() {
+      const before = created.length
+      controls.addSessions(1)
+      return created[before]?.session_id ?? ''
     },
     reachAsPairedDevice() {
       pairedDevice = true

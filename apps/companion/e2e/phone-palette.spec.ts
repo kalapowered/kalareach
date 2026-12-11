@@ -42,6 +42,11 @@ interface TouchAtCentre {
   readonly cut: number
   /** Whether the start's box stands within the screen's width. */
   readonly within: boolean
+  /**
+   * What of the start's box and of its words lies outside the visible area of the window and of each scroller that
+   * holds them, in words; empty where both lie within every one of them.
+   */
+  readonly cutBy: string
 }
 
 /**
@@ -52,7 +57,10 @@ interface TouchAtCentre {
  * the start away before it is measured, and no scroll that an engine left half done is measured. A start that is
  * taller than the room in view still has its centre in view. A control that is dimmed may give a touch to what
  * holds it, in an engine that gives none to the control: only an element that is neither the start nor what holds
- * it counts as standing over it.
+ * it counts as standing over it. The start's box and its words are also held against the visible area of the window
+ * and of every scroller that holds them (the area inside its borders): a start or its words cut at an edge of one of
+ * them is reported with the edge and the amount, so that the touch's centre alone cannot pass a start that is half
+ * out of sight.
  */
 async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
   return button.evaluate((node, nothingElse) => {
@@ -66,7 +74,39 @@ async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
     const words = node.querySelector('span')
     const named = (element: Element): string =>
       `${element.tagName.toLowerCase()}${element.className === '' ? '' : `.${String(element.className).split(' ').join('.')}`}`
+    // The visible areas that hold the start: the window, and each ancestor that clips or scrolls what it holds.
+    const areas = [{ name: 'the window', left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }]
+    for (let up = node.parentElement; up !== null; up = up.parentElement) {
+      const style = getComputedStyle(up)
+      if (!/(auto|scroll|hidden|clip)/.test(`${style.overflowX} ${style.overflowY}`)) continue
+      const frame = up.getBoundingClientRect()
+      const left = frame.left + up.clientLeft
+      const top = frame.top + up.clientTop
+      areas.push({ name: named(up), left, top, right: left + up.clientWidth, bottom: top + up.clientHeight })
+    }
+    const cut: string[] = []
+    const parts: [string, DOMRect | undefined][] = [
+      ['the start', box],
+      ['its words', words?.getBoundingClientRect()]
+    ]
+    for (const [part, rect] of parts) {
+      if (rect === undefined) continue
+      for (const area of areas) {
+        // A part that is taller than the area has no way to lie within it: its centre must lie within it.
+        const tall = rect.height > area.bottom - area.top + 1
+        const centre = rect.top + rect.height / 2
+        const above = tall ? area.top - centre : area.top - rect.top
+        const below = tall ? centre - area.bottom : rect.bottom - area.bottom
+        const left = area.left - rect.left
+        const right = rect.right - area.right
+        if (above > 0.5) cut.push(`${part} reaches ${above.toFixed(1)} px above ${area.name}`)
+        if (below > 0.5) cut.push(`${part} reaches ${below.toFixed(1)} px below ${area.name}`)
+        if (left > 0.5) cut.push(`${part} reaches ${left.toFixed(1)} px left of ${area.name}`)
+        if (right > 0.5) cut.push(`${part} reaches ${right.toFixed(1)} px right of ${area.name}`)
+      }
+    }
     return {
+      cutBy: cut.join('; '),
       met: top === null ? 'nothing at that point' : node.contains(top) || holds ? nothingElse : named(top),
       x,
       y,
@@ -76,7 +116,10 @@ async function touchAtCentre(button: Locator): Promise<TouchAtCentre> {
   }, NOTHING_ELSE)
 }
 
-/** Before a picture of the starts: no start's words are cut, and a touch at the centre of each reaches it. */
+/**
+ * Before a picture of the starts: no start's words are cut, a touch at the centre of each reaches it, and each start
+ * and its words lie within the visible area of every scroller that holds them.
+ */
 async function expectStartsWhole(page: Page): Promise<void> {
   const buttons = page.getByRole('group', { name: 'Start an agent' }).getByRole('button')
   const count = await buttons.count()
@@ -89,22 +132,34 @@ async function expectStartsWhole(page: Page): Promise<void> {
         timeout: 3000
       })
       .toBe(NOTHING_ELSE)
+    // The layout settles before the rectangles are read: the measure is taken again until the start and its words lie
+    // within the visible area of the window and of every scroller that holds them.
+    await expect
+      .poll(async () => (await touchAtCentre(button)).cutBy, {
+        message: `what of start ${String(each)} and its words lies outside the visible area`,
+        timeout: 3000
+      })
+      .toBe('')
     const seen = await touchAtCentre(button)
     expect(seen.cut, `the words of start ${String(each)} are not cut`).toBeLessThanOrEqual(1)
     expect(seen.within, `start ${String(each)} stands within the screen's width`).toBe(true)
   }
 }
 
+/** The two surfaces of the phone's layout. */
+type Surface = 'ios' | 'android'
+
 /** Opens a session that holds no agent, on the phone, with the host saying what the scene says. */
 async function openSession(
   page: Page,
   phone: (typeof PHONES)[number],
   text: (typeof TEXTS)[number],
-  scene: Scene
+  scene: Scene,
+  surface: Surface
 ): Promise<void> {
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await withSystemTextScale(page, text.scale)
-  await page.goto('/harness.html?surface=ios&tab=attention')
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
   const id = await page.evaluate((name) => {
     const host = window.krTestHost
     if (host === undefined) return ''
@@ -112,7 +167,8 @@ async function openSession(
     if (name === 'held') host.computerHoldsInput(true)
     if (name === 'prompt') host.launchScenario('not_at_prompt')
     if (name === 'unserved') host.launchScenario('not_served')
-    const added = host.addWorkingSession()
+    // A shell with no agent, and nothing in the listing that says an agent is in front of it or busy.
+    const added = host.addShellSession()
     document.dispatchEvent(new Event('visibilitychange'))
     return added
   }, scene)
@@ -142,7 +198,7 @@ for (const phone of PHONES) {
     test(`a shell opens on the conversation with the palette, and a press of a start ends in the terminal with one take and one launch request, ${where}`, async ({
       page
     }) => {
-      await openSession(page, phone, text, 'lit')
+      await openSession(page, phone, text, 'lit', 'ios')
       const palette = page.getByRole('group', { name: 'Start an agent' })
       await expect(palette.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
       await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
@@ -165,11 +221,17 @@ for (const phone of PHONES) {
       )
       expect(takes, 'control was taken once, by the press').toBe(1)
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+      // The row of starts left with the conversation: the focus is on the program's keyboard, not lost with the start.
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-program-keyboard') === true), {
+          message: "the focus is on the program's keyboard after the launch"
+        })
+        .toBe(true)
       await picture(page, 'launch-requested', phone, text)
     })
 
     test(`a host that offers no agent says the one line, ${where}`, async ({ page }) => {
-      await openSession(page, phone, text, 'none')
+      await openSession(page, phone, text, 'none', 'ios')
       const line = page.getByText('No agent is set up on this computer.')
       await expect(line).toBeVisible()
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
@@ -177,50 +239,129 @@ for (const phone of PHONES) {
       await picture(page, 'no-offer', phone, text)
     })
 
-    test(`a terminal that another holds dims the starts and names the holder, with the act that shows the terminal, ${where}`, async ({
-      page
-    }) => {
-      await openSession(page, phone, text, 'held')
-      const palette = page.getByRole('group', { name: 'Start an agent' })
-      await expect(palette.getByRole('button').first()).toBeDisabled()
-      await expect(page.getByTestId('palette-reason')).toHaveText("Another connection holds this terminal's input.")
-      await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
-      await expectStartsWhole(page)
-      await picture(page, 'held-elsewhere', phone, text)
-      // A press on a dimmed start reaches nothing: the holder has the input, so nothing was armed, and no take and no
-      // launch were asked, and the view stays where it was.
-      // The press is made where the start stands in view, so that it is a press on the start and not on what is there.
-      const first = await touchAtCentre(palette.getByRole('button').first())
-      expect(first.met, 'the press is made on the first start').toBe(NOTHING_ELSE)
-      await page.mouse.click(first.x, first.y)
-      await page.waitForTimeout(SETTLE_MS + 300)
-      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
-      expect(await page.evaluate(() => window.krTestHost?.launches.length ?? 0)).toBe(0)
-      const takes = await page.evaluate(
-        () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length ?? 0
-      )
-      expect(takes).toBe(0)
-    })
-
-    test(`a terminal that is not at a prompt says the surface's reason, with the act that shows the terminal, ${where}`, async ({
-      page
-    }) => {
-      await openSession(page, phone, text, 'prompt')
-      const palette = page.getByRole('group', { name: 'Start an agent' })
-      await expect(palette.getByRole('button').first()).toBeDisabled()
-      await expect(page.getByTestId('palette-reason')).toHaveText(
-        'The terminal is not at a prompt: something is running in it.'
-      )
-      await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
-      await expectStartsWhole(page)
-      await picture(page, 'not-at-prompt', phone, text)
-    })
-
     test(`a host that does not serve the surface says so and draws no start, ${where}`, async ({ page }) => {
-      await openSession(page, phone, text, 'unserved')
+      await openSession(page, phone, text, 'unserved', 'ios')
       await expect(page.getByTestId('palette-reason')).toHaveText('Starting something here is not available on this host.')
       await expect(page.getByRole('group', { name: 'Start an agent' })).toHaveCount(0)
       await picture(page, 'not-served', phone, text)
+    })
+  }
+}
+
+/** Two frames of the page, so that a layout that a change set off has settled before it is read. */
+async function framesDrawn(page: Page): Promise<void> {
+  await page.evaluate(
+    () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+  )
+}
+
+/**
+ * Whether the start is in sight in the view: wholly within its visible area, or, where it is taller than that area,
+ * with its centre within it.
+ */
+async function inSight(start: Locator, view: Locator): Promise<boolean> {
+  const area = await view.evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    return { top: box.top + node.clientTop, bottom: box.top + node.clientTop + node.clientHeight }
+  })
+  return start.evaluate((node, within) => {
+    const box = node.getBoundingClientRect()
+    const centre = box.top + box.height / 2
+    if (box.height > within.bottom - within.top + 1) return centre >= within.top && centre <= within.bottom
+    return box.top >= within.top - 0.5 && box.bottom <= within.bottom + 0.5
+  }, area)
+}
+
+// The dimmed scenes on both surfaces of the phone's layout, and the scroll that a person makes to reach the upper start.
+for (const surface of ['ios', 'android'] as const) {
+  const kept = surface === 'ios' ? '' : `-${surface}`
+  for (const phone of PHONES) {
+    for (const text of TEXTS) {
+      // The titles of the iOS scenes are what they were; the Android scenes say their surface.
+      const where = surface === 'ios' ? `${phone.label}, ${text.label}` : `${phone.label}, ${text.label}, ${surface}`
+
+      test(`a terminal that another holds dims the starts and names the holder, with the act that shows the terminal, ${where}`, async ({
+        page
+      }) => {
+        await openSession(page, phone, text, 'held', surface)
+        const palette = page.getByRole('group', { name: 'Start an agent' })
+        await expect(palette.getByRole('button').first()).toBeDisabled()
+        await expect(page.getByTestId('palette-reason')).toHaveText("Another connection holds this terminal's input.")
+        await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
+        await expectStartsWhole(page)
+        await picture(page, `held-elsewhere${kept}`, phone, text)
+        // A press on a dimmed start reaches nothing: the holder has the input, so nothing was armed, and no take and no
+        // launch were asked, and the view stays where it was.
+        // The press is made where the start stands in view, so that it is a press on the start and not on what is there.
+        const first = await touchAtCentre(palette.getByRole('button').first())
+        expect(first.met, 'the press is made on the first start').toBe(NOTHING_ELSE)
+        await page.mouse.click(first.x, first.y)
+        await page.waitForTimeout(SETTLE_MS + 300)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+        expect(await page.evaluate(() => window.krTestHost?.launches.length ?? 0)).toBe(0)
+        const takes = await page.evaluate(
+          () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length ?? 0
+        )
+        expect(takes).toBe(0)
+      })
+
+      test(`a terminal that is not at a prompt says the surface's reason, with the act that shows the terminal, ${where}`, async ({
+        page
+      }) => {
+        await openSession(page, phone, text, 'prompt', surface)
+        const palette = page.getByRole('group', { name: 'Start an agent' })
+        await expect(palette.getByRole('button').first()).toBeDisabled()
+        await expect(page.getByTestId('palette-reason')).toHaveText(
+          'The terminal is not at a prompt: something is running in it.'
+        )
+        await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
+        await expectStartsWhole(page)
+        await picture(page, `not-at-prompt${kept}`, phone, text)
+      })
+    }
+  }
+
+  // At the narrowest screen and the largest text the palette is taller than the view that holds it, and the upper start
+  // stands above the end that the view first shows. A person scrolls up to it, and a change of the layout that follows
+  // (here a slightly shorter window, as a bar that appears makes it) puts nothing back: the view stays where it was
+  // scrolled to, with the start in it.
+  for (const scene of ['held', 'prompt'] as const) {
+    test(`keeps a scroll that brought the upper start into view when the layout settles, ${scene}, 320x568, text-312, ${surface}`, async ({
+      page
+    }) => {
+      const phone = PHONES[1]
+      const text = TEXTS[1]
+      await openSession(page, phone, text, scene, surface)
+      const view = page.locator('.m-session[data-pane="semantic"] .ms-view')
+      const upper = page.getByRole('group', { name: 'Start an agent' }).getByRole('button').first()
+      await expect(upper).toBeDisabled()
+      await framesDrawn(page)
+      const room = await view.evaluate((node) => ({ client: node.clientHeight, scroll: node.scrollHeight }))
+      expect(room.scroll, `the view holds more than it shows: ${JSON.stringify(room)}`).toBeGreaterThan(room.client)
+
+      // A finger's scroll: a wheel over the view, up from its end, until the upper start is in sight.
+      const box = await view.boundingBox()
+      if (box === null) throw new Error('the view has no box')
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      for (let step = 0; step < 24 && !(await inSight(upper, view)); step += 1) {
+        await page.mouse.wheel(0, -80)
+        await framesDrawn(page)
+      }
+      expect(await inSight(upper, view), 'the scroll brought the upper start into sight').toBe(true)
+      const scrolledTo = await view.evaluate((node) => node.scrollTop)
+      expect(scrolledTo, 'the scroll took the view from its end, so that it proves something').toBeLessThan(
+        room.scroll - room.client - 1
+      )
+
+      // The layout changes, and settles: the view stays where the person put it, with the start in sight.
+      await page.setViewportSize({ width: phone.width, height: phone.height - 6 })
+      await framesDrawn(page)
+      await page.waitForTimeout(300)
+      await framesDrawn(page)
+      const settledAt = await view.evaluate((node) => node.scrollTop)
+      expect(Math.abs(settledAt - scrolledTo), `the view was at ${String(scrolledTo)} and is at ${String(settledAt)}`).toBeLessThanOrEqual(2)
+      expect(await inSight(upper, view), 'the upper start is still in sight after the layout settled').toBe(true)
+      await picture(page, `scrolled-to-the-upper-start-${scene}${kept}`, phone, text)
     })
   }
 }
