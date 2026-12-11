@@ -568,6 +568,10 @@ pub async fn view(
     match kept {
         Ok(Taken::Consumed) => LinkItemView::Consumed,
         Ok(Taken::Idle | Taken::Running) => LinkItemView::Facts { facts },
+        // A full desk refuses the item as busy, and the page then reads its words for an open that
+        // runs ("This is already opening.") with Dismiss alone, though this item never opened. The
+        // desk is full only where 64 opens were taken or run and the computer refused each end; a
+        // day by this phone's clock, or a dismissal, gives a place back.
         Err(kind) => refused(kind),
     }
 }
