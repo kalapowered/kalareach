@@ -64,6 +64,7 @@ export function ListedComputers({
       <ul className="paired-hosts" data-testid="listed-hosts">
         {rows.map((row) => {
           const removal = listed.removals.get(row.reference)
+          const day = listedOn(row.listed_at_ms, now)
           return (
             <li
               key={row.reference}
@@ -76,9 +77,11 @@ export function ListedComputers({
                 <p className="small muted" data-testid="listed-mark">
                   Fingerprint <HostMark mark={row.mark} />
                 </p>
-                <p className="small muted" data-testid="listed-day">
-                  {listedOn(row.listed_at_ms, now)}
-                </p>
+                {day === null ? null : (
+                  <p className="small muted" data-testid="listed-day">
+                    {day}
+                  </p>
+                )}
                 {removal === 'failed' ? (
                   <p role="alert" className="small danger-text" data-testid="remove-listed-failure">
                     {LISTED_REMOVE_FAILED}

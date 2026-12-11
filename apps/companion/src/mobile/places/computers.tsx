@@ -270,6 +270,7 @@ export function MobileHosts({
     const details = `computer-details-${host.reference}`
     const forget = forgets.get(host.reference)
     const listing = listedRowOf(inAccount, host, paired)
+    const listingDay = listing === null ? null : listedOn(listing.listed_at_ms, now)
     const body = (
       <>
         <span className="pl-tile" aria-hidden="true">
@@ -406,10 +407,10 @@ export function MobileHosts({
                   </dd>
                 </div>
               )}
-              {listing === null ? null : (
+              {listingDay === null ? null : (
                 <div className="pl-facts-row" data-testid="host-listed">
                   <dt>{LISTED_IN_ACCOUNT}</dt>
-                  <dd>{listedOn(listing.listed_at_ms, now)}</dd>
+                  <dd>{listingDay}</dd>
                 </div>
               )}
             </dl>

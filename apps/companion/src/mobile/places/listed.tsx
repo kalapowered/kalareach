@@ -123,6 +123,7 @@ function ListedCard({
   const [now] = useState(() => Date.now())
   const details = useId()
   const removal = listed.removals.get(row.reference)
+  const day = listedOn(row.listed_at_ms, now)
   return (
     <li
       className="pl-card"
@@ -179,9 +180,11 @@ function ListedCard({
               </dd>
             </div>
           </dl>
-          <p className="pl-fact" data-testid="listed-day">
-            {listedOn(row.listed_at_ms, now)}
-          </p>
+          {day === null ? null : (
+            <p className="pl-fact" data-testid="listed-day">
+              {day}
+            </p>
+          )}
           <RemoveListed computer={row} listed={listed} device="phone" target={target} onGone={onGone} />
         </div>
       ) : null}

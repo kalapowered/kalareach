@@ -131,18 +131,25 @@ export function listedRowWords(platform: string, device: AccountDevice): string 
 }
 
 /**
- * The day a computer was listed, in the device's own calendar. The year is said only when it is not
- * this one, so that a day is never read as a day of another year.
+ * The day a computer was listed, in the device's own calendar, or null when the time makes no day.
+ * The year is said only when it is not this one, so that a day is never read as a day of another
+ * year. A time that no date can hold (a date holds at most 8,640,000,000,000,000 milliseconds) gives
+ * no day and this never throws: the line is left out, and the screen stays.
  */
-export function listedOn(listedAtMs: number, nowMs: number): string {
+export function listedOn(listedAtMs: number, nowMs: number): string | null {
   const listed = new Date(listedAtMs)
+  if (Number.isNaN(listed.getTime())) return null
   const thisYear = listed.getFullYear() === new Date(nowMs).getFullYear()
-  const day = new Intl.DateTimeFormat(undefined, {
-    day: 'numeric',
-    month: 'long',
-    ...(thisYear ? {} : { year: 'numeric' })
-  }).format(listed)
-  return `Listed on ${day}`
+  try {
+    const day = new Intl.DateTimeFormat(undefined, {
+      day: 'numeric',
+      month: 'long',
+      ...(thisYear ? {} : { year: 'numeric' })
+    }).format(listed)
+    return `Listed on ${day}`
+  } catch {
+    return null
+  }
 }
 
 /** The quiet row of a paired computer that the account also lists, and the section's own name. */

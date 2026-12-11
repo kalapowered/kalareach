@@ -13,7 +13,7 @@ import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
 import { fakeHost, type FakeHostControls } from '../src/host/fake'
 import type { HostPort } from '../src/host/port'
-import type { AccountView, ListedComputer, MachinesView } from '../src/model/account'
+import { listedOn, type AccountView, type ListedComputer, type MachinesView } from '../src/model/account'
 
 afterEach(() => {
   cleanup()
@@ -38,9 +38,23 @@ const OTHER: ListedComputer = {
   listed_at_ms: new Date(new Date().getFullYear(), 11, 3, 12).getTime()
 }
 
+/** One millisecond past the latest time that a date holds: the wire's reader takes it, a date does not. */
+const ABOVE_THE_LATEST_DATE = 8_640_000_000_000_001
+
 function listing(rows: readonly ListedComputer[]): MachinesView {
   return { state: 'listed', generation: 'grant-1', rows }
 }
+
+describe('the day a computer was listed', () => {
+  it('is no day for a time that no date can hold, and asking never throws', () => {
+    const now = Date.now()
+    for (const time of [ABOVE_THE_LATEST_DATE, Number.MAX_SAFE_INTEGER, Number.NaN]) {
+      expect(() => listedOn(time, now)).not.toThrow()
+      expect(listedOn(time, now)).toBeNull()
+    }
+    expect(listedOn(now, now)).toMatch(/^Listed on /)
+  })
+})
 
 function start(controls: FakeHostControls, port: HostPort): void {
   controls.account.set(SIGNED_IN)
@@ -63,6 +77,18 @@ describe('the computers the account lists, on a computer', () => {
     // Nothing here pairs, connects or approves: the one control is Remove.
     expect(within(section).getAllByRole('button')).toHaveLength(1)
     expect(screen.queryByTestId('paired-hosts')).toBeNull()
+  })
+
+  it('draws a row whose time no date can hold with no day, and the screen stays', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setMachines(listing([{ ...OTHER, listed_at_ms: ABOVE_THE_LATEST_DATE }]))
+    start(controls, port)
+    const section = await screen.findByTestId('listed-section')
+    expect(within(section).getByTestId('listed-host')).toHaveTextContent('Linux · Not paired on this computer')
+    expect(within(section).queryByTestId('listed-day')).toBeNull()
+    expect(section).not.toHaveTextContent('Listed on')
+    expect(within(section).getByTestId('remove-listed')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
   })
 
   it('says in one quiet line that the list could not be read', async () => {

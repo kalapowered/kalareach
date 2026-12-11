@@ -45,6 +45,9 @@ const SIGNED_IN: AccountView = {
 /** The third of December of this year at noon, in this device's own calendar. */
 const THIRD_OF_DECEMBER = new Date(new Date().getFullYear(), 11, 3, 12).getTime()
 
+/** One millisecond past the latest time that a date holds: the wire's reader takes it, a date does not. */
+const ABOVE_THE_LATEST_DATE = 8_640_000_000_000_001
+
 const OTHER: ListedComputer = {
   reference: 'listed-reference-1',
   platform: 'macOS',
@@ -122,6 +125,32 @@ describe('the computers the account lists, on a phone', () => {
     )
     expect(day.textContent).toBe(`Listed on ${expected}`)
     expect(screen.getByTestId('remove-listed')).toBeInTheDocument()
+  })
+
+  it('draws a listed row whose time no date can hold with no day, and the place stays', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([{ ...OTHER, listed_at_ms: ABOVE_THE_LATEST_DATE }]))
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    const details = await screen.findByTestId('listed-details')
+    expect(within(details).queryByTestId('listed-day')).toBeNull()
+    expect(details).not.toHaveTextContent('Listed on')
+    expect(within(details).getByTestId('remove-listed')).toBeInTheDocument()
+    expect(screen.getByTestId('listed-card')).toHaveTextContent('macOS · Not paired on this phone')
+  })
+
+  it('draws a paired card’s listed row with no day when the time no date can hold, and the card stays', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([{ ...OF_STUDIO, listed_at_ms: ABOVE_THE_LATEST_DATE }]))
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('computer-details-toggle'))
+    const details = await screen.findByTestId('computer-details')
+    expect(within(details).queryByTestId('host-listed')).toBeNull()
+    expect(details).not.toHaveTextContent('Listed on')
+    expect(within(details).getByTestId('host-mark')).toBeInTheDocument()
+    expect(within(details).getByTestId('remove-listed')).toBeInTheDocument()
   })
 
   it('says in one quiet line that the list could not be read, and draws no row', async () => {
