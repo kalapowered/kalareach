@@ -137,7 +137,7 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
     drop(order);
     // What the records could not prove: told once the rest of the forgetting is done, since the
     // host is forgotten all the same.
-    let unproved = forgotten?;
+    let unproved = forgotten.act?;
     // The feed of a host this computer no longer reaches is one it no longer reads, so a request
     // it left there is not waited for: nothing could say it is settled.
     if let Ok(settings) = state.settings() {

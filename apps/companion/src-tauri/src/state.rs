@@ -13,7 +13,7 @@ use kr_protocol::ids::EnvironmentId;
 
 use crate::connection::{Connection, Standing};
 use crate::contact::{ContactOwner, Publication, Target};
-use crate::device::Device;
+use crate::device::{Device, InUse};
 use crate::error::{CommandError, Result};
 use crate::owner::Owner;
 use crate::pairing::IntakePlatform;
@@ -84,6 +84,20 @@ pub struct Started {
     pub target: Target,
     /// Starts the task for the choice number it is given.
     pub spawn: Box<dyn FnOnce(u64) -> tauri::async_runtime::JoinHandle<()> + Send>,
+}
+
+/// What an act that can change which computer the commands reach came to, and what the settle step
+/// that ended it saw. The three stay apart: the act's own answer, the state that the step saw, and
+/// whether that state is proved durable.
+pub struct Settled<T> {
+    /// What the act answered, whether it failed or not.
+    pub act: Result<T>,
+    /// The pairing in use that the step saw, as the file that keeps the choice and the records say
+    /// together; none where no device is open.
+    pub seen: Option<InUse>,
+    /// Whether the act's own writes are proved durable: it did not fail, and nothing it wrote is
+    /// left to a flush that failed.
+    pub proved: bool,
 }
 
 /// The file chosen for the next run of the disclosed checks, and whether the dialog that may
@@ -212,24 +226,84 @@ impl AppState {
         &self,
         start: impl FnOnce() -> Result<(Started, String)>,
     ) -> Result<()> {
+        self.choosing(|| start().map(Some)).act.map(|_| ())
+    }
+
+    /// Takes the decision of which computer to use, as [`Self::choose_host_with`] makes a choice:
+    /// `start` answers what it makes ready, or none when the decision starts no keeper. The answer
+    /// is whether a choice was made.
+    pub fn decide_host(&self, start: impl FnOnce() -> Option<(Started, String)>) -> Settled<bool> {
+        self.choosing(|| Ok(start()))
+    }
+
+    /// The choice gate held, `start` makes a choice ready, or none, and the choice is made; the
+    /// settle step then ends the act, on the error arm as on the good one.
+    fn choosing(&self, start: impl FnOnce() -> Result<Option<(Started, String)>>) -> Settled<bool> {
         #[cfg(feature = "testing")]
         self.pauses.before_gate.wait();
         let _gate = self.lock_choice_gate();
         #[cfg(feature = "testing")]
         self.pauses.before_start.wait();
-        let (started, reason) = start()?;
-        let chosen = self.contact.choose(&started.target, &reason);
-        let choice = chosen.value;
-        let task = (started.spawn)(choice);
-        let stale = self.contact.set_task(choice, task);
-        #[cfg(feature = "testing")]
-        self.pauses.before_cleanup.wait();
-        // The sessions opened on the host before are let go with it, and the tokens that opened
-        // them are forgotten, after the owner tells the host changed: a call that read the host
-        // before the change then finds the generation moved when it hands its link over.
-        self.paired_links.close_all();
-        drop((chosen.disposal, stale));
-        Ok(())
+        let act = start().map(|ready| {
+            let Some((started, reason)) = ready else {
+                return false;
+            };
+            let chosen = self.contact.choose(&started.target, &reason);
+            let choice = chosen.value;
+            let task = (started.spawn)(choice);
+            let stale = self.contact.set_task(choice, task);
+            #[cfg(feature = "testing")]
+            self.pauses.before_cleanup.wait();
+            // The sessions opened on the host before are let go with it, and the tokens that
+            // opened them are forgotten, after the owner tells the host changed: a call that read
+            // the host before the change then finds the generation moved when it hands its link
+            // over.
+            self.paired_links.close_all();
+            drop((chosen.disposal, stale));
+            true
+        });
+        self.settled(act, true)
+    }
+
+    /// The settle step, the one thing that ends every act that can change which computer the
+    /// commands reach. The caller holds the choice gate. It reads the file that keeps the choice
+    /// and the records in one view, sets the device's memory of the host in use from them, and ends
+    /// the choice and the session links that the file does not name: the choice through the owner,
+    /// so its number advances and a keeper that connects late is refused as stale, then the
+    /// links. It writes no file. A computer's own host is left as it is.
+    ///
+    /// The answer is what the step saw, or none where no device is open.
+    pub fn settle_under_the_gate(&self) -> Option<InUse> {
+        let device = self.device.get()?;
+        let settled = device.settle(self.contact.holding());
+        if settled.ends {
+            // The selection changes before the links' generation advances, and nothing awaits.
+            let ended = self
+                .contact
+                .end_choice_unless(settled.seen.pairing().as_ref());
+            if ended.value {
+                self.paired_links.close_all();
+            }
+            drop(ended);
+        }
+        Some(settled.seen)
+    }
+
+    /// Ends an act: the settle step runs whatever the act answered, and the three things that came
+    /// of it stay apart. `proved` says whether the act's own writes are proved durable.
+    fn settled<T>(&self, act: Result<T>, proved: bool) -> Settled<T> {
+        let seen = self.settle_under_the_gate();
+        Settled {
+            proved: act.is_ok() && proved,
+            act,
+            seen,
+        }
+    }
+
+    /// The settle step under the choice gate, for the first settle after the gate is set and for
+    /// any act that holds the gate through the device.
+    pub fn settle(&self) {
+        drop(self.under_the_choice_gate(|| self.settle_under_the_gate()));
     }
 
     /// Takes the lock a choice of host is made under. A free lock is taken at once. One that is held
@@ -267,22 +341,24 @@ impl AppState {
     /// Answers what `forget` answered once it removed the host: an answer that says the removal is
     /// not proved durable still ends the connection, since the records no longer list the host.
     ///
-    /// # Errors
-    ///
-    /// Returns what `forget` returns when it fails, and then nothing has changed.
-    pub fn forget_host<T>(
+    /// The settle step ends the act whatever `forget` answered: where `forget` failed, what the
+    /// file and the records then say decides which choice stands, and the answer says that the act
+    /// failed.
+    pub fn forget_host(
         &self,
         host: kr_protocol::ids::DeviceId,
         reason: &str,
-        forget: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
+        forget: impl FnOnce() -> Result<Option<CommandError>>,
+    ) -> Settled<Option<CommandError>> {
         let _gate = self.lock_choice_gate();
-        let answer = forget()?;
-        let forgotten = self.contact.forget(host, reason);
-        if forgotten.value {
-            self.paired_links.close_all();
-        }
-        Ok(answer)
+        let act = forget().inspect(|_| {
+            let forgotten = self.contact.forget(host, reason);
+            if forgotten.value {
+                self.paired_links.close_all();
+            }
+        });
+        let proved = matches!(act, Ok(None));
+        self.settled(act, proved)
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its
@@ -1404,7 +1480,7 @@ mod tests {
                                 kr_protocol::scalars::Uuid::from_bytes([7; 16]),
                             ),
                             "forgetting",
-                            || Ok(()),
+                            || Ok(None),
                         )),
                         _ => drop(state.choose_host("reaching", || {
                             Err(CommandError::local_failure("the choice is not made"))

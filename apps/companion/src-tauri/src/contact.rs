@@ -27,6 +27,7 @@ use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 use tokio::sync::{Notify, broadcast, watch};
 
 use crate::connection::{Asked, CONNECTION_EVENT, Connection, ConnectionState, Reaching, Unopened};
+use crate::device::Holding;
 use crate::error::CommandError;
 use crate::inbox::NumberedSession;
 use crate::state::AppState;
@@ -1323,6 +1324,60 @@ impl ContactOwner {
             }
             was_in_use
         })
+    }
+
+    /// Ends the choice in force when it is a keeper's choice of a pairing other than `keep`: the
+    /// choice number advances, so a keeper that connects late is refused as stale, and its task,
+    /// its connection and their sessions go. The host on this machine and a state with no choice
+    /// are left as they are. The host left behind keeps only a loss, as in a choice of another
+    /// host. The answer is whether the choice ended. The words of the choice that ended are
+    /// cleared, and no sentence takes their place.
+    pub fn end_choice_unless(&self, keep: Option<&PairingId>) -> Applied<bool> {
+        self.commit(|state, disposal| {
+            let Some(key @ HostKey::Paired(_)) = state.in_use else {
+                return false;
+            };
+            let for_keep = keep.is_some_and(|id| {
+                state
+                    .hosts
+                    .get(&key)
+                    .is_some_and(|record| record.pairing.as_ref() == Some(id))
+            });
+            if for_keep {
+                return false;
+            }
+            state.end_choice(disposal);
+            state.in_use = None;
+            // The words of the choice that ended are no longer true, and the step writes no
+            // sentence of its own: the standing words are none.
+            state.set_reason(None, Cause::Own);
+            let epoch = state.next();
+            if let Some(record) = state.hosts.get_mut(&key) {
+                record.inbox_epoch = epoch;
+                disposal.reads.extend(record.read.take());
+                disposal.visits.extend(record.visit.connection.take());
+                if !matches!(record.contact, HostContact::OutOfContact { .. }) {
+                    record.contact = HostContact::Unknown;
+                }
+            }
+            true
+        })
+    }
+
+    /// The choice in force as the settle step compares it: the host on this machine, a keeper's
+    /// choice of one pairing, or none.
+    #[must_use]
+    pub fn holding(&self) -> Holding {
+        let state = self.lock();
+        match state.in_use {
+            Some(HostKey::Local) => Holding::Own,
+            Some(key @ HostKey::Paired(_)) => state
+                .hosts
+                .get(&key)
+                .and_then(|record| record.pairing)
+                .map_or(Holding::Nothing, Holding::Pairing),
+            None => Holding::Nothing,
+        }
     }
 
     /// A connection that reached the host, for `choice`. `last` is the session the keeper last

@@ -1232,10 +1232,19 @@ pub fn start_pairing<R: tauri::Runtime>(
         .opened(Arc::clone(&device), Arc::clone(&owner), intake, revocations);
     // A stop writes the file that keeps the choice of computer under the choice gate, as every
     // other writer does; this is given before the device can end an attempt that a stop marked.
+    // The work and then the settle step run under one hold of the gate, so no other act sees the
+    // file between them.
     let gated = app.clone();
     device.set_gate(move |work| {
-        gated.state::<AppState>().under_the_choice_gate(work);
+        let state = gated.state::<AppState>();
+        state.under_the_choice_gate(|| {
+            work();
+            drop(state.settle_under_the_gate());
+        });
     });
+    // The first settle: the device's memory of the host in use starts not known, and this is the
+    // step that sets it.
+    app.state::<AppState>().settle();
     takeup::start(app);
     device.start();
     owner.start();

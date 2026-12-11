@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use companion_tauri::device::usefile::{Mark, UseState};
-use companion_tauri::device::{HOSTS_DIRECTORY, UseRead};
+use companion_tauri::device::{HOSTS_DIRECTORY, Holding, UseRead};
 use companion_tauri::state::testing::ChoicePoint;
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
 use kr_client::pairing::checkpoint::PairingId;
@@ -2838,10 +2838,10 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
     host.stop().await;
 }
 
-/// A write that changes nothing calls no callback: the pairing that is remembered again is told to
-/// nobody, and a change is told once.
+/// A settle that changes nothing calls no callback: the pairing that the file names, settled again,
+/// is told to nobody, and a change of the file is told once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn remembering_what_is_already_remembered_tells_nobody() {
+async fn settling_what_is_already_settled_tells_nobody() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
@@ -2857,18 +2857,27 @@ async fn remembering_what_is_already_remembered_tells_nobody() {
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
     let device = support::device(data.path(), secrets, room, &capture);
     tokio::time::sleep(QUIET).await;
+
+    // The first settle names the pairing that the file names.
+    device.settle(Holding::Nothing);
+    assert_eq!(device.remembered_in_use(), Some(id));
     let before = capture.len();
 
-    device.remember_in_use(Some(id));
-    device.remember_in_use(Some(id));
+    device.settle(Holding::Nothing);
+    device.settle(Holding::Nothing);
     assert_eq!(
         capture.len(),
         before,
-        "the pairing that is remembered already is told to nobody"
+        "the pairing that is settled already is told to nobody"
     );
-    device.remember_in_use(None);
+    let none = UseState {
+        in_use: None,
+        seen: file.seen,
+    };
+    std::fs::write(data.path().join("command-host"), none.to_bytes()).expect("the file is made");
+    device.settle(Holding::Nothing);
     assert_eq!(capture.len(), before + 1, "a change is told once");
-    device.remember_in_use(None);
+    device.settle(Holding::Nothing);
     assert_eq!(capture.len(), before + 1, "and not again");
     host.stop().await;
 }

@@ -42,7 +42,6 @@ use tokio::time::Instant;
 
 use crate::device::usefile::{Mark, UseRead, UseState};
 use crate::device::{Device, NotMigrated, UseWrite};
-use crate::error::{CommandError, Result};
 use crate::state::{AppState, Started};
 
 /// What the choice that a take-up makes tells the person.
@@ -462,9 +461,9 @@ fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> Answer {
     };
     for _ in 0..ATTEMPTS {
         let mut step = Step::Settled;
-        let chosen = state.choose_host_with(|| read_and_decide(app, &device, &mut step));
+        let chosen = state.decide_host(|| read_and_decide(app, &device, &mut step));
         match step {
-            Step::Settled if chosen.is_ok() => return Answer::Started,
+            Step::Settled if chosen.act.is_ok_and(|made| made) => return Answer::Started,
             Step::Settled => return Answer::Done,
             Step::Failed(failure) => return Answer::Failed(failure),
             Step::Changed => {}
@@ -478,20 +477,14 @@ fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> Answer {
     })
 }
 
-/// The refusal that a decision gives when it starts no keeper: `choose_host_with` treats it as
-/// nothing changed.
-fn nothing_to_start() -> CommandError {
-    CommandError::refused("no computer is to be taken up")
-}
-
-/// Records why a decision failed, and what the person is told of it, and gives the refusal that
-/// starts no keeper.
-fn failed(step: &mut Step, words: String, told: Told) -> CommandError {
+/// Records why a decision failed, and what the person is told of it, and answers that it starts no
+/// keeper.
+fn failed(step: &mut Step, words: String, told: Told) -> Option<(Started, String)> {
     *step = Step::Failed(Failure {
         words,
         told: Some(told),
     });
-    nothing_to_start()
+    None
 }
 
 /// The state of a file that is absent: no host in use, and every listed pairing seen.
@@ -539,12 +532,11 @@ fn write(
     device: &Device,
     listed: &[PairedHost],
     next: &UseState,
-    in_use: Option<PairingId>,
     for_what: UseWrite,
     step: &mut Step,
     told: Told,
 ) -> bool {
-    match device.write_use_if(listed, next, in_use, for_what) {
+    match device.write_use_if(listed, next, for_what) {
         Ok(true) => true,
         Ok(false) => {
             *step = Step::Changed;
@@ -560,44 +552,43 @@ fn write(
     }
 }
 
-/// Reads the records and decides, inside the choice gate. It answers a keeper to start, or the
-/// refusal that says nothing changed; `step` says whether it settled, the records changed or a read
-/// or a write failed.
+/// Reads the records and decides, inside the choice gate. It answers a keeper to start, or none;
+/// `step` says whether it settled, the records changed or a read or a write failed.
 fn read_and_decide<R: Runtime>(
     app: &AppHandle<R>,
     device: &Arc<Device>,
     step: &mut Step,
-) -> Result<(Started, String)> {
+) -> Option<(Started, String)> {
     if let Err(error) = device.migrate() {
         let told = match error {
             NotMigrated::ListUnread(_) => Told::ListUnread,
             NotMigrated::NotWritten(_) => Told::NotSaved,
         };
-        return Err(failed(step, error.words().to_owned(), told));
+        return failed(step, error.words().to_owned(), told);
     }
     let listed = match device.pairing().hosts.list() {
         Ok(listed) => listed,
-        Err(failure) => return Err(failed(step, failure.to_string(), Told::ListUnread)),
+        Err(failure) => return failed(step, failure.to_string(), Told::ListUnread),
     };
     let ids: Vec<PairingId> = listed.iter().map(PairingId::of).collect();
     let marks: BTreeSet<Mark> = ids.iter().map(Mark::of).collect();
     let file = match device.use_read() {
         UseRead::State(file) => file,
         UseRead::Absent => absent(&marks),
-        UseRead::Unreadable(words) => return Err(failed(step, words, Told::ChoiceUnread)),
-        UseRead::Invalid(words) => return Err(failed(step, words, Told::ChoiceDamaged)),
+        UseRead::Unreadable(words) => return failed(step, words, Told::ChoiceUnread),
+        UseRead::Invalid(words) => return failed(step, words, Told::ChoiceDamaged),
         UseRead::Old(_) => {
-            return Err(failed(
+            return failed(
                 step,
                 "the file that keeps the choice of computer is of an older shape".to_owned(),
                 Told::ChoiceDamaged,
-            ));
+            );
         }
     };
     let attempt = match device.pairing().hosts.waiting_attempt() {
         Ok(attempt) => attempt,
         Err(failure) => {
-            return Err(failed(step, failure.to_string(), Told::LastPairingUnread));
+            return failed(step, failure.to_string(), Told::LastPairingUnread);
         }
     };
 
@@ -640,7 +631,6 @@ fn read_and_decide<R: Runtime>(
 
     if let Some(at) = in_use {
         let id = ids[at];
-        device.remember_in_use(Some(id));
         let needs_keeper = !reaches_own_host && !contact.keeps_pairing(&id);
         if moved || !owed.is_empty() {
             let next = UseState {
@@ -655,38 +645,24 @@ fn read_and_decide<R: Runtime>(
             } else {
                 (UseWrite::Seen, Told::SeenNotKept { name })
             };
-            if !write(device, &listed, &next, Some(id), for_what, step, told)
-                && matches!(step, Step::Changed)
+            if !write(device, &listed, &next, for_what, step, told) && matches!(step, Step::Changed)
             {
-                return Err(nothing_to_start());
+                return None;
             }
         }
         // A failed write is a failure of the decision, and the keeper stays.
-        return if needs_keeper {
-            Ok(started(app, listed[at].clone()))
-        } else {
-            Err(nothing_to_start())
-        };
+        return needs_keeper.then(|| started(app, listed[at].clone()));
     }
 
-    device.remember_in_use(None);
     if reaches_own_host || state.connection_state().connected {
         if dangling || !owed.is_empty() {
             let next = UseState {
                 in_use: None,
                 seen: seen_with_owed,
             };
-            write(
-                device,
-                &listed,
-                &next,
-                None,
-                UseWrite::Seen,
-                step,
-                Told::NotSaved,
-            );
+            write(device, &listed, &next, UseWrite::Seen, step, Told::NotSaved);
         }
-        return Err(nothing_to_start());
+        return None;
     }
     if let Some(&at) = owed.last() {
         // Every listed pairing is seen by the same write: an older pairing is never taken.
@@ -697,33 +673,14 @@ fn read_and_decide<R: Runtime>(
         let told = Told::ChoiceNotKept {
             name: name_of(listed[at].name.as_deref()),
         };
-        return if write(
-            device,
-            &listed,
-            &next,
-            Some(ids[at]),
-            UseWrite::Choice,
-            step,
-            told,
-        ) {
-            Ok(started(app, listed[at].clone()))
-        } else {
-            Err(nothing_to_start())
-        };
+        return write(device, &listed, &next, UseWrite::Choice, step, told)
+            .then(|| started(app, listed[at].clone()));
     }
     if dangling {
         let next = UseState { in_use: None, seen };
-        write(
-            device,
-            &listed,
-            &next,
-            None,
-            UseWrite::Seen,
-            step,
-            Told::NotSaved,
-        );
+        write(device, &listed, &next, UseWrite::Seen, step, Told::NotSaved);
     }
-    Err(nothing_to_start())
+    None
 }
 
 #[cfg(test)]

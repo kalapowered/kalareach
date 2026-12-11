@@ -18,6 +18,7 @@
 
 pub mod hosts;
 pub mod identity;
+mod settle;
 pub mod usefile;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +56,8 @@ pub use usefile::UseRead;
 
 pub use hosts::{Contact, HostRow};
 pub use identity::DeviceIdentity;
+pub use settle::Holding;
+use settle::Listed;
 
 use crate::error::{CommandError, Result};
 use crate::lease::LeaseDesk;
@@ -65,6 +68,10 @@ pub const HELD_FOR: Duration = Duration::from_secs(5 * 60);
 /// What a start, the start of a held invitation and a change of the service are refused with while
 /// the owner of a stop still waits for the attempt to end.
 const NOT_ENDED: &str = "the attempt has not ended yet";
+
+/// What a command that needs the choice of host is refused with before the first settle has read
+/// it.
+const NOT_SETTLED: &str = "this computer has not read its saved choice of host yet";
 
 /// What a start, the start of a held invitation and a change of the service are refused with while
 /// a host is being forgotten: the forget stops the attempt first, and no attempt begins before it
@@ -388,9 +395,10 @@ pub struct Device {
     forget_wait: Mutex<Duration>,
     progress: watch::Sender<AttemptState>,
     contact: Mutex<BTreeMap<DeviceId, Contact>>,
-    /// The pairing this application's commands go to, remembered across runs in `use_file`. It
-    /// holds only a pairing, or none, that a read of the file and the list said, and a failed read
-    /// never changes it. Until a read has said, it is unknown, which is not none.
+    /// What the settle step last saw of the pairing this application's commands go to, kept across
+    /// runs in `use_file`. The step is its only setter ([`Self::settle`]): it holds a pairing, or
+    /// none, that a read of the file and the list said together, and a read that failed says that
+    /// nothing is known. Until the first settle, it is unknown, which is not none.
     in_use: Mutex<InUse>,
     use_file: PathBuf,
     /// Why the file that keeps the host in use could not be brought to the shape this build reads,
@@ -419,7 +427,7 @@ impl std::fmt::Debug for Device {
 
 /// What this application knows of the pairing its commands go to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum InUse {
+pub enum InUse {
     /// Nothing is known: the choice was not read, or its file or the list of pairings could not be.
     /// A command that needs the choice is refused with these words, and the choice is never read
     /// as none.
@@ -430,14 +438,20 @@ enum InUse {
     Pairing(PairingId),
 }
 
-impl InUse {
-    /// What a read that succeeded says of `in_use`.
-    fn of(in_use: Option<PairingId>) -> Self {
-        in_use.map_or(Self::Nothing, Self::Pairing)
-    }
+/// What a settle step saw, and what it asks of the application's state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settle {
+    /// What the step saw of the pairing in use, which the device now remembers.
+    pub seen: InUse,
+    /// Whether the choice that the contact owner holds no longer stands: it is a keeper's choice
+    /// of a pairing that `seen` does not name.
+    pub ends: bool,
+}
 
+impl InUse {
     /// The pairing that a read named, when it named one.
-    fn pairing(&self) -> Option<PairingId> {
+    #[must_use]
+    pub fn pairing(&self) -> Option<PairingId> {
         match self {
             Self::Pairing(id) => Some(*id),
             Self::Unknown(_) | Self::Nothing => None,
@@ -469,9 +483,10 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
     declared.next().is_none().then(|| PairingId::of(only))
 }
 
-/// Brings the file at `file` to the shape this build reads, and says the pairing in use that it
-/// then names. It runs where the device opens, before any attempt can record a host, and again at
-/// each pass while it has not succeeded.
+/// Brings the file at `file` to the shape this build reads. It sets no memory of the host in use:
+/// the settle step that ends the act that ran it reads what the file then holds. It runs where the
+/// device opens, before any attempt can record a host, and again at each pass while it has not
+/// succeeded.
 ///
 /// - A state is left as it is.
 /// - A file that is absent is written: no host in use, and every listed pairing seen. Where none is
@@ -480,8 +495,7 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
 ///   listed pairing declares it, and as none in use when none or two do; every listed pairing is
 ///   seen.
 /// - A file that cannot be read or understood is not migrated and is not replaced: each read
-///   tells its own answer, and a choice by hand mends it. Attempts stay allowed. The choice is
-///   unknown until then, as it is where a state names a pairing and the list cannot be read.
+///   tells its own answer, and a choice by hand mends it. Attempts stay allowed.
 ///
 /// REMOVAL CONDITION: remove the bare identity's branch, and with it `UseRead::Old`, when the signed
 /// release matrix's client ranges (`kr_client::services::matrix`, and the support window in
@@ -494,22 +508,12 @@ fn only_declaring(listed: &[PairedHost], host: DeviceId) -> Option<PairingId> {
 /// Returns the words of the failure when the list of hosts could not be read or the file could not
 /// be written, and then the file is as it was, except where the folder's flush failed after the
 /// rename: the migrated file then stands.
-fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, NotMigrated> {
+fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<(), NotMigrated> {
     let old = match usefile::read(file) {
-        UseRead::State(state) => {
-            let Some(mark) = state.in_use else {
-                return Ok(InUse::Nothing);
-            };
-            return Ok(match pairing.hosts.list() {
-                Ok(listed) => InUse::of(listed_as(&listed, mark)),
-                Err(failure) => InUse::Unknown(failure.to_string()),
-            });
-        }
+        UseRead::State(_) => return Ok(()),
         UseRead::Unreadable(words) | UseRead::Invalid(words) => {
             tracing::warn!(%words, "the file that keeps the host in use cannot be used");
-            return Ok(InUse::Unknown(format!(
-                "this computer could not read its saved choice of host: {words}"
-            )));
+            return Ok(());
         }
         UseRead::Old(host) => Some(host),
         UseRead::Absent => None,
@@ -523,8 +527,7 @@ fn migrated(pairing: &Pairing, file: &Path) -> std::result::Result<InUse, NotMig
         in_use: in_use.as_ref().map(usefile::Mark::of),
         seen: marks_of(&listed),
     };
-    usefile::write(file, &state).map_err(|error| NotMigrated::NotWritten(error.to_string()))?;
-    Ok(InUse::of(in_use))
+    usefile::write(file, &state).map_err(|error| NotMigrated::NotWritten(error.to_string()))
 }
 
 /// Why the file that keeps the host in use could not be brought to the shape this build reads: each
@@ -555,14 +558,6 @@ impl NotMigrated {
             Self::NotWritten(words) => unsaved(words),
         }
     }
-}
-
-/// A write of the file that keeps the host in use that failed.
-struct UseWriteFailed {
-    /// What the failure is told as.
-    refusal: CommandError,
-    /// Whether the new file stands: only the flush of its folder failed.
-    in_place: bool,
 }
 
 /// What a write of the file that keeps the host in use is for. A write that fails says which in its
@@ -867,13 +862,13 @@ impl Device {
         let origin_file = data.join("pairing-origin");
         let use_file = data.join("command-host");
         // Before the device can be reached, so before any attempt can record a host. A failure
-        // leaves the device unmigrated: the choice is unknown and each attempt is refused until a
-        // later try puts the file on disk.
-        let (in_use, unmigrated) = match migrated(&pairing, &use_file) {
-            Ok(in_use) => (in_use, None),
+        // leaves the device unmigrated: each attempt is refused until a later try puts the file on
+        // disk. The open sets no memory of the host in use: the first settle does.
+        let unmigrated = match migrated(&pairing, &use_file) {
+            Ok(()) => None,
             Err(error) => {
                 tracing::error!(words = %error.words(), "the file that keeps the host in use could not be brought up to date");
-                (InUse::Unknown(error.refusal().message), Some(error))
+                Some(error)
             }
         };
         let origin = std::fs::read_to_string(&origin_file)
@@ -894,7 +889,7 @@ impl Device {
             forget_wait: Mutex::new(FORGET_WAITS_FOR_ATTEMPT),
             progress: watch::channel(AttemptState::Idle).0,
             contact: Mutex::new(BTreeMap::new()),
-            in_use: Mutex::new(in_use),
+            in_use: Mutex::new(InUse::Unknown(NOT_SETTLED.to_owned())),
             use_file,
             unmigrated: Mutex::new(unmigrated),
             gate: OnceLock::new(),
@@ -1095,15 +1090,48 @@ impl Device {
         usefile::read(&self.use_file)
     }
 
-    /// Remembers `in_use` as the pairing the file names, after a read of the file and of the list
-    /// that both succeeded, and tells the page when that changes what it shows.
-    pub fn remember_in_use(&self, in_use: Option<PairingId>) {
-        self.remember(InUse::of(in_use));
+    /// The settle step's read: reads the file that keeps the host in use and the list of pairings
+    /// in one hold of the records' writer lock, sets what this application remembers of the host
+    /// in use to what they say together, and answers whether the choice that `holding` names no
+    /// longer stands. It is the only place that sets the memory, and it writes no file. The caller
+    /// holds the choice gate, and ends what the answer says to end.
+    ///
+    /// The lock does not re-enter: nothing here calls a member of the records while it is held.
+    pub fn settle(&self, holding: Holding) -> Settle {
+        let mut listed = None;
+        let read = self.pairing.hosts.act_if(
+            |records| {
+                listed = Some(match records {
+                    Records::Present(hosts) => Ok(hosts.iter().map(PairingId::of).collect()),
+                    Records::Absent => Ok(Vec::new()),
+                    Records::Unreadable(failure) => Err(failure.to_string()),
+                });
+                true
+            },
+            || Ok(usefile::read(&self.use_file)),
+        );
+        let file = read
+            .expect("a check that holds runs the read")
+            .expect("the read answers");
+        let listed: std::result::Result<Vec<PairingId>, String> = listed.expect("the check ran");
+        let answer = settle::settle(
+            &file,
+            &match &listed {
+                Ok(ids) => Listed::Read(ids),
+                Err(words) => Listed::Unread(words),
+            },
+            holding,
+        );
+        self.publish(answer.memory.clone());
+        Settle {
+            seen: answer.memory,
+            ends: answer.ends,
+        }
     }
 
-    /// Remembers `now` as what is known of the choice, and tells the page when that changes what it
-    /// shows.
-    fn remember(&self, now: InUse) {
+    /// The one setter of what this application remembers of the host in use, called by the settle
+    /// step alone. It tells the page when that changes what it shows.
+    fn publish(&self, now: InUse) {
         let changed = std::mem::replace(&mut *lock(&self.in_use), now.clone()) != now;
         if changed {
             (self.changed)();
@@ -1111,10 +1139,10 @@ impl Device {
     }
 
     /// Writes `state` as the file that keeps the host in use, only while the records still list
-    /// exactly the pairings of `listed`, in that order, and remembers `in_use` as the pairing it
-    /// names. The check and the write are made under the records' writer lock, so no record is
-    /// written between them in this process. The caller holds the choice gate, which is the file's
-    /// one lock against another writer of the file.
+    /// exactly the pairings of `listed`, in that order. The check and the write are made under the
+    /// records' writer lock, so no record is written between them in this process. The caller holds
+    /// the choice gate, which is the file's one lock against another writer of the file, and the
+    /// step that ends its act settles what the file then holds.
     ///
     /// The answer is whether it was written: `false` when the records are no longer those that
     /// were read, and then nothing is written.
@@ -1123,27 +1151,13 @@ impl Device {
     ///
     /// Returns a local failure when the file could not be written, and then it is as it was, or when
     /// the folder of the new file could not be flushed after the rename, and then the file is the
-    /// new one, the device remembers `in_use` as the pairing it names, and the failure says that a
-    /// power loss may bring the earlier file back.
+    /// new one and the failure says that a power loss may bring the earlier file back.
     pub fn write_use_if(
         &self,
         listed: &[PairedHost],
         state: &usefile::UseState,
-        in_use: Option<PairingId>,
         for_what: UseWrite,
     ) -> Result<bool> {
-        self.write_use_checked(listed, state, in_use, for_what)
-            .map_err(|failed| failed.refusal)
-    }
-
-    /// [`Self::write_use_if`], with a failure that says whether the new file stands.
-    fn write_use_checked(
-        &self,
-        listed: &[PairedHost],
-        state: &usefile::UseState,
-        in_use: Option<PairingId>,
-        for_what: UseWrite,
-    ) -> std::result::Result<bool, UseWriteFailed> {
         let same = |hosts: &[PairedHost]| {
             hosts.len() == listed.len()
                 && hosts
@@ -1167,22 +1181,9 @@ impl Device {
         );
         match written {
             None => Ok(false),
-            Some(Err(error)) if in_place.get() => {
-                // The new file stands, and what the device remembers follows the file.
-                self.remember_in_use(in_use);
-                Err(UseWriteFailed {
-                    refusal: UseWrite::failed_in_place(&error),
-                    in_place: true,
-                })
-            }
-            Some(Err(error)) => Err(UseWriteFailed {
-                refusal: for_what.failed(&error),
-                in_place: false,
-            }),
-            Some(Ok(())) => {
-                self.remember_in_use(in_use);
-                Ok(true)
-            }
+            Some(Err(error)) if in_place.get() => Err(UseWrite::failed_in_place(&error)),
+            Some(Err(error)) => Err(for_what.failed(&error)),
+            Some(Ok(())) => Ok(true),
         }
     }
 
@@ -1321,12 +1322,7 @@ impl Device {
             return usefile::flush_folder(&self.use_file)
                 .map_err(|error| UseWrite::Stop.failed(&error));
         }
-        let cached = if replaces {
-            None
-        } else {
-            self.pairing_in_use(&state, listed)
-        };
-        if self.write_use_if(listed, &state, cached, UseWrite::Stop)? {
+        if self.write_use_if(listed, &state, UseWrite::Stop)? {
             Ok(())
         } else {
             Err(CommandError::refused(
@@ -1362,8 +1358,7 @@ impl Device {
     fn migrate_now(&self) -> std::result::Result<(), NotMigrated> {
         let mut unmigrated = lock(&self.unmigrated);
         match migrated(&self.pairing, &self.use_file) {
-            Ok(in_use) => {
-                *lock(&self.in_use) = in_use;
+            Ok(()) => {
                 *unmigrated = None;
                 drop(unmigrated);
                 (self.changed)();
@@ -1410,10 +1405,9 @@ impl Device {
         {
             return Err(UseWrite::Choice.failed(failure));
         }
-        // The file is a state on disk now, which is all that a migration makes of it, and the
-        // device remembers the pairing that it names.
+        // The file is a state on disk now, which is all that a migration makes of it. What the
+        // device remembers follows it at the settle step that ends the act.
         *lock(&self.unmigrated) = None;
-        *lock(&self.in_use) = InUse::Pairing(id);
         (self.changed)();
         written.map_err(|failure| UseWrite::failed_in_place(&failure))
     }
@@ -1517,10 +1511,6 @@ impl Device {
         if was_in_use || !target.is_some_and(|id| before.seen.contains(&usefile::Mark::of(&id))) {
             first.seen.extend(marks_of(&listed));
         }
-        let kept_in_use = if was_in_use { None } else { cached };
-        // Whether the file holds `first` now: a first write that failed before the rename left it
-        // as it was, and one that failed after the rename left the new file in place.
-        let mut first_stands = true;
         let mut refusal = None;
         if readable && first == before {
             // The file holds this state already, and an earlier write of it may have renamed it into
@@ -1530,23 +1520,19 @@ impl Device {
                 refusal = Some(UseWrite::Forget.failed(&error));
             }
         } else {
-            match self.write_use_checked(&listed, &first, kept_in_use, UseWrite::Forget) {
+            match self.write_use_if(&listed, &first, UseWrite::Forget) {
                 Ok(true) => {}
                 Ok(false) => {
                     return Err(CommandError::refused(
                         "the list of computers changed while this one was forgotten: try again",
                     ));
                 }
-                Err(failure) => {
-                    first_stands = failure.in_place;
-                    refusal = Some(failure.refusal);
-                }
+                Err(failure) => refusal = Some(failure),
             }
         }
         // What the records could not prove of a forget that removed the host: the new file stands,
         // and it is durable only once its folder is flushed.
         let mut unproved = None;
-        let mut not_known = None;
         if refusal.is_none() {
             let pairing = target.map_or(host, |id| id.device_id);
             refusal = match self.pairing.hosts.forget_if(host, pairing) {
@@ -1562,9 +1548,7 @@ impl Device {
                     "this computer's pairing with that host changed: try again",
                 )),
                 Ok(ForgetOutcome::Unproved { error, .. }) => {
-                    let told = failed(&error);
-                    not_known = Some(told.message.clone());
-                    unproved = Some(told);
+                    unproved = Some(failed(&error));
                     None
                 }
                 Ok(
@@ -1575,16 +1559,8 @@ impl Device {
         }
         if let Some(refusal) = refusal {
             // No record is removed, and the file is not written again: it stands as the first
-            // write left it, and what the device remembers follows it.
-            if first_stands {
-                self.remember_in_use(kept_in_use);
-            }
+            // write left it, and the settle step that ends the act reads it.
             return Err(refusal);
-        }
-        if let Some(words) = not_known {
-            self.remember(InUse::Unknown(words));
-        } else {
-            self.remember_in_use(kept_in_use);
         }
         lock(&self.contact).remove(&host);
         // A lease kept for a host this computer forgot is not one a later pairing with it may reuse.
