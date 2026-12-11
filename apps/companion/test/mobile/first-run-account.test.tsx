@@ -1,0 +1,336 @@
+/**
+ * The computers the account lists, on a phone that has paired none. A person sees them before any
+ * pairing: every state is one line and one way on, Back returns to the first screen, and no control
+ * of the screen reaches pairing or changes a pairing.
+ */
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost, type FakeHostControls } from '../../src/host/fake'
+import type { AttemptState, HostPort } from '../../src/host/port'
+import type { AccountView, ListedComputer, MachinesView } from '../../src/model/account'
+import { FirstRun } from '../../src/mobile/first-run/FirstRun'
+
+afterEach(() => {
+  cleanup()
+})
+
+const SIGNED_IN: AccountView = {
+  state: 'signed_in',
+  email: 'sam@example.com',
+  name: null,
+  usage_readable: false,
+  machines_readable: true,
+  generation: 'grant-1',
+  mark: 'an-account-mark',
+  outcome: null
+}
+
+const SIGNED_OUT: AccountView = { state: 'signed_out', outcome: null }
+
+const ROW: ListedComputer = {
+  reference: 'listed-reference-1',
+  platform: 'macOS',
+  mark: '90c1-77aa-02ee-5d13',
+  here: false,
+  listed_at_ms: new Date(new Date().getFullYear(), 11, 3, 12).getTime()
+}
+
+const AWAITING: AttemptState = {
+  state: 'awaiting_approval',
+  value: 'f3c1 46fd',
+  expires_at_ms: Date.now() + 5 * 60_000,
+  rights: ['view'],
+  authority: 'answer questions',
+  grant_expires_at_ms: null
+}
+
+const IDLE: AttemptState = { state: 'idle' }
+
+function listing(rows: readonly ListedComputer[]): MachinesView {
+  return { state: 'listed', generation: 'grant-1', rows }
+}
+
+/** A phone with no host paired, at its first screen, with the account as given. */
+function start(
+  account: AccountView,
+  machines: MachinesView = { state: 'signed_out' }
+): { port: HostPort; controls: FakeHostControls } {
+  const { port, controls } = fakeHost()
+  controls.setPairing({ sources: { camera: true, photo: true } })
+  controls.account.set(account)
+  controls.account.setMachines(machines)
+  render(
+    <AppProvider port={port}>
+      <FirstRun surface="ios">
+        <div data-testid="the-application">The application</div>
+      </FirstRun>
+    </AppProvider>
+  )
+  return { port, controls }
+}
+
+/** The first screen's quiet button, pressed. */
+async function open(): Promise<ReturnType<typeof userEvent.setup>> {
+  const user = userEvent.setup()
+  await user.click(await screen.findByTestId('see-computers'))
+  return user
+}
+
+async function heading(name: string): Promise<HTMLElement> {
+  return screen.findByRole('heading', { name })
+}
+
+describe('the first screen', () => {
+  it('has one quiet button for the account, and Back returns to it with that button in focus', async () => {
+    start(SIGNED_OUT)
+    expect(await screen.findByRole('button', { name: "See your account's computers" })).toBeInTheDocument()
+    const user = await open()
+    await heading("Sign in to see your account's computers.")
+    await user.click(screen.getByTestId('account-computers-back'))
+    await heading('Pair your computer')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('see-computers'))
+    })
+    expect(screen.getByRole('button', { name: 'Scan code' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Enter code' })).toBeInTheDocument()
+  })
+
+  it('moves focus to the heading when the screen opens', async () => {
+    start(SIGNED_IN, listing([ROW]))
+    await open()
+    const title = await heading('Listed in your account')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(title)
+    })
+  })
+})
+
+describe('every state of the screen has one line and one way on, and Back', () => {
+  it('(1) draws nothing and says it is busy while the list is read', async () => {
+    const { controls } = start(SIGNED_IN)
+    controls.account.holdMachines()
+    await open()
+    const busy = await screen.findByTestId('account-computers-loading')
+    expect(busy.getAttribute('aria-busy')).toBe('true')
+    expect(within(busy).queryByRole('heading')).toBeNull()
+    expect(within(busy).getByRole('button', { name: 'Back' })).toBeInTheDocument()
+  })
+
+  it('(2) asks a signed out phone to sign in, and an ended sign-in too', async () => {
+    const { controls } = start(SIGNED_OUT)
+    await open()
+    await heading("Sign in to see your account's computers.")
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(screen.queryByTestId('account-who')).toBeNull()
+    act(() => {
+      controls.account.set({ state: 'ended' })
+    })
+    await heading("Sign in to see your account's computers.")
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+  })
+
+  it('(2) shows the line and Sign in for a view that could not be read, not a busy screen', async () => {
+    start({ state: 'unreadable' })
+    await open()
+    await heading("Sign in to see your account's computers.")
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(screen.queryByTestId('account-computers-loading')).toBeNull()
+  })
+
+  it('(3) says Signing in with Cancel, and Cancel returns to the first line with nothing changed', async () => {
+    const { controls } = start(SIGNED_OUT)
+    const user = await open()
+    await user.click(await screen.findByRole('button', { name: 'Sign in' }))
+    await heading('Signing in')
+    expect(controls.account.signIns).toBe(1)
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await heading("Sign in to see your account's computers.")
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(screen.queryByTestId('account-note')).toBeNull()
+  })
+
+  it('(3) offers no Cancel once the answer is being exchanged', async () => {
+    const { controls } = start(SIGNED_OUT)
+    await open()
+    act(() => {
+      controls.account.set({ state: 'finishing' })
+    })
+    await heading('Signing in')
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+  })
+
+  it('(3) says once that a sign-in did not work, and Sign in is still the way on', async () => {
+    const { controls } = start(SIGNED_OUT)
+    const user = await open()
+    await user.click(await screen.findByRole('button', { name: 'Sign in' }))
+    act(() => {
+      controls.account.finishSignIn({ state: 'signed_out', outcome: 'port_busy' })
+    })
+    await heading("Sign in to see your account's computers.")
+    expect((await screen.findByTestId('account-note')).textContent).toBe(
+      'Another app is using port 8765, which signing in needs. Close it and try again.'
+    )
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+  })
+
+  it('shows the existing sentence, with Back only, where no sign-in can be offered', async () => {
+    start({ state: 'unavailable', reason: 'no_returning_browser' })
+    await open()
+    await heading('Signing in needs a browser that can return you to KalaReach, such as a current Chrome.')
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+  })
+
+  it('(4) asks a sign-in from before the feature to sign in again, and never shows an empty list', async () => {
+    start({ ...SIGNED_IN, machines_readable: false }, { state: 'no_scope' })
+    await open()
+    await heading("Sign in again to see your account's computers.")
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(screen.queryByText('No computers are listed yet.')).toBeNull()
+    expect(screen.queryByTestId('listed-cards')).toBeNull()
+  })
+
+  it('(4) follows the service when it says the sign-in has no scope', async () => {
+    start(SIGNED_IN, { state: 'no_scope' })
+    await open()
+    await heading("Sign in again to see your account's computers.")
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+  })
+
+  it('(5) says that the service lists no computers, with Back as the way on', async () => {
+    start(SIGNED_IN, { state: 'not_offered' })
+    await open()
+    await heading('This service does not list computers.')
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+  })
+
+  it('(6) says a read failed and reads again on Try again', async () => {
+    const { controls } = start(SIGNED_IN)
+    controls.account.holdMachines()
+    const user = await open()
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(1)
+    })
+    act(() => {
+      controls.account.answerMachines(0, { state: 'could_not_read' })
+    })
+    await heading("Could not read your account's computers.")
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(2)
+    })
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    act(() => {
+      controls.account.answerMachines(1, listing([ROW]))
+    })
+    await heading('Listed in your account')
+  })
+
+  it('(6) says a read that was rejected could not be done', async () => {
+    const { controls } = start(SIGNED_IN)
+    controls.account.failMachines()
+    await open()
+    await heading("Could not read your account's computers.")
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('(7) says none are listed, and how a computer comes to be', async () => {
+    start(SIGNED_IN, listing([]))
+    await open()
+    await heading('No computers are listed yet.')
+    expect(screen.getByTestId('none-listed-line')).toHaveTextContent(
+      'A computer appears here after it signs in to this account. On a computer that is already signed in, run kr account sign-in again.'
+    )
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+  })
+
+  it('(8) lists the rows the Computers place draws, then how to pair', async () => {
+    start(SIGNED_IN, listing([ROW]))
+    await open()
+    await heading('Listed in your account')
+    expect(screen.getByTestId('listed-card')).toHaveTextContent('macOS · Not paired on this phone')
+    expect(screen.getByTestId('listed-pair-line')).toHaveTextContent('On that computer, run kr pair.')
+  })
+
+  it('(9) names the account in every signed-in state, and Sign out returns to the first line', async () => {
+    const { controls } = start({ ...SIGNED_IN, name: 'Sam' }, listing([ROW]))
+    const user = await open()
+    await heading('Listed in your account')
+    expect(screen.getByTestId('account-who').textContent).toBe('Sam')
+    act(() => {
+      controls.account.setMachines({ state: 'not_offered' })
+    })
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await user.click(await screen.findByTestId('see-computers'))
+    await heading('This service does not list computers.')
+    expect(screen.getByTestId('account-who').textContent).toBe('Sam')
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    await heading("Sign in to see your account's computers.")
+    expect(screen.queryByTestId('account-who')).toBeNull()
+  })
+})
+
+describe('an invitation or a native state that arrives while the list shows', () => {
+  it('takes the screen, and the first screen returns after it', async () => {
+    const { controls } = start(SIGNED_IN, listing([ROW]))
+    await open()
+    await heading('Listed in your account')
+    act(() => {
+      controls.setPairing({ state: AWAITING })
+    })
+    await heading('Type this value on your computer')
+    expect(screen.queryByTestId('listed-cards')).toBeNull()
+    act(() => {
+      controls.setPairing({ state: IDLE })
+    })
+    await heading('Pair your computer')
+    expect(screen.queryByTestId('listed-cards')).toBeNull()
+  })
+})
+
+describe('no control of the screen reaches pairing or changes a pairing', () => {
+  it('calls none of the pairing members of the port, whichever control is pressed', async () => {
+    const touched: readonly (keyof HostPort)[] = [
+      'pairingStartCode',
+      'pairingPaste',
+      'pairingScan',
+      'pairingScanPhoto',
+      'pairingSetOrigin',
+      'hostsUse',
+      'hostsForget',
+      'ownerConfirmationReview',
+      'revocationRevoke'
+    ]
+    const { port, controls } = fakeHost()
+    controls.setPairing({ sources: { camera: true, photo: true } })
+    controls.account.set(SIGNED_IN)
+    controls.account.setMachines(listing([ROW]))
+    const spies = touched.map((name) => vi.spyOn(port, name as never))
+    render(
+      <AppProvider port={port}>
+        <FirstRun surface="ios">
+          <div data-testid="the-application">The application</div>
+        </FirstRun>
+      </AppProvider>
+    )
+    const user = await open()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('keep-listed'))
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await user.click(await screen.findByTestId('see-computers'))
+    await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+    await user.click(await screen.findByRole('button', { name: 'Sign in' }))
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled()
+    expect(controls.account.machineRemovals).toEqual([])
+    expect(screen.queryByTestId('the-application')).toBeNull()
+  })
+})

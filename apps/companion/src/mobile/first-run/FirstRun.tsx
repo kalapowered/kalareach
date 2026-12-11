@@ -7,7 +7,9 @@
  * question. A phone that forgets its last host starts again from pairing.
  *
  * The list of paired hosts is read from native code as the pairing flow reads it, and nothing here
- * pairs: the attempt, its checks and its calls stay in `PairingFlow`.
+ * pairs: the attempt, its checks and its calls stay in `PairingFlow`. The screen of the account's
+ * computers also calls native code, to read the account's list and to sign in and out, and it
+ * never pairs either.
  */
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
@@ -108,7 +110,7 @@ export function FirstRun({
       {asking ? (
         <NotifyScreen host={host} onDone={answered} />
       ) : (
-        <PairingFlow device="phone" drawn={<PairScreens onPaired={paired} />} />
+        <PairingFlow device="phone" drawn={<PairScreens surface={surface} onPaired={paired} />} />
       )}
       <Toast message={toast} onDismiss={dismissToast} />
     </>

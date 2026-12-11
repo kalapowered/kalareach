@@ -2,10 +2,12 @@
  * The screens of a phone's first launch, drawn over the pairing flow's own state.
  *
  * Pairing is the only thing a phone with no host shows: how to start, the value to compare, the
- * confirmation, and then one question about notifications. The state, its checks and every call
- * to native code stay in `PairingFlow`; these screens are handed what to show and the handlers to
- * call (`PairingModel`), and set nothing of their own beyond which of two entry views is open and
- * which page of the confirmation is held.
+ * confirmation, and then one question about notifications. The state of pairing, its checks and
+ * every call that pairs stay in `PairingFlow`; these screens are handed what to show and the
+ * handlers to call (`PairingModel`), and set nothing of their own beyond which entry view is open
+ * (the typed code, or the account's computers) and which page of the confirmation is held. The
+ * account's computers call native code from here, to read the account's list and to sign in and
+ * out, and they never pair.
  */
 
 import {
@@ -32,7 +34,9 @@ import {
   timeLeft,
   UNTIL_THEN
 } from '../../pairing/words'
+import type { MobilePlatform } from '../platform'
 import { useNotifications } from '../model/push'
+import { AccountComputers } from './AccountComputers'
 import {
   COMPARE_VALUE,
   LOST_CONNECTION,
@@ -46,8 +50,11 @@ import './first-run.css'
 
 /** The pairing screens, by the state native code reports. */
 export function PairScreens({
+  surface,
   onPaired
 }: {
+  /** The phone's platform, which sets the size of the smallest control. */
+  readonly surface: MobilePlatform
   /** Called once the attempt has ended after the host's confirmation, for the next step. */
   readonly onPaired: () => void
 }): ReactNode {
@@ -55,6 +62,10 @@ export function PairScreens({
   // Whether the typed-code view is open. It stays open across an attempt, so a failure that asks for
   // the code again returns to the field.
   const [entering, setEntering] = useState(false)
+  // Whether the account's computers are open, and whether they have just been closed, so that the
+  // button that opened them takes focus again. An attempt that takes the screen ends both.
+  const [seeing, setSeeing] = useState(false)
+  const [listClosed, setListClosed] = useState(false)
   // The page of the confirmation, kept from the moment the host confirms until `onPaired` has run:
   // native code may publish the first screen again before the stop that Continue asks for answers.
   const [confirmed, setConfirmed] = useState<{ readonly title: string; readonly line: string } | null>(
@@ -77,7 +88,11 @@ export function PairScreens({
   // The page goes with its pairing: a host that has left the list, once the attempt is over, leaves
   // no confirmation to hold, and the first screen comes back.
   if (confirmed !== null && state.state !== 'paired' && view.hosts.length === 0) setConfirmed(null)
-  if (!attempting && (state.state !== 'idle' || model.screen !== 'entry')) setAttempting(true)
+  if (!attempting && (state.state !== 'idle' || model.screen !== 'entry')) {
+    setAttempting(true)
+    setSeeing(false)
+    setListClosed(false)
+  }
 
   // A phone that already holds a paired host and stands at the entry again has nothing left to pair:
   // it goes on to the question. The confirmation's own page goes on by its Continue.
@@ -208,14 +223,31 @@ export function PairScreens({
         }}
       />
     )
+  } else if (seeing) {
+    // After every state that native code drives: an invitation or a native state that arrives while
+    // the list shows takes the screen.
+    screen = (
+      <AccountComputers
+        surface={surface}
+        back={() => {
+          setSeeing(false)
+          setListClosed(true)
+        }}
+      />
+    )
   } else {
     screen = (
       <Start
         model={model}
         returned={attempting}
         shown={shown}
+        listClosed={listClosed}
         enter={() => {
           setEntering(true)
+        }}
+        see={() => {
+          setSeeing(true)
+          setListClosed(false)
         }}
       />
     )
@@ -244,23 +276,33 @@ function Start({
   model,
   returned,
   shown,
-  enter
+  listClosed,
+  enter,
+  see
 }: {
   readonly model: PairingModel
   /** The view is the first back after an attempt, and says so to a screen reader by taking focus. */
   readonly returned: boolean
   readonly shown: () => void
+  /** The account's computers were just closed: the button that opened them takes focus. */
+  readonly listClosed: boolean
   readonly enter: () => void
+  readonly see: () => void
 }): ReactNode {
   const hasCamera = model.view.sources.camera
   // Whether the view came back after an attempt is decided as it appears, and stays so.
   const [back] = useState(returned)
+  const [fromList] = useState(listClosed)
+  const seeButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (fromList) seeButton.current?.focus()
+  }, [fromList])
   useViewShown(shown)
   return (
     <Page
       title="Pair your computer"
       titleId="first-run-pair"
-      focusHeading={back}
+      focusHeading={back && !fromList}
       actions={
         <>
           {hasCamera ? (
@@ -275,6 +317,17 @@ function Start({
           >
             Enter code
           </Button>
+          <div className="first-run-more">
+            <button
+              type="button"
+              className="btn btn-quiet"
+              data-testid="see-computers"
+              ref={seeButton}
+              onClick={see}
+            >
+              See your account's computers
+            </button>
+          </div>
         </>
       }
     >
