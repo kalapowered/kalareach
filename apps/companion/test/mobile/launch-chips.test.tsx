@@ -278,6 +278,8 @@ describe('the row of agent controls', () => {
     const frame = group.parentElement
     const before = within(group).getAllByRole('button')
     expect(frame?.hasAttribute('data-needs-control')).toBe(true)
+    // The place has stood longer than the settle time when control is taken.
+    settle()
     // The host says, at the take, that this link holds the input at a prompt that is ready.
     host.now.reading = READY()
     view.redraw({ typing: true, controlState: 'controlling' })
@@ -297,7 +299,8 @@ describe('the row of agent controls', () => {
       expect(control).toBeEnabled()
       expect(control.hasAttribute('aria-describedby')).toBe(false)
     }
-    // A press that begins at once, with no settle time: the control is the one that the person aimed at.
+    // A press that begins at once after the take: the control is the one that the person aimed at, and the place
+    // stood longer than the settle time before the take.
     tap(before[1])
     expect(host.pressed).toHaveLength(1)
   })
@@ -656,18 +659,42 @@ describe('a press on a control of the row', () => {
     expect(host.pressed).toEqual(SHOWN)
   })
 
-  it('has no settle time where a dimmed control turns live in its place: a start follows a take at once', async () => {
+  it('sets no settle time where a dimmed control turns live in its place: a start follows a take at once', async () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)
     const view = draw(host.link, { typing: false, controlState: 'viewing' })
     const control = await screen.findByRole('button', { name: 'Start Claude Code' })
     expect(control).toBeDisabled()
+    // The place has stood longer than the settle time when control is taken.
+    settle()
     host.now.reading = READY()
     view.redraw({ typing: true, controlState: 'controlling' })
     await waitFor(() => {
       expect(control).toBeEnabled()
     })
-    // No time has passed since the row was drawn, dimmed: the control is the one the person aimed at.
+    // The control went live in its place and set no deadline: the person aimed at it, and the place is old.
+    tap(control)
+    expect(host.pressed).toEqual(SHOWN)
+  })
+
+  it('takes no press within the settle time after the place comes, though its control turns live with no take', async () => {
+    const host = scripted()
+    // This phone holds the input and the reader has not proved the fence: the place comes dimmed, and its next reading is live.
+    const unproved = reading('free_no_fence', 2) as unknown as { surface: { input: string } }
+    unproved.surface.input = 'held_here'
+    host.now.reading = unproved as unknown as LaunchSurfaceReading
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    expect(control).toBeDisabled()
+    host.now.reading = READY()
+    await reread(host, view, 1)
+    expect(control).toBeEnabled()
+    // A tap meant for the terminal's last lines, a moment after the place came: nothing starts, and nothing is said.
+    tap(control)
+    expect(host.pressed).toEqual([])
+    expect(screen.getByTestId('said').textContent).toBe('')
+    // The deadline passes, and the same control starts one agent.
+    settle()
     tap(control)
     expect(host.pressed).toEqual(SHOWN)
   })
