@@ -11,12 +11,14 @@ mod wire;
 use std::fmt;
 use std::sync::Arc;
 
+use kr_protocol::error::ErrorCode;
 use kr_protocol::scalars::{AuthorisationKey, EndpointKey};
 
 use super::ServiceFuture;
 use super::account::AccountToken;
 use super::relay::ManagedRelayLeaseService;
 use crate::error::{ClientError, Result};
+use crate::shown::Said;
 
 pub use wire::{MAX_MACHINES, PUBLISH_DOMAIN, PUBLISH_METHOD};
 
@@ -155,7 +157,8 @@ impl OfferedScopes {
     /// names one member twice.
     pub fn from_metadata(document: &[u8]) -> Result<Self> {
         let value: serde_json::Value = super::json::read(document).map_err(|fault| {
-            super::relay::unreadable(
+            wire::unread(
+                wire::Kind::Read,
                 200,
                 crate::shown!(
                     "the service's metadata is not one this client reads: {}",
@@ -244,11 +247,32 @@ impl ManagedMachineService {
     }
 }
 
+/// What a failed exchange of a read says to a caller: the service is not available now.
+///
+/// A read changes nothing, so an exchange that ended with no answer, or none that could be read,
+/// leaves nothing undone: the transport's own class for that, an unknown outcome, is the class of a
+/// publish and of a remove alone. A failure of another class (an address that did not resolve, a
+/// request this client would not send) keeps its class.
+pub(crate) fn read_failed(error: ClientError) -> ClientError {
+    if error.code() == ErrorCode::OutcomeUnknown {
+        ClientError::refusal(
+            ErrorCode::UpstreamUnavailable,
+            crate::shown!("the service could not be read: {}", error.said()),
+        )
+    } else {
+        error
+    }
+}
+
 impl MachineService for ManagedMachineService {
     fn list<'a>(&'a self, access: &'a AccountToken) -> ServiceFuture<'a, MachineList> {
         Box::pin(async move {
-            let answer = self.relay.read_as_account(wire::LIST_PATH, access).await?;
-            wire::read_list(&wire::read_envelope(&answer)?)
+            let answer = self
+                .relay
+                .read_as_account(wire::LIST_PATH, access)
+                .await
+                .map_err(read_failed)?;
+            wire::read_list(&wire::read_envelope(&answer, wire::Kind::Read)?)
         })
     }
 
@@ -270,7 +294,7 @@ impl MachineService for ManagedMachineService {
                     Some(access),
                 )
                 .await?;
-            wire::read_publish(&wire::read_envelope(&answer)?)
+            wire::read_publish(&wire::read_envelope(&answer, wire::Kind::Change)?)
         })
     }
 
@@ -284,7 +308,7 @@ impl MachineService for ManagedMachineService {
                 .relay
                 .post_as_account(wire::REMOVE_PATH, &wire::RemoveBody::of(listing), access)
                 .await?;
-            wire::read_remove(&wire::read_envelope(&answer)?)
+            wire::read_remove(&wire::read_envelope(&answer, wire::Kind::Change)?)
         })
     }
 }

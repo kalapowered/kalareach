@@ -146,7 +146,7 @@
     ]
   },
   "envelopes": {
-    "about": "Whole answers of the routes: the status and the body, the service's envelope included. In a frame, %DATA% stands for the data of the route's own good answer. A reader takes exactly the two forms of the envelope: a success is exactly the members ok (true) and data under status 200, and a refusal is exactly the members ok (false) and error, where error holds a text code, a text message and at most a whole-number retryAfterSeconds. Any other frame is refused whole, whatever its status, and a refusal of either kind shows none of the service's own words.",
+    "about": "Whole answers of the routes: the status and the body, the service's envelope included. In a frame, %DATA% stands for the data of the route's own good answer. A reader takes exactly the two forms of the envelope: a success is exactly the members ok (true) and data under status 200, and a refusal is exactly the members ok (false) and error, where error holds a text code, a text message and at most a whole-number retryAfterSeconds. Any other frame is refused whole, whatever its status, and a refusal of either kind shows none of the service's own words. The class of an answer that the reader refuses (a refused list or envelope, a refused metadata document, and a failure of the transport on a read) is UPSTREAM_UNAVAILABLE, the service is not available now. On a publish and a remove, which the service may have carried out before it answered, a refused answer is OUTCOME_UNKNOWN under a success status or a 502 or 504, UPSTREAM_UNAVAILABLE under another failure status (408, 429, 500 and up), and HOST_NOT_CONFIGURED for the rest.",
     "held": ["HOSTILE", "evil.example"],
     "data": {
       "list": "{\"machines\":[],\"read_at_ms\":1}",

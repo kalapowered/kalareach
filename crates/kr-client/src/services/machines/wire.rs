@@ -36,6 +36,7 @@ use crate::services::alternatives::Alternatives;
 use crate::services::relay::{ServiceHttpAnswer, classify, unreadable};
 use crate::services::signed::named_code;
 use crate::shown::Shown;
+use kr_protocol::error::ErrorCode;
 
 /// Where the list is read, and where an entry is removed.
 pub(super) const LIST_PATH: &str = "/api/machines";
@@ -71,9 +72,38 @@ const LISTING_TEXT: usize = 36;
 const MAX_OFFERED: usize = 64;
 const MAX_OFFERED_SCOPE: usize = 64;
 
-/// What a refused answer says: the rule it broke, from this file's own words.
+/// What a request does, which decides what an answer this reader refuses can say about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// A read: the list. It changes nothing, so an answer that cannot be read leaves nothing
+    /// undone, and the service is, for now, not available.
+    Read,
+    /// A publish or a remove. The service may have done what was asked before it answered, so an
+    /// answer that cannot be read is an unknown outcome.
+    Change,
+}
+
+/// An answer to a request of `kind`, refused: the rule it broke, from this file's own words.
+pub(super) fn unread(kind: Kind, status: u16, rule: impl Into<Shown>) -> ClientError {
+    match kind {
+        Kind::Change => unreadable(status, rule),
+        Kind::Read => ClientError::refusal(
+            ErrorCode::UpstreamUnavailable,
+            crate::shown!("the service answered {} and {}", status, rule.into()),
+        ),
+    }
+}
+
+/// What a refused list or metadata document says: the rule it broke, in the class of a service
+/// that is not available now.
 fn refused(rule: &'static str) -> ClientError {
-    unreadable(200, rule)
+    unread(Kind::Read, 200, rule)
+}
+
+/// What a refused answer to a publish or a remove says: the rule it broke, in the class of an
+/// unknown outcome.
+fn unconfirmed(rule: &'static str) -> ClientError {
+    unread(Kind::Change, 200, rule)
 }
 
 /// The body of a publish: the members the service reads, and no others.
@@ -153,11 +183,14 @@ fn object_of<'a>(
 /// `{"ok": false, "error": {"code": .., "message": ..}}`, with a `retryAfterSeconds` in the error
 /// when the service names a delay: it comes back as an error of the class its code names and with
 /// this library's own words, and the service's message is never read into it. Every other answer,
-/// whatever its status, is refused as one that is not this reader's.
-pub(super) fn read_envelope(answer: &ServiceHttpAnswer) -> Result<Value> {
-    let not_read = |what: &'static str| unreadable(answer.status, what);
+/// whatever its status, is refused as one that is not this reader's: for a request of
+/// [`Kind::Read`] the service is not available now, and for a [`Kind::Change`] the outcome is
+/// unknown.
+pub(super) fn read_envelope(answer: &ServiceHttpAnswer, kind: Kind) -> Result<Value> {
+    let not_read = |what: &'static str| unread(kind, answer.status, what);
     let value: Value = crate::services::json::read(&answer.body).map_err(|fault| {
-        unreadable(
+        unread(
+            kind,
             answer.status,
             crate::shown!("its answer is not one this client reads: {}", fault),
         )
@@ -329,12 +362,15 @@ pub(super) fn read_list(data: &Value) -> Result<MachineList> {
 /// The answer to a publish: one of the three states the service names, and nothing else.
 pub(super) fn read_publish(data: &Value) -> Result<PublishState> {
     let rule = "the answer to a publish is not one this client reads";
-    let object = object_of(data, &["state"], rule)?;
+    let object = data
+        .as_object()
+        .filter(|object| has_exactly(object, &["state"]))
+        .ok_or_else(|| unconfirmed(rule))?;
     match object["state"].as_str() {
         Some("listed") => Ok(PublishState::Listed),
         Some("full") => Ok(PublishState::Full),
         Some("removed") => Ok(PublishState::Removed),
-        _ => Err(refused(rule)),
+        _ => Err(unconfirmed(rule)),
     }
 }
 
@@ -344,7 +380,7 @@ pub(super) fn read_remove(data: &Value) -> Result<()> {
     if data.as_object().is_some_and(Map::is_empty) {
         Ok(())
     } else {
-        Err(refused("the answer to a remove is not an empty object"))
+        Err(unconfirmed("the answer to a remove is not an empty object"))
     }
 }
 

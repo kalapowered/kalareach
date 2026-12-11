@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use kr_client::Shown;
 use kr_client::error::{ClientError, Result};
 use kr_client::services::account::{
     ACCOUNT_ORIGIN, AccountHttp, AccountService, AccountStatus, AccountToken, Client, IssuedGrant,
@@ -555,6 +556,158 @@ async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes
                 );
             }
         }
+    }
+}
+
+/* ---- What a refused answer is ---------------------------------------------------------------- */
+
+/// A transport whose every exchange ends the way `code` says, as a real one does when it cannot
+/// tell whether the service answered.
+#[derive(Debug)]
+struct Failing(ErrorCode);
+
+impl Failing {
+    fn failure<'a>(&self) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        let code = self.0;
+        Box::pin(async move {
+            Err(ClientError::refusal(
+                code,
+                Shown::said("the exchange ended with no answer"),
+            ))
+        })
+    }
+}
+
+impl ServiceHttp for Failing {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _body: &'a [u8],
+        _headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        self.failure()
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        self.failure()
+    }
+}
+
+/// The routes over a transport that fails as `code` says.
+fn service_over_failing(code: ErrorCode) -> ManagedMachineService {
+    let host = Arc::new(Host {
+        pair: AuthorisationKeyPair::generate().expect("a key pair"),
+    });
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    ManagedMachineService::new(Arc::new(ManagedRelayLeaseService::new(
+        origin,
+        Arc::new(Failing(code)) as Arc<dyn ServiceHttp>,
+        host as Arc<dyn ServiceSigner>,
+    )))
+}
+
+/// The class of an answer to a publish or a remove that the reader refuses, by the status that
+/// carried it: an unknown outcome under a success status or a gateway's 502 or 504, a service that
+/// is not available now under another failure status, and a configuration fault for the rest.
+fn class_of_a_refused_change(status: u16) -> &'static str {
+    match status {
+        200..=299 | 502 | 504 => "OUTCOME_UNKNOWN",
+        408 | 429 | 500..=599 => "UPSTREAM_UNAVAILABLE",
+        _ => "HOST_NOT_CONFIGURED",
+    }
+}
+
+/// A list the reader refuses, an envelope it refuses on the list, and a metadata document it
+/// refuses are each the class of a service that is not available now: the read changed nothing, so
+/// nothing is unknown. An answer to a publish or a remove that it refuses stays an unknown outcome.
+#[tokio::test]
+async fn a_refused_read_is_a_service_not_available_now_and_a_refused_change_is_unknown() {
+    let vectors = vectors();
+    let unavailable = ErrorCode::UpstreamUnavailable.as_str();
+    let refused_lists = vectors["list"]["refused"].as_array().expect("refused");
+    assert!(refused_lists.len() > 20, "the vectors");
+    for case in refused_lists {
+        let name = text_of(case, "name");
+        let standin = Standin::answering(&[(200, &envelope(text_of(case, "data")))]);
+        let error = ask_the_list(&standin).await.expect_err(name);
+        assert_eq!(error.code().as_str(), unavailable, "{name}");
+    }
+
+    let envelopes = &vectors["envelopes"];
+    for case in envelopes["refused"].as_array().expect("refused") {
+        let name = text_of(case, "name");
+        let status = u16::try_from(case["status"].as_u64().expect("a status")).expect("status");
+        for route in ["list", "publish", "remove"] {
+            let standin = Standin::answering(&[(status, &framed(envelopes, case, route))]);
+            let error = ask(route, &standin).await.expect_err(name);
+            let expected = if route == "list" {
+                unavailable
+            } else {
+                class_of_a_refused_change(status)
+            };
+            assert_eq!(error.code().as_str(), expected, "{route}, {name}");
+        }
+    }
+
+    for route in ["publish", "remove"] {
+        for case in vectors[route]["refused"].as_array().expect("refused") {
+            let name = text_of(case, "name");
+            let standin = Standin::answering(&[(200, &envelope(text_of(case, "data")))]);
+            let error = ask(route, &standin).await.expect_err(name);
+            assert_eq!(
+                error.code().as_str(),
+                ErrorCode::OutcomeUnknown.as_str(),
+                "{route}, {name}"
+            );
+        }
+    }
+
+    for case in vectors["scopes"]["refused"].as_array().expect("refused") {
+        let name = text_of(case, "name");
+        let error = OfferedScopes::from_metadata(text_of(case, "text").as_bytes()).expect_err(name);
+        assert_eq!(error.code().as_str(), unavailable, "{name}");
+    }
+}
+
+/// One read of the list against `standin`.
+async fn ask_the_list(standin: &Arc<Standin>) -> Result<MachineList> {
+    service_over(standin).list(&token()).await
+}
+
+/// A transport that ends a read with no answer leaves nothing undone: the list reports the service
+/// as not available now, however the transport classed it, unless the transport sent nothing for
+/// another reason. A publish and a remove keep the transport's unknown outcome, because the service
+/// may have acted before the exchange ended.
+#[tokio::test]
+async fn a_transport_that_fails_on_the_list_is_a_service_not_available_now() {
+    let request = PublishRequest::new("acct-1", EndpointKey::from_bytes([2; 32]), "linux")
+        .expect("a request");
+    let listing = a_listing().await;
+    for (failure, list_class) in [
+        (ErrorCode::OutcomeUnknown, ErrorCode::UpstreamUnavailable),
+        (
+            ErrorCode::UpstreamUnavailable,
+            ErrorCode::UpstreamUnavailable,
+        ),
+        (ErrorCode::InvalidArgument, ErrorCode::InvalidArgument),
+    ] {
+        let service = service_over_failing(failure);
+        let error = service.list(&token()).await.expect_err("a list");
+        assert_eq!(error.code(), list_class, "the list over {failure}");
+        let error = service
+            .publish(&token(), &request)
+            .await
+            .expect_err("a publish");
+        assert_eq!(error.code(), failure, "the publish over {failure}");
+        let error = service
+            .remove(&token(), &listing)
+            .await
+            .expect_err("a remove");
+        assert_eq!(error.code(), failure, "the remove over {failure}");
     }
 }
 
