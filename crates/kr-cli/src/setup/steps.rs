@@ -982,9 +982,10 @@ enum Chosen {
     Nothing,
     /// A start that is not a service start is chosen, and it stands.
     Stands,
-    /// A service start is chosen, and the writer's word for its definition (none where the document
-    /// has no definition). Only the word `matches` is a start that stands.
-    Service(Option<State>),
+    /// A service start is chosen: the writer's word for its definition (none where the document has
+    /// no definition), and the start document that said it. Only the word `matches` is a start that
+    /// stands.
+    Service { word: Option<State>, ran: Ran },
 }
 
 /// What is chosen: nothing chosen is work, and where the answer cannot be used the outcome says
@@ -994,8 +995,8 @@ fn start_is_to_choose(surface: &dyn Surface) -> Result<Chosen, (Outcome, Unread)
     // it is not there: it is not run only to read, and where no identity is recorded there is
     // nothing chosen to read. The identity is read here, at this step's own time: a choice that
     // the person made meanwhile stands.
-    let (chosen, word) = match &surface.identity() {
-        Environment::Absent => (None, None),
+    let (controller, ran) = match &surface.identity() {
+        Environment::Absent => return Ok(Chosen::Nothing),
         Environment::Unreadable(reason) => {
             return Err((unread(&Call::StartupShow), Unread::saying(reason.as_str())));
         }
@@ -1009,38 +1010,36 @@ fn start_is_to_choose(surface: &dyn Surface) -> Result<Chosen, (Outcome, Unread)
             if !document.startup.usable() {
                 return Err((unread(&Call::StartupShow), Unread::default()));
             }
-            // The definition's word, by the one reader that the boot step reads it with: a word
-            // that this kr does not know is not read.
-            let word = match login::definition_word(&ran) {
-                Ok(word) => word,
-                Err(why) => return Err((unread(&Call::StartupShow), why)),
-            };
-            (document.startup.controller, word)
+            (document.startup.controller, ran)
         }
     };
     // A start that is chosen already stands, a service start only where its definition's word is
     // `matches`: the service start is the person's own, and setup leaves it as it is.
     Ok(
-        match chosen.as_deref().and_then(ControllerStartup::from_wire) {
+        match controller.as_deref().and_then(ControllerStartup::from_wire) {
             None => Chosen::Nothing,
-            Some(ControllerStartup::Service) => Chosen::Service(word),
+            // The definition's word, by the one reader that the boot step reads it with, and only
+            // for a service start: a word that this kr does not know is not read.
+            Some(ControllerStartup::Service) => match login::definition_word(&ran) {
+                Ok(word) => Chosen::Service { word, ran },
+                Err(why) => return Err((unread(&Call::StartupShow), why)),
+            },
             Some(_) => Chosen::Stands,
         },
     )
 }
 
 /// What the start choice ends as where a service start is chosen and its definition's word is not
-/// `matches`: it makes no install of its own. Where the boot pair of this run owns the definition and
-/// runs, the pair says what is wrong and the start choice leaves the result to it; where no later
-/// step of this run is known to own it, the start choice is not done yet and names the one command
-/// whose own output says the remedy.
-fn service_definition_is_not_right(at: &Setting<'_>) -> Outcome {
-    let boot_pair_runs = !at.host.macos && Course::of(at.host, at.plan).go(Step::Boot).is_some();
-    if boot_pair_runs {
+/// `matches`: it makes no install of its own. It leaves the word to the boot step of this run only
+/// where that step cures it or says what is wrong with it (`login::boot_takes_the_word`); in every
+/// other state it is not done yet and names the one command whose own output says the remedy.
+fn service_definition_is_not_right(at: &Setting<'_>, startup: &Ran) -> Outcome {
+    let boot_runs = Course::of(at.host, at.plan).go(Step::Boot).is_some();
+    if boot_runs && login::boot_takes_the_word(at, startup) {
         Outcome::NotNeeded
     } else {
         Outcome::Pending(named!(
-            "the service definition is not as kr wrote it. Run `{}` to see why",
+            "the service definition needs a fix. Run `{}` to see why",
             Call::StartupShow.shows()
         ))
     }
@@ -1052,8 +1051,14 @@ fn choose_start(at: &Setting<'_>, go: Go) -> Outcome {
             why.show(at.surface);
             outcome
         }
-        Ok(Chosen::Stands | Chosen::Service(Some(State::Matches))) => Outcome::AlreadyDone,
-        Ok(Chosen::Service(_)) => service_definition_is_not_right(at),
+        Ok(
+            Chosen::Stands
+            | Chosen::Service {
+                word: Some(State::Matches),
+                ..
+            },
+        ) => Outcome::AlreadyDone,
+        Ok(Chosen::Service { ran, .. }) => service_definition_is_not_right(at, &ran),
         Ok(Chosen::Nothing) => act(at.surface, &Call::StartupStandalone, go),
     }
 }

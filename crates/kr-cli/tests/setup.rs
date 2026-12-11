@@ -3851,8 +3851,8 @@ fn the_closing_words_of_each_end_of_the_account_step() {
     println!("== end");
 }
 
-/// What the observer printed, line by line, for each run it names.
-fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
+/// What the observer test named `observer` printed, line by line, for each run it names.
+fn closing_words_of_each_run(observer: &str) -> BTreeMap<String, Vec<String>> {
     use std::process::{Command, Stdio};
 
     let world = World::new();
@@ -3868,7 +3868,7 @@ fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
     let mut child = Command::new(std::env::current_exe().expect("this test program has a path"))
         .args([
             "--exact",
-            CLOSING_OBSERVER_TEST,
+            observer,
             "--ignored",
             "--nocapture",
             "--test-threads=1",
@@ -3976,7 +3976,7 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
         lists.insert(name, next);
     }
     // The call that says it: the closing words that `run_steps` prints for each end of the step.
-    let printed = closing_words_of_each_run();
+    let printed = closing_words_of_each_run(CLOSING_OBSERVER_TEST);
     for (name, closes, _, _, _) in account_runs() {
         let words = printed
             .get(name)
@@ -7220,14 +7220,86 @@ fn a_run_that_found_everything_done_asks_once_writes_nothing_and_starts_no_notic
 /// `kr host startup --json` where the person chose a service start.
 const SERVICE_CHOSEN: &str = r#"{"ok":true,"environment_id":"x","startup":{"controller":"service","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","definition":{"state":"matches","boot":false}}}"#;
 
-/// `kr host startup --json` where the person chose a service start whose definition's file is in
-/// the writer's word `state`.
-fn service_chosen_with_the_definition_in(state: &str) -> &'static str {
+/// How the user service manager appears in the boot choice's part of `kr host startup --json`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Manager {
+    /// A manager answers.
+    Answers,
+    /// No manager answers: the tool is not installed, or no manager runs.
+    Absent,
+    /// The tool was asked and gave no answer in time.
+    Unread,
+    /// The choice is not offered, because the keys are not in the owner-only directory: the writer
+    /// asks no manager and says null, with no reason beside it.
+    NotAsked,
+}
+
+/// `kr host startup --json` as the writer prints it, in the shapes that it can print. `boot_start`
+/// is the part that the writer prints on Linux only: where the keys are and how the manager
+/// answers. `state` is the writer's word for the definition's file; `boot` is whether the record
+/// that the definition belongs to carries the boot choice.
+///
+/// The writer prints the words `earlier`, `unrecorded` and `foreign` only where the record has no
+/// boot section, and prints `boot` and `boot_enabled` only beside a boot section. It prints
+/// `unrecorded` only where a service start is selected, since with neither a record nor that
+/// selection it has no definition to inspect. A shape that it cannot print stops the case that asks
+/// for it.
+fn written_startup(
+    controller: &str,
+    boot_start: Option<(&str, Manager)>,
+    state: &str,
+    boot: bool,
+) -> &'static str {
+    assert!(
+        !boot || !matches!(state, "earlier" | "unrecorded" | "foreign"),
+        "the writer prints no boot section beside {state}"
+    );
+    assert!(
+        controller == "service" || state != "unrecorded",
+        "the writer prints unrecorded only where a service start is chosen"
+    );
+    let boot_start = boot_start.map_or_else(String::new, |(keys, manager)| {
+        let (manager, unread) = match manager {
+            Manager::Answers => ("true", "null"),
+            Manager::Absent => ("false", "null"),
+            Manager::Unread => ("null", r#""systemctl did not answer within 10 seconds""#),
+            Manager::NotAsked => ("null", "null"),
+        };
+        format!(
+            r#","boot_start":{{"keys":"{keys}","offered":{},"manager":{manager},"manager_unread":{unread}}}"#,
+            keys == "directory"
+        )
+    });
+    let recorded = !matches!(state, "unrecorded" | "foreign");
+    let boot = if boot {
+        r#","boot":true,"boot_enabled":true"#
+    } else {
+        ""
+    };
     Box::leak(
         format!(
-            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"service","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","definition":{{"state":"{state}","boot":false}}}}}}"#
+            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"{controller}","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1"{boot_start},"definition":{{"state":"{state}","recorded":{recorded}{boot}}}}}}}"#
         )
         .into_boxed_str(),
+    )
+}
+
+/// `kr host startup --json` where the person chose a service start whose definition's file is in
+/// the writer's word `state`: on Linux with the keys in `keys` (the manager answers where they are
+/// in the owner-only directory), and on a Mac, which has no boot choice, with none.
+fn service_chosen_with_the_definition_in(state: &str, keys: Option<&str>) -> &'static str {
+    written_startup(
+        "service",
+        keys.map(|keys| {
+            let manager = if keys == "directory" {
+                Manager::Answers
+            } else {
+                Manager::NotAsked
+            };
+            (keys, manager)
+        }),
+        state,
+        false,
     )
 }
 
@@ -7249,7 +7321,7 @@ fn on_a_mac_a_service_start_whose_definition_is_not_right_is_not_done_yet_and_is
         mac.macos = true;
         let stand = Stand::new().replying(
             "kr host startup --set standalone",
-            service_chosen_with_the_definition_in(word),
+            service_chosen_with_the_definition_in(word, None),
         );
         let results = execute(
             &mac,
@@ -7290,10 +7362,12 @@ fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
         "unrecorded",
         "a-word-that-is-not-known",
     ] {
-        let document = service_chosen_with_the_definition_in(word);
         // No later step of the run owns the definition: not done yet, with the one command; an
         // unknown word is 'could not read'.
-        let stand = Stand::new().replying("kr host startup --set standalone", document);
+        let stand = Stand::new().replying(
+            "kr host startup --set standalone",
+            service_chosen_with_the_definition_in(word, None),
+        );
         let results = execute(
             &world.with_everything(),
             &only(&[Step::Startup], false),
@@ -7315,9 +7389,14 @@ fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
             stand.actions()
         );
         assert_eq!(next_commands(&results), ["kr host startup"], "{word}");
-        // The boot pair of the run owns the definition: the start choice leaves the result to it.
+        // The boot pair of the run owns the definition where the keys are in the owner-only
+        // directory and a manager answers: the start choice leaves the result to it, and the pair
+        // either cures the word or says what to do.
         if word != "a-word-that-is-not-known" {
-            let stand = Stand::new().replying("kr host startup --set standalone", document);
+            let stand = Stand::new().replying(
+                "kr host startup --set standalone",
+                service_chosen_with_the_definition_in(word, Some("directory")),
+            );
             let results = execute(
                 &linux(&world, false, false),
                 &only(&[Step::Startup, Step::Boot, Step::Linger], false),
@@ -7331,6 +7410,324 @@ fn a_service_start_whose_definition_is_not_right_never_reads_as_already_done() {
                 "{word}: {:?}",
                 stand.actions()
             );
+            let cured = matches!(word, "missing" | "outdated" | "earlier");
+            assert_eq!(
+                stand.actions().contains(&Call::StartupBoot),
+                cured,
+                "{word}: {:?}",
+                stand.actions()
+            );
+            let expected: &[&str] = if cured {
+                &[]
+            } else {
+                &["kr host startup --set service --boot", "kr host startup"]
+            };
+            assert_eq!(next_commands(&results), expected, "{word}");
+        }
+    }
+}
+
+/// How a run of the service-start table goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartRun {
+    /// A run at a terminal on Linux: the boot pair is in its course.
+    Terminal,
+    /// A run that answers yes, on Linux: it declines the boot pair.
+    Yes,
+    /// A Mac: it has no boot pair, and its document has no boot choice.
+    Mac,
+}
+
+/// One row of the service-start table: a chosen service start whose definition's file is in a word
+/// of the writer that is not `matches`, in a run, with the host's keys, the manager's answer and a
+/// record that says whether setup set the boot start up before.
+#[derive(Clone, Copy, Debug)]
+struct StartRow {
+    word: &'static str,
+    run: StartRun,
+    keys: &'static str,
+    manager: Manager,
+    left_off: bool,
+}
+
+/// The words that only the person's hand cures: setup makes no install for them.
+const BY_HAND: [&str; 3] = ["changed", "foreign", "unrecorded"];
+
+impl StartRow {
+    fn name(&self) -> String {
+        format!(
+            "{} / {:?} / keys {} / manager {:?} / {}",
+            self.word,
+            self.run,
+            self.keys,
+            self.manager,
+            if self.left_off {
+                "left off"
+            } else {
+                "no record"
+            }
+        )
+    }
+
+    fn by_hand(&self) -> bool {
+        BY_HAND.contains(&self.word)
+    }
+
+    /// Whether the boot step reads the definition and goes on to act on it: a terminal run, the
+    /// keys in the owner-only directory and a manager that answers (the keyring host has no manager
+    /// to ask, and the writer says null there).
+    fn boot_reads_it(&self) -> bool {
+        self.run == StartRun::Terminal
+            && ((self.keys == "directory" && self.manager == Manager::Answers)
+                || self.keys == "keyring")
+    }
+
+    /// Whether the boot step cures the word: the writer's remedy for a missing, outdated or earlier
+    /// file is the boot install, and the writer refuses it unless the keys are in the directory.
+    fn installs(&self) -> bool {
+        self.boot_reads_it() && self.keys == "directory" && !self.by_hand() && !self.left_off
+    }
+
+    /// Whether the boot step says what the person does by hand.
+    fn says_by_hand(&self) -> bool {
+        self.boot_reads_it() && self.by_hand()
+    }
+
+    /// Whether the run ends as ready: only where the install cured the word.
+    fn ready(&self) -> bool {
+        self.installs()
+    }
+
+    /// The closing's list, in the steps' order, each command once: the start choice's own command
+    /// where it reports the definition, then the commands of the boot step's own end.
+    fn list(&self) -> Vec<&'static str> {
+        let mut raw: Vec<&'static str> = Vec::new();
+        if !(self.installs() || self.says_by_hand()) {
+            raw.push("kr host startup");
+        }
+        if self.run == StartRun::Terminal {
+            match (self.keys, self.manager) {
+                ("directory", Manager::Answers) if self.by_hand() => {
+                    raw.extend(["kr host startup --set service --boot", "kr host startup"]);
+                }
+                ("keyring", _) if self.by_hand() => raw.push("kr host startup"),
+                ("not_chosen", _) => raw.extend(["kr host restart", "kr setup"]),
+                ("unreadable", _) | ("directory", Manager::Unread) => {
+                    raw.push("kr host startup");
+                }
+                _ => {}
+            }
+        }
+        let mut list = Vec::new();
+        for command in raw {
+            if !list.contains(&command) {
+                list.push(command);
+            }
+        }
+        list
+    }
+}
+
+/// The rows of the table: each word that is not `matches`, in the shape that the writer prints for
+/// it, in a run that has the boot pair (every keys and manager state that the writer prints, with a
+/// left-off record and without) and in the two kinds of run that have none (a Mac; the option that
+/// answers yes).
+///
+/// Not in the table, because the writer cannot print them: a manager's answer other than null
+/// beside keys that are not in the directory (the writer asks no manager there), and a Mac's boot
+/// choice. Not in the table, because the result is not ruled: a word that only the person's hand
+/// cures beside a left-off record where the boot step reads the definition (its by-hand line comes
+/// before its left-off check).
+fn start_rows() -> Vec<StartRow> {
+    let words = [
+        "missing",
+        "outdated",
+        "earlier",
+        "changed",
+        "foreign",
+        "unrecorded",
+    ];
+    let keys_and_manager = [
+        ("directory", Manager::Answers),
+        ("directory", Manager::Absent),
+        ("directory", Manager::Unread),
+        ("keyring", Manager::NotAsked),
+        ("not_chosen", Manager::NotAsked),
+        ("unreadable", Manager::NotAsked),
+    ];
+    let mut rows = Vec::new();
+    for word in words {
+        rows.push(StartRow {
+            word,
+            run: StartRun::Mac,
+            keys: "",
+            manager: Manager::NotAsked,
+            left_off: false,
+        });
+        for (keys, manager) in keys_and_manager {
+            for run in [StartRun::Terminal, StartRun::Yes] {
+                for left_off in [false, true] {
+                    let row = StartRow {
+                        word,
+                        run,
+                        keys,
+                        manager,
+                        left_off,
+                    };
+                    // The record is read by the boot step only: a run that answers yes has none to
+                    // ask, and a word that only the hand cures beside a left-off record is not
+                    // ruled where the boot step reads the definition.
+                    let not_ruled = left_off
+                        && (run == StartRun::Yes || (row.by_hand() && row.boot_reads_it()));
+                    if not_ruled {
+                        continue;
+                    }
+                    rows.push(row);
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The host, the plan, the stand-in and the record of one row.
+fn start_run(row: StartRow, world: &World) -> (Host, Plan, Stand, Record) {
+    let (host, plan, boot_start) = match row.run {
+        StartRun::Terminal | StartRun::Yes => (
+            linux(world, false, false),
+            only(
+                &[Step::Startup, Step::Boot, Step::Linger],
+                row.run == StartRun::Yes,
+            ),
+            Some((row.keys, row.manager)),
+        ),
+        StartRun::Mac => {
+            let mut mac = linux(world, true, false);
+            mac.macos = true;
+            (
+                mac,
+                only(
+                    &[Step::Startup, Step::Login, Step::Boot, Step::Linger],
+                    false,
+                ),
+                None,
+            )
+        }
+    };
+    let stand = Stand::new().replying(
+        "kr host startup --set standalone",
+        written_startup("service", boot_start, row.word, false),
+    );
+    let record = if row.left_off {
+        record_of(&["boot", "linger"])
+    } else {
+        Record::default()
+    };
+    (host, plan, stand, record)
+}
+
+/// The name that the harness runs the observer of the service-start table under.
+const START_OBSERVER_TEST: &str = "the_closing_words_of_each_row_of_the_service_start_table";
+
+/// Runs each row of the table with the real steps and says its closing words, as
+/// `the_closing_words_of_each_end_of_the_account_step` does for the account step's runs.
+#[test]
+#[ignore = "the observer of the closing words, started by the case that reads them"]
+fn the_closing_words_of_each_row_of_the_service_start_table() {
+    if std::env::var_os(CLOSING_OBSERVER).is_none() {
+        return;
+    }
+    println!();
+    for row in start_rows() {
+        let world = World::new();
+        let (host, plan, stand, record) = start_run(row, &world);
+        // A run reads its record from the state folder.
+        if row.left_off {
+            record.write(&world.state()).expect("a setup record");
+        }
+        println!("== {}", row.name());
+        let _completion = run_steps(&host, &plan, &stand, false);
+    }
+    println!("== end");
+}
+
+#[test]
+fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step_and_never_ends_as_ready_over_it()
+ {
+    let rows = start_rows();
+    let printed = closing_words_of_each_run(START_OBSERVER_TEST);
+    for row in rows {
+        let name = row.name();
+        let world = World::new();
+        let (host, plan, stand, mut record) = start_run(row, &world);
+        let results = execute(&host, &plan, &stand, &mut record);
+        // The start choice reports the definition where it gives its own line; the boot step
+        // reports it where it cures it or says what to do by hand. Exactly one of them does.
+        let start = outcome(&results, Step::Startup);
+        let start_reports = matches!(start, Outcome::Pending(_))
+            && start.detail().map(ToString::to_string).as_deref()
+                == Some("the service definition needs a fix. Run `kr host startup` to see why");
+        let boot = outcome(&results, Step::Boot);
+        let boot_reports = matches!(
+            boot,
+            Outcome::Pending(_) | Outcome::Done | Outcome::Failed(_)
+        );
+        assert_eq!(
+            usize::from(start_reports) + usize::from(boot_reports),
+            1,
+            "{name}: exactly one step reports the definition: {results:?}"
+        );
+        assert_eq!(
+            boot_reports,
+            row.installs() || row.says_by_hand(),
+            "{name}: {boot:?}"
+        );
+        if !start_reports {
+            assert!(matches!(start, Outcome::NotNeeded), "{name}: {start:?}");
+        }
+        // The install runs only where the writer accepts it: keys in the directory, and a file
+        // that the install cures.
+        let installed = stand.calls().contains(&Call::StartupBoot);
+        assert_eq!(installed, row.installs(), "{name}: {:?}", stand.calls());
+        assert!(
+            !installed || (row.keys == "directory" && !BY_HAND.contains(&row.word)),
+            "{name}: the writer refuses this install"
+        );
+        assert!(
+            !stand.actions().contains(&Call::StartupStandalone),
+            "{name}: {:?}",
+            stand.actions()
+        );
+        // No remedy that setup lists or says as one names the boot install where the keys are not
+        // in the directory: the writer refuses it there.
+        if row.keys != "directory" {
+            for (step, found) in &results {
+                if found.unfinished() {
+                    let words = found.detail().map(ToString::to_string).unwrap_or_default();
+                    assert!(!words.contains("--boot"), "{name}: {step:?}: {words}");
+                }
+            }
+            assert!(
+                next_commands(&results)
+                    .iter()
+                    .all(|command| !command.contains("--boot")),
+                "{name}: {:?}",
+                next_commands(&results)
+            );
+        }
+        // The closing's list is exact, and the printed closing is that list or the ready line.
+        let list = row.list();
+        assert_eq!(next_commands(&results), list, "{name}");
+        let words = printed
+            .get(&name)
+            .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
+        let says_ready = words
+            .iter()
+            .any(|line| line == "KalaReach is ready. Type kr to start a session.");
+        assert_eq!(says_ready, row.ready(), "{name}: {words:?}");
+        match words.iter().position(|line| line == "Not done yet. Run:") {
+            Some(at) => assert_eq!(&words[at + 1..], list.as_slice(), "{name}: {words:?}"),
+            None => assert!(list.is_empty(), "{name}: {words:?}"),
         }
     }
 }
@@ -7364,15 +7761,21 @@ fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
 
 /// `kr host startup --json` of a host whose boot start is recorded and enabled, with the keys in
 /// the owner-only directory, and the definition's file in the writer's word `state`. The writer
-/// prints the words `earlier` and `unrecorded` only where the record has no boot section, so no
-/// `boot: true` stands beside them.
+/// prints the words `earlier`, `unrecorded` and `foreign` only where the record has no boot
+/// section, so no boot member stands beside them, and `unrecorded` only where a service start is
+/// chosen.
 fn startup_with_the_definition_in(state: &str) -> &'static str {
-    let boot = !matches!(state, "earlier" | "unrecorded");
-    Box::leak(
-        format!(
-            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{{"keys":"directory"}},"definition":{{"state":"{state}","boot":{boot},"boot_enabled":true}}}}}}"#
-        )
-        .into_boxed_str(),
+    let boot = !matches!(state, "earlier" | "unrecorded" | "foreign");
+    let controller = if state == "unrecorded" {
+        "service"
+    } else {
+        "standalone"
+    };
+    written_startup(
+        controller,
+        Some(("directory", Manager::Answers)),
+        state,
+        boot,
     )
 }
 

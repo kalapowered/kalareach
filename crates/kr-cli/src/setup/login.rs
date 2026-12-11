@@ -10,7 +10,7 @@ use kr_client::shown;
 use serde::Deserialize;
 
 use super::course::Go;
-use super::plan::{Outcome, Step, Words, named};
+use super::plan::{Outcome, Record, Step, Words, named};
 use super::steps::{
     Call, Environment, Ran, Setting, Surface, Unread, act, left_off, left_off_both, run_action,
     unread, unread_because, unread_further, without_the_host,
@@ -138,36 +138,46 @@ impl Boot {
 }
 
 /// What a definition's file in the states that the writer cures only by the person's hand needs,
-/// by the writer's own words (`service_manager::State::trouble`).
-fn by_hand(state: State, chosen: bool) -> Option<Words> {
+/// by the writer's own words (`service_manager::State::trouble`). The boot install is named only
+/// where the keys are in the owner-only directory: the writer refuses it for any other keys, and
+/// there `kr host startup` is the one command, whose own output names the one that fits.
+fn by_hand(state: State, chosen: bool, directory: bool) -> Option<Words> {
     // Where no boot start is chosen, the file is the service definition and no more.
     let subject = if chosen {
         "the boot start's service definition"
     } else {
         "the service definition"
     };
-    let place = if chosen {
-        "the boot start's"
-    } else {
-        "the service definition"
-    };
-    match state {
-        State::Changed => Some(named!(
+    match (state, directory) {
+        (State::Changed, true) => Some(named!(
             "{} was changed after kr wrote it; restore it or remove it, then run `{}`; `{}` says more",
             subject;
             Call::StartupBoot.retry(),
             Call::StartupShow.shows()
         )),
-        State::Foreign => Some(named!(
-            "a service definition that kr did not write stands where {} belongs; remove it, then run `{}`; `{}` says more",
-            place;
+        (State::Changed, false) => Some(named!(
+            "{} was changed after kr wrote it; restore it or remove it; `{}` says what to run then",
+            subject;
+            Call::StartupShow.shows()
+        )),
+        (State::Foreign, true) => Some(named!(
+            "a file that kr did not write stands where the service definition belongs; remove it, then run `{}`; `{}` says more",
             Call::StartupBoot.retry(),
             Call::StartupShow.shows()
         )),
-        State::Unrecorded => Some(named!(
+        (State::Foreign, false) => Some(named!(
+            "a file that kr did not write stands where the service definition belongs; remove it; `{}` says what to run then",
+            Call::StartupShow.shows()
+        )),
+        (State::Unrecorded, true) => Some(named!(
             "{} is what kr writes, and kr has no record of writing it; remove it, then run `{}`; `{}` says more",
             subject;
             Call::StartupBoot.retry(),
+            Call::StartupShow.shows()
+        )),
+        (State::Unrecorded, false) => Some(named!(
+            "{} is what kr writes, and kr has no record of writing it; remove it; `{}` says what to run then",
+            subject;
             Call::StartupShow.shows()
         )),
         _ => None,
@@ -212,8 +222,13 @@ pub(super) fn definition_word(ran: &Ran) -> Result<Option<State>, Unread> {
 /// document that is not the startup document, a definition that could not be established, and a
 /// service manager that could not be asked while the boot choice is recorded.
 fn read_boot(surface: &dyn Surface) -> Result<Boot, Unread> {
-    let ran = surface.invoke(&Call::StartupShow);
-    let body = parse_startup(&ran)?;
+    boot_of(&surface.invoke(&Call::StartupShow))
+}
+
+/// What the start document that `ran` holds says of the boot choice: the one reader of it, for the
+/// boot step and for the start choice that asks whether the boot step takes the definition's word.
+fn boot_of(ran: &Ran) -> Result<Boot, Unread> {
+    let body = parse_startup(ran)?;
     if let Some(info) = &body.boot_start {
         // A key record that could not be read is no moved one: it ends here, before any other
         // branch.
@@ -416,38 +431,12 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
         Ok(boot) => boot,
         Err(why) => return unread_because(&Call::StartupShow, &why, surface),
     };
-    // Where no user service manager answers (a container, or a system without systemd) there is no
-    // boot start to make: it is a unit of that manager.
-    if !boot.manager {
-        return Outcome::NotNeeded;
-    }
-    // The writer refuses the boot install until the host has chosen where it keeps its keys: that
-    // is read before any repair, and the step waits for the host as every step that needs it does.
-    if boot.keys.as_deref() == Some("not_chosen") {
-        return Outcome::Blocked(Words::host_waiting());
-    }
-    // A boot unit whose keys moved cannot open them when the system starts, whatever else stands or
-    // is absent: no install runs that cannot cure it.
-    if boot.keys_moved {
-        return Outcome::Pending(named!(
-            "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
-            "kr host startup --set service"
-        ));
-    }
-    // A file that only the person's hand cures gets no install.
-    if let Some(words) = boot
-        .definition
-        .and_then(|state| by_hand(state, boot.chosen))
-    {
-        return Outcome::Pending(words);
+    if let Some(early) = early(&boot) {
+        return early.outcome();
     }
     // The pair is one decision on two reads, both made before either half changes: a read that
     // failed ends the pair, and nothing was changed.
-    let pair_applies = boot.chosen
-        || boot.keys.as_deref() == Some("directory")
-        || at.before.holds(Step::Boot)
-        || at.before.holds(Step::Linger);
-    let linger = if pair_applies {
+    let linger = if pair_applies(&boot, at.before) {
         match linger_read(surface) {
             Ok(state) => Some(state),
             Err(why) => return unread_because(&Call::LingerStatus, &why, surface),
@@ -455,33 +444,141 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
     } else {
         None
     };
-    // The record is history, and the reads of this step are the evidence.
-    if at.before.holds(Step::Boot) && boot.absent() {
+    match late(&boot, at.before, linger) {
+        Late::LeftOff(outcome) => outcome,
+        Late::Stands => Outcome::AlreadyDone,
+        Late::Install => act(surface, &Call::StartupBoot, go),
+        Late::NoBootStart => Outcome::NotNeeded,
+        Late::NotRead => unread(&Call::StartupShow),
+    }
+}
+
+/// The ends of the boot step that the boot choice's own read decides, before lingering is asked
+/// about.
+enum Early {
+    /// No user service manager answers (a container, or a system without systemd): there is no boot
+    /// start to make, because it is a unit of that manager.
+    NoManager,
+    /// The host has not chosen where it keeps its keys. The writer refuses the boot install until it
+    /// has, and the step waits for the host as every step that needs it does.
+    KeysNotChosen,
+    /// The keys moved: a boot unit cannot open them when the system starts, whatever else stands or
+    /// is absent, and no install runs that cannot cure it.
+    KeysMoved,
+    /// A file that only the person's hand cures gets no install; the words say what to do.
+    ByHand(Words),
+}
+
+impl Early {
+    fn outcome(self) -> Outcome {
+        match self {
+            Self::NoManager => Outcome::NotNeeded,
+            Self::KeysNotChosen => Outcome::Blocked(Words::host_waiting()),
+            Self::KeysMoved => Outcome::Pending(named!(
+                "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
+                "kr host startup --set service"
+            )),
+            Self::ByHand(words) => Outcome::Pending(words),
+        }
+    }
+}
+
+/// How the boot step ends on what it read, where the read alone decides.
+fn early(boot: &Boot) -> Option<Early> {
+    if !boot.manager {
+        return Some(Early::NoManager);
+    }
+    if boot.keys.as_deref() == Some("not_chosen") {
+        return Some(Early::KeysNotChosen);
+    }
+    if boot.keys_moved {
+        return Some(Early::KeysMoved);
+    }
+    boot.definition
+        .and_then(|state| {
+            by_hand(
+                state,
+                boot.chosen,
+                boot.keys.as_deref() == Some("directory"),
+            )
+        })
+        .map(Early::ByHand)
+}
+
+/// Whether the pair asks about lingering before either half changes.
+fn pair_applies(boot: &Boot, before: &Record) -> bool {
+    boot.chosen
+        || boot.keys.as_deref() == Some("directory")
+        || before.holds(Step::Boot)
+        || before.holds(Step::Linger)
+}
+
+/// The ends of the boot step that need lingering's state as well.
+enum Late {
+    /// The record says that setup set the pair up before and a half is off now: the step leaves it
+    /// off.
+    LeftOff(Outcome),
+    /// The boot start stands.
+    Stands,
+    /// The step runs the boot install, which cures the definition's word.
+    Install,
+    /// The host keeps its keys in the keyring, which opens only while the person is signed in, so
+    /// the host cannot start at boot.
+    NoBootStart,
+    /// The keys' record gives no place that the step can act on.
+    NotRead,
+}
+
+/// How the boot step ends once lingering's state is known where the pair asks about it. The record
+/// is history, and the reads of the step are the evidence.
+fn late(boot: &Boot, before: &Record, linger: Option<Lingering>) -> Late {
+    if before.holds(Step::Boot) && boot.absent() {
         // The boot command alone does not turn lingering on: where both halves are off, the line
         // names each half's command, in the order that sets the pair up again.
-        return if linger == Some(Lingering::Off) {
+        return Late::LeftOff(if linger == Some(Lingering::Off) {
             left_off_both(Call::StartupBoot.retry(), Call::LingerEnable.retry())
         } else {
             left_off(Call::StartupBoot.retry())
-        };
+        });
     }
-    if at.before.holds(Step::Linger) && linger == Some(Lingering::Off) {
-        return left_off(Call::LingerEnable.retry());
+    if before.holds(Step::Linger) && linger == Some(Lingering::Off) {
+        return Late::LeftOff(left_off(Call::LingerEnable.retry()));
     }
     if boot.stands() {
-        return Outcome::AlreadyDone;
+        return Late::Stands;
     }
-    // The writer's remedy for a file that is missing, outdated, an earlier release's or unrecorded
-    // is the install alone.
+    // The writer's remedy for a file that is missing, outdated or an earlier release's is the
+    // install alone.
     if boot.to_cure() || (boot.definition == Some(State::Missing) && boot.chosen) {
-        return act(surface, &Call::StartupBoot, go);
+        return Late::Install;
     }
     match boot.keys.as_deref() {
-        Some("directory") => act(surface, &Call::StartupBoot, go),
-        // A keyring opens only while the person is signed in, so the host cannot start at boot.
-        Some("keyring") => Outcome::NotNeeded,
-        _ => unread(&Call::StartupShow),
+        Some("directory") => Late::Install,
+        Some("keyring") => Late::NoBootStart,
+        _ => Late::NotRead,
     }
+}
+
+/// Whether the boot step of this run cures the definition's word or says what is wrong with it, on
+/// the start document `ran` that the start choice read. The start choice leaves a word that is not
+/// `matches` to the boot step only where this holds; in every other state the boot step does not
+/// report the word, and the start choice gives its own line, so that exactly one step does. The
+/// answer is the boot step's own: the same reads and the same table (`early` and `late`). Lingering
+/// is asked about here only where the record holds it, the one state in which its answer can end
+/// the boot step before the install.
+pub(super) fn boot_takes_the_word(at: &Setting<'_>, ran: &Ran) -> bool {
+    let Ok(boot) = boot_of(ran) else {
+        return false;
+    };
+    if let Some(early) = early(&boot) {
+        return matches!(early, Early::ByHand(_));
+    }
+    let linger = if at.before.holds(Step::Linger) && pair_applies(&boot, at.before) {
+        linger_read(at.surface).ok()
+    } else {
+        None
+    };
+    matches!(late(&boot, at.before, linger), Late::Install)
 }
 
 /// Turns lingering on after a boot start, where it is off, and says what this run changed where it
