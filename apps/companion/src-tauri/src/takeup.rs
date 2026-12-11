@@ -1008,11 +1008,11 @@ mod tests {
         .await
     }
 
-    /// A keeper's task that ends, is aborted or panics wakes the slot, so the decision looks again.
+    /// A keeper's task that ends or is aborted wakes the slot, so the decision looks again.
     /// A task's handle answers only after the task's own values are dropped, so each wake is held by
     /// the time the end is known.
     #[tokio::test(start_paused = true)]
-    async fn a_keeper_that_ends_is_aborted_or_panics_wakes_the_slot() {
+    async fn a_keeper_that_ends_or_is_aborted_wakes_the_slot() {
         let slot = Arc::new(Slot::new());
 
         let ended = Arc::clone(&slot);
@@ -1032,6 +1032,13 @@ mod tests {
         keeper.abort();
         assert!(keeper.await.is_err(), "the task was aborted");
         assert!(holds_a_wake(&slot).await, "an abort wakes the slot");
+    }
+
+    /// A keeper's task that panics wakes the slot too. It is a case of its own: the task's panic
+    /// prints a panic line under the case's name in every run.
+    #[tokio::test(start_paused = true)]
+    async fn a_keeper_that_panics_wakes_the_slot() {
+        let slot = Arc::new(Slot::new());
 
         let panicked = Arc::clone(&slot);
         let keeper = tokio::spawn(async move {
