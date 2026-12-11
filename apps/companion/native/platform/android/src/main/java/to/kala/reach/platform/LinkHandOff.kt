@@ -33,9 +33,6 @@ enum class LinkHandOff(val kind: String) {
     REFUSED("refused");
 
     companion object {
-        /** The only schemes a browser's filter for every web address may name. */
-        private val WEB_SCHEMES = setOf("http", "https")
-
         /**
          * The probe names no host, so only an activity that accepts web addresses without naming one
          * matches it. It is resolved as a start is, with the default-only match, so the application
@@ -55,31 +52,36 @@ enum class LinkHandOff(val kind: String) {
                 packages.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
             }
 
-        /** The activities that match, each with the filter that matched: the system leaves it out otherwise. */
+        /**
+         * The activities that match, each with the filter that matched: the system leaves the filter
+         * out unless it is asked for.
+         */
         @Suppress("DEPRECATION")
         private fun matches(packages: PackageManager, intent: Intent): List<ResolveInfo> {
             val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
             return if (Build.VERSION.SDK_INT >= 33) {
-                packages.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(flags.toLong()))
+                packages.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(flags.toLong()),
+                )
             } else {
                 packages.queryIntentActivities(intent, flags)
             }
         }
 
         /**
-         * Whether a filter is the kind the system marks as a browser's: it views web data, is
-         * browsable, names `https` and no scheme but the web's, and names no host. The system keeps
-         * this rule in a method that is not part of the public interface; the same test is written
-         * here from the filter's public readers.
+         * Whether a filter takes every web address, which is what the system marks as a browser's:
+         * it views web data, is browsable, names `https`, and names no host. The system keeps this
+         * rule in a method that is not part of the public interface; the same test is written here
+         * from the filter's public readers, with `https` required because that is what is handed
+         * over. A browser's filter may name other schemes beside the web's.
          */
-        private fun takesEveryWebAddress(filter: IntentFilter?): Boolean {
-            if (filter == null) return false
-            if (!filter.hasAction(Intent.ACTION_VIEW) || !filter.hasCategory(Intent.CATEGORY_BROWSABLE)) {
-                return false
-            }
-            if (filter.countDataAuthorities() != 0 || !filter.hasDataScheme("https")) return false
-            return (0 until filter.countDataSchemes()).all { filter.getDataScheme(it) in WEB_SCHEMES }
-        }
+        private fun takesEveryWebAddress(filter: IntentFilter?): Boolean =
+            filter != null &&
+                filter.hasAction(Intent.ACTION_VIEW) &&
+                filter.hasCategory(Intent.CATEGORY_BROWSABLE) &&
+                filter.hasDataScheme("https") &&
+                filter.countDataAuthorities() == 0
 
         /**
          * What the system chooses for an intent, read once into plain values for [judge], or null
