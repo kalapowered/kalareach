@@ -531,13 +531,9 @@ impl Outcomes {
             .is_some_and(|action| !action.refused_for_now);
         let receipted = self.receipts.get(&action_id).is_some();
         if unknown || receipted {
-            return Err(ClientError::refusal(
-                kr_protocol::error::ErrorCode::InvalidArgument,
-                crate::shown::Shown::said(
-                    "that action is one this client is still accounting for, so it cannot carry \
-                 another request",
-                ),
-            ));
+            // Nothing is sent and no host answered: this client's own refusal, which is no
+            // refusal by the computer.
+            return Err(ClientError::StillAccounting);
         }
         Ok(())
     }
@@ -1944,9 +1940,7 @@ impl Session {
         let frame = ControlFrame::Mutation(Box::new(request));
         {
             let mut outcomes = self.state.outcomes.lock().await;
-            outcomes
-                .refuse_replacement(action_id)
-                .map_err(|_| ClientError::StillAccounting)?;
+            outcomes.refuse_replacement(action_id)?;
             outcomes.submit(
                 SubmittedAction {
                     action_id,

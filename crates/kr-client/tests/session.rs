@@ -1727,7 +1727,7 @@ async fn evidence_a_host_asked_for_comes_back_as_the_action_it_asked_about() {
         )
         .await;
     assert!(
-        matches!(replaced, Err(ClientError::Host(_))),
+        matches!(replaced, Err(ClientError::StillAccounting)),
         "an action with a receipt cannot carry another request"
     );
 
@@ -1797,7 +1797,7 @@ async fn an_action_whose_outcome_is_unknown_cannot_carry_another_request() {
         )
         .await;
     assert!(
-        matches!(replaced, Err(ClientError::Host(_))),
+        matches!(replaced, Err(ClientError::StillAccounting)),
         "an action whose outcome is unknown cannot carry another request"
     );
     assert_eq!(session.submitted_actions().await.len(), 1);
