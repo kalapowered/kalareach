@@ -8,8 +8,14 @@
 //! manifest included. A tester tree's controller holds every one of them, and one built without the
 //! feature does not.
 //!
-//! The check reads bytes, so it does not see an identifier that a program holds in another form.
-//! No message here carries an identifier: a refusal names a file and a count.
+//! The check matches the exact bytes of each identifier as 64 lower-case hexadecimal digits of text,
+//! and refuses a root file that holds one in another form. A program that held a key in another
+//! form, as raw bytes or in another case, would escape the production side of this check. The tester
+//! side holds the product to the same form: the controller of a tester tree must hold every
+//! identifier as this text, so that check fails as soon as the product's form changes.
+//!
+//! No message here carries an identifier: a refusal that matches identifiers names a file and a
+//! count.
 //!
 //! The same module holds the last check of a seal: the update root a tree carries is not the root
 //! of the other kind's channel.
@@ -103,18 +109,25 @@ pub fn channel(tree: &Path, checkout: &Path, cut: Cut) -> Result<()> {
 }
 
 /// The root-role key identifiers of the tester bundle's own root file: the strings that the tester
-/// build compiles in, which are 64 hexadecimal digits each. A root that names none is a refusal, not
-/// a tree that holds nothing.
+/// build compiles in, which are 64 lower-case hexadecimal digits each, the one form that the tester
+/// bundle's own script accepts. A root that names none, or one in another form, is a refusal, not a
+/// tree that holds nothing.
 fn identifiers(checkout: &Path) -> Result<Vec<String>> {
     let file = Cut::Tester.bundle().root;
     let found = root_role_identifiers(&checkout.join(file), file)?;
     let malformed = found
         .iter()
-        .filter(|id| id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .filter(|id| {
+            id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        })
         .count();
     if malformed > 0 {
         refuse!(
-            "{file} names {malformed} root-role key identifiers that are not 64 hexadecimal digits"
+            "{file} names {malformed} root-role key identifiers that are not 64 lower-case \
+             hexadecimal digits"
         );
     }
     Ok(found.into_iter().collect())

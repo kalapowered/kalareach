@@ -280,22 +280,30 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
 }
 
 /// The check cannot be made without the tester bundle's root file, and it reads at least one
-/// identifier of 64 hexadecimal digits from it: a checkout without the file, a root that names
-/// none, and one that names a value of another shape each stop the check of either kind, and the
-/// stop is not a tree that holds nothing.
+/// identifier of 64 lower-case hexadecimal digits from it: a checkout without the file, a root that
+/// names none, and one that names a value of another shape, a short one or one in upper case each
+/// stop the check of either kind, and the stop is not a tree that holds nothing. The control is a
+/// root that names lower-case identifiers, which the other cases use.
 #[test]
 fn a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_kind() {
     let tree = tree_of(&[("bin/kr", plain()), ("bin/kr-controller", plain())]);
     let no_file = tempfile::tempdir().expect("a directory");
     let none = checkout_with_tester_root(&[]);
     let short = checkout_with_tester_root(&["abc".to_owned()]);
+    let upper = checkout_with_tester_root(&[made_up('A')]);
+    let mixed = checkout_with_tester_root(&[made_up('a'), format!("{}B", "a".repeat(63))]);
     let not_text = checkout_with_root_text(
         &json!({ "signed": { "roles": { "root": { "keyids": [7] } } } }).to_string(),
     );
     for (checkout, said) in [
         (no_file.path(), "cannot be read"),
         (none.path(), "names no root-role key identifiers"),
-        (short.path(), "not 64 hexadecimal digits"),
+        (short.path(), "not 64 lower-case hexadecimal digits"),
+        (upper.path(), "not 64 lower-case hexadecimal digits"),
+        (
+            mixed.path(),
+            "1 root-role key identifiers that are not 64 lower-case",
+        ),
         (not_text.path(), "is not text"),
     ] {
         for cut in [Cut::Production, Cut::Tester] {
@@ -303,6 +311,9 @@ fn a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_ki
             assert!(refused.contains(said), "{cut:?}: {refused}");
         }
     }
+    let lower = checkout_with_tester_root(&[made_up('a')]);
+    guard::held(tree.path(), lower.path(), Cut::Production, LINUX)
+        .expect("the control: an identifier in lower case is read");
 }
 
 /// A tree sealed under the root committed for the other kind's channel is refused, and one sealed
