@@ -23,7 +23,7 @@ use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
 use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
-use kr_cli::setup::{first_run, run_steps};
+use kr_cli::setup::{first_run, run_course, run_steps};
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::HomeLayout;
@@ -5240,6 +5240,41 @@ fn assert_nothing_was_changed(world: &World, stand: &Stand) {
     assert!(stand.attached().is_empty());
     assert!(!world.state().join("setup.json").exists(), "no record");
     assert!(!world.zshrc().exists(), "no profile is made");
+}
+
+/// The notice that follows every command reads and writes, and makes the host's environment where
+/// none is there. It follows a setup run only where the run took a step: not after a course with
+/// nothing to do, a stop at the Enter or a refusal. Each of those runs, on a computer with no
+/// identity, leaves no file at all.
+#[test]
+fn a_setup_run_that_took_no_step_leaves_no_file_and_nothing_follows_it() {
+    let world = World::new();
+    fs::remove_dir(world.state()).expect("the case's own empty folder");
+    let mut host = world.with_everything();
+    host.environment = Environment::Absent;
+
+    let every_step_skipped = run_course(&host, &only(&[], false), &Stand::new(), false);
+    assert!(!every_step_skipped.took_a_step, "an empty course");
+
+    let stand = Stand::new().at_the_end_of_input();
+    let stopped = run_course(&host, &asking(), &stand, false);
+    assert_eq!(stand.asks(), 1, "the opening asked, and the person stopped");
+    assert!(!stopped.took_a_step, "a stop at the Enter");
+
+    let mut as_root = host.clone();
+    as_root.root = true;
+    let refused = run_course(&as_root, &asking(), &Stand::new(), false);
+    assert!(!refused.took_a_step, "a refusal");
+
+    assert!(!world.state().exists(), "no state folder is made");
+    assert!(!world.zshrc().exists(), "no profile is made");
+
+    // The control: a run whose course takes a step, and whose person says yes, took one.
+    let stand = Stand::new().typing(&[""]);
+    let took = run_course(&host, &only(&[Step::Path], false), &stand, false);
+    assert_eq!(stand.asks(), 1);
+    assert!(took.took_a_step, "a run that wrote the search path");
+    assert!(world.zshrc().exists());
 }
 
 #[test]

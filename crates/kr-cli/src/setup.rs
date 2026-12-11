@@ -143,13 +143,35 @@ pub async fn first_run(
         quiet: json,
         yes: arguments.yes,
     };
-    Ok(run_steps(&host, &plan, &console, json))
+    let run = run_course(&host, &plan, &console, json);
+    // The notice that follows a command reads and writes, so it follows a setup run only where the
+    // run took a step.
+    if run.took_a_step {
+        crate::update_notice::setup_took_a_step();
+    }
+    Ok(run.completion)
+}
+
+/// How a run ended, and whether it took a step.
+pub struct Run {
+    /// How the run ended.
+    pub completion: Completion,
+    /// Whether the run got to its steps: a course that takes at least one, a person who did not stop
+    /// at the Enter, and a host that setup does not refuse. A run that took none changes nothing,
+    /// and nothing follows it.
+    pub took_a_step: bool,
 }
 
 /// Runs the steps of `plan` on `host` through `surface`, keeps the record of what was done, says
-/// how the run ended (as a document under `json`) and gives the completion. The run of `kr setup`
-/// calls it with the terminal and this program's own commands; a case calls it with a stand-in.
+/// how the run ended (as a document under `json`) and gives the completion. A case calls it with a
+/// stand-in, where it needs only the completion.
 pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -> Completion {
+    run_course(host, plan, surface, json).completion
+}
+
+/// Runs the steps like [`run_steps`], and says whether the run took a step. The run of `kr setup`
+/// calls it with the terminal and this program's own commands.
+pub fn run_course(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -> Run {
     let mut notes = Vec::new();
     let read = Record::read(&host.state_root);
     match &read {
@@ -173,11 +195,15 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
         match opening::opening(host, surface, &course) {
             Opened::Stopped => {
                 surface.say(&Shown::said(opening::STOPPED));
-                return Completion::Done;
+                return Run {
+                    completion: Completion::Done,
+                    took_a_step: false,
+                };
             }
             Opened::Go { told: shown } => told = shown,
         }
     }
+    let took_a_step = host.refusal().is_none() && !course.changes_nothing();
     // The steps keep the record once before the sign-in, which can wait for ten minutes, and the
     // run keeps it again at its end. What the first keeping wrote is the baseline of the second.
     let mut early = None;
@@ -217,12 +243,16 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
         .iter()
         .filter(|(_, outcome)| outcome.fails())
         .count();
-    if failed == 0 && !matches!(recorded, Recorded::Failed(_)) {
+    let completion = if failed == 0 && !matches!(recorded, Recorded::Failed(_)) {
         Completion::Done
     } else {
         Completion::Reported(CliError::Other(Shown::said(
             "setup did not finish every step",
         )))
+    };
+    Run {
+        completion,
+        took_a_step,
     }
 }
 
