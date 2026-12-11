@@ -247,8 +247,13 @@ test('a press with the domain of the host under the block that commits opens not
 })
 
 test('the block that commits is never left over the lines of a host that the sheet takes its form for', async ({ page }) => {
-  // A host of many lines, its domain at the end of the last. The heights run through the sizes at which the
-  // block fits with the first line of the host above it and not with the whole host above it.
+  // A host of many lines, its domain at the end of the last. How many lines the host takes, and so the height
+  // at which the sheet changes its form, depends on the face that the engine draws it in. So the case measures
+  // what the form rests on in this engine, the height from the top of the scroll to the end of the host's last
+  // line and the block's own height, and runs the screen's heights through the line where the room holds both.
+  // Wherever the block stands at the sheet's lower edge the whole host is above it; where the room holds both
+  // with some to spare the sheet takes that form, and where it does not hold both the block is the last part
+  // of the scroll. The figures of every height are in the failure's message.
   const label = (letter: string) => letter.repeat(60)
   const host = `${label('a')}.${label('b')}.${label('c')}.example.com`
   await openLinkSheet(
@@ -256,32 +261,62 @@ test('the block that commits is never left over the lines of a host that the she
     { width: 390, height: 700 },
     { host, domain_start: host.length - 'example.com'.length, domain_end: host.length, drawn: `${host}/inbox` }
   )
-  const forms = new Set<string>()
-  for (let height = 700; height >= 400; height -= 20) {
-    await page.setViewportSize({ width: 390, height })
-    await page.waitForTimeout(250)
-    const state = await page.evaluate(() => {
-      const sheet = document.querySelector('.sheet')
+  await page.waitForTimeout(AFTER)
+  const measure = () =>
+    page.evaluate(() => {
+      const sheet = document.querySelector<HTMLElement>('.sheet')
       const body = document.querySelector('[data-testid="needs-you-sheet"]')
-      const block = document.querySelector('.dialog-footer')
+      const block = document.querySelector<HTMLElement>('.dialog-footer')
       const line = document.querySelector('[data-testid="link-host"]')
       if (sheet === null || body === null || block === null || line === null) throw new Error('the sheet is not drawn')
       sheet.scrollTop = 0
+      // The bottom of the host's last line as a person sees it, not the bottom of the box that holds the lines.
+      const lines = document.createRange()
+      lines.selectNodeContents(line)
+      const lineBottom = Math.max(...Array.from(lines.getClientRects(), (each) => each.bottom))
       return {
         fit: body.getAttribute('data-fit') ?? '',
-        hostBottom: line.getBoundingClientRect().bottom,
+        screen: window.innerHeight,
+        room: Number.parseFloat(getComputedStyle(sheet).maxHeight),
+        above: lineBottom - sheet.getBoundingClientRect().top,
+        block: block.offsetHeight,
+        lineBottom,
         blockTop: block.getBoundingClientRect().top
       }
     })
+  const resting = await measure()
+  const need = resting.above + resting.block
+  const share = resting.room / resting.screen
+  expect(
+    Number.isFinite(need) && Number.isFinite(share) && share > 0,
+    `the sheet's measures are numbers: ${JSON.stringify(resting)}`
+  ).toBe(true)
+  // The screen's height at which the room is exactly what the host above the block and the block need.
+  const threshold = need / share
+  const forms = new Set<string>()
+  const ran: string[] = []
+  for (let height = Math.ceil((threshold + 80) / 10) * 10; height >= Math.max(300, threshold - 80); height -= 10) {
+    await page.setViewportSize({ width: 390, height })
+    await page.waitForTimeout(250)
+    const state = await measure()
+    const spare = state.room - (state.above + state.block)
+    ran.push(`${String(height)}:${state.fit}:${spare.toFixed(0)}`)
     forms.add(state.fit)
+    const where = `at ${String(height)} points high, with ${spare.toFixed(1)} points of room left over: ${JSON.stringify(state)}`
     if (state.fit === 'fits') {
+      // The fit's own tolerance is a point; a height that is rounded may add a half of one.
       expect(
-        state.hostBottom <= state.blockTop + 1,
-        `at ${String(height)} points high the sheet keeps the block at its lower edge, and the whole host is above it`
+        state.lineBottom <= state.blockTop + 2,
+        `the block stays at the sheet's lower edge and the whole host is above it, ${where}`
       ).toBe(true)
     }
+    if (spare >= 20) expect(state.fit, `the room holds the host above the block and the block, ${where}`).toBe('fits')
+    if (spare <= -20) expect(state.fit, `the room holds not both, ${where}`).toBe('scrolls')
   }
-  expect([...forms].sort(), 'the heights run through both forms').toEqual(['fits', 'scrolls'])
+  expect([...forms].sort(), `the heights run through both forms (height, form, room left over: ${ran.join(' ')})`).toEqual([
+    'fits',
+    'scrolls'
+  ])
 })
 
 test('a second press while an open runs opens nothing', async ({ page }) => {
