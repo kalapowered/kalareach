@@ -5772,7 +5772,8 @@ function fakeTerminalView(
     if (!wanted) return
     if (granted) {
       leased = true
-      launch.took()
+      // A view that has ended or been closed took nothing from the computer, whenever its pending take is answered.
+      if (!closed && !ended) launch.took()
     } else {
       wanted = false
       endedWhy = `This view cannot take control: ${reason}`

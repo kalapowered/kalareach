@@ -56,6 +56,8 @@ for (const phone of PHONES) {
     await expect.poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(1)
     await page.waitForTimeout(SETTLE_MS)
     expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(1)
+    // The tap was on Send: the control that took its place under the finger was not pressed.
+    expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(0)
   })
 
   test(`one tap of a finger on Stop stops once, on ${phone.label}`, async ({ page }) => {
@@ -72,5 +74,7 @@ for (const phone of PHONES) {
     await expect.poll(() => page.evaluate(() => window.krTestHost?.interrupts ?? -1)).toBe(1)
     await page.waitForTimeout(SETTLE_MS)
     expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(1)
+    // Send, which took Stop's place after it, was not pressed.
+    expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(0)
   })
 }

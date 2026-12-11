@@ -859,7 +859,8 @@ test.describe('the foot under a thumb', () => {
   // The row of agent starts follows control wherever this phone can take it: four sequences of what the host reads
   // before the row's controls go live. Each is a take of control, and the foot's top edge holds through all of it. At
   // every take the host's first reading is 'held here, no fence' and the verified one follows. The last sequence holds
-  // the fence until that reading has reached the page (the row dimmed in its place) and lets it go then.
+  // the fence until the host has answered that reading and two frames have passed, with the row dimmed in its place,
+  // and lets it go then.
   interface Take {
     readonly name: string
     /** What the stand-in host is told before the terminal's view opens. */
@@ -939,7 +940,7 @@ test.describe('the foot under a thumb', () => {
     // The host's first reading after the take says that this phone holds the input and has no verified prompt. The page
     // shows nothing that tells that reading from the one before the take (the row is dimmed in its place in both, and
     // the words of the switch are gone once control is held), so what the case holds is the order of the host's answers
-    // (`host-fake-launch.test.ts`): the host has counted the reading, and two frames later the page has taken it.
+    // (`host-fake-launch.test.ts`): the host has counted the reading, and two frames pass before the next step.
     await expect
       .poll(() => page.evaluate(() => window.krTestHost?.launchUnprovedReads ?? 0), {
         message: 'the reading held here, no fence, answered by the host'
