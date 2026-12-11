@@ -1164,6 +1164,13 @@ pub const NARROWER: &[Narrower] = &[
             },
             Account {
                 krate: "companion_tauri",
+                name: "Host::cancel",
+                kinds: &[SightKind::Target],
+                now: "0000000000000000000000000000000000000000000000000000000000000000",
+                why: "Sends `question.cancel` to end a quiet link item over the link held for the item's session, on the target that the read of the question recorded, which `target_of` (this computer) or `target_on` (a paired host) built with `application_instance_id` and `agent_binding_revision` null, and only to the computer that read it; the method is none of the six, its text names none of the six and it sets no application instance.",
+            },
+            Account {
+                krate: "companion_tauri",
                 name: "answer",
                 kinds: &[SightKind::Target],
                 now: "c2fdd87230c01b5a786318b4820dba5bc913ceb3b8400fbf22011f3650f79b2b",
