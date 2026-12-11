@@ -117,11 +117,8 @@ impl Answer {
             Self::Listed => Some(Confirmed::Listed),
             Self::Removed => Some(Confirmed::Removed),
             Self::Full => Some(Confirmed::Full),
-            Self::Failed
-            | Self::SignInRefused
-            | Self::Cancelled
-            | Self::NoScope
-            | Self::NotOffered => None,
+            Self::SignInRefused => Some(Confirmed::SignInRefused),
+            Self::Failed | Self::Cancelled | Self::NoScope | Self::NotOffered => None,
         }
     }
 }

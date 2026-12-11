@@ -108,6 +108,7 @@ fn from_record(row: Option<&Row>, now_ms: u64) -> DoctorCheck {
         Some(Confirmed::Listed) => listed(row, now_ms),
         Some(Confirmed::Removed) => warning(Sentence::new().stated(REMOVED)),
         Some(Confirmed::Full) => full(),
+        Some(Confirmed::SignInRefused) => warning(Sentence::new().stated(SIGN_IN_REFUSED)),
         None => not_applicable(NO_ANSWER),
     }
 }

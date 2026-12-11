@@ -3,12 +3,14 @@
 //! A listing is data that left this computer, and it stays at the service until the sign-in that
 //! made it ends. So the record holds one row for each sign-in that has sent a request: the sign-in's
 //! name, the service it asked, when the first request of that sign-in was about to leave, when the
-//! latest one was, what the service last confirmed, and when it last accepted the listing.
+//! latest one was, what the service last answered, and when it last accepted the listing.
 //!
 //! A row is written before every request is sent, with the time of that request. The first time is
-//! set then and never changes. An answer that confirms something writes the row again; a request
-//! that went unanswered leaves what the row said of the service's last answer as it was. A request
-//! whose row could not be written is not sent.
+//! set then and never changes. Every answer of the service writes the row again: a listing, a
+//! removal, a full account and the refusal that asks for a new sign-in. A request that went
+//! unanswered, because it failed or was cut, leaves what the row said of the service's last answer
+//! as it was, and the record keeps no trace that a later request failed. A request whose row could
+//! not be written is not sent.
 //!
 //! The record names a sign-in by the name the host's account gives it, which is a digest of the
 //! grant's identifier and can be presented nowhere. A row that belongs to another sign-in than the
@@ -32,7 +34,7 @@ pub const SCHEMA_VERSION: i64 = 1;
 /// The oldest schema version this build opens: it reads no other.
 pub const OLDEST_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 
-/// What the service has confirmed of this computer's listing.
+/// What the service last answered to a request of this computer: every kind of answer it gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirmed {
     /// The service lists this computer.
@@ -41,14 +43,18 @@ pub enum Confirmed {
     Removed,
     /// The account lists as many computers as it keeps, and this one is not among them.
     Full,
+    /// The service asks for a new sign-in. It confirmed that, and not whether this computer is
+    /// listed.
+    SignInRefused,
 }
 
 /// The words a confirmed result is stored as, which the record matches stored text against.
-pub const RESULTS: [&str; 3] = [LISTED, REMOVED, FULL];
+pub const RESULTS: [&str; 4] = [LISTED, REMOVED, FULL, SIGN_IN_REFUSED];
 
 const LISTED: &str = "listed";
 const REMOVED: &str = "removed";
 const FULL: &str = "full";
+const SIGN_IN_REFUSED: &str = "sign-in-refused";
 
 impl Confirmed {
     const fn text(self) -> &'static str {
@@ -56,6 +62,7 @@ impl Confirmed {
             Self::Listed => LISTED,
             Self::Removed => REMOVED,
             Self::Full => FULL,
+            Self::SignInRefused => SIGN_IN_REFUSED,
         }
     }
 
@@ -64,6 +71,7 @@ impl Confirmed {
             LISTED => Ok(Self::Listed),
             REMOVED => Ok(Self::Removed),
             FULL => Ok(Self::Full),
+            SIGN_IN_REFUSED => Ok(Self::SignInRefused),
             _ => Err(ControllerError::registry(
                 "the record of this computer's listing holds a result it cannot read",
             )),
@@ -418,6 +426,42 @@ mod tests {
 
         assert_eq!(removed.last_result, Some(Confirmed::Removed));
         assert_eq!(removed.last_accepted_ms, Some(11));
+    }
+
+    /// The service's last answer stands across a reopen, whatever its kind; a request that went
+    /// unanswered changes nothing.
+    #[test]
+    fn the_last_answer_of_the_service_stands_across_a_reopen_whatever_its_kind() {
+        let (directory, record) = open();
+        record
+            .sending("one", "https://a.example", 10)
+            .expect("sends");
+        record
+            .confirmed("one", Confirmed::Listed, 11)
+            .expect("confirms");
+        record
+            .sending("one", "https://a.example", 20)
+            .expect("sends");
+        drop(record);
+        let record = Record::open(directory.path()).expect("reopens");
+        let after_a_cut = record.row_of("one").expect("reads").expect("a row");
+        assert_eq!(after_a_cut.last_result, Some(Confirmed::Listed));
+
+        record
+            .sending("one", "https://a.example", 30)
+            .expect("sends");
+        record
+            .confirmed("one", Confirmed::SignInRefused, 31)
+            .expect("confirms");
+        drop(record);
+        let record = Record::open(directory.path()).expect("reopens");
+        let refused = record.row_of("one").expect("reads").expect("a row");
+        assert_eq!(refused.last_result, Some(Confirmed::SignInRefused));
+        assert_eq!(
+            refused.last_accepted_ms,
+            Some(11),
+            "a refusal accepts nothing and leaves the last acceptance as it was"
+        );
     }
 
     /// A confirmed result is written for the sign-in that asked and for no other row.

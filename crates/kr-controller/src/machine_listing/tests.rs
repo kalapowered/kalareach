@@ -1032,6 +1032,71 @@ async fn a_restart_reports_what_the_record_holds_of_the_sign_in_the_host_holds()
     );
 }
 
+/// A host that held a listing of the sign-in "one", asked once more and got `answer`, and was
+/// started again over the same record: its keeper has seen nothing in its own run.
+async fn restarted_after(answer: kr_client::Result<PublishState>) -> Rig {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    let origin = "https://account.example";
+    record.sending("one", origin, 1000).expect("a row");
+    record
+        .confirmed("one", Confirmed::Listed, 1000)
+        .expect("a result");
+    let before = rig_with(
+        Account::holding(GrantMark::of_sign_in("one")),
+        vec![answer],
+        directory,
+        record,
+    );
+    before.run();
+    before.waits(1).await;
+    let Rig {
+        directory, keeper, ..
+    } = before;
+    drop(keeper);
+    let record = Arc::new(Record::open(directory.path()).expect("the record opens again"));
+    rig_with(
+        Account::holding(GrantMark::of_sign_in("one")),
+        Vec::new(),
+        directory,
+        record,
+    )
+}
+
+#[tokio::test]
+async fn a_refusal_after_a_listing_is_what_a_restart_reads() {
+    let rig = restarted_after(Err(refused(
+        ErrorCode::PermissionDenied,
+        Some(SIGN_IN_REQUIRED),
+    )))
+    .await;
+    assert_eq!(rig.keeper.observed(), Observed::default());
+    assert_eq!(
+        rig.row("one").last_result,
+        Some(Confirmed::SignInRefused),
+        "the service's last answer is kept"
+    );
+    let check = rig.keeper.doctor_check(rig.timer.unix_ms());
+    assert_eq!(check.status, DoctorStatus::Warning);
+    assert_eq!(
+        check.detail(),
+        "Not confirmed: the service asks for a new sign-in. Sign in again at this computer."
+    );
+}
+
+#[tokio::test]
+async fn a_cut_request_after_a_listing_leaves_a_restart_reading_the_listing() {
+    let rig = restarted_after(Err(cut())).await;
+    assert_eq!(rig.keeper.observed(), Observed::default());
+    assert_eq!(rig.row("one").last_result, Some(Confirmed::Listed));
+    let check = rig.keeper.doctor_check(1000);
+    assert_eq!(check.status, DoctorStatus::Ok);
+    assert_eq!(
+        check.detail(),
+        "Listed in your account. The service last accepted this computer's listing today."
+    );
+}
+
 #[tokio::test]
 async fn the_check_of_a_host_signed_out_is_not_applicable() {
     let rig = rig_over(Account::holding(GrantMark::signed_out()), Vec::new());
