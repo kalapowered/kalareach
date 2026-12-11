@@ -1628,6 +1628,33 @@ async fn a_host_that_refuses_the_connection_at_admission_is_not_answering_and_it
     assert_eq!(host_by(&rig.view().await, "feed")["contact"], "answered");
 }
 
+/// A list of paired hosts that cannot be read gives a view that says so. It is not a view with no
+/// host: the page shows one sentence in place of the list, and no paired host is offered for a
+/// revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_of_hosts_that_cannot_be_read_gives_a_view_that_says_so() {
+    let rig = Rig::start().await;
+    let whole = rig.view().await;
+    assert_eq!(whole["hosts_known"], true, "{whole}");
+    host_by(&whole, "feed");
+
+    let records = rig.data.path().join("pairing").join("hosts.json");
+    std::fs::write(&records, "not a list of hosts").expect("the list is damaged");
+    let unread = rig.view().await;
+    assert_eq!(
+        unread["hosts_known"], false,
+        "the view says that the list was not read: {unread}"
+    );
+    assert!(
+        unread["hosts"]
+            .as_array()
+            .expect("hosts")
+            .iter()
+            .all(|host| host["route"] != "feed"),
+        "no paired host is offered when the list was not read: {unread}"
+    );
+}
+
 /// KR-REQ-10.46: a host that does not answer is revoked on through its durable feed: the screen
 /// shows the list it last saw with its time, and the request is published and stands as sent, not
 /// done.
@@ -2536,6 +2563,7 @@ fn the_view_native_code_gives_the_screen_is_the_view_the_page_reads() {
             alternatives: Vec::new(),
         },
         hosts: vec![here, studio, attic],
+        hosts_known: true,
     };
     let fixture: Value =
         serde_json::from_str(include_str!("../../test/fixtures/revocation-view.json"))

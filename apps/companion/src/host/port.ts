@@ -1355,6 +1355,11 @@ export interface RevocationView {
   readonly feed_origin: string | null
   readonly mailbox: MailboxView
   readonly hosts: readonly RevocationHost[]
+  /**
+   * False when native code could not read the list of paired hosts: `hosts` then holds at most the
+   * host on this computer, and says nothing of the paired hosts there are.
+   */
+  readonly hosts_known: boolean
 }
 
 /* ---- Voice ------------------------------------------------------------------------------------

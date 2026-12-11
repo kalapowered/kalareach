@@ -239,7 +239,12 @@ export function Devices(): ReactNode {
       {view === null && problem === null ? (
         <p className="muted small">Reading your hosts…</p>
       ) : null}
-      {view !== null && view.hosts.length === 0 ? (
+      {view !== null && !view.hosts_known ? (
+        <p className="account-note" role="status" data-testid="devices-unread">
+          This computer could not read its computers: try again.
+        </p>
+      ) : null}
+      {view !== null && view.hosts_known && view.hosts.length === 0 ? (
         <Card data-testid="devices-none">
           <div className="card-body">
             <p className="account-lead">This computer owns no host.</p>

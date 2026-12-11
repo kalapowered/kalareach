@@ -78,6 +78,7 @@ function view(hosts: readonly RevocationHost[], over: Partial<RevocationView> = 
       alternatives: [],
     },
     hosts,
+    hosts_known: true,
     ...over
   }
 }
@@ -517,6 +518,22 @@ describe('revoking a device', () => {
       'has not been able to read it since'
     )
     expect(screen.getByText(/the-attic is not answering/)).toBeVisible()
+  })
+})
+
+describe('a list of hosts that could not be read', () => {
+  it('says so in one sentence, and does not say that this computer owns no host', async () => {
+    screenOf(view([], { hosts_known: false }))
+    const line = await screen.findByTestId('devices-unread')
+    expect(line).toHaveTextContent('This computer could not read its computers: try again.')
+    expect(screen.queryByTestId('devices-none')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('devices-device')).not.toBeInTheDocument()
+  })
+
+  it('says that this computer owns no host where the list was read and holds none', async () => {
+    screenOf(view([]))
+    await screen.findByTestId('devices-none')
+    expect(screen.queryByTestId('devices-unread')).not.toBeInTheDocument()
   })
 })
 

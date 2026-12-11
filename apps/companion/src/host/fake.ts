@@ -1472,7 +1472,8 @@ export function fakeHost(
     ceremony: 'touch_id',
     feed_origin: 'reach.kala.to',
     mailbox: { last_read_ms: null, announcements: 0, stopped: null, alternatives: [] },
-    hosts: []
+    hosts: [],
+    hosts_known: true
   }
   const revocationAsked: string[] = []
   let revocationFailure: { readonly code: string; readonly message: string } | null = null

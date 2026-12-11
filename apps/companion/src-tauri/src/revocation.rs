@@ -153,6 +153,9 @@ pub struct RevocationView {
     pub mailbox: MailboxView,
     /// The hosts, the one on this computer first.
     pub hosts: Vec<HostView>,
+    /// False when the list of paired hosts could not be read: `hosts` then holds at most the host
+    /// on this computer, and says nothing of the paired hosts there are.
+    pub hosts_known: bool,
 }
 
 /// One host, with its devices.
@@ -681,21 +684,24 @@ impl Revocations {
     }
 
     /// Every host a request can be for: the one on this computer, then the hosts this computer
-    /// owns.
-    fn hosts(&self, context: &Context) -> Vec<Host> {
+    /// owns. The answer is false where the list of paired hosts could not be read: then the hosts
+    /// are the one on this computer at most, which says nothing of the owned hosts there are.
+    fn hosts(&self, context: &Context) -> (Vec<Host>, bool) {
         let mut hosts = Vec::new();
         if let Some(connection) = &context.local
             && matches!(connection.standing(), Standing::Owner)
         {
             hosts.push(Host::Local(connection.clone()));
         }
+        let owned = self.device.read_owner_hosts();
+        let known = owned.is_ok();
         hosts.extend(
-            self.device
-                .owner_hosts()
+            owned
+                .unwrap_or_default()
                 .into_iter()
                 .map(|host| Host::Paired(Box::new(host))),
         );
-        hosts
+        (hosts, known)
     }
 
     /// The client for the feed service at `origin`, signing as this computer.
@@ -781,7 +787,8 @@ impl Revocations {
             .settings
             .as_ref()
             .map(|settings| settings.requests().look_begins());
-        let readings = self.still_paired(self.read(self.hosts(context), context).await);
+        let (listed, hosts_known) = self.hosts(context);
+        let readings = self.still_paired(self.read(listed, context).await);
         let mut told = Vec::new();
         let mut requested = Vec::new();
         let hosts = readings
@@ -806,6 +813,7 @@ impl Revocations {
                 .map(|desk| desk.view())
                 .unwrap_or_default(),
             hosts,
+            hosts_known,
         }
     }
 
@@ -827,6 +835,7 @@ impl Revocations {
         let desk = context.mailbox.as_ref()?;
         context.origin.as_ref()?;
         self.hosts(context)
+            .0
             .iter()
             .any(|host| matches!(host, Host::Paired(_)))
             .then_some(())?;
@@ -1036,13 +1045,15 @@ impl Revocations {
         host: &str,
         device: &str,
     ) -> Result<RevocationView> {
-        let found = self
-            .hosts(context)
-            .into_iter()
-            .find(|each| each.reference() == host)
-            .ok_or_else(|| {
+        let (listed, hosts_known) = self.hosts(context);
+        let Some(found) = listed.into_iter().find(|each| each.reference() == host) else {
+            // A list that could not be read says nothing of which hosts this computer can revoke on.
+            return Err(if hosts_known {
                 CommandError::refused("that host is not one this computer can revoke on")
-            })?;
+            } else {
+                CommandError::local_failure("this computer could not read its computers: try again")
+            });
+        };
         // One revocation of a device at a time: a second call for it, from a second window or
         // while the person is at the ceremony, sends nothing and asks nobody.
         let key = format!("{host}/{device}");
