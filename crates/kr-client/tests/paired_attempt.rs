@@ -884,6 +884,31 @@ fn a_forget_answers_gone_only_where_the_file_on_disk_proves_it() {
     }
 }
 
+/// A forget whose write fails after its rename, and whose file cannot be read again, answers that
+/// the removal is not proved.
+#[test]
+fn a_forget_that_cannot_read_the_file_again_after_a_failed_write_is_unproved() {
+    let (_directory, records) = store();
+    let paired = host(1);
+    records.record(paired.clone()).expect("recorded");
+
+    let flush = records.fail_hosts_flush();
+    let reread = records.fail_the_read_after_a_failed_write();
+    let answered = records
+        .forget_if(paired.host_device_id, paired.device_id)
+        .expect("the forget answers");
+    drop(reread);
+    drop(flush);
+    assert!(
+        matches!(answered, ForgetOutcome::Unproved { .. }),
+        "the removal is not proved: {answered:?}"
+    );
+    assert!(
+        !listed(&records).contains(&paired.host_device_id),
+        "the new file stands, and it does not list the host"
+    );
+}
+
 /// Where the attempt of the computer was removed durably, no mark is needed: the list says all, so
 /// a forget of a computer that is not listed answers 'gone' with the failure of a write that came
 /// before its rename, and the marks that stood stay.

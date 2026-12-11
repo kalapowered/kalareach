@@ -408,10 +408,17 @@ pub enum ForgetOutcome {
         /// What kept the end from being proved durable, if anything did.
         write_error: Option<PairingFailure>,
     },
-    /// The host is still paired, its record could not be read again, or the file on disk does not
-    /// prove the forget: the write failed before its rename, so the old file stands and nothing
-    /// of the records changed. `attempt_ended` says whether the attempt went before the failure.
+    /// The host is still listed, as a read after the failure proved: nothing of the records
+    /// changed. `attempt_ended` says whether the attempt went before the failure.
     Kept {
+        /// The attempt this call removed, if it removed one.
+        attempt_ended: Option<AttemptKey>,
+        /// Why the host could not be removed.
+        error: PairingFailure,
+    },
+    /// The write failed and the file could not be read again: the file on disk may hold the
+    /// removal or not.
+    Unproved {
         /// The attempt this call removed, if it removed one.
         attempt_ended: Option<AttemptKey>,
         /// Why the host could not be removed.
@@ -1092,28 +1099,35 @@ impl PairedHosts {
             // stands says which: a host that it no longer lists is forgotten whatever the write
             // said, where the attempt could not be ended no further than by a mark, and that mark
             // stands in it. Without the mark the old file stands, and nothing changed.
-            Err(error) => match self.records_held(&guard) {
-                Records::Absent if self.forget_is_proved(&ended, host_device_id) => {
-                    ForgetOutcome::Gone {
-                        attempt_ended,
-                        write_error: Some(error),
-                    }
-                }
+            Err(error) => match self.records_after_failure(&guard) {
+                Records::Unreadable(_) => ForgetOutcome::Unproved {
+                    attempt_ended,
+                    error,
+                },
                 Records::Present(left)
-                    if !left
+                    if left
                         .iter()
-                        .any(|held| held.host_device_id == host_device_id)
-                        && self.forget_is_proved(&ended, host_device_id) =>
+                        .any(|held| held.host_device_id == host_device_id) =>
                 {
-                    ForgetOutcome::Gone {
-                        attempt_ended,
-                        write_error: Some(error),
-                    }
-                }
-                Records::Absent | Records::Present(_) | Records::Unreadable(_) => {
                     ForgetOutcome::Kept {
                         attempt_ended,
                         error,
+                    }
+                }
+                Records::Absent | Records::Present(_) => {
+                    match self.forget_is_proved(&ended, host_device_id) {
+                        Ok(true) => ForgetOutcome::Gone {
+                            attempt_ended,
+                            write_error: Some(error),
+                        },
+                        Ok(false) => ForgetOutcome::Kept {
+                            attempt_ended,
+                            error,
+                        },
+                        Err(_) => ForgetOutcome::Unproved {
+                            attempt_ended,
+                            error,
+                        },
                     }
                 }
             },
@@ -1123,11 +1137,12 @@ impl PairedHosts {
     /// Whether the file on disk proves a forget: where the attempt could not be read or its removal
     /// was not proved, the host's mark stands in the file, which no pairing made from that attempt
     /// can get past. Where the attempt was ended durably or none stood, the list says it all.
-    fn forget_is_proved(&self, ended: &AttemptEnd, host_device_id: DeviceId) -> bool {
-        !ended.needs_mark()
-            || self
-                .marks()
-                .is_ok_and(|marks| marks.contains(&host_device_id))
+    fn forget_is_proved(
+        &self,
+        ended: &AttemptEnd,
+        host_device_id: DeviceId,
+    ) -> Result<bool, PairingFailure> {
+        Ok(!ended.needs_mark() || self.marks()?.contains(&host_device_id))
     }
 
     /// Removes the stored attempt when it reads and names `host_device_id`, flushes its folder, and
@@ -1177,6 +1192,18 @@ impl PairedHosts {
     /// What the paired-host file holds, read while the caller holds the writer lock.
     fn records_held(&self, _writing: &MutexGuard<'_, ()>) -> Records {
         read_records(&self.directory)
+    }
+
+    /// What the paired-host file holds, read after a write of it failed.
+    fn records_after_failure(&self, writing: &MutexGuard<'_, ()>) -> Records {
+        #[cfg(any(test, feature = "testing"))]
+        if seams::take(&self.seams.hosts_reread_fault) {
+            return Records::Unreadable(store_failed(crate::shown!(
+                "{}: a test made this read fail",
+                Shown::within(&self.directory, HOSTS_FILE)
+            )));
+        }
+        self.records_held(writing)
     }
 
     /// The computers that the file holds a mark for, none when there is no file.
@@ -1449,6 +1476,9 @@ mod seams {
         pub(super) hosts_flush_fault: AtomicBool,
         /// In the flush of the records' folder that a removal of the attempt file is followed by.
         pub(super) folder_flush_fault: AtomicBool,
+        /// In the read of the paired-host file that a forget makes after its write failed, which
+        /// fails once.
+        pub(super) hosts_reread_fault: AtomicBool,
     }
 
     pub(super) fn arm(slot: &Mutex<Option<Gate>>) -> Held {
@@ -1570,6 +1600,13 @@ impl PairedHosts {
     #[must_use]
     pub fn fail_folder_flush(&self) -> Fault<'_> {
         seams::fault(&self.seams.folder_flush_fault)
+    }
+
+    /// Makes the read of the paired-host file that a forget makes after its write failed fail once,
+    /// until the fault is dropped.
+    #[must_use]
+    pub fn fail_the_read_after_a_failed_write(&self) -> Fault<'_> {
+        seams::fault(&self.seams.hosts_reread_fault)
     }
 }
 

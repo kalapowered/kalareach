@@ -128,6 +128,14 @@ fn said(answer: &Result<ForgetOutcome, PairingFailure>) -> String {
             attempt_ended.is_some(),
             error
         ),
+        Ok(ForgetOutcome::Unproved {
+            attempt_ended,
+            error,
+        }) => format!(
+            "Unproved, attempt ended {}, error {:?}",
+            attempt_ended.is_some(),
+            error
+        ),
     }
 }
 

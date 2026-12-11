@@ -1122,11 +1122,31 @@ impl Device {
     /// Remembers `in_use` as the pairing the file names, after a read of the file and of the list
     /// that both succeeded, and tells the page when that changes what it shows.
     pub fn remember_in_use(&self, in_use: Option<PairingId>) {
-        let now = InUse::of(in_use);
+        self.remember(InUse::of(in_use));
+    }
+
+    /// Remembers `now` as what is known of the choice, and tells the page when that changes what it
+    /// shows.
+    fn remember(&self, now: InUse) {
         let changed = std::mem::replace(&mut *lock(&self.in_use), now.clone()) != now;
         if changed {
             (self.changed)();
         }
+    }
+
+    /// Remembers the choice as the file that keeps the host in use holds it now, read with the list
+    /// of pairings: where either cannot be read the choice is not known, and `told` says why.
+    fn remember_what_stands(&self, told: &str) {
+        let now = match usefile::read(&self.use_file) {
+            UseRead::State(state) => match self.pairing.hosts.list() {
+                Ok(listed) => InUse::of(state.in_use.and_then(|mark| listed_as(&listed, mark))),
+                Err(_) => InUse::Unknown(told.to_owned()),
+            },
+            UseRead::Absent | UseRead::Old(_) | UseRead::Invalid(_) | UseRead::Unreadable(_) => {
+                InUse::Unknown(told.to_owned())
+            }
+        };
+        self.remember(now);
     }
 
     /// Writes `state` as the file that keeps the host in use, only while the records still list
@@ -1401,8 +1421,9 @@ impl Device {
     ///
     /// Returns a local failure when the choice could not be kept, and then it is not made: a
     /// choice the next run would not find is not one this run reports. A write that renamed the new
-    /// file into place and then failed to flush its folder leaves the new file there: the earlier
-    /// file is put back as it was, and a file that cannot be put back is told in the failure.
+    /// file into place and then failed to flush its folder leaves the new file there: where the
+    /// earlier file held a state it is put back, and a file that cannot be put back is told in the
+    /// failure; the remembered choice is then read from the file that stands.
     pub fn use_host(&self, host: &PairedHost) -> Result<()> {
         let id = PairingId::of(host);
         // The pairings seen so far stay seen, and every listed pairing joins them: a choice in
@@ -1427,10 +1448,8 @@ impl Device {
             if !failure.in_place {
                 return Err(UseWrite::Choice.failed(&failure));
             }
-            // The new file stands, and what the device remembers stays the earlier choice, which
-            // the file goes back to where it held one.
             let refusal = UseWrite::Choice.failed_in_place(&failure);
-            return Err(match earlier {
+            let refusal = match earlier {
                 Some(earlier) => told_if_not_put_back(
                     refusal,
                     usefile::write(&self.use_file, &earlier)
@@ -1438,7 +1457,9 @@ impl Device {
                         .map_err(|put_back| UseWrite::Choice.failed(&put_back)),
                 ),
                 None => refusal,
-            });
+            };
+            self.remember_what_stands(&refusal.message);
+            return Err(refusal);
         }
         // The file is a state on disk now, which is all that a migration makes of it.
         *lock(&self.unmigrated) = None;
@@ -1569,6 +1590,7 @@ impl Device {
         // What the records could not prove of a forget that removed the host: the new file stands,
         // and it is durable only once its folder is flushed.
         let mut unproved = None;
+        let mut not_known = None;
         if refusal.is_none() {
             let pairing = target.map_or(host, |id| id.device_id);
             refusal = match self.pairing.hosts.forget_if(host, pairing) {
@@ -1583,6 +1605,12 @@ impl Device {
                 Ok(ForgetOutcome::Changed) => Some(CommandError::refused(
                     "this computer's pairing with that host changed: try again",
                 )),
+                Ok(ForgetOutcome::Unproved { error, .. }) => {
+                    let told = failed(&error);
+                    not_known = Some(told.message.clone());
+                    unproved = Some(told);
+                    None
+                }
                 Ok(ForgetOutcome::Kept { error, .. }) | Err(error) => Some(failed(&error)),
             };
         }
@@ -1596,19 +1624,24 @@ impl Device {
             } else {
                 refusal
             };
-            self.remember_in_use(cached);
+            self.remember_what_stands(&refusal.message);
             return Err(refusal);
         }
-        self.remember_in_use(kept_in_use);
-        if let Ok(left) = self.pairing.hosts.list() {
-            let second = usefile::UseState {
-                in_use: first.in_use,
-                seen: first.seen.intersection(&marks_of(&left)).copied().collect(),
-            };
-            if second != first
-                && let Err(error) = self.write_use_if(&left, &second, kept_in_use, UseWrite::Forget)
-            {
-                tracing::warn!(%error, "the pairings seen could not be cut after a host was forgotten");
+        if let Some(words) = not_known {
+            self.remember(InUse::Unknown(words));
+        } else {
+            self.remember_in_use(kept_in_use);
+            if let Ok(left) = self.pairing.hosts.list() {
+                let second = usefile::UseState {
+                    in_use: first.in_use,
+                    seen: first.seen.intersection(&marks_of(&left)).copied().collect(),
+                };
+                if second != first
+                    && let Err(error) =
+                        self.write_use_if(&left, &second, kept_in_use, UseWrite::Forget)
+                {
+                    tracing::warn!(%error, "the pairings seen could not be cut after a host was forgotten");
+                }
             }
         }
         lock(&self.contact).remove(&host);
