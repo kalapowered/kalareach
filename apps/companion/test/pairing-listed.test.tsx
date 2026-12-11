@@ -414,6 +414,11 @@ describe('what a computer says after a remove that did not go', () => {
     await waitFor(() => {
       expect(screen.queryByTestId('listed-section')).toBeNull()
     })
+    // The screen's effects run after the row has left: a product that moved the focus whatever it
+    // stood on would have done it by now.
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    })
     expect(document.activeElement).toBe(elsewhere)
     elsewhere.remove()
   })
