@@ -218,7 +218,7 @@ describe('the control a session takes when this phone has just started it', () =
     await waitFor(() => {
       expect(controls.terminalViews.length).toBe(1)
     }, WAIT)
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     await screen.findByTestId('mobile-conversation')
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
@@ -312,7 +312,7 @@ describe('the control a session takes when this phone has just started it', () =
     const { port, controls } = fakeHost()
     show(port, <OnSession startedHere />)
     await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-    await person.click(screen.getByRole('tab', { name: 'Conversation' }))
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
     await screen.findByTestId('mobile-conversation')
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {

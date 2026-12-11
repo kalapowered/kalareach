@@ -78,7 +78,7 @@ async function openWithNotices(page: Page, phone: Phone, size: string): Promise<
   await seedNotices(page, size)
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.locator('.ms-banners-list > .banner', { hasText: DETAIL })).toHaveCount(1)
 }
 
@@ -116,7 +116,7 @@ async function openWithEndedShare(page: Page, phone: Phone): Promise<void> {
   )
   await page.setViewportSize({ width: phone.width, height: phone.height })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await page.evaluate((session) => {
     window.krTestHost?.standings.say(session, { state: 'ended', reason: 'revoked' })
   }, SESSION)
@@ -566,7 +566,7 @@ for (const surface of ['ios', 'android'] as const) {
     })
     expect(apart, "how far the control's box reaches into the stack's box").toBeLessThanOrEqual(0.5)
     await control.click()
-    await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   })
 }
 
