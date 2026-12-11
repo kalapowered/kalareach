@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "3a522df7a24317b93a9683c4a01fd25d055532694b7bed950cafcf0abc6bafb0",
+                            now: "c7dec277e99e1313d481bd4a0c988f6e18a302f490ba03dfd39de1980fff270e",
                             across: &[
                                 (
                                     "absent",
@@ -303,7 +303,7 @@ pub const NARROWER: &[Narrower] = &[
                                     "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
                                 ),
                                 (
-                                    "3a522df7a24317b93a9683c4a01fd25d055532694b7bed950cafcf0abc6bafb0",
+                                    "c7dec277e99e1313d481bd4a0c988f6e18a302f490ba03dfd39de1980fff270e",
                                     "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
                                 ),
                             ],
