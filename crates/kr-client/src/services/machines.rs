@@ -41,8 +41,9 @@ impl ListingId {
 }
 
 impl fmt::Debug for ListingId {
+    /// Nothing: the identifier is text the service wrote, and a rendering does not repeat it.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_tuple("ListingId").field(&self.0).finish()
+        formatter.debug_struct("ListingId").finish_non_exhaustive()
     }
 }
 
@@ -51,7 +52,7 @@ impl fmt::Debug for ListingId {
 /// Nothing in it is checked against anything the service did not say: the keys are the service's
 /// word for which computer this is, and it is a display aid until a pairing this device holds
 /// matches both of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Machine {
     /// What a remove names.
     pub listing_id: ListingId,
@@ -63,6 +64,17 @@ pub struct Machine {
     pub os: String,
     /// When the entry was made, in UTC milliseconds by the service's clock.
     pub listed_at_ms: u64,
+}
+
+impl fmt::Debug for Machine {
+    /// The time alone: the identifier, the keys and the platform word are text the service wrote,
+    /// and a rendering does not repeat them.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Machine")
+            .field("listed_at_ms", &self.listed_at_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the service answered to a read of the list.
@@ -190,13 +202,23 @@ impl fmt::Debug for OfferedScopes {
 }
 
 /// The entries of a read of the account's computers, with the sign-in that read them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ListedMachines {
     /// The sign-in the list was read with, as [`super::account::AccountStatus::SignedIn`] names it.
     /// A later act on an entry reads it again and refuses when the sign-in changed.
     pub generation: String,
     /// The list.
     pub list: MachineList,
+}
+
+impl fmt::Debug for ListedMachines {
+    /// The list: the sign-in's name is left out, as the status that gives it leaves it out.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ListedMachines")
+            .field("list", &self.list)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a read of the account's computers came to.
