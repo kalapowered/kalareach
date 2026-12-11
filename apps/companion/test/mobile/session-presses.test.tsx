@@ -513,7 +513,8 @@ function Bare({
   choices = true,
   sendOff = false,
   stopOff = false,
-  onLeave
+  onLeave,
+  typed
 }: {
   readonly empty: boolean
   readonly log: Log
@@ -523,8 +524,11 @@ function Bare({
   /** Whether Stop is off. */
   readonly stopOff?: boolean
   readonly onLeave?: () => void
+  /** The mark of a typed letter, which a case sets before a drawing and which the drawing clears. */
+  readonly typed?: { current: boolean }
 }): ReactNode {
   const [record] = useState(createPressRecord)
+  const [ownMark] = useState(() => ({ current: false }))
   return (
     <SendControl
       sendId="send"
@@ -538,12 +542,55 @@ function Bare({
       target={44}
       leaveField={() => onLeave?.()}
       onPress={() => log.pressed.push('press')}
-      typedRef={{ current: false }}
+      typedRef={typed ?? ownMark}
       pressed={record}
       onDropped={(dropped) => log.dropped.push(dropped)}
       focusWhenGone={() => null}
     />
   )
+}
+
+/**
+ * An event that carries `stamp` as its own time, on the clock that `performance.now()` reads, as an engine's
+ * events do. An event of the test library's own carries no such stamp, and the control then takes the time
+ * at which its handler runs.
+ */
+function stamped<E extends Event>(event: E, stamp: number): E {
+  Object.defineProperty(event, 'timeStamp', { value: stamp })
+  return event
+}
+
+/** The press of FINGER that goes down or lifts, begun at `stamp`. */
+const fingerAt = (type: 'pointerdown' | 'pointerup', stamp: number): Event =>
+  stamped(new PointerEvent(type, { bubbles: true, cancelable: true, ...FINGER }), stamp)
+
+/** A key that goes down or lifts, begun at `stamp`. */
+const keyAt = (type: 'keydown' | 'keyup', key: string, stamp: number): Event =>
+  stamped(new KeyboardEvent(type, { key, bubbles: true, cancelable: true }), stamp)
+
+/** A click begun at `stamp`: with detail above zero it ends a pointer's press, with detail zero it is a key's. */
+const clickAt = (detail: number, stamp: number): Event =>
+  stamped(new MouseEvent('click', { bubbles: true, cancelable: true, detail }), stamp)
+
+/** The words of a press that was dropped, for the control of `name`. */
+const wordsOf = (name: 'Send' | 'Stop'): Role => (name === 'Send' ? 'send' : 'stop')
+
+/**
+ * A Send (field filled) or a Stop (field empty) drawn on a clock that only the case moves, and left 50
+ * milliseconds after the time that it is ready from. `readyFrom` is that time: the mount's own plus the settle time.
+ */
+function readyPast(
+  empty: boolean,
+  typed?: { current: boolean }
+): { log: Log; readyFrom: number; view: ReturnType<typeof render> } {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  const log = logged()
+  const readyFrom = performance.now() + SETTLE_MS
+  const view = render(<Bare empty={empty} log={log} typed={typed} />)
+  act(() => {
+    vi.advanceTimersByTime(SETTLE_MS + 50)
+  })
+  return { log, readyFrom, view }
 }
 
 describe("the phone's record of a press on Send or Stop", () => {
@@ -1117,6 +1164,39 @@ describe("the phone's click of a press, known by the order of events", () => {
     expect(log.dropped.at(-1)).toBe('send')
   })
 
+  // The Send that a typed letter brings back is a new Send for a press that was already down: the press began on the
+  // Send before, and a letter frees only a press that begins at or after it.
+  it('commits nothing from a press that began on Send while Stop took the place and a typed letter brought Send back', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const typed = { current: false }
+    const view = render(<Bare empty={false} log={log} typed={typed} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent(screen.getByRole('button', { name: 'Send' }), fingerAt('pointerdown', performance.now()))
+    view.rerender(<Bare empty log={log} typed={typed} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeNull()
+    // The letter's mark is read and cleared by the drawing that brings Send back.
+    typed.current = true
+    view.rerender(<Bare empty={false} log={log} typed={typed} />)
+    expect(typed.current).toBe(false)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent(send, fingerAt('pointerup', performance.now()))
+    fireEvent(send, clickAt(1, performance.now()))
+    expect(log.sent).toEqual([])
+    expect(log.stopped).toEqual([])
+    expect(said(log)).toEqual(['send'])
+    // A fresh press begins at or after the letter, and sends at once.
+    fireEvent(send, fingerAt('pointerdown', performance.now()))
+    fireEvent(send, fingerAt('pointerup', performance.now()))
+    fireEvent(send, clickAt(1, performance.now()))
+    expect(log.sent).toEqual(['send'])
+  })
+
   it('keeps the record of the first finger whole while a second pointer lifts or is cancelled', () => {
     const { log } = stood(false)
     const send = screen.getByRole('button', { name: 'Send' })
@@ -1129,6 +1209,113 @@ describe("the phone's click of a press, known by the order of events", () => {
     fireEvent.click(send, { detail: 1 })
     expect(log.sent).toEqual(['send'])
   })
+})
+
+// A press begins at its event's own stamp and is judged there, so that an event that was handled late is judged as of
+// the time it began, a later letter frees no press that was already down, and a control that went off and came
+// back is not the control that the press began on. Each case carries its stamps by hand: an event with none begins
+// when its handler runs, and tests nothing here.
+describe("the phone's press that is judged at its begin", () => {
+  it.each(PLACES)(
+    'commits nothing for a pointer-down on $name that began a millisecond before it was ready and was handled after it',
+    ({ name, empty }) => {
+      const { log, readyFrom } = readyPast(empty)
+      const control = screen.getByRole('button', { name })
+      fireEvent(control, fingerAt('pointerdown', readyFrom - 1))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toEqual([])
+      expect(said(log)).toEqual([wordsOf(name)])
+      // A press that begins exactly at the time that the control is ready from commits.
+      fireEvent(control, fingerAt('pointerdown', readyFrom))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  )
+
+  it.each(PLACES)(
+    'commits nothing for a key-down on $name that began a millisecond before it was ready, with Enter and with Space',
+    ({ name, empty }) => {
+      for (const key of ['Enter', ' ']) {
+        cleanup()
+        vi.useRealTimers()
+        const { log, readyFrom } = readyPast(empty)
+        const control = screen.getByRole('button', { name })
+        // Enter clicks at the key's down, Space at its up.
+        const press = (stamp: number) => {
+          fireEvent(control, keyAt('keydown', key, stamp))
+          if (key === ' ') fireEvent(control, keyAt('keyup', key, performance.now()))
+          fireEvent(control, clickAt(0, performance.now()))
+        }
+        press(readyFrom - 1)
+        expect(committed(log, name)).toEqual([])
+        expect(said(log)).toEqual([wordsOf(name)])
+        press(readyFrom)
+        expect(committed(log, name)).toHaveLength(1)
+      }
+    }
+  )
+
+  it('commits nothing for a press that began inside the mount\'s settle time, though a typed letter came before its click', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const typed = { current: false }
+    const view = render(<Bare empty={false} log={log} typed={typed} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent(send, fingerAt('pointerdown', performance.now()))
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    typed.current = true
+    view.rerender(<Bare empty={false} log={log} typed={typed} />)
+    expect(typed.current).toBe(false)
+    fireEvent(send, fingerAt('pointerup', performance.now()))
+    fireEvent(send, clickAt(1, performance.now()))
+    expect(log.sent).toEqual([])
+    expect(said(log)).toEqual(['send'])
+    // A press that begins at or after the letter commits at once, though the mount's settle time has not passed.
+    fireEvent(send, fingerAt('pointerdown', performance.now()))
+    fireEvent(send, fingerAt('pointerup', performance.now()))
+    fireEvent(send, clickAt(1, performance.now()))
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it.each(PLACES)(
+    'commits nothing for a press that began on $name while it went off and came back before the click',
+    ({ name, empty }) => {
+      const { log, view } = stood(empty)
+      const control = screen.getByRole('button', { name })
+      fireEvent(control, fingerAt('pointerdown', performance.now()))
+      view.rerender(<Bare empty={empty} log={log} sendOff={!empty} stopOff={empty} />)
+      view.rerender(<Bare empty={empty} log={log} />)
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toEqual([])
+      expect(said(log)).toEqual([wordsOf(name)])
+      // A press that begins on the control now that it is live again commits.
+      fireEvent(control, fingerAt('pointerdown', performance.now()))
+      fireEvent(control, fingerAt('pointerup', performance.now()))
+      fireEvent(control, clickAt(1, performance.now()))
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  )
+
+  it.each(PLACES)(
+    'commits nothing for a click with no press that began a millisecond before $name was ready and was handled after it',
+    ({ name, empty }) => {
+      const { log, readyFrom } = readyPast(empty)
+      const control = screen.getByRole('button', { name })
+      fireEvent(control, clickAt(0, readyFrom - 1))
+      expect(committed(log, name)).toEqual([])
+      expect(said(log)).toEqual([wordsOf(name)])
+      fireEvent(control, clickAt(0, readyFrom))
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  )
 })
 
 describe("the phone's long press on Send", () => {

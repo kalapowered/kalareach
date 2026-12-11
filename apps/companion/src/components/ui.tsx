@@ -124,7 +124,7 @@ export function CloseGlyph(): ReactNode {
  * event waited. A stamp that is not on it (none, zero, or later than now, as a page's own synthetic
  * events and some test pages give) is not used: the event began now.
  */
-function beganAt(stamp: number): number {
+export function beganAt(stamp: number): number {
   const now = performance.now()
   return Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp : now
 }
