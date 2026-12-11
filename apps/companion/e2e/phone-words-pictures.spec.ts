@@ -33,13 +33,15 @@ for (const scheme of ['light', 'dark'] as const) {
     await page.screenshot({ path: shot('shell-offline', scheme) })
   })
 
-  test(`draws the empty Sessions place with the command to type at 390 by 844, ${scheme}`, async ({ page }) => {
+  test(`draws the empty Sessions place with the control that starts a session at 390 by 844, ${scheme}`, async ({
+    page
+  }) => {
     await openAt(page, scheme, '/harness.html?surface=ios&tab=sessions')
     await page.evaluate(() => {
       window.krTestHost?.switchHost('another-environment')
     })
     await expect(page.locator('.m-empty')).toContainText('No sessions yet.')
-    await expect(page.locator('.m-empty')).toContainText('Type kr in a terminal on your computer.')
+    await expect(page.locator('.m-empty').getByRole('button', { name: 'New session' })).toBeVisible()
     await page.screenshot({ path: shot('sessions-empty', scheme) })
   })
 
