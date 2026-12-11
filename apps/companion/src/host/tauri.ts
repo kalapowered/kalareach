@@ -271,9 +271,12 @@ interface PublishedEvent {
  *
  * A limit of the framework: after a reload it keeps the channel of the old page. Until the new
  * page's request is taken, a Back can end in that dead channel and do nothing (the framework logs
- * one line, `Couldn't find callback id`, for each earlier load; it is harmless). A request that
- * fails leaves it so: the page logs the failure once, asks no more, and gets no Back from the
- * framework until it is loaded again.
+ * one line, `Couldn't find callback id`, for each earlier load; it is harmless).
+ *
+ * A request that fails is logged once and is not asked again. What a person sees then depends on the
+ * load. On a first load the framework holds no channel for the page, so its own Back acts: with no
+ * history entry it sends the application to the background, a surface open or not. After a reload the
+ * old page's channel stays the only one, and a Back does nothing until the page is loaded again.
  *
  * Other platforms ask for nothing: the phone of Apple has no Back key and its web view's swipe-back
  * is off, and a computer has no Back.
