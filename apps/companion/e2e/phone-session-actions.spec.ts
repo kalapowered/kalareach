@@ -255,8 +255,8 @@ test('a session whose host serves no conversation has its close control in its b
   expect(working).not.toBe('')
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
   await page.locator(`.pl-row[data-session="${working}"]`).click()
-  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
   await expectReached(page.locator('.m-sessionbar').getByRole('button', { name: 'Session actions' }), TARGET.ios)
 })
 

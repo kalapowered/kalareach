@@ -166,7 +166,7 @@ for (const scheme of ['light', 'dark'] as const) {
     expect(await page.evaluate(() => window.krTestHost?.forgottenHosts.length)).toBe(0)
   })
 
-  test(`opens a session of the list on its terminal alone when the host serves no conversation for it, at 390 by 844, ${scheme}`, async ({
+  test(`opens a session of the list on its conversation with the switch and the palette when the host serves none for it, at 390 by 844, ${scheme}`, async ({
     page
   }) => {
     await page.emulateMedia({ colorScheme: scheme })
@@ -185,10 +185,10 @@ for (const scheme of ['light', 'dark'] as const) {
     await expect(row.getByTestId('status-pill')).toHaveText('Working')
 
     await row.click()
-    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-    await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
-    // The terminal stands alone: with no conversation to choose, the session draws no switch.
-    await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
+    // Every session opens on its conversation and draws the switch; with no agent bound it holds the palette.
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
+    await expect(page.getByTestId('palette')).toBeVisible()
     await page.screenshot({ path: shot('session-opened', scheme) })
   })
 
