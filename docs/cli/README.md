@@ -3148,8 +3148,9 @@ removed what the session kept. Nothing privacy mode removed comes back when it i
 
 Use `kr privacy status` to also show what the services that privacy mode takes through the steps
 keep on this host while in privacy mode (and why; a session's worker keeps more, which the host
-guide names), and what has left this host (backup archives, notifications, external messages and
-possible copies on viewers' devices, each with whether this host holds any way to ask for its
+guide names), and what has left this host (backup archives, notifications, external messages,
+possible copies on viewers' devices and this computer's entry in the account's list of computers,
+which it shows as "account list", each with whether this host holds any way to ask for its
 removal, and for a copy it can, the command that asks). This command does not change anything. Other devices paired with this host that are granted `host.manage`
 can read the same report, but no device can enable or disable privacy mode. Other devices that are
 not granted `host.manage` will see only whether the host is in privacy mode, what generation it is

@@ -326,7 +326,8 @@ secrets themselves, so this page gives no command for it.
 
 - The phone keeps this computer in its "Computers" place until you forget it there.
 - The service keeps the account's relay records of this computer and its feed. No `kr` command
-  removes them. The account's list of computers ends with the sign-in, as step 5 says.
+  removes them. This computer's entry in the account's list of computers ends with the sign-in, as
+  step 5 says.
 - The desktop application and an agent's running helper each make the state folder again, with a
   new identity, if either runs after step 12. Quit the application and stop the agent before
   step 11.

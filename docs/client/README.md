@@ -1106,11 +1106,13 @@ there: `services::account` reads it, and `wire` takes from it only the list of o
 
 A queue of revocations that holds one entry naming a client this build does not know cannot be
 read, and the error does not say which entry it is. While the queue cannot be read, recovery, a
-send, a sign-out and a sign-in that replaces another all fail with a storage error, and nothing is
-sent or changed. In an application a token is still handed out from the stored grant, and a refresh
-that the service refuses with a token left over fails too, because that token needs the queue. The
-computer's host settles the queue before it hands out any token, so on a computer every use of the
-account stops until the queue can be read.
+send, a sign-out and a sign-in that replaces another each fail with a storage error, and the one
+that failed sends nothing and changes nothing. In an application a token is still handed out from
+the stored grant, and a refresh that the service refuses with a token left over fails too, because
+that token needs the queue. The computer's host reads the queue once in a run of the daemon, and
+again at the next request for a token, sign-in that is finishing, sign-out or look at the sign-ins
+held if that read failed, so on a computer each of those fails until the queue can be read. Once a
+read has succeeded, a request for a token does not read the queue again in that run.
 
 `SignedInAccount` signs in as one of three clients, `Mobile`, `Desktop` and `Host`, and revokes a
 grant as the client the grant was issued to. While a sign-out has asked for the account's lock and

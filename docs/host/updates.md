@@ -794,7 +794,8 @@ The same holds wherever an older release meets the package: a worker that outliv
 A host's sign-in does not go back across the release that first signs a host in as the host's own
 client. An older daemon cannot read a stored sign-in that names that client, so after a rollback
 below that release the host cannot use its sign-in. Run `kr account sign-out` before the rollback:
-it ends the sign-in at the service and removes the stored one. Where the rollback has been made
+it removes the stored sign-in, and the sign-in ends at the service when the service has taken the
+ending. Where the rollback has been made
 without it, remove the stored sign-in by hand: it is the item of the key store whose name ends in
 `account/session`, found by name as the remove guide describes for the keys. Then sign in again. A
 revocation that was queued before the rollback names the host's client too. An older daemon sends it
