@@ -187,7 +187,7 @@ describe('where a start can be pressed', () => {
     )
   })
 
-  it('waits_and_says_nothing_of_the_contact_where_no_reading_stands_and_the_contact_is_not_known_yet', () => {
+  it('waits_and_says_nothing_of_the_contact_where_the_contact_is_not_known_yet_with_a_reading_or_without_one', () => {
     // Before the shell's first answer the contact is not known: it is not read as no contact.
     expect(paletteOf({ ...NO_AGENT, reading: null, connected: null })).toEqual({ kind: 'waiting' })
     expect(paletteOf({ ...NO_AGENT, reading: null, unread: 'The host did not answer.', connected: null })).toEqual({
@@ -195,6 +195,12 @@ describe('where a start can be pressed', () => {
       words: SURFACE_WORDS.unread('The host did not answer.'),
       act: false
     })
+    // A reading stands: the same unknown contact waits too, with no contact words and no start lit, whatever the reading says.
+    for (const stood of [NO_AGENT.reading, reading('verified_held_elsewhere'), reading('not_at_prompt')]) {
+      expect(paletteOf({ ...NO_AGENT, reading: stood, connected: null }), 'the palette with a reading, contact not known').toEqual({
+        kind: 'waiting'
+      })
+    }
   })
 
   it('says_the_contact_before_the_holder_and_offers_no_terminal_act_out_of_contact', () => {

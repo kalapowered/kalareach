@@ -207,6 +207,9 @@ export function paletteOf(input: PaletteInput): PaletteState {
   const { offers } = reading.surface
   if (offers.length === 0) return { kind: 'no-offer' }
   const prompt = promptOf(reading)
+  // Where the contact is not known yet (before the shell's first answer) nothing is told of it and nothing is lit: the
+  // palette waits, as it does with no reading.
+  if (connected === null) return { kind: 'waiting' }
   // Contact is told before the holder and the editor's state: out of contact an old reading names a holder
   // that may be gone, and the Terminal act it would offer cannot reach the terminal.
   if (!connected) return { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false, prompt }
