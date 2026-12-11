@@ -102,8 +102,9 @@ one build, Codex 0.155.1 for macOS on arm64, so the manifest of an `aarch64-appl
 lists it in `agents` and the manifest of every other target leaves `agents` empty. The plugins
 repository's build list, `fixtures/agents/builds.json`, covers only the `macos-aarch64` target, so
 no other target can list an agent. `kr-release` reads the index only when it is the one the bundled
-metadata pins, by `bundled-plugins.lock` and by the digest in the targets metadata; it checks no
-signature of its own on the index, and the bundled generation is the development one.
+metadata pins, by the lock of the selected bundle (below) and by the digest in the targets metadata.
+It checks no signature of its own on the index, and the production selection's generation is the
+development one.
 
 The index is the bundle of the cut's kind. A tester cut, which the checkout's
 `release/tester-channel` folder makes, reads `bundled-plugins-tester/` and its lock; a production
@@ -153,8 +154,8 @@ the classes are written down. The vendor routes cite the plugins repository at t
 citation too, and the record is refused until `records.json` says the new commit and digest.
 
 The record carries the kind of the cut as `cut`, and cites the lock of that kind's bundle in the
-place of `bundled-plugins.lock`. Both locks name one plugins commit, and a checkout whose locks
-differ is refused.
+place of `bundled-plugins.lock`. Where both locks stand, their `source.commit` values must be equal,
+and a checkout whose locks name two plugins commits is refused.
 
 | Class | Cited |
 | --- | --- |
@@ -327,8 +328,19 @@ own check of a release: the signatures against the root, then every file against
 bundle.
 
 `check` and `sign` refuse a production tree that holds a key identifier of the tester catalogue
-root, and a tester tree whose controller lacks one. `channel` refuses a tree sealed under the other
-kind's channel root.
+root, its manifest included, and a tester tree whose controller lacks one. The match is of exact
+bytes: an identifier is 64 lower-case hexadecimal digits of text, and a root file that holds one in
+another form refuses both kinds. A program that held a key as raw bytes or in another case would
+escape the production side. The tester side fails as soon as the product's form changes, since its
+controller must hold every identifier as this text.
+
+While the tester bundle's root file is absent, `check` and `sign` refuse every tree. Until a
+production root stands, the production side refuses: the bundled catalogue's release check finds the
+production set empty.
+
+`channel` refuses a tree whose update root is a root that the checkout commits for a channel other
+than the cut's own. A checkout carries one channel folder, so only a Windows tree can meet this. A
+root that the checkout does not commit is not judged.
 
 `kr-release dev-keys --out DIR` makes a root and the keys for it (`--signers N` sets how many keys
 must sign and how many are made, two by default): `root-key.pk8`, `snapshot-key.pk8`,
