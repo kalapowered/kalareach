@@ -52,8 +52,9 @@ struct Stand {
     queued: RefCell<Vec<String>>,
     /// How many queued lines the prompts threw away.
     discarded: Cell<usize>,
-    /// The status commands, by the command that does their step again, that end with a failure.
-    unreadable: BTreeSet<&'static str>,
+    /// The status commands, by the command that does their step again, that end with a failure, and
+    /// what each writes on its errors.
+    unreadable: BTreeMap<&'static str, &'static str>,
     /// The status commands, by the same name, that end with success and say this document.
     replies: BTreeMap<&'static str, &'static str>,
     /// What the command that turns lingering on printed and how it ended, where a case gives it.
@@ -150,7 +151,7 @@ impl Stand {
             typed: RefCell::new(VecDeque::from([String::new()])),
             queued: RefCell::new(Vec::new()),
             discarded: Cell::new(0),
-            unreadable: BTreeSet::new(),
+            unreadable: BTreeMap::new(),
             replies: BTreeMap::new(),
             enable: None,
             printed_on_failure: BTreeMap::new(),
@@ -259,8 +260,13 @@ impl Stand {
     }
 
     /// A stand-in whose status command for `retry` fails.
-    fn unreadable(mut self, retry: &'static str) -> Self {
-        self.unreadable.insert(retry);
+    fn unreadable(self, retry: &'static str) -> Self {
+        self.unreadable_saying(retry, "")
+    }
+
+    /// A stand-in whose status command for `retry` fails and writes `errors` on its errors.
+    fn unreadable_saying(mut self, retry: &'static str, errors: &'static str) -> Self {
+        self.unreadable.insert(retry, errors);
         self
     }
 
@@ -446,8 +452,11 @@ impl Surface for Stand {
                 | Call::DeviceList
                 | Call::LoginItemStatus
         );
-        if status && self.unreadable.contains(call.retry()) {
-            return Ran::default();
+        if status && let Some(errors) = self.unreadable.get(call.retry()) {
+            return Ran {
+                errors: errors.as_bytes().to_vec(),
+                ..Ran::default()
+            };
         }
         if status && let Some(document) = self.replies.get(call.retry()) {
             return self.answer((*document).to_owned());
@@ -6662,6 +6671,109 @@ fn a_device_list_that_cannot_be_read_starts_no_pairing_and_the_step_is_not_done_
         detail.contains("could not read") && detail.contains("kr pair"),
         "{detail}"
     );
+}
+
+#[test]
+fn a_read_that_failed_shows_what_it_wrote_on_its_errors_where_a_step_says_it_could_not_read() {
+    let world = World::new();
+    let host = world.with_everything();
+    // The shell's status, an agent's status and the pairing's own read after the start.
+    for (what, command, step) in [
+        ("the shell", "kr shell install", Step::Shell),
+        (
+            "an agent",
+            "kr skill install --agent claude-code --scope user",
+            Step::Agents,
+        ),
+        ("the pairing", "kr device list", Step::Pair),
+    ] {
+        let stand = Stand::new().unreadable_saying(command, "kr: the read was refused\n");
+        let results = execute(&host, &asking(), &stand, &mut Record::default());
+        let detail = outcome(&results, step)
+            .detail()
+            .expect("a detail")
+            .to_string();
+        assert!(detail.contains("could not read"), "{what}: {detail}");
+        let said = stand.said();
+        assert_eq!(
+            said.iter()
+                .filter(|line| *line == "kr: the read was refused")
+                .count(),
+            1,
+            "{what}: {said:?}"
+        );
+    }
+    // The login item's status, on a desktop.
+    let host = linux(&world, true, false);
+    let stand = Stand::new().unreadable_saying("kr host login-item install", "kr: no login item\n");
+    let results = execute(
+        &host,
+        &only(&[Step::Login], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let detail = outcome(&results, Step::Login)
+        .detail()
+        .expect("a detail")
+        .to_string();
+    assert!(detail.contains("could not read"), "{detail}");
+    assert!(
+        stand.said().iter().any(|line| line == "kr: no login item"),
+        "{:?}",
+        stand.said()
+    );
+    // A read that failed and wrote nothing on its errors shows no line of its own.
+    let silent = Stand::new().unreadable("kr shell install");
+    execute(
+        &world.with_everything(),
+        &asking(),
+        &silent,
+        &mut Record::default(),
+    );
+    assert!(
+        silent.said().iter().all(|line| !line.starts_with("kr: ")),
+        "{:?}",
+        silent.said()
+    );
+}
+
+#[test]
+fn a_read_that_failed_shows_what_it_wrote_on_its_errors_above_the_opening_line_that_says_so() {
+    let world = World::new();
+    let host = world.with_everything();
+    let profile = zshrc_profile(&world);
+    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
+    an_earlier_run_did(&world, &["network"]);
+    let done = [
+        "shell",
+        "startup",
+        "claude-code",
+        "codex",
+        "daemon",
+        "signed-in",
+    ];
+    // The account and the list of devices cannot be read, and each says why on its errors.
+    let stand = Stand::new()
+        .already(&done)
+        .account_says(vec![Ran {
+            errors: b"kr: the account is locked\n".to_vec(),
+            ..Ran::default()
+        }])
+        .unreadable_saying("kr device list", "kr: the list is locked\n");
+    let _completion = run_steps(&host, &asking(), &stand, false);
+    let said = stand.said();
+    assert_eq!(
+        said[..4],
+        [
+            "kr: the account is locked",
+            "Setup could not read this computer's account, so it starts no sign-in.",
+            "kr: the list is locked",
+            "Setup could not read which devices are paired, so it starts no pairing.",
+        ],
+        "{said:?}"
+    );
+    assert_eq!(stand.asks(), 0, "no Enter is asked for");
+    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
 }
 
 #[test]

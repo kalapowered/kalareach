@@ -198,8 +198,8 @@ pub struct Ran {
     /// What it wrote on its standard output alone, up to the bound of the runner: the document of
     /// a command that is run for its JSON stands here and nowhere else.
     pub output: Vec<u8>,
-    /// What it wrote on its standard error, up to the same bound. Only a held command
-    /// ([`Surface::act`]) keeps it; a read drops it.
+    /// What it wrote on its standard error, up to the same bound. A held command
+    /// ([`Surface::act`]) keeps all of it; a read keeps the first line of it, only where it failed.
     pub errors: Vec<u8>,
 }
 
@@ -434,6 +434,24 @@ fn read<T: DeserializeOwned>(ran: &Ran) -> Option<T> {
         serde_json::from_slice(&ran.output).ok()
     } else {
         None
+    }
+}
+
+/// What a read that gave no answer wrote on its errors: the first line, where it wrote one, and the
+/// reason that the command could not start or be read. A run that says that it could not read shows
+/// it above those words, so that the person sees why.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct Unread(Vec<u8>);
+
+kr_client::debug_as_name!(Unread);
+
+impl Unread {
+    pub(super) fn of(ran: &Ran) -> Self {
+        Self(ran.errors.clone())
+    }
+
+    pub(super) fn show(&self, surface: &dyn Surface) {
+        surface.show(&self.0);
     }
 }
 
@@ -779,7 +797,9 @@ pub(super) fn shell_has_work(surface: &dyn Surface) -> bool {
 }
 
 fn shell_entry(surface: &dyn Surface, go: Option<Go>) -> Outcome {
-    let Some(document) = read::<ShellDocument>(&surface.invoke(&Call::ShellStatus)) else {
+    let ran = surface.invoke(&Call::ShellStatus);
+    let Some(document) = read::<ShellDocument>(&ran) else {
+        Unread::of(&ran).show(surface);
         return unread(&Call::ShellStatus);
     };
     if entries_in_place(&document) {
@@ -792,29 +812,33 @@ fn shell_entry(surface: &dyn Surface, go: Option<Go>) -> Outcome {
 }
 
 /// Whether a start is chosen: nothing chosen is work (`Ok(true)`), a start that stands is none
-/// (`Ok(false)`), and where the answer cannot be used the outcome says what to run.
-fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, Outcome> {
+/// (`Ok(false)`), and where the answer cannot be used the outcome says what to run, with what the
+/// read wrote on its errors, which the step shows before it.
+fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, (Outcome, Unread)> {
     // The command that shows the start finds this installation's environment, and makes it where
     // it is not there: it is not run only to read, and where no identity is recorded there is
     // nothing chosen to read.
     let chosen = match &host.environment {
         Environment::Absent => None,
         Environment::Unreadable(reason) => {
-            return Err(Outcome::Pending(shown!(
-                "could not tell whether a start is chosen ({}); nothing was changed. Run `{}` when you can",
-                reason.clone(),
-                Call::StartupStandalone.retry()
-            )));
+            return Err((
+                Outcome::Pending(shown!(
+                    "could not tell whether a start is chosen ({}); nothing was changed. Run `{}` when you can",
+                    reason.clone(),
+                    Call::StartupStandalone.retry()
+                )),
+                Unread::default(),
+            ));
         }
         Environment::Recorded => {
-            let Some(document) = read::<StartupDocument>(&surface.invoke(&Call::StartupShow))
-            else {
-                return Err(unread(&Call::StartupShow));
+            let ran = surface.invoke(&Call::StartupShow);
+            let Some(document) = read::<StartupDocument>(&ran) else {
+                return Err((unread(&Call::StartupShow), Unread::of(&ran)));
             };
             // A document that the host cannot use chooses nothing, and says why: that is no
             // "nothing chosen".
             if !document.startup.usable() {
-                return Err(unread(&Call::StartupShow));
+                return Err((unread(&Call::StartupShow), Unread::default()));
             }
             document.startup.controller
         }
@@ -834,7 +858,10 @@ pub(super) fn startup_has_work(host: &Host, surface: &dyn Surface) -> bool {
 
 fn choose_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
     match start_is_to_choose(host, surface) {
-        Err(outcome) => return outcome,
+        Err((outcome, why)) => {
+            why.show(surface);
+            return outcome;
+        }
         Ok(false) => return Outcome::AlreadyDone,
         Ok(true) => {}
     }
@@ -865,7 +892,7 @@ fn join_network(surface: &dyn Surface, record: &Record, go: Option<Go>) -> Outco
 enum Connected {
     Yes,
     No,
-    Unread,
+    Unread(Unread),
 }
 
 /// What the status of `agent` says. The status command finds this installation's environment and
@@ -874,15 +901,16 @@ enum Connected {
 fn agent_status(host: &Host, surface: &dyn Surface, agent: Agent) -> Connected {
     match &host.environment {
         Environment::Absent => Connected::No,
-        Environment::Unreadable(_) => Connected::Unread,
+        Environment::Unreadable(_) => Connected::Unread(Unread::default()),
         Environment::Recorded => {
-            match read::<SkillDocument>(&surface.invoke(&Call::SkillStatus(agent))) {
+            let ran = surface.invoke(&Call::SkillStatus(agent));
+            match read::<SkillDocument>(&ran) {
                 // Connected means whole: installed, nothing drifted, every file intact. An agent
                 // that is not installed or has gaps gets the install (again); only an answer that
                 // cannot be read, or lacks a needed field, is unread.
                 Some(document) if document.connected() => Connected::Yes,
                 Some(_) => Connected::No,
-                None => Connected::Unread,
+                None => Connected::Unread(Unread::of(&ran)),
             }
         }
     }
@@ -915,8 +943,8 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
                 already += 1;
                 continue;
             }
-            Connected::Unread => {
-                unread_call.get_or_insert(Call::SkillStatus(agent));
+            Connected::Unread(why) => {
+                unread_call.get_or_insert((Call::SkillStatus(agent), why));
                 continue;
             }
             Connected::No => {}
@@ -939,7 +967,8 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
     }
     if let Some(reason) = failed {
         Outcome::Failed(reason)
-    } else if let Some(call) = unread_call {
+    } else if let Some((call, why)) = unread_call {
+        why.show(surface);
         unread(&call)
     } else if connected > 0 {
         // The agents that were connected say so above; one that is left as it is says so too.
@@ -963,22 +992,23 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 
-/// Whether a device is paired with this host, as the command line's own list says: nothing where
-/// the list could not be read, that is, where the command failed or its text is not the successful
-/// list. The list is a JSON object whose `ok` is true and whose `devices` is a sequence of objects
-/// that each say whether the device is `revoked`; no member has a default, and a sequence in place of
-/// the object, or an entry that is not an object, is not the list.
-pub(super) fn devices_paired(surface: &dyn Surface) -> Option<bool> {
-    let Object(document) = read::<Object<DeviceList>>(&surface.invoke(&Call::DeviceList))?;
+/// Whether a device is paired with this host, as the command line's own list says: what the read
+/// wrote on its errors where the list could not be read, that is, where the command failed or its
+/// text is not the successful list. The list is a JSON object whose `ok` is true and whose `devices`
+/// is a sequence of objects that each say whether the device is `revoked`; no member has a default,
+/// and a sequence in place of the object, or an entry that is not an object, is not the list.
+pub(super) fn devices_paired(surface: &dyn Surface) -> Result<bool, Unread> {
+    let ran = surface.invoke(&Call::DeviceList);
+    let Some(Object(document)) = read::<Object<DeviceList>>(&ran) else {
+        return Err(Unread::of(&ran));
+    };
     if !document.ok {
-        return None;
+        return Err(Unread::of(&ran));
     }
-    Some(
-        document
-            .devices
-            .iter()
-            .any(|Object(device)| !device.revoked),
-    )
+    Ok(document
+        .devices
+        .iter()
+        .any(|Object(device)| !device.revoked))
 }
 
 /// The `device list` answer. Every member is needed, and it is an object: a sequence in place of it,
@@ -1047,8 +1077,15 @@ fn pair(
     // that the run's course read decides; it is read here only where no daemon answered when the
     // course was made and this run has started it.
     let paired = match course.devices() {
-        Devices::Read(paired) => paired,
-        Devices::AfterStart => devices_paired(surface),
+        // The opening showed why a list that the course read could not be read.
+        Devices::Read(paired) => paired.clone(),
+        Devices::AfterStart => {
+            let paired = devices_paired(surface);
+            if let Err(why) = &paired {
+                why.show(surface);
+            }
+            paired
+        }
         // No daemon answers and this run started none: setup read nothing, which is not a read that
         // failed.
         Devices::NotRead => {
@@ -1060,9 +1097,9 @@ fn pair(
         }
     };
     match paired {
-        Some(true) => return Outcome::AlreadyDone,
-        Some(false) => {}
-        None => {
+        Ok(true) => return Outcome::AlreadyDone,
+        Ok(false) => {}
+        Err(_) => {
             // The first owner's invitation never starts on a list that was not read.
             return Outcome::Pending(shown!(
                 "could not read which devices are paired, so no pairing was started. Run `{}` to \
@@ -1254,7 +1291,10 @@ fn without_the_relay_right(
         // A host whose relay is another service needs no account: the step has nothing to do and
         // says nothing.
         Relay::Another => Outcome::AlreadyDone,
-        Relay::Unread => network_unread(),
+        Relay::Unread => {
+            Unread::of(&read).show(surface);
+            network_unread()
+        }
     }
 }
 
@@ -1535,29 +1575,29 @@ fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
 /// in the same order: none inside a session, none where this computer is signed in or cannot sign
 /// in, and, where the host's daemon does not answer, one only if this run starts the daemon. The
 /// opening's list and the step both go by it. `daemon` says whether the daemon answers now, and
-/// `starting` whether this run starts it. Nothing where the daemon answers and the account cannot
-/// be read: that is neither work nor no work, and the course says that it could not read it.
+/// `starting` whether this run starts it. What the read wrote on its errors where the daemon answers
+/// and the account cannot be read: that is neither work nor no work, and the course says that it
+/// could not read it.
 pub(super) fn sign_in_has_work(
     host: &Host,
     surface: &dyn Surface,
     daemon: bool,
     starting: bool,
-) -> Option<bool> {
+) -> Result<bool, Unread> {
     if host.in_session {
-        return Some(false);
+        return Ok(false);
     }
     if !daemon {
-        return Some(starting);
+        return Ok(starting);
     }
-    match standing(&surface.invoke(&Call::AccountShow)) {
-        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => {
-            Some(true)
-        }
-        Standing::Silent | Standing::Unread => None,
+    let ran = surface.invoke(&Call::AccountShow);
+    match standing(&ran) {
+        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => Ok(true),
+        Standing::Silent | Standing::Unread => Err(Unread::of(&ran)),
         Standing::SignedIn
         | Standing::NoRelayRight
         | Standing::Withheld
-        | Standing::Unavailable => Some(false),
+        | Standing::Unavailable => Ok(false),
     }
 }
 

@@ -9,7 +9,7 @@
 
 use super::plan::{Plan, Record, Step};
 use super::steps::{
-    Agent, Host, Surface, agents_to_connect, devices_paired, path_has_work, shell_has_work,
+    Agent, Host, Surface, Unread, agents_to_connect, devices_paired, path_has_work, shell_has_work,
     sign_in_has_work, startup_has_work,
 };
 use super::{login, start};
@@ -44,10 +44,10 @@ enum Part {
 }
 
 /// What the course read of the devices that are paired.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Devices {
-    /// The list was read, or could not be read.
-    Read(Option<bool>),
+    /// The list was read, or could not be read: then what the read wrote on its errors.
+    Read(Result<bool, Unread>),
     /// No daemon answers yet and this run starts it: the list is read after the start.
     AfterStart,
     /// No list was read: this run asks nothing, no daemon answers, or no pairing applies.
@@ -60,8 +60,9 @@ pub struct Course {
     parts: Vec<(Step, Part)>,
     agents: Vec<Agent>,
     devices: Devices,
-    /// Whether a daemon answers and the account could not be read: the run starts no sign-in.
-    account_unread: bool,
+    /// Where a daemon answers and the account could not be read: what the read wrote on its
+    /// errors. The run starts no sign-in.
+    account_unread: Option<Unread>,
 }
 
 impl Course {
@@ -74,7 +75,7 @@ impl Course {
             parts: Step::ALL.map(|step| (step, Part::Leaves)).to_vec(),
             agents: Vec::new(),
             devices: Devices::NotRead,
-            account_unread: false,
+            account_unread: None,
         };
         if host.refusal().is_some() {
             return course;
@@ -155,16 +156,17 @@ impl Course {
         // list to read.
         if asks && wanted(Step::Account) {
             match sign_in_has_work(host, surface, daemon, starting) {
-                Some(true) => course.set(Step::Account, Part::Takes),
-                Some(false) => {}
-                None => course.account_unread = true,
+                Ok(true) => course.set(Step::Account, Part::Takes),
+                Ok(false) => {}
+                Err(why) => course.account_unread = Some(why),
             }
         }
         if asks && wanted(Step::Pair) && !host.in_session {
             if daemon {
                 let paired = devices_paired(surface);
+                let to_pair = paired == Ok(false);
                 course.devices = Devices::Read(paired);
-                if paired == Some(false) {
+                if to_pair {
                     course.set(Step::Pair, Part::Takes);
                 }
             } else if starting {
@@ -216,18 +218,22 @@ impl Course {
     }
 
     /// What the course read of the devices that are paired.
-    pub(super) const fn devices(&self) -> Devices {
-        self.devices
+    pub(super) const fn devices(&self) -> &Devices {
+        &self.devices
     }
 
-    /// Whether the course tried to read which devices are paired and could not.
-    pub(super) fn devices_unread(&self) -> bool {
-        self.devices == Devices::Read(None)
+    /// Where the course tried to read which devices are paired and could not: what the read wrote
+    /// on its errors.
+    pub(super) const fn devices_unread(&self) -> Option<&Unread> {
+        match &self.devices {
+            Devices::Read(Err(why)) => Some(why),
+            _ => None,
+        }
     }
 
-    /// Whether the course tried to read this computer's account, where a daemon answers, and could
-    /// not.
-    pub(super) const fn account_unread(&self) -> bool {
-        self.account_unread
+    /// Where the course tried to read this computer's account, where a daemon answers, and could
+    /// not: what the read wrote on its errors.
+    pub(super) const fn account_unread(&self) -> Option<&Unread> {
+        self.account_unread.as_ref()
     }
 }

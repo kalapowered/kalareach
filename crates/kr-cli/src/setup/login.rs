@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::course::Go;
 use super::plan::{Outcome, Record, Step};
 use super::steps::{
-    Call, Environment, Host, Ran, Surface, act, not_in_the_course, run_action, unread,
+    Call, Environment, Host, Ran, Surface, Unread, act, not_in_the_course, run_action, unread,
 };
 use crate::linger::End;
 
@@ -101,17 +101,19 @@ fn read_boot(surface: &dyn Surface) -> Option<Boot> {
     })
 }
 
-/// Whether the login item is installed, as `login-item status` says: nothing where the command
-/// failed or its answer holds no state. A status that cannot be read is not "not installed".
-fn login_item_installed(surface: &dyn Surface) -> Option<bool> {
+/// Whether the login item is installed, as `login-item status` says: what the read wrote on its
+/// errors where the command failed or its answer holds no state. A status that cannot be read is
+/// not "not installed".
+fn login_item_installed(surface: &dyn Surface) -> Result<bool, Unread> {
     let ran = surface.invoke(&Call::LoginItemStatus);
     if !ran.ok {
-        return None;
+        return Err(Unread::of(&ran));
     }
     let state = serde_json::from_slice::<LoginDocument>(&ran.output)
-        .ok()?
-        .state?;
-    Some(state == "installed")
+        .ok()
+        .and_then(|document| document.state)
+        .ok_or_else(|| Unread::of(&ran))?;
+    Ok(state == "installed")
 }
 
 /// Whether the login item applies here (macOS and a Linux desktop) and is not installed. Where no
@@ -120,7 +122,7 @@ fn login_item_installed(surface: &dyn Surface) -> Option<bool> {
 pub(super) fn login_item_has_work(host: &Host, surface: &dyn Surface) -> bool {
     (host.macos || host.machine.desktop)
         && (matches!(host.environment, Environment::Absent)
-            || login_item_installed(surface) == Some(false))
+            || login_item_installed(surface) == Ok(false))
 }
 
 /// Installs the login item, on macOS and on a Linux desktop.
@@ -129,9 +131,12 @@ pub(super) fn login_item(host: &Host, surface: &dyn Surface, go: Option<Go>) -> 
         return Outcome::NotNeeded;
     }
     match login_item_installed(surface) {
-        Some(true) => return Outcome::AlreadyDone,
-        None => return unread(&Call::LoginItemStatus),
-        Some(false) => {}
+        Ok(true) => return Outcome::AlreadyDone,
+        Err(why) => {
+            why.show(surface);
+            return unread(&Call::LoginItemStatus);
+        }
+        Ok(false) => {}
     }
     let Some(go) = go else {
         return not_in_the_course(Call::LoginItemInstall.retry());

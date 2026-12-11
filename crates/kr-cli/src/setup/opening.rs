@@ -153,10 +153,12 @@ struct Said {
 
 /// Says, in one line each, the reads of the course that failed where the failure hides a line.
 fn say_the_reads_that_failed(surface: &dyn Surface, course: &Course) {
-    if course.account_unread() {
+    if let Some(why) = course.account_unread() {
+        why.show(surface);
         surface.say(&Shown::said(UNREAD_ACCOUNT));
     }
-    if course.devices_unread() {
+    if let Some(why) = course.devices_unread() {
+        why.show(surface);
         surface.say(&Shown::said(UNREAD_DEVICES));
     }
 }
@@ -175,8 +177,8 @@ pub(super) enum Opened {
 /// end of the input and a read error are no answer: nothing has been changed, and the run stops. A
 /// run whose course takes no step changes nothing, asks nothing, and tells nothing here. A read that
 /// failed and hides a line is said in one line, under the list: the account's state, which starts no
-/// sign-in, and the list of devices, which starts no pairing. A run with no list says them with no
-/// heading, and still asks nothing.
+/// sign-in, and the list of devices, which starts no pairing; what the read wrote on its errors
+/// comes before its line. A run with no list says them with no heading, and still asks nothing.
 pub(super) fn opening(host: &Host, surface: &dyn Surface, course: &Course) -> Opened {
     let lines = lines(course);
     if lines.is_empty() {
