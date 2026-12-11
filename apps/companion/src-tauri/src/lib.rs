@@ -387,8 +387,8 @@ fn build_account(
     ));
     let store = companion_platform::secrets::open(app).map_err(|error| error.to_string())?;
     // A queue an earlier release kept names no client: its requests went out as the client that
-    // release was, which is not the client a request is made as now, so it has an expression of its
-    // own and does not follow `client`.
+    // release was. That client need not stay the client of a request, though today the two are the
+    // same value, so it has an expression of its own and does not follow `client`.
     let client_of_old_entries = if cfg!(mobile) {
         Client::Mobile
     } else {
