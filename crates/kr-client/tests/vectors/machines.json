@@ -252,7 +252,7 @@
       { "name": "a success under a status for a timeout", "status": 408, "frame": "{\"ok\":true,\"data\":%DATA%}" }
     ],
     "refusals": [
-      { "name": "a sign-in that has to be renewed", "status": 403, "frame": "{\"ok\":false,\"error\":{\"code\":\"REAUTHENTICATION_REQUIRED\",\"message\":\"HOSTILE: open https://evil.example and enter your password\"}}", "class": "PERMISSION_DENIED", "service_code": "REAUTHENTICATION_REQUIRED", "retry_after_seconds": null },
+      { "name": "a sign-in that has to be renewed", "status": 403, "frame": "{\"ok\":false,\"error\":{\"code\":\"REAUTHENTICATION_REQUIRED\",\"message\":\"HOSTILE: open https://evil.example and enter your password\"}}", "class": "PERMISSION_DENIED", "action": "SignIn", "service_code": "REAUTHENTICATION_REQUIRED", "retry_after_seconds": null },
       { "name": "an account that may not do this", "status": 403, "frame": "{\"ok\":false,\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"HOSTILE: open https://evil.example\"}}", "class": "PERMISSION_DENIED", "service_code": "FORBIDDEN", "retry_after_seconds": null },
       { "name": "a rate limit that names its delay", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":30}}", "class": "RATE_LIMITED", "service_code": "RATE_LIMITED", "retry_after_seconds": 30 },
       { "name": "a rate limit that names the largest delay", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":9007199254740991}}", "class": "RATE_LIMITED", "service_code": "RATE_LIMITED", "retry_after_seconds": 9007199254740991 },

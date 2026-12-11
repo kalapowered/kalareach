@@ -520,7 +520,25 @@ async fn a_refusal_the_service_makes_shows_none_of_its_words_and_keeps_its_codes
     let envelopes = &vectors["envelopes"];
     let held = held_words(envelopes);
     let refusals = envelopes["refusals"].as_array().expect("refusals");
-    assert!(refusals.len() >= 9, "the vectors");
+    // The frames the file holds are these and no others, so that none can leave the file unseen.
+    let names: Vec<&str> = refusals.iter().map(|case| text_of(case, "name")).collect();
+    assert_eq!(
+        names,
+        [
+            "a sign-in that has to be renewed",
+            "an account that may not do this",
+            "a rate limit that names its delay",
+            "a rate limit that names the largest delay",
+            "a service that is not configured",
+            "a service that cannot tell whether it did the request",
+            "a service that cannot tell whether it did the request, under a client status",
+            "a failure of the service",
+            "a request the service does not read",
+            "a code the contract does not name, under a failure status",
+            "a code the contract does not name, under a client status",
+        ],
+        "the refusal frames of the vectors"
+    );
     for route in ["list", "publish", "remove"] {
         // A frame may name another class and action for a publish and a remove than for a read.
         let on_a_change = route != "list";
