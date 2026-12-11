@@ -915,7 +915,8 @@ async fn session_read_within(silent: &Silent, patience: Duration) -> Result<Sess
 /// A read of a session over the read link ends a failing link as a forwarded read does. A link out
 /// of the slot that fails but not in the transport is not tried again: no second link, no second
 /// write, the slot empty. One that the worker ended since is closed before its replacement is
-/// opened, which a worker that takes one connection at a time shows.
+/// opened, which a worker that takes one connection at a time shows. A fresh link that fails is
+/// not tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_read_over_the_read_link_ends_a_failing_link_as_a_forwarded_read_does() {
     tokio::time::timeout(CASE_DEADLINE, async {
@@ -930,6 +931,16 @@ async fn a_session_read_over_the_read_link_ends_a_failing_link_as_a_forwarded_re
             assert_eq!(script.session_reads(), 2, "no second write");
             assert_eq!(script.connections(), 1, "no second link");
             assert!(!slot_holds_a_link(&silent).await, "the link was closed");
+            end(silent).await;
+        }
+
+        {
+            let (silent, script) = worker_that(vec![Behaviour::End]).await;
+            let failed = session_read_within(&silent, LONG_PATIENCE).await;
+            assert!(failed.is_err(), "the fresh link failed: {failed:?}");
+            assert_eq!(script.session_reads(), 1, "one write");
+            assert_eq!(script.connections(), 1, "one link");
+            assert!(!slot_holds_a_link(&silent).await, "the slot is empty");
             end(silent).await;
         }
 
