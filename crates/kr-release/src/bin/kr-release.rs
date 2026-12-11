@@ -12,12 +12,15 @@
 //! kr-release dev-keys --out DIR --signers N
 //! kr-release cut      --checkout C --target TRIPLE
 //! kr-release plugins-commit --checkout C --target TRIPLE
+//! kr-release channel  --tree T --checkout C --target TRIPLE
 //! ```
 //!
 //! `cut` prints the kind of release the checkout makes for a target, `tester` or `production`, which
 //! it reads from the channel folder the checkout carries; `plugins-commit` prints the commit of the
 //! plugins repository that the bundled catalogue of that kind was taken from. Every other command
-//! reads the same kind the same way.
+//! reads the same kind the same way. `check` and `sign` also refuse a production tree that holds
+//! a key identifier of the tester catalogue root, and a tester tree whose controller lacks one;
+//! `channel` refuses a tree whose update root is the root committed for the other kind's channel.
 //!
 //! `manifest` writes `release.json` with no signature. `sign` assembles the manifest again, refuses
 //! to sign a `release.json` that is not what the tree now makes, and signs it with each key.
@@ -36,6 +39,7 @@ use kr_protocol::update::{
 };
 use kr_release::assemble::{Inputs, assemble};
 use kr_release::cut::Cut;
+use kr_release::guard;
 use kr_release::record;
 use kr_release::{Refusal, Result};
 
@@ -181,6 +185,15 @@ enum Command {
         #[arg(long)]
         target: String,
     },
+    /// Refuses a tree whose update root is the root committed for the other kind's channel.
+    Channel {
+        #[arg(long)]
+        tree: PathBuf,
+        #[arg(long)]
+        checkout: PathBuf,
+        #[arg(long)]
+        target: String,
+    },
 }
 
 /// The other repositories' checkouts, where they are at hand.
@@ -310,6 +323,11 @@ fn run(command: Command) -> Result<()> {
             );
             Ok(())
         }
+        Command::Channel {
+            tree,
+            checkout,
+            target,
+        } => guard::channel(&tree, &checkout, Cut::of(&checkout, &target)?),
     }
 }
 
@@ -368,6 +386,12 @@ fn fresh(
         .signed
         .manifest()
         .map_err(|error| Refusal(format!("release.json is not a release's manifest: {error}")))?;
+    guard::held(
+        tree,
+        checkout,
+        Cut::of(checkout, &written.target)?,
+        &written.target,
+    )?;
     record::held(tree, checkout, &written.target, elsewhere, development)?;
     let manifest = assemble(&Inputs {
         tree: tree.to_path_buf(),
