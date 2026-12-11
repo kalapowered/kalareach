@@ -1376,10 +1376,11 @@ export function fakeHost(
   let connected = true
   /** Native code's words for the loss of the connection, while it is lost. */
   let lostBecause = UNREACHABLE
-  // The reader's own answer that it could not say what became of a launch is a failure of which
-  // nothing is known, as native code turns it; its other answers are the computer's refusals.
+  // The worker's answer that it cannot say what became of a launch is a failure of which nothing is
+  // known, as native code turns it: any code of the unknown class says so, the library's own word
+  // for a code. Its other answers are the computer's refusals.
   const launching = new ScriptedLaunching((code, message) =>
-    code === 'OUTCOME_UNKNOWN' ? refuseUnknown(code, message) : refuse(code, message)
+    fakeRetryOf(code) === 'outcome_unknown' ? refuseUnknown(code, message) : refuse(code, message)
   )
   const savedCommands = new ScriptedLaunchCommands(refuse)
   let pairing: PairingView = {

@@ -269,10 +269,9 @@ describe('the buttons that start something', () => {
     expect(line.textContent).not.toMatch(/refused/)
   })
 
-  // The host says an outcome is unknown by the retry category of its code as well as by the code
-  // itself: a code this page has no word for, in the category the protocol gives only to a host that
-  // cannot say what became of a request.
-  it('say the editor could not confirm when the host says so by the category of its code', async () => {
+  // The failure says an outcome is unknown with its member, whatever its code: a code this page has
+  // no word for, from a host that cannot say what became of a request.
+  it('say the editor could not confirm when the failure says so, whatever its code', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const uncertain: HostPort = {
@@ -282,13 +281,9 @@ describe('the buttons that start something', () => {
         return {
           ...view,
           launch: () =>
-            Promise.reject({
-              code: 'A_CODE_FROM_A_NEWER_HOST',
-              message: 'The reader could not say.',
-              user_action: 'nothing',
-              retry: 'outcome_unknown',
-              outcome: 'unknown'
-            })
+            Promise.reject(
+              new FakeHostError('A_CODE_FROM_A_NEWER_HOST', 'The reader could not say.', 'unknown').toPayload()
+            )
         }
       }
     }

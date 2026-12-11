@@ -31,9 +31,23 @@ import type {
   Standing
 } from './port'
 
+/**
+ * The computer's own refusal: the worker answered, and refused (`outcome` is `refused`). Only what
+ * the worker says is this: the question's end and the revision it holds.
+ */
 function refuse(code: string, message: string): never {
   // eslint-disable-next-line @typescript-eslint/only-throw-error -- a command's failure crosses as data
   throw new FakeHostError(code, message, 'refused').toPayload()
+}
+
+/**
+ * Native code's own refusal before anything is sent: the draft conflict, the answer's form, a
+ * kept answer that is gone or changed, and a read that cannot be made (`outcome` is `not_sent`).
+ * The worker never saw the request.
+ */
+function refuseUnsent(code: string, message: string): never {
+  // eslint-disable-next-line @typescript-eslint/only-throw-error -- a command's failure crosses as data
+  throw new FakeHostError(code, message, 'not_sent').toPayload()
 }
 
 /** The most bytes of text one answer carries. */
@@ -252,7 +266,7 @@ export class ScriptedQuestions implements FakeQuestions {
 
   #requireReachable(): void {
     if (!this.#reachable) {
-      refuse('RESOURCE_UNAVAILABLE', 'This session’s worker cannot be reached right now.')
+      refuseUnsent('RESOURCE_UNAVAILABLE', 'This session’s worker cannot be reached right now.')
     }
   }
 
@@ -276,7 +290,7 @@ export class ScriptedQuestions implements FakeQuestions {
     const asked = decodeParams<QuestionAnswerParams>(params, QUESTION_ANSWER_PARAMS)
     const shown = this.#questions.find((each) => each.question_id === asked.question_id)
     if (shown === undefined || shown.session_id !== asked.session_id) {
-      refuse('DRAFT_CONFLICT', 'That question has not been read here: read it again.')
+      refuseUnsent('DRAFT_CONFLICT', 'That question has not been read here: read it again.')
     }
     problemWith(shown, asked.answer)
     // What the worker says of an earlier send comes before anything is sent or kept.
@@ -410,21 +424,23 @@ export class ScriptedQuestions implements FakeQuestions {
     const which = decodeParams<KeptRef>(params, KEPT_REF_PARAMS)
     const draft = this.#kept.find((each) => each.question_id === which.questionId)
     if (draft === undefined) {
-      refuse('INVALID_ARGUMENT', 'No answer to that question is kept on this device.')
+      refuseUnsent('INVALID_ARGUMENT', 'No answer to that question is kept on this device.')
     }
     if (draft.drafted_at_ms !== which.draftedAtMs) {
-      refuse('DRAFT_CONFLICT', 'The answer kept for that question has changed.')
+      refuseUnsent('DRAFT_CONFLICT', 'The answer kept for that question has changed.')
     }
     this.#requireReachable()
     const held = this.#questions.find((each) => each.question_id === draft.question_id)
-    if (held === undefined) refuse('RESOURCE_UNAVAILABLE', 'The session does not list that question.')
+    if (held === undefined) {
+      refuseUnsent('RESOURCE_UNAVAILABLE', 'The session does not list that question.')
+    }
     const earlier = this.#earlier.get(draft.question_id)
     if (earlier?.state === 'taken') {
       return { outcome: 'landed', action_id: earlier.id, refused: null }
     }
     if (earlier?.state === 'waiting') return { outcome: 'waiting', action_id: earlier.id }
     if (earlier?.state === 'unknown' && which.acknowledged !== earlier.id) {
-      refuse(
+      refuseUnsent(
         'DRAFT_CONFLICT',
         'An earlier send of this answer ended with an outcome the host could not establish: read the kept answers again.'
       )
@@ -441,9 +457,12 @@ export class ScriptedQuestions implements FakeQuestions {
   }
 }
 
-/** Refuses an answer that does not fit the question's form, as the worker's form check does. */
+/**
+ * Refuses an answer that does not fit the question's form, as native code's own form check does
+ * before anything is sent: nothing left, so the failure is `not_sent`.
+ */
 function problemWith(question: Question, answer: QuestionAnswer): void {
-  const invalid = (message: string): never => refuse('INVALID_ARGUMENT', message)
+  const invalid = (message: string): never => refuseUnsent('INVALID_ARGUMENT', message)
   if (answer.kind === 'input' || answer.kind === 'other') {
     if (answer.text.length === 0) invalid('An answer carries the text the person wrote.')
     if (new TextEncoder().encode(answer.text).length > MAX_ANSWER_BYTES) {
