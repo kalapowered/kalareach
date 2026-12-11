@@ -3775,6 +3775,61 @@ async fn choosing_another_host_ends_the_call() {
     scene.stop_host().await;
 }
 
+/// The choice of host is not known while a call runs (the file that keeps it is damaged and a
+/// decision has read it since): the call is not ended, for only a read that names another host ends
+/// it. The owner's check was running all the while: a choice by hand of another host then ends the
+/// call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_is_not_ended_while_the_choice_of_host_is_not_known() {
+    let mut scene = scene().await;
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let other = Host::start(&owner).await;
+    pair(&scene.phone, &other, &owner, &[ActionRight::SessionView]).await;
+    scene.start().await;
+    scene
+        .state_where("an attached control", |state| {
+            state["control"] == "connected"
+        })
+        .await;
+    let view = scene
+        .call("pairing_view", json!({}))
+        .expect("the pairing screen");
+    let another = view["hosts"]
+        .as_array()
+        .expect("hosts")
+        .iter()
+        .find(|row| row["in_use"] == false)
+        .and_then(|row| row["reference"].as_str())
+        .expect("the host not in use")
+        .to_owned();
+
+    std::fs::write(scene.phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    companion_tauri::hosts::take_up_now(scene.phone.companion.app.handle()).await;
+    assert!(
+        scene.phone.companion.device().host_in_use().is_err(),
+        "the choice is not known while the file is damaged"
+    );
+    // A tick of the call's own check is 100 ms: this is fifteen of them.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let state = scene.state();
+    assert_eq!(state["running"], true, "the call went on: {state}");
+    assert!(
+        state["ended"].is_null(),
+        "a choice that is not known ended nothing: {state}"
+    );
+
+    scene
+        .call("hosts_use", json!({ "reference": another }))
+        .expect("the other host is chosen by hand");
+    let ended = scene
+        .state_where("the end", |state| state["ended"]["cause"] == "host_changed")
+        .await;
+    assert_eq!(ended["running"], false, "{ended}");
+    other.stop().await;
+    scene.stop_host().await;
+}
+
 /// The identity `host` gave the one phone paired with it.
 fn the_phone_of(host: &Host) -> kr_protocol::ids::DeviceId {
     let owner = host.owner.as_ref().map(|owner| owner.device_id);
