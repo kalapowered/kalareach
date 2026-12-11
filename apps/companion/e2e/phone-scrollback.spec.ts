@@ -290,10 +290,10 @@ test('the floating Live brings the window back in one step, with reduced motion'
   await expect(live(page)).toBeVisible()
   const before = await movesTaken(page)
   await live(page).click()
+  // Read right after the press, while a run that the press began would still be going: none animates.
+  expect(await page.evaluate(() => document.getAnimations().length)).toBe(0)
   await expect(live(page)).toHaveCount(0)
   expect((await movesTaken(page)).live).toBe(before.live + 1)
-  // No animated run through the rows: nothing animates once the press is over.
-  await expect.poll(() => page.evaluate(() => document.getAnimations().length)).toBe(0)
 })
 
 /**
@@ -346,6 +346,8 @@ test('the floating control keeps its text on one line, and a press of it returns
   // One line: the control is not as high as two of its lines, and its text is drawn on one.
   expect(drawn.height, JSON.stringify(drawn)).toBeLessThan(2 * drawn.line)
   expect(drawn.lines, JSON.stringify(drawn)).toBe(1)
+  // The cap is what keeps it so: its text is smaller than the button's own 0.75rem here.
+  expect(drawn.fontSize, JSON.stringify(drawn)).toBeLessThan(0.75 * 16 * text.scale)
   // The press returns the window once, and nothing of control.
   const floated = await movesTaken(page)
   await live(page).click()
@@ -376,4 +378,39 @@ test('the floating control is the size of a button where the terminal leaves it 
   expect(drawn.paddingInline).toEqual([12, 12])
   expect(drawn.height, JSON.stringify(drawn)).toBeCloseTo(Math.max(TARGET.ios, 2 + 16 + 1.4 * fontSize), 1)
   expect(drawn.width, JSON.stringify(drawn)).toBeGreaterThanOrEqual(TARGET.ios)
+  // The cap changes nothing here: the whole box, and the place it stands at, equal those of the control with
+  // the button's own three declarations set on it.
+  const against = await cappedAgainstUncapped(page)
+  if (against === null) throw new Error('the floating control is not drawn')
+  for (const side of ['x', 'y', 'width', 'height'] as const) {
+    expect(against.capped[side], `${side} of ${JSON.stringify(against)}`).toBeCloseTo(against.uncapped[side], 1)
+  }
 })
+
+/**
+ * The floating control's box and place as drawn, and as drawn with the button's own text size, padding and least
+ * height set on it in place of the cap (set on the control itself, and taken off again).
+ */
+function cappedAgainstUncapped(page: Page): Promise<{
+  readonly capped: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+  readonly uncapped: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+} | null> {
+  return page.evaluate(() => {
+    const button = document.querySelector<HTMLElement>('.m-terminal-live [data-testid="terminal-live"]')
+    if (button === null) return null
+    const read = () => {
+      const box = button.getBoundingClientRect()
+      return { x: box.x, y: box.y, width: box.width, height: box.height }
+    }
+    const capped = read()
+    const kept = button.getAttribute('style')
+    button.style.fontSize = '0.75rem'
+    button.style.paddingBlock = '8px'
+    button.style.minBlockSize = 'var(--target)'
+    button.style.maxBlockSize = 'none'
+    const uncapped = read()
+    if (kept === null) button.removeAttribute('style')
+    else button.setAttribute('style', kept)
+    return { capped, uncapped }
+  })
+}
