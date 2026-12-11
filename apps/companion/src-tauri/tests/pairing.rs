@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use companion_platform::scan::Scan;
 use companion_tauri::acquisition::Rates;
-use companion_tauri::device::{Device, Parts};
+use companion_tauri::device::{Device, Holding, Parts};
 use companion_tauri::error::CommandError;
 use companion_tauri::owner::{Owner, RequestView};
 use companion_tauri::pairing::Source;
@@ -925,7 +925,9 @@ async fn a_silent_host_holds_up_no_other_hosts_confirmations() {
 /// KR-REQ-13.01: one of this computer's hosts takes each connection, completes the authorised
 /// handshake and then answers nothing, holding the connection open. It holds up no other host's
 /// inbox: the visit to it ends within its bound, the other host's inbox is read, and the silent
-/// host is listed out of contact.
+/// host is listed out of contact. A device with no application state does not know its choice of
+/// host until the settle step has run, and the visit goes to no host while the choice is not known,
+/// so the case runs the step first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_silent_host_holds_up_no_other_hosts_inbox() {
     use companion_tauri::inbox::testing::HostInboxState;
@@ -935,6 +937,7 @@ async fn a_silent_host_holds_up_no_other_hosts_inbox() {
     let host = Host::start(&owner_keys).await;
     let data = tempfile::tempdir().expect("a directory");
     let device = owner_device(&host, &owner_keys, data.path());
+    device.settle(Holding::Nothing);
     let silent = support::SilentHost::start(&owner_keys, "a silent host").await;
     device
         .pairing()
