@@ -35,6 +35,11 @@ const MAX_PLATFORM_WORD: usize = 16;
 /// What the page is told of a platform no word of the closed map names.
 pub const UNKNOWN_PLATFORM: &str = "Computer";
 
+/// The latest time, in UTC milliseconds, that a JavaScript date can hold. The library's reader
+/// takes a listed time up to 2^53 - 1, which is more than that, and the page draws a day from the
+/// time: a row listed later than this has no day to draw, so the guard drops it.
+const MAX_LISTED_AT_MS: u64 = 8_640_000_000_000_000;
+
 /// What a pairing this device holds is compared with a listed row by: the host's authorisation key
 /// and the host's endpoint. Nothing else of a pairing is read here.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,6 +138,8 @@ pub fn is_listing_text(text: &str) -> bool {
 /// contract writes one, so nothing of it is shown. Of the rows of a list that is read:
 ///
 /// - a row whose listing identifier or platform word is not in its form is dropped;
+/// - a row listed at a time that a JavaScript date cannot hold (later than [`MAX_LISTED_AT_MS`]) is
+///   dropped;
 /// - a row that repeats the host key or the listing identifier of an earlier row of the list is
 ///   dropped, so the first of them is the one that stays;
 /// - a row is "paired here" only when one pairing has BOTH the row's host key and its endpoint;
@@ -155,7 +162,10 @@ pub fn guard(list: &MachineList, pairings: &[Pairing]) -> Option<Vec<Kept>> {
         if !new_key || !new_listing {
             continue;
         }
-        if !is_listing_text(machine.listing_id.as_str()) || !is_platform_word(&machine.os) {
+        if !is_listing_text(machine.listing_id.as_str())
+            || !is_platform_word(&machine.os)
+            || machine.listed_at_ms > MAX_LISTED_AT_MS
+        {
             continue;
         }
         let here = pairings.contains(&Pairing::new(machine.host_key, machine.endpoint_id));
@@ -662,11 +672,15 @@ mod tests {
     /// One row of the service's answer: the host key and the endpoint are `[n; 32]` and
     /// `[m; 32]`, and the listing identifier is made from `n`.
     fn row(n: u8, m: u8, os: &str) -> String {
+        row_at(n, m, os, 1_790_000_000_000_u64 + u64::from(n))
+    }
+
+    /// The same row, listed at `listed_at_ms`.
+    fn row_at(n: u8, m: u8, os: &str, listed_at_ms: u64) -> String {
         format!(
-            r#"{{"listing_id":"{n:08x}-0000-4000-8000-{n:012x}","host_key":"{}","endpoint_id":"{}","os":"{os}","listed_at_ms":{}}}"#,
+            r#"{{"listing_id":"{n:08x}-0000-4000-8000-{n:012x}","host_key":"{}","endpoint_id":"{}","os":"{os}","listed_at_ms":{listed_at_ms}}}"#,
             to_base64url(&[n; 32]),
             to_base64url(&[m; 32]),
-            1_790_000_000_000_u64 + u64::from(n),
         )
     }
 
@@ -812,6 +826,23 @@ mod tests {
                 "{word:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_row_listed_after_the_latest_time_a_date_holds_is_dropped() {
+        // A JavaScript date holds 8,640,000,000,000,000 milliseconds at most; the reader takes
+        // a time up to 2^53 - 1, so the guard is the check that stands between the two.
+        const FIGURE: u64 = 8_640_000_000_000_000;
+        let list = read(&[
+            row_at(1, 11, "macos", FIGURE),
+            row_at(2, 12, "linux", FIGURE + 1),
+            row_at(3, 13, "linux", (1 << 53) - 1),
+            row_at(4, 14, "windows", 0),
+        ])
+        .await;
+        let kept = guard(&list, &[]).expect("a list within the bound");
+        assert_eq!(first_bytes(&kept), [1, 4]);
+        assert_eq!(kept[0].listed_at_ms, FIGURE);
     }
 
     #[test]
