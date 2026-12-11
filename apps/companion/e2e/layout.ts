@@ -404,14 +404,12 @@ export function roomSums(page: Page): Promise<RoomSums> {
               : 0
           const terminalRow = probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)')
           const target = probe(session, 'inline-size:1px;block-size:var(--target, 0px)')
-          // The notices stand first, above the body that scrolls, and the stack is drawn only where the session leaves it
-          // room (it gives way to the foot, the switch row and the view's floor): where it shows, it takes its own
-          // height and the session's gap under it out of what the body, the group and the foot share, so its sum is
-          // one of the floors and not a part of the body's.
-          const noticeStack = session.querySelector<HTMLElement>(
-            ':scope > .ms-notices > .ms-banners:not([data-count="0"], [data-gone])'
-          )
-          const notices = drawn(noticeStack) ? noticeStack.getBoundingClientRect().height + px(getComputedStyle(session).rowGap) : 0
+          // The notices stand first, above the body that scrolls, as a row of their own in the session's flow: the stack
+          // takes its own height out of what the body, the group and the foot share, so its sum is one of the floors and
+          // not a part of the body's. The gap under it is the end of its own content, so it is in the box's height and
+          // is not counted again; where the stack has no height, it has no gap.
+          const noticeStack = session.querySelector<HTMLElement>(':scope > .ms-notices > .ms-banners:not([data-count="0"])')
+          const notices = drawn(noticeStack) ? noticeStack.getBoundingClientRect().height : 0
           const viewSlot = body.querySelector<HTMLElement>(':scope > .ms-view')
           const bodyFloor =
             session.dataset.pane === 'terminal'
@@ -457,7 +455,8 @@ export function roomSums(page: Page): Promise<RoomSums> {
             }
           }
           const footGap = px(getComputedStyle(footBody).rowGap)
-          const sessionGap = px(getComputedStyle(session).rowGap)
+          // In the conversation the row gap is off while a stack stands and the foot carries the gap above it.
+          const sessionGap = px(getComputedStyle(session).rowGap) || px(getComputedStyle(foot).marginTop)
           // The group above the field's line stands in the session between the body and the foot: where it has a box
           // there are two gaps of the session's where there was one, and its floor is one target (or its own height
           // where it does not give way, as while the program's field has the keyboard).

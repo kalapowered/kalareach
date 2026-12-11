@@ -61,7 +61,7 @@ interface Room {
   readonly switchRow: Edges & { readonly height: number }
   readonly frame: Edges
   readonly chat: Edges & { readonly left: number; readonly right: number }
-  /** The notices' height with the space under them, and the view's floor. */
+  /** The notices stack's height, which holds the space under it (0 where the layout leaves it none), and the view's floor. */
   readonly notices: number
   readonly floor: number
   /** The terminal's surface inside its border. */
@@ -174,11 +174,9 @@ function readRoom(page: Page): Promise<Room> {
           const size = px(gridStyle.fontSize)
           const lineHeight = gridStyle.lineHeight
           const pitch = lineHeight.endsWith('px') ? px(lineHeight) : px(lineHeight) * size
-          // The notices stack stands above the body, outside what scrolls, and is drawn only where the session leaves it room.
-          const noticeSlot = session.querySelector<HTMLElement>(
-            ':scope > .ms-notices > .ms-banners:not([data-count="0"], [data-gone])'
-          )
-          const noticesDrawn = noticeSlot !== null
+          // The notices stack stands above the body, outside what scrolls, as a row of its own; it has a height only where
+          // the layout leaves it one, and none where a keyboard leaves the session little room.
+          const noticeSlot = session.querySelector<HTMLElement>(':scope > .ms-notices > .ms-banners:not([data-count="0"])')
           const cursor = document.querySelector<HTMLElement>('[data-testid="terminal-cursor"]')
           const cursorBox = cursor === null ? null : cursor.getBoundingClientRect()
           const statusRow = document.querySelector<HTMLElement>('.ms-thin-row')
@@ -197,10 +195,8 @@ function readRoom(page: Page): Promise<Room> {
             },
             frame: { top: frameBox.top, bottom: frameBox.bottom },
             chat: { top: tabBox.top, bottom: tabBox.bottom, left: tabBox.left, right: tabBox.right },
-            notices:
-              noticeSlot !== null && noticesDrawn
-                ? noticeSlot.getBoundingClientRect().height + px(getComputedStyle(session).rowGap)
-                : 0,
+            // The stack's box: the gap under it is the end of its own content, so it is in this height.
+            notices: noticeSlot === null ? 0 : noticeSlot.getBoundingClientRect().height,
             floor: probe(session, 'inline-size:1px;block-size:var(--terminal-floor, 0px)'),
             surface: {
               top: surfaceBox.top + px(surfaceStyle.borderTopWidth),
@@ -403,6 +399,16 @@ for (const surface of ['ios', 'android'] as const) {
         expect
           .soft(shown.height, `${fig(shown.height)} px of the cell's ${fig(tall)} px show inside the terminal's surface`)
           .toBeGreaterThanOrEqual(tall - HALF)
+        // Where the notices stack shows (its height is above nothing) the cell is whole all the same: the stack is a row
+        // above the body and takes nothing of the cell's room.
+        if (room.notices > HALF) {
+          expect
+            .soft(
+              Math.min(cell.bottom, lowest) - Math.max(cell.top, room.switchRow.bottom),
+              `with the notices stack showing at ${fig(room.notices)} px, ${fig(tall)} px of the cell lie between the switch row and ${fig(lowest)}`
+            )
+            .toBeGreaterThanOrEqual(tall - HALF)
+        }
 
         // 2. A hit test at three points of the cell finds the terminal: not the switch row, the foot or the bar.
         const x = (cell.left + cell.right) / 2
