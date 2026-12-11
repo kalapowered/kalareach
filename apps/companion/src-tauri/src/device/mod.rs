@@ -1896,7 +1896,7 @@ impl Device {
     /// Orders a forget against the attempt of this device: stops the attempt, waits for its end, and
     /// refuses every start until the returned order is dropped.
     ///
-    /// The device has one attempt's task at most, and [`Self::run`] is the only place that spawns
+    /// The device has one attempt's task at most, and `Self::run` is the only place that spawns
     /// it, whether the attempt was started by a person or resumed at a launch, and whether its host
     /// is known yet or not. A forget that wrote while that task waited on the network could not tell
     /// an attempt that began after it from one that began before it, and the one that began before
