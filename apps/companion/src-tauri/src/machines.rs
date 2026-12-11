@@ -812,13 +812,23 @@ mod tests {
         }
     }
 
+    /// A service whose description of itself cannot be read.
+    struct Unreadable;
+
+    impl Offering for Unreadable {
+        fn offered(&self) -> ServiceFuture<'_, OfferedScopes> {
+            Box::pin(async { OfferedScopes::from_metadata(b"not a document") })
+        }
+    }
+
+    /// The computers of an account at a service that `offering` describes, over `standin`.
+    fn machines_with(standin: &Arc<Standin>, offering: Arc<dyn Offering>) -> Machines {
+        Machines::new(service_over(standin), offering, "https://reach.kala.to").expect("a key")
+    }
+
+    /// The same, at a service that offers the list.
     fn machines_over(standin: &Arc<Standin>) -> Machines {
-        Machines::new(
-            service_over(standin),
-            Arc::new(Offers(vec![MACHINE_LIST_SCOPE])),
-            "https://reach.kala.to",
-        )
-        .expect("a key")
+        machines_with(standin, Arc::new(Offers(vec![MACHINE_LIST_SCOPE])))
     }
 
     /// The rows a read gave, whatever else it said.
@@ -974,6 +984,108 @@ mod tests {
             "a row that was removed is not listed"
         );
         assert_eq!(standin.requests(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_cannot_go_sends_no_request_and_says_why() {
+        let with = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let without = signed_in(&["openid"], "grant-b").await;
+        let nobody = SignedInAccount::new(
+            Arc::new(NullService) as Arc<dyn AccountService>,
+            Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+            Client::Desktop,
+        );
+        let offers = || Arc::new(Offers(vec![MACHINE_LIST_SCOPE])) as Arc<dyn Offering>;
+        let offers_no_list = || Arc::new(Offers(vec!["openid"])) as Arc<dyn Offering>;
+        let standin = Standin::answering(&[]);
+        let cases = [
+            (
+                "the sign-in lacks the scope",
+                offers(),
+                &*without,
+                MachinesView::NoScope,
+            ),
+            (
+                "the service does not offer it",
+                offers_no_list(),
+                &*with,
+                MachinesView::NotOffered,
+            ),
+            (
+                "the service does not offer it and the sign-in lacks it",
+                offers_no_list(),
+                &*without,
+                MachinesView::NotOffered,
+            ),
+            (
+                "the service's description cannot be read",
+                Arc::new(Unreadable) as Arc<dyn Offering>,
+                &*with,
+                MachinesView::CouldNotRead,
+            ),
+            (
+                "no account is signed in",
+                offers(),
+                &nobody,
+                MachinesView::SignedOut,
+            ),
+        ];
+        for (name, offering, account, expected) in cases {
+            let machines = machines_with(&standin, offering);
+            assert_eq!(machines.read(account, &[]).await, expected, "{name}");
+        }
+        assert_eq!(standin.requests(), 0, "no request went for any of them");
+    }
+
+    #[tokio::test]
+    async fn a_read_that_shows_no_list_forgets_the_rows_of_the_read_before() {
+        let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+        let one = || list_answer(&[row(1, 11, "macos")]);
+        let too_many: Vec<String> = (1..=33).map(|n| row(n, n + 100, "linux")).collect();
+        let standin = Standin::answering(&[
+            one(),
+            "not a list".to_owned(),
+            one(),
+            list_answer(&too_many),
+            one(),
+        ]);
+        let machines = machines_over(&standin);
+        let reference = rows_of(&machines, &account).await[0].reference.clone();
+
+        // An answer that is no list.
+        assert_eq!(
+            machines.read(&account, &[]).await,
+            MachinesView::CouldNotRead
+        );
+        assert_eq!(
+            machines.remove(&account, &reference).await,
+            RemovalView::NotListed
+        );
+        assert_eq!(standin.requests(), 2, "the two reads alone");
+
+        // The same listing read again has the same reference, so the row is found again.
+        assert_eq!(rows_of(&machines, &account).await[0].reference, reference);
+
+        // One row more than the application shows.
+        assert_eq!(
+            machines.read(&account, &[]).await,
+            MachinesView::CouldNotRead
+        );
+        assert_eq!(
+            machines.remove(&account, &reference).await,
+            RemovalView::NotListed
+        );
+        assert_eq!(standin.requests(), 4, "the four reads alone");
+
+        // A sign-in that no longer holds the scope.
+        assert_eq!(rows_of(&machines, &account).await[0].reference, reference);
+        keep(&account, &["openid"], "grant-b").await;
+        assert_eq!(machines.read(&account, &[]).await, MachinesView::NoScope);
+        assert_eq!(
+            machines.remove(&account, &reference).await,
+            RemovalView::NotListed
+        );
+        assert_eq!(standin.requests(), 5, "the five reads alone");
     }
 
     #[tokio::test]
