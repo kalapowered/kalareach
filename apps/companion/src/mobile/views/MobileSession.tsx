@@ -35,7 +35,6 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from 'react'
-import { flushSync } from 'react-dom'
 
 import { promptTextProblem } from '@kalareach/protocol'
 
@@ -61,10 +60,8 @@ import {
   type ComposerAction,
   type ComposerOffers
 } from '../../model/agent'
-import type { ConversationItem } from '../../model/conversation'
 import { claimWasLost, keptEntry } from '../../model/draft-book'
-import { entryLabel, nodeKindLabel } from '../../model/entry-label'
-import { Badge, Banner, Button, Segmented } from '../../components/ui'
+import { Badge, Banner, Button } from '../../components/ui'
 import { StandingBanner } from '../../components/StandingBanner'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { isOver, rightsOf } from '../../model/openings'
@@ -93,6 +90,7 @@ import {
   describeState,
   queued,
   awaitsHost,
+  outWhileLost,
   reconnectBanner,
   applyReceipt,
   SEND_ANYWAY_WORDS,
@@ -108,56 +106,53 @@ import type { Supersession } from '../../model/receipt-reads'
 import { draftMark, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
 import { useLinkFit } from '../../markdown/link-fit'
 import { useLinkPress } from '../../markdown/link-press'
-import { renderMarkdown } from '../../markdown/render'
-import type { TerminalGrid, TerminalRoom, TerminalScreen, TerminalWheel } from '../../host/port'
 import { portUnderMark } from '../../host/stamped'
-import { leftBlankOnPhone, stretchesOf, styleOf } from '../../terminal/cells'
-import { selectionRule } from '../../terminal/frame'
-import { cellUnder, dragRows, heldTurns, type TerminalCell } from '../../terminal/input'
+import { leftBlankOnPhone } from '../../terminal/cells'
 import {
   ASKING,
-  ATTACHING,
   modeOf,
-  noteWords,
   placeOf,
   presentationOf,
   WAITING,
   warningsOf,
   ZOOM_DEFAULT_INDEX,
-  ZOOM_STEPS,
-  zoomBy,
-  type ViewMode
+  zoomBy
 } from '../../terminal/modes'
-import {
-  beginDrag,
-  dragTo,
-  releaseDrag,
-  restartDrag,
-  type Cells,
-  type CellSize,
-  type HeldDrag,
-  type Point
-} from '../../terminal/pan'
 import { useFocusWhenControlEnds, useOwnControl } from '../../terminal/focus'
 import { moveFocus, useProgramKeyboard, type Latched } from '../../terminal/keyboard'
 import { focusEscape, readingOf, SENTINEL } from '../../terminal/keys'
-import { FALLBACK_GRID, useTerminalView } from '../../terminal/view'
+import { useTerminalView } from '../../terminal/view'
 import { SessionImagesPanel } from '../components/session-images'
 import { AttachmentPicker } from '../components/picker'
 import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
-import { CloseSession } from '../session/CloseSession'
 import { useCompositionGuard } from '../session/composition-guard'
+import { useAfterRelease } from '../session/use-after-release'
 import { fitField } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
 import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
+import { Stream } from '../session/Stream'
+import { useStreamKeeper } from '../session/stream-keeper'
+import { useApplication } from '../session/use-application'
 import { tapKey } from '../session/key-send'
+import { useSayNewReply, useSayUnsent, useSessionSay } from '../session/announce'
+import { PhoneTerminal } from '../session/PhoneTerminal'
 import { TerminalDock } from '../session/TerminalDock'
+import { TerminalTray } from '../session/TerminalTray'
+import { watchCutEdges } from '../session/cut-edges'
+import { keepEnd } from '../session/keep-end'
+import { useTellTerminalGrid, useTerminalGrid } from '../session/useTerminalGrid'
+import { useServed } from '../session/use-served'
+import { useSessionView, type View } from '../session/view'
+import { ViewSwitch } from '../session/ViewSwitch'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
-import { afterKey, held as holds, NO_LATCH, type Latch } from '../model/accessory'
+import { afterKey, held as holds, NO_LATCH, type Latch, type PressOrigin } from '../model/accessory'
 import { ask } from '../model/call'
+import { lastReplyOf, lastRowOf } from '../model/stream'
+import { captionOf, whereNow, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
+import { lostWords, statusLineOf } from '../model/terminal-status'
 import { holdOnEdge, putBack, type Position } from '../model/keyboard'
 import { readHanded } from '../model/handover'
 import { admit, describeBytes, type Picked } from '../model/media'
@@ -168,28 +163,11 @@ import { minimumTarget, type Surface } from '../platform'
 import { ApprovalOffer } from '../../views/Approvals'
 import { RetainedOutput } from '../../views/Output'
 
-/** Which of the three views is showing. */
-type Pane = 'semantic' | 'terminal' | 'output'
+/** What the view slot shows: a view, the kept output over it, or the sentence that stands until the first decision. */
+type Pane = 'semantic' | 'terminal' | 'output' | 'waiting'
 
 /** How long nothing about the keyboard or the page's pan has changed before the field's place is worked out once more. */
 const SETTLE_MS = 150
-
-/** One node as the phone holds it. */
-interface ReadNode {
-  readonly id: string
-  /** What the node is called, in words. */
-  readonly role: string
-  /** The kind's identifier, which is data on the node and never a word on the screen. */
-  readonly kind: string
-  readonly text: string
-  /** True when the text is Markdown the allowlisted renderer draws. */
-  readonly markdown?: boolean
-  /** True when the text is made of technical words, paths here, that break at their separators. */
-  readonly technical?: boolean
-}
-
-/** No image has been imported: a renderer never fetches one on a person's behalf. */
-const NO_IMAGES: ReadonlyMap<string, string> = new Map()
 
 /** What a submission of an interrupt is called where it is listed: it carries no text of its own. */
 const INTERRUPT_LABEL = 'Interrupt the turn'
@@ -204,12 +182,12 @@ const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 /**
  * What the composer says where no agent's conversation is read from the session, in every state of
  * the session: the phone cannot tell whether an agent runs there, and the way on is the terminal, by
- * the tab that is always there.
+ * the switch's choice that is always there.
  */
-const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Use the Terminal tab.'
+const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
 
 /** What the conversation says in the same case, where it has nothing to show. */
-const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Use the Terminal tab.'
+const NO_BINDING_PANE_WORDS = 'No conversation to show for this session. Choose Terminal.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -245,6 +223,11 @@ function isForSession(id: string, sessionId: string): boolean {
 /** How long the mark of a session that this phone started stays, from the screen's first drawing. */
 const START_MARK_LIFE_MS = 10_000
 
+/** What the unseen copy of the switch row does at a press: nothing, it is not there for a reader or a finger. */
+function keepRoom(): void {
+  return undefined
+}
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -252,23 +235,26 @@ export function MobileSession({
   surface,
   lifecycle,
   connected,
+  lostSince = null,
   initialPane,
   startedHere = false,
   onStartSpent,
+  where,
   onOpenKept,
   onBack
 }: {
   readonly sessionId: string
   /** The share the screen runs under, or null for the pairing. */
   readonly grantId?: string | null
+  /** What the place that opened the session knew of where it is, or nothing. */
+  readonly where?: Where
   readonly surface: Surface
   readonly lifecycle: Lifecycle
   /**
-   * The pane the screen opens on where the route into it names one. Where it names none, the
-   * conversation opens if the session's agent is bound when the screen is first drawn, and the
-   * terminal opens if it is not.
+   * The view the route into the screen names: only the terminal can be named. Where it names none,
+   * the first view is decided from what the host says (see `view.ts`).
    */
-  readonly initialPane?: Pane
+  readonly initialPane?: 'terminal'
   /**
    * Whether this opening is the one that follows this phone's own applied start. The screen then
    * takes control once, as a press of the switch does. It is read at the first drawing only.
@@ -287,6 +273,8 @@ export function MobileSession({
   readonly onBack: () => void
   /** Whether the host is in contact, or null before the shell's first answer. */
   readonly connected: boolean | null
+  /** When this phone first saw the host out of contact, on its own clock; null where the shell has not recorded it. */
+  readonly lostSince?: number | null
 }): ReactNode {
   const { port, account, say, drafts: book, paths, uploads, openings, receiptReads } = useApp()
   const camera = useCameraControl(port, say)
@@ -297,12 +285,6 @@ export function MobileSession({
   // The session's agent, read from its own worker while this screen is open, into the session's
   // own store: nothing of another session is ever shown under this one.
   const { state: session } = useSession(sessionId)
-  // The pane is chosen once, at the first drawing, and only the person changes it after that: a route
-  // that names a pane keeps it; otherwise the conversation opens where the agent's conversation is
-  // already read, and the terminal, which works for every session, where it is not or not yet.
-  const [pane, setPane] = useState<Pane>(
-    () => initialPane ?? (session.agent.binding === null ? 'terminal' : 'semantic')
-  )
   // The host opens the session for this screen, under the share it names or the pairing, and says
   // what it allows. Everything this screen asks about the session carries the opening's token.
   const { record: opened, retry } = useSessionOpening(sessionId, grantId)
@@ -318,13 +300,56 @@ export function MobileSession({
     () => ({ token: token ?? null, running: standingOpen }),
     [token, standingOpen]
   )
-  const { unread } = useSessionAgent(sessionId, { gate })
+  const { unread, answered: agentRead } = useSessionAgent(sessionId, { gate })
+  // Whether the host serves this session's conversation, read while the screen is open. The view is
+  // decided once, when that is settled, and only the person changes it after that: a route that
+  // names the terminal keeps it. A host that says it serves a conversation decides at once. While the
+  // line `served || bound` of `view.ts` stands, any other answer also waits for the agent's first read
+  // of this visit (or its failure), inside the same bound, so a session that is bound is not first
+  // drawn as a terminal.
+  const bound = session.agent.binding !== null
+  const served = useServed(
+    sessionId,
+    { token: gate.token, running: gate.running, over },
+    `${session.agent.instance ?? ''}|${session.agent.binding?.binding_revision ?? ''}`
+  )
+  const settled =
+    over || (served.settled && (served.served === 'served' || agentRead || served.waited))
+  const {
+    view,
+    showsSwitch,
+    output,
+    change: changeView,
+    openOutput: openOutputView,
+    closeOutput: closeOutputView
+  } = useSessionView(
+    initialPane,
+    served.served,
+    settled,
+    bound
+  )
+  const pane: Pane = output ? 'output' : (view ?? 'waiting')
   // The pictures the host lists for this session, read only while the person has the list open.
   const images = useSessionImages({ sessionId, token: token ?? null, running: standingOpen && !over })
   const read = session.loaded || unread !== null ? { refusal: unread } : null
-  const nodes = useMemo(
-    () => session.conversation.nodes.slice(-80).map(readNode),
-    [session.conversation.nodes]
+  // What the person has opened in the conversation: kept here, since the stream is unmounted whenever another view shows.
+  const keeper = useStreamKeeper()
+  // Where the session is, as the host says it now: the application in front is the live one and not the list's.
+  const application = useApplication(sessionId)
+  const caption = captionOf(whereNow(where, application))
+  // The last row of the host's log: where a send that is made now stands among the rows.
+  const lastRow = lastRowOf(session.conversation.nodes)
+  // A new message from the agent is said once, here and not by the stream, so that it is said while the
+  // terminal is shown too: the words that stand on the screen for it are not live. What the first good
+  // read holds is the baseline: a refused read on an empty store has answered, and holds no history.
+  useSayNewReply(lastReplyOf(session.conversation.nodes), session.loaded)
+  const openLink = useCallback(
+    (url: string) => {
+      ask(() => port.openExternal(url)).catch((failure: unknown) => {
+        say(failureMessage(failure), 'danger')
+      })
+    },
+    [port, say]
   )
   const [zoom, setZoom] = useState(ZOOM_DEFAULT_INDEX)
   const [latch, setLatch] = useState<Latch>(NO_LATCH)
@@ -377,6 +402,12 @@ export function MobileSession({
   const [keyboardUp, setKeyboardUp] = useState(false)
   // Whether the window is too low, with no keyboard over it, for the whole composer under the conversation.
   const [lowRoom, setLowRoom] = useState(false)
+  // In the terminal view the composer stands in its short form until the person opens its whole form; whether its
+  // field has the focus decides, with a keyboard up, whether the field or the keys stand.
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [inComposer, setInComposer] = useState(false)
+  // Whether the program's field has the focus: a hardware keyboard types into it with no software keyboard up.
+  const [programFocus, setProgramFocus] = useState(false)
   // The field, and the number of lines of the draft that it does not show while it is short.
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
   // Set by the field's change handler and cleared by the send control at the next drawing, which is the one
@@ -440,14 +471,26 @@ export function MobileSession({
   // the field, whose focus raises the keyboard.
   const stateRef = useRef<HTMLParagraphElement | null>(null)
   const lineRef = useRef<HTMLDivElement | null>(null)
-  const focusAfterSheet = useCallback(() => stateRef.current ?? lineRef.current, [])
+  const focusAfterSheet = useCallback(() => {
+    const state = stateRef.current
+    // Under the terminal the state stands in the group that scrolls: the group alone is scrolled to it, so that the
+    // focus is not out of sight (the focus itself takes no scroll).
+    const group = state?.closest<HTMLElement>('.ms-above') ?? null
+    if (state !== null && group !== null) {
+      const room = group.getBoundingClientRect()
+      const at = state.getBoundingClientRect()
+      if (at.bottom > room.bottom) group.scrollTop += at.bottom - room.bottom
+      else if (at.top < room.top) group.scrollTop -= room.top - at.top
+    }
+    return state ?? lineRef.current
+  }, [])
   // The files the person took off the draft while they uploaded: what their uploads answer is
   // about files that are no longer there, and nothing is said about them.
   const removedFiles = useRef(new Set<string>())
   const target = minimumTarget(surface)
   // One scroll position per view, kept across a switch: coming back to a view you were reading
   // halfway down and finding the top of it is losing your place.
-  const positions = useRef<Record<Pane, number>>({ semantic: 0, terminal: 0, output: 0 })
+  const positions = useRef<Record<Pane, number>>({ semantic: 0, terminal: 0, output: 0, waiting: 0 })
   const paneRef = useRef<HTMLDivElement | null>(null)
   useLinkPress(paneRef)
   useLinkFit(paneRef)
@@ -712,44 +755,8 @@ export function MobileSession({
     )
   }, [held, currentTarget, book])
 
-  // The terminal's grid: as many cells as its surface shows at the current zoom, a column measured
-  // from a probe of the grid's own font and a row as tall as the grid's own lines.
-  const terminalSurface = useRef<HTMLDivElement | null>(null)
-  const cellProbe = useRef<HTMLSpanElement | null>(null)
-  const measure = useCallback((): TerminalGrid => {
-    const surfaceElement = terminalSurface.current
-    const grid = cellProbe.current?.parentElement
-    const cell = cellOf(cellProbe.current)
-    if (!surfaceElement || !grid || cell === null) return FALLBACK_GRID
-    const style = getComputedStyle(grid)
-    const across =
-      surfaceElement.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-    const down =
-      surfaceElement.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
-    const columns = Math.floor(across / cell.width)
-    const rows = Math.floor(down / cell.height)
-    return Number.isFinite(columns) && Number.isFinite(rows) && columns > 0 && rows > 0
-      ? { columns, rows }
-      : FALLBACK_GRID
-  }, [])
-  // The height the terminal's grid has now and what one row takes, both in pixels, for the row of agent
-  // starts to weigh its place. The height is the surface's box as laid out, to the layout's own fraction
-  // of a pixel (`clientHeight` is rounded), inside its border and the grid's padding.
-  const terminalRoom = useCallback((): { height: number; rowHeight: number } | null => {
-    const surfaceElement = terminalSurface.current
-    const grid = cellProbe.current?.parentElement
-    const cell = cellOf(cellProbe.current)
-    if (!surfaceElement || !grid || cell === null) return null
-    const frame = getComputedStyle(surfaceElement)
-    const style = getComputedStyle(grid)
-    const height =
-      surfaceElement.getBoundingClientRect().height -
-      parseFloat(frame.borderTopWidth) -
-      parseFloat(frame.borderBottomWidth) -
-      parseFloat(style.paddingTop) -
-      parseFloat(style.paddingBottom)
-    return Number.isFinite(height) ? { height, rowHeight: cell.height } : null
-  }, [])
+  // The terminal's grid: as many cells as its surface shows at the current zoom.
+  const grid = useTerminalGrid()
 
   // The terminal's surface is drawn, and its view is open, while the pane is the terminal and the
   // opening includes the live screen: this is the one condition for both, and for the watch on the
@@ -783,7 +790,7 @@ export function MobileSession({
   } = useTerminalView(
     port,
     sessionId,
-    measure,
+    grid.measure,
     terminalShown,
     token,
     canControl,
@@ -791,6 +798,9 @@ export function MobileSession({
   )
   const mode = modeOf(control)
   const controlling = control?.state === 'controlling'
+  // Control taken and control ended are each said once, here: the words that stand on the screen for
+  // them (the view's mode words) are not live.
+  useSessionSay(controlling, 'control-taken', 'control-ended')
   const cannotControl = rights !== null && !canControl && !over
   // A lease the person holds is given back when the opening no longer lets them type: the keys, the
   // program's keyboard and the wheel all stop with it, and the view says so.
@@ -845,6 +855,18 @@ export function MobileSession({
   }, [spendMark])
   // While the view controls the program, the field's place holds the program's keyboard.
   const typingToProgram = pane === 'terminal' && controlling && canControl
+  // The person types to the program while its field has the focus, with a software keyboard or a hardware one. A field
+  // that goes from the page does not always say that it lost the focus, so the focus is forgotten with the field.
+  const inProgram = typingToProgram && programFocus
+  const [typedToProgram, setTypedToProgram] = useState(typingToProgram)
+  if (typedToProgram !== typingToProgram) {
+    setTypedToProgram(typingToProgram)
+    if (!typingToProgram) setProgramFocus(false)
+  }
+
+  // What a press on a terminal key begins under: this session and the control held now. A press that
+  // ends under another one (the control lost and taken again between) sends nothing.
+  const pressOrigin = useCallback((): PressOrigin => ({ session: sessionId, take: controlTake() }), [sessionId, controlTake])
 
   // What the terminal keys hold for the next key, which that key takes: a modifier held for one key
   // is let go as it does. Kept at each commit and as each key takes it, so no key reads it stale.
@@ -865,13 +887,41 @@ export function MobileSession({
     const now = takeLatch()
     return { control: holds(now, 'ctrl'), alt: holds(now, 'alt') }
   }, [takeLatch])
-  const { attach, composing } = useProgramKeyboard({
+  // A composition is sent only where it ends in the field that still has the focus under the control it
+  // began with; each way out that the screen makes (a view or the output shown, the way back, the keyboard
+  // lowered) drops what is open, in its own handler. The tray takes no focus and is no way out: a word
+  // composed while it opens or closes is sent when it ends.
+  const { attach, composing, toggle, drop } = useProgramKeyboard({
     controlTake,
     toProgram,
     refuse,
     apple: surface === 'ios',
-    latched
+    latched,
+    dropLeftComposition: true
   })
+  // A pane that changes by anything other than those handlers (the host's answer settling the view) is a way out too.
+  useEffect(() => {
+    drop()
+  }, [pane, drop])
+  const change = useCallback(
+    (next: View) => {
+      drop()
+      changeView(next)
+    },
+    [drop, changeView]
+  )
+  const openOutput = useCallback(() => {
+    drop()
+    openOutputView()
+  }, [drop, openOutputView])
+  const closeOutput = useCallback(() => {
+    drop()
+    closeOutputView()
+  }, [drop, closeOutputView])
+  const goBack = useCallback(() => {
+    drop()
+    onBack()
+  }, [drop, onBack])
   const terminalAttachmentSummary =
     terminal !== null && terminal.state !== 'ended' ? terminal.attachment : null
   const presented =
@@ -884,23 +934,16 @@ export function MobileSession({
         ? null
         : placeOf(frame)
 
-  // The grid goes to the host whenever the terminal's surface comes to be drawn, by whatever cause (a
-  // tap on the tab, a first drawing on the terminal, an opening that answers or is replaced), when
-  // the zoom changes, and as the surface is resized: by the screen, the keyboard, or the composer
-  // beneath it. The watch on the surface goes when the surface does.
-  useEffect(() => {
-    if (!terminalShown) return
-    resize(measure())
-    const element = terminalSurface.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      resize(measure())
-    })
-    observer.observe(element)
-    return () => {
-      observer.disconnect()
-    }
-  }, [terminalShown, zoom, resize, measure])
+  // The grid goes to the host whenever the terminal's surface comes to be drawn, when the zoom changes
+  // and as the surface is resized.
+  useTellTerminalGrid(grid, terminalShown, zoom, resize)
+  // Where the floor binds the body scrolls, and its end, where the program's last row is, stays in view.
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (body === null || pane !== 'terminal') return undefined
+    return keepEnd(body)
+  }, [pane])
 
   // The document measures how much of the screen a software keyboard covers (`--keyboard`). Under
   // the session there is already the shell's padding and its tab bar, which keeps clear of the
@@ -915,6 +958,8 @@ export function MobileSession({
     const root = document.documentElement
     // The keyboard's height the composer's extra lift was worked out for.
     let liftedFor = 0
+    // Whether the last measure found a keyboard over the session.
+    let wasUp = false
     let settleTimer = 0
     const moved: Position = { area: null, top: 0 }
     // Where an area is to be put back once the session has its whole layout again.
@@ -931,7 +976,12 @@ export function MobileSession({
       const scrolled = element.closest<HTMLElement>('.m-main')?.scrollTop ?? 0
       const under = Math.max(0, edge - (element.getBoundingClientRect().bottom + scrolled))
       element.style.setProperty('--under-session', `${under}px`)
-      setKeyboardUp(covered > under)
+      const up = covered > under
+      // A keyboard lowered with its field still holding the focus (Android's Back) ends the input method's
+      // composition, and the field would send it: the word is dropped, as it is where the focus leaves.
+      if (wasUp && !up && document.activeElement?.hasAttribute('data-program-keyboard') === true) drop()
+      wasUp = up
+      setKeyboardUp(up)
       // The window is low when the session holds fewer lines of the field's text than the style file's
       // room says: the composer then has its short form, as it has while a keyboard is up.
       const room = parseFloat(getComputedStyle(element).getPropertyValue('--composer-low-room'))
@@ -967,15 +1017,19 @@ export function MobileSession({
         pending = { area: null, top: 0 }
       }
       // Only a field rests on the keyboard's edge. A press on a button takes the focus too, and a scroll
-      // of the page then would carry the button from under the finger before it lifts.
+      // of the page then would carry the button from under the finger before it lifts. In the terminal
+      // view no field is lifted: the foot rests on the keyboard by its own padding, and the body above
+      // it is the one thing that scrolls.
       const typing = document.activeElement
       const scroller = element.closest<HTMLElement>('.m-main')
       if (
         covered > 0 &&
         shell !== null &&
         scroller !== null &&
+        element.getAttribute('data-pane') !== 'terminal' &&
         typing instanceof HTMLElement &&
         typing.matches('textarea, input') &&
+        !typing.hasAttribute('data-no-lift') &&
         typing.closest('.m-composer') !== null
       ) {
         const more = parseFloat(element.style.getPropertyValue('--lift-more')) || 0
@@ -1022,13 +1076,18 @@ export function MobileSession({
       window.removeEventListener('resize', onResize)
       document.removeEventListener('focusin', onResize)
     }
-  }, [])
+    // A change of view starts the lift over. The terminal view works out no lift of its own, so what the conversation
+    // worked out for its field (the extra lift, and the scroll that put the field on the keyboard's edge) must not
+    // stand there when the keyboard's height is the same across the change: the cleanup puts the scroll back and
+    // the run takes the extra lift off, in the same commit, before the view is drawn.
+  }, [pane, drop])
 
   // Restoring the position happens after the view has drawn, which is the only moment the element
-  // is tall enough to be scrolled to where it was.
+  // is tall enough to be scrolled to where it was. The conversation holds its own place (the end, or a row
+  // and its offset), which a number of pixels cannot keep while rows come and change.
   useEffect(() => {
     const element = paneRef.current
-    if (!element) return
+    if (!element || pane === 'semantic') return
     element.scrollTop = positions.current[pane]
   }, [pane])
 
@@ -1089,7 +1148,18 @@ export function MobileSession({
         ),
         sentTo: { applicationInstanceId: instance, agentBindingRevision: revision },
         opening,
-        grantId: openings.get(sessionId)?.grantId ?? null
+        grantId: openings.get(sessionId)?.grantId ?? null,
+        // What the conversation draws of this send: the row it followed and whether it carried files or was queued.
+        // Written here once and read by nothing that decides about the send. An interrupt is no row.
+        ...(action === 'interrupt'
+          ? {}
+          : {
+              shown: {
+                after: lastRow,
+                files: draft.attachments.length > 0 || pairedDraft,
+                queued: action === 'queue'
+              }
+            })
       }
       // The revision the person submitted. Anything typed after it is a newer draft, and a late
       // answer about the older one must not take it away.
@@ -1252,7 +1322,8 @@ export function MobileSession({
       nameSession,
       liveInstance,
       liveBinding,
-      guardCommitted
+      guardCommitted,
+      lastRow
     ]
   )
 
@@ -1301,9 +1372,20 @@ export function MobileSession({
     }
   })
 
-  const mine = lifecycle.state.submissions.filter((submission) =>
-    isForSession(submission.localId, sessionId)
+  // One list for as long as the submissions and the session stand, so that what is drawn from it is not drawn again for
+  // a render that changed neither (a key typed in the composer).
+  const { submissions } = lifecycle.state
+  const mine = useMemo(
+    () => submissions.filter((submission) => isForSession(submission.localId, sessionId)),
+    [submissions, sessionId]
   )
+  // A message that did not come to be done is said once, where the passing message of the send path did
+  // not say it: that one speaks only while the screen holds the opening the press was made under.
+  const openingIsCurrent = useCallback(
+    (opening: string | undefined) => openings.isCurrent(sessionId, opening),
+    [openings, sessionId]
+  )
+  useSayUnsent(mine, openingIsCurrent)
   // An action the host never confirmed is asked about, so it ends even though nothing here hears
   // the host's events.
   const submissionsNow = useRef(mine)
@@ -1380,29 +1462,33 @@ export function MobileSession({
   // says that cause, but only while the connection to the host is up: a host that is out of
   // contact is not full. Only the loss of the host names what to do next: for a session's own link
   // the host is in contact, and "check that the computer is on" would be false.
+  const ownLinkDown = standing?.state === 'reconnecting' && connected === true
+  // What was out while a connection, the host's or the session's own, stood lost, kept from one
+  // render to the next: the banner that says the connection is back speaks of those and of no send
+  // made since.
+  const [outAtLoss, setOutAtLoss] = useState<ReadonlySet<string>>(() => new Set())
+  const nowOut = outWhileLost(outAtLoss, ownLinkDown ? false : connected, mine)
+  if (nowOut !== outAtLoss) setOutAtLoss(nowOut)
   const contact =
-    standing?.state === 'reconnecting' && connected === true
+    standing?.state === 'reconnecting' && ownLinkDown
       ? reconnectBanner(false, mine, { noRoom: standing.capacity ? standing.reason : null })
-      : reconnectBanner(connected, mine, null, true)
+      : reconnectBanner(connected, mine, null, true, nowOut)
   // A submission whose outcome nobody knows is the one case where sending again could run the
   // same thing twice. Until a receipt settles it, this session sends nothing more.
   const waiting = unresolved(mine).filter(awaitsHost)
   const emptyDraft = draft.state === 'bound' && draft.text.trim().length === 0 && draft.attachments.length === 0
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included:
   // a tied agent's notice is the reason Send cannot work. The draft's own words follow it.
-  // While the field is the program's keyboard the draft waits for control to end: nothing is said.
-  const hints: readonly string[] = typingToProgram
-    ? []
-    : over
-      ? ['Nothing more can be sent to this session from here.']
-      : waiting.length > 0
-        ? [unconfirmedWords(waiting.length)]
-        : [submitOffer.offered ? null : submitOffer.reason, notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
-            (each): each is string => each !== null
-          )
+  const hints: readonly string[] = over
+    ? ['Nothing more can be sent to this session from here.']
+    : waiting.length > 0
+      ? [unconfirmedWords(waiting.length)]
+      : [submitOffer.offered ? null : submitOffer.reason, notSubmittableBecause(draft, carriesFiles, connected !== false)].filter(
+          (each): each is string => each !== null
+        )
   // Which of the hints is the draft's own words, the last one when it is there.
   const ownIndex =
-    typingToProgram || over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
+    over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
       ? -1
       : hints.length - 1
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
@@ -1425,7 +1511,7 @@ export function MobileSession({
   // When every action that holds the session is one nobody knows the end of, a person who checked
   // can send anyway: that is a new action, and the earlier ones stay listed as they are.
   const release =
-    !typingToProgram && waiting.length > 0 && waiting.every((each) => each.state === 'unknown') ? (
+    waiting.length > 0 && waiting.every((each) => each.state === 'unknown') ? (
       <Button
         data-testid="composer-send-anyway"
         aria-describedby={describedBy}
@@ -1485,13 +1571,22 @@ export function MobileSession({
       }}
     />
   )
-  // The program's keyboard, in the field's place and size. It holds only an invisible character,
-  // which hides a placeholder, so it says what it is beside that character while nothing composes.
+  // The program's keyboard: a field of one pixel in a place of its own, which only takes the keys. It holds an
+  // invisible character, and what is being composed in it is said in the status line.
   const programField = (
-    <span className="m-program-keyboard">
+    <span
+      className="m-program-keyboard"
+      onFocus={(event) => {
+        if (event.target instanceof HTMLTextAreaElement) setProgramFocus(true)
+      }}
+      onBlur={(event) => {
+        if (event.target instanceof HTMLTextAreaElement) setProgramFocus(false)
+      }}
+    >
       <textarea
         ref={attach}
         data-program-keyboard=""
+        data-no-lift=""
         rows={1}
         aria-label="Type to the program"
         aria-describedby={keysHelpId}
@@ -1501,16 +1596,8 @@ export function MobileSession({
         autoCorrect="off"
         spellCheck={false}
       />
-      {composing === null ? (
-        <span className="m-program-keyboard-hint" aria-hidden="true">
-          Type to the program
-        </span>
-      ) : null}
       <span id={keysHelpId} className="visually-hidden">
         Tab goes to the program; Control-Tab moves on.
-      </span>
-      <span className="visually-hidden" role="status">
-        {unsent}
       </span>
     </span>
   )
@@ -1532,7 +1619,7 @@ export function MobileSession({
   // the draft holds either, and says why.
   const steerCarriesFiles = paired ? holdsDraft || draft.attachments.length > 0 : holdsUnsentFiles(draft)
   const steerNote =
-    !typingToProgram && offers.steer.offered && steerCarriesFiles ? (
+    offers.steer.offered && steerCarriesFiles ? (
       <p className="m-hint" id={steerNoteId}>
         A steer carries text only. Remove the files on this draft to steer with it.
       </p>
@@ -1574,7 +1661,7 @@ export function MobileSession({
   const underEarlier = (submission: Submission) =>
     submission.opening !== undefined && submission.opening !== token
   const earlierActions =
-    earlier.length === 0 || typingToProgram ? null : (
+    earlier.length === 0 ? null : (
       <ul className="m-earlier" data-testid="earlier-actions">
         {earlier.map((submission) => (
           <li key={submission.localId}>
@@ -1589,8 +1676,9 @@ export function MobileSession({
         ))}
       </ul>
     )
-  // What became of the newest action, in one small line under the field: the words of its state, and
-  // the earlier opening that it was sent under, if it was.
+  // What became of the newest action, in one small line: the words of its state, and the earlier opening that it
+  // was sent under, if it was. It stands over the field, in the group under the terminal and in the composer's rows
+  // under the conversation.
   const lastState = mine.slice(-1).map((submission) => (
     <p
       key={submission.localId}
@@ -1611,7 +1699,8 @@ export function MobileSession({
 
   // Whether the field holds nothing to send: then Stop, where the host offers it, takes Send's place.
   const fieldEmpty = draft.text.trim().length === 0 && draft.attachments.length === 0 && pairedFiles.found.length === 0
-  // Why typing is off, or what the switch is, in one line: the host's words where it gave them.
+  // The switch's description, in one line: why typing is off, or what the switch is, in the host's words where it
+  // gave them. A screen reader reads it with the switch; the status line says what a person needs to read first.
   const controlReason = cannotControl
     ? 'This session does not let you type into the terminal.'
     : control?.state === 'taking'
@@ -1621,72 +1710,257 @@ export function MobileSession({
         : (control?.ended ?? 'Viewing only. Turn this on to type.')
   // What the view says of its mode, in full; the switch's line already says it where the words are its own.
   const modeWords = describeMode(control ?? { number: 0, state: 'watching', ended: null }, frame?.wheel ?? null)
-  // The thin line under the terminal shows only when something needs saying. While the host does not
-  // show the view directly, what it says of the view comes first, so a person who takes control has
-  // read it before typing; the place note or the first warning follows. The tray holds all of it.
-  const placeWords = note !== null ? noteWords(note) : (terminalWarnings[0]?.words ?? null)
   // A send that is held, or an action whose outcome nobody knows, is in the conversation: the thin
   // line says so and a tap on it goes there. Where both stand, the one that is not known shows.
   const showConversation = () => {
     remember()
-    setPane('semantic')
+    change('semantic')
     paneRef.current?.focus({ preventScroll: true })
   }
+  // The way into the kept output where the view cannot be shown, and beside the ended terminal's reason.
+  // The pane takes the focus, so a keyboard is not left on a control that is no longer there.
+  const outputButton = (
+    <Button
+      data-testid="open-output"
+      onClick={() => {
+        remember()
+        openOutput()
+        paneRef.current?.focus({ preventScroll: true })
+      }}
+    >
+      Open the output
+    </Button>
+  )
+  const outputWay = <div className="ms-output-way">{outputButton}</div>
   const unconfirmed = waiting.some((each) => each.state === 'unknown')
   const notSent = waiting.some((each) => each.state === 'queued')
+  // The terminal view says one thing under the screen, the first fact that holds (see `statusLineOf`). Where the
+  // contact with the host is lost, or the session's own connection has no room, the banner stack leaves that to this
+  // line and the tray holds the banner's whole text.
+  const reconnecting = standing?.state === 'reconnecting' && connected === true ? standing : null
+  const contactInLine =
+    pane === 'terminal' && contact !== null && (connected === false || reconnecting?.capacity === true)
+  const waitingWords = unconfirmed
+    ? 'Your computer did not confirm your message. Show the conversation.'
+    : notSent
+      ? 'Your message is not sent yet. Show the conversation.'
+      : null
+  const statusLine =
+    pane !== 'terminal'
+      ? null
+      : statusLineOf({
+          lost: contactInLine && connected === false ? lostWords(lostSince) : null,
+          limit: contactInLine && connected === true ? (contact?.title ?? null) : null,
+          cannotType: cannotControl ? 'This session does not let you type into the terminal.' : null,
+          ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
+          presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
+          unsent: typingToProgram ? unsent : null,
+          waiting: waitingWords
+        })
+  // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
+  // share) the line stands at the foot of the body, in the same place for the person.
+  const dockStands = pane === 'terminal' && liveScreen !== false && showsLiveScreen
+  // Where the host offers a way to send, the terminal view has the composer above the keys, one draft with the
+  // conversation. Where it offers none, the composer's facts stand in the same place without the field: why nothing
+  // can be sent, what became of the earlier sends, the actions that remain and the control that opens the whole form.
+  const showsComposer = pane === 'semantic' || (dockStands && (submitOffer.offered || offers.queue.offered || offers.steer.offered))
+  const showsFacts = pane === 'semantic' || dockStands
+  // The short form is the conversation's with a keyboard up, and the terminal view's until it is opened.
+  const shortForm = pane === 'terminal' ? !composerOpen : keyboardUp
+  // The draft's files stand as cards and paths in the composer. In the terminal view they stand only in its whole
+  // form, in the group above the field's line, which scrolls: a card can be taller than the screen at a large
+  // text size, and nothing in the foot has a bound. The short form shows their count on the control
+  // that opens the whole form, and that control stands wherever the dock does, so where the host offers no send the
+  // whole form still holds the cards: a file on the draft can always be seen and taken off.
+  const draftFileCount = draft.attachments.length + pairedFiles.found.length
+  const showsFiles = pane !== 'terminal' || (showsFacts && composerOpen)
+  // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
+  // the change waits for the pointer's release.
+  const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
+  // What a person is composing in the program's field stands over the row while they compose, on one line. It is
+  // drawn beside the live line and not in it: the line says what the view says, and a composition that comes and
+  // goes must not make a screen reader say the line again after each word.
+  const composition = typingToProgram && composing !== null && composing !== '' ? composing : null
+  // A control that ended is said once, by the frame's announcer (`useSessionSay`). Its reason stands in the row for the
+  // eye and not in the live line, so that no second speaker says the loss.
+  const endedWords = statusLine?.tier === 'ended' ? statusLine.words : null
+  const said = endedWords === null ? statusLine : null
+  // The row is always in the page, so a screen reader that watches its live line hears the words when they come.
   const thinLine = (
-    <>
-      {presented === null || presented.state === 'direct' ? null : (
-        // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
-        <button
-          type="button"
-          className="ms-thin-line ms-thin-statement ms-thin-opener"
-          data-testid="terminal-presentation"
-          data-presentation={presented.state}
-          aria-label={`${presented.sentence} Show all of it.`}
-          aria-expanded={trayOpen}
-          aria-controls={trayOpen ? trayId : undefined}
-          onClick={() => {
-            if (trayOpen) {
-              showSentence()
-            } else {
-              sentenceAsked.current = true
-              setTrayOpen(true)
-            }
-          }}
-        >
-          <span className="ms-thin-opener-words">{presented.sentence}</span>
-        </button>
+    <div
+      className="ms-thin-row"
+      // While the program's field has the focus the row keeps the height of a line, so that a composition that
+      // begins or ends moves nothing under a finger: the program is sized once, with the keyboard.
+      data-reserved={inProgram ? '' : undefined}
+      data-composing={composition === null ? undefined : ''}
+      data-empty={statusLine === null && composition === null && !inProgram ? '' : undefined}
+    >
+      <p className="ms-thin" role="status" data-tier={said?.tier}>
+        {said === null ? null : said.tier === 'presentation' && presented !== null ? (
+          // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
+          <button
+            type="button"
+            className="ms-thin-line ms-thin-statement ms-thin-opener"
+            data-testid="terminal-presentation"
+            data-presentation={presented.state}
+            aria-label={`${presented.sentence} Show all of it.`}
+            aria-expanded={trayOpen}
+            aria-controls={trayOpen ? trayId : undefined}
+            // The press takes no focus, as the press on 'More keys and options' takes none: the program's field
+            // keeps it, and the keyboard stays up.
+            onMouseDown={(event) => {
+              event.preventDefault()
+            }}
+            onClick={() => {
+              if (trayOpen) {
+                showSentence()
+              } else {
+                sentenceAsked.current = true
+                setTrayOpen(true)
+              }
+            }}
+          >
+            <span className="ms-thin-opener-words">{presented.sentence}</span>
+          </button>
+        ) : said.tier === 'waiting' ? (
+          <button
+            type="button"
+            className="ms-thin-line ms-thin-link"
+            data-testid="terminal-waiting"
+            data-outcome={unconfirmed ? 'unknown' : 'held'}
+            onClick={showConversation}
+          >
+            {said.words}
+          </button>
+        ) : (
+          <span
+            className="ms-thin-words"
+            data-testid={said.tier === 'cannot-type' ? 'no-terminal-input' : 'terminal-status'}
+          >
+            {said.words}
+          </span>
+        )}
+      </p>
+      {composition === null && endedWords === null ? null : (
+        <p className="ms-thin-quiet" data-quiet={composition === null ? 'ended' : 'composing'}>
+          <span
+            className="ms-thin-words"
+            data-testid={composition === null ? 'terminal-status' : 'terminal-composing'}
+          >
+            {composition ?? endedWords}
+          </span>
+        </p>
       )}
-      {unconfirmed || notSent ? (
-        <button
-          type="button"
-          className="ms-thin-line ms-thin-link"
-          data-testid="terminal-waiting"
-          data-outcome={unconfirmed ? 'unknown' : 'held'}
-          onClick={showConversation}
-        >
-          {unconfirmed
-            ? 'Your computer did not confirm your message. Show the conversation.'
-            : 'Your message is not sent yet. Show the conversation.'}
-        </button>
+    </div>
+  )
+
+  // The group above the field's line stands under the terminal where the keys do. Its edges say where it is cut off.
+  const groupRef = useRef<HTMLDivElement | null>(null)
+  const groupStands = pane === 'terminal' && dockStands
+  useLayoutEffect(() => {
+    const group = groupRef.current
+    if (group === null || !groupStands) return undefined
+    return watchCutEdges(group)
+  }, [groupStands])
+  // The draft's files: cards where the host is paired, paths where it is not. Under the terminal they stand in the group
+  // above the field's line; under the conversation they stand first in the composer.
+  const draftFiles = (
+    <>
+      {showsFiles && draftFileCount > 0 ? (
+        <div className="m-attachments" data-testid="draft-attachments">
+          {draft.attachments.map((attachment) => {
+            const row = paired ? (pairedFiles.rows.get(attachment.localId) ?? waitingRow(attachment, filesShown)) : null
+            if (row !== null) {
+              return (
+                <UploadRowView
+                  key={attachment.localId}
+                  row={row}
+                  attachment={attachment}
+                  actions={actionsFor(pairedFiles, row)}
+                  target={target}
+                  others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
+                />
+              )
+            }
+            return (
+              <span key={attachment.localId} className="m-attachment" data-upload={attachment.upload}>
+                <AttachmentThumb attachment={attachment} />
+                <span className="m-attachment-name">
+                  <TechnicalWord text={attachment.name} />
+                </span>
+                <span className="m-row-detail">
+                  {`${describeBytes(attachment.byteLen)} · ${UPLOAD_WORDS[attachment.upload]}`}
+                </span>
+                <Button
+                  tone="quiet"
+                  style={{ minBlockSize: target, minInlineSize: target }}
+                  aria-label={`Remove ${attachment.name} from this draft`}
+                  onClick={() => {
+                    removedFiles.current.add(attachment.localId)
+                    changeFiles((files) => files.filter((each) => each.localId !== attachment.localId))
+                  }}
+                >
+                  Remove
+                </Button>
+              </span>
+            )
+          })}
+          {pairedFiles.found.map((row) => (
+            <UploadRowView
+              key={row.key}
+              row={row}
+              attachment={null}
+              actions={actionsFor(pairedFiles, row)}
+              target={target}
+              others={0}
+            />
+          ))}
+        </div>
       ) : null}
-      {placeWords === null ? null : <span className="ms-thin-line">{placeWords}</span>}
+      {/* A paired host gives no path for a file: its files are on the draft as cards above. */}
+      {paired || !showsFiles ? null : (
+        <AttachmentPaths sessionId={sessionId} subject={nameSession} attachments={draft.attachments} target={target} />
+      )}
     </>
+  )
+  // What stands above the field's line: the reasons sending is held back, the control that belongs to them, the earlier
+  // sends. It has no bound and no scroll of its own: under the terminal it is a part of the one group that scrolls.
+  const aboveField = (
+    <div className="ms-compose-above">
+      {reasonFirst === null && release === null && retarget === null ? null : (
+        <div className="ms-reason-line">
+          {reasonFirst}
+          {release}
+          {retarget}
+        </div>
+      )}
+      {reasonRest}
+      {earlierActions}
+      {steerNote}
+      {fileOffer.offered || connected !== true || over ? null : (
+        <p className="small muted ms-guidance" data-testid="attach-reason">
+          {fileOffer.reason}
+        </p>
+      )}
+    </div>
   )
 
   // The field grows with its text, to the style file's most lines while a keyboard is up (one line
   // where the room is low) and as far as its style allows otherwise; it scrolls to the line of its
   // caret after each change of its form or its height. While it shows fewer lines than the draft
-  // holds, a mark says how many.
+  // holds, a mark says how many. While the program's field has the keyboard the composer is not drawn and
+  // the field has no box to measure; the field is fitted again in the commit that draws it (`typingIn`), so
+  // that it is never drawn at a height, or with a mark, taken while it had none.
   useLayoutEffect(() => {
     const area = fieldRef.current
     const session = sessionRef.current
     if (area === null || session === null) return
     const fitNow = () => {
       const most = Math.max(1, parseFloat(getComputedStyle(session).getPropertyValue('--composer-lines')) || 1)
-      const found = fitField(area, keyboardUp ? (lowRoom ? 1 : most) : null)
-      const hidden = keyboardUp && found !== null && !found.whole ? found.lines : null
+      // The terminal view's short form is one line; the conversation's, under a keyboard, as many as the room allows.
+      const lines = pane === 'terminal' ? (composerOpen ? null : 1) : keyboardUp ? (lowRoom ? 1 : most) : null
+      const found = fitField(area, lines)
+      const hidden = lines !== null && found !== null && !found.whole ? found.lines : null
       setFit((was) => (was?.lines === hidden ? was : hidden === null ? null : { lines: hidden }))
     }
     fitNow()
@@ -1697,7 +1971,7 @@ export function MobileSession({
       refit.current = null
       watch?.disconnect()
     }
-  }, [keyboardUp, lowRoom, draft.text, draftsStatus])
+  }, [keyboardUp, lowRoom, pane, composerOpen, typingIn, draft.text, draftsStatus])
 
   // The mark of more lines stands beside the field's text, inside the field's frame, never over it: while it
   // shows, the text's end padding is the mark's own measured width (and its place from the edge) and a gap, so
@@ -1735,16 +2009,38 @@ export function MobileSession({
       data-pane={pane}
       data-keyboard={keyboardUp ? '' : undefined}
       // The composer's one short form: the field with its controls beside it, while a keyboard is up or the window is low.
-      data-composer={keyboardUp || lowRoom ? 'line' : undefined}
+      data-composer={shortForm || (pane !== 'terminal' && lowRoom) ? 'line' : undefined}
+      data-typing={typingIn ?? undefined}
     >
-      <div>
-        <BannerStack lead={contact ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}>
+      {/* The session's skeleton, the same in both views: the body holds the switch row, the notices and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
+      <div className="ms-body" ref={bodyRef}>
+      <div className="ms-switch">
+        {showsSwitch && view !== null ? (
+          <ViewSwitch
+            view={view}
+            onChange={(next) => {
+              remember()
+              change(next)
+            }}
+          />
+        ) : null}
+      </div>
+      {/* Under the terminal the row's room is kept whether or not a switch is drawn, so that a switch which the host serves late moves nothing and tells the host no new grid. A keyboard leaves no room to keep. It is the row's own markup, unseen and hidden from every reader, so its height is the row's at every text size. */}
+      {pane === 'terminal' && !(showsSwitch && view !== null) && !keyboardUp ? (
+        <div className="ms-switch-room" aria-hidden="true">
+          <ViewSwitch view="terminal" onChange={keepRoom} />
+        </div>
+      ) : null}
+      <div className="ms-notices">
+        <BannerStack
+          lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
+        >
         <StandingBanner
           record={opened}
           screen={sessionRef}
           target={target}
           settled={`${terminal?.state ?? ''}|${control?.state ?? ''}|${String(canControl)}`}
-          onBack={onBack}
+          onBack={goBack}
           onRetry={() => {
             // The banner goes with the retry, and the focus that was on it goes to the pane: a keyboard
             // is not left on a button that is no longer there.
@@ -1787,109 +2083,92 @@ export function MobileSession({
           />
         )}
         </BannerStack>
-        <div className="ms-pane-bar">
-          <Segmented
-            label="Session view"
-            value={pane}
-            onChange={(next) => {
-              remember()
-              setPane(next)
-            }}
-            options={[
-              { value: 'semantic', label: 'Conversation' },
-              { value: 'terminal', label: 'Terminal' },
-              { value: 'output', label: 'Output' }
-            ]}
-          />
-          <CloseSession
-            sessionId={sessionId}
-            holdsClose={rights?.includes('session.close') === true}
-            target={target}
-            onClosed={onBack}
-          />
-        </div>
-      </div>
-
-      <div className="m-pane" ref={paneRef} tabIndex={-1} onScroll={remember}>
-        {pane === 'semantic' ? (
-          <div className="m-stream" data-testid="mobile-conversation">
-            {standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
+        {pane === 'semantic' && (approvalNotice !== null || (read !== null && read.refusal !== null)) ? (
+          // What the conversation must never lose from sight stands here, above the list that scrolls, so that the
+          // stream opening at its end and moving as it grows can never carry it away.
+          <div className="ms-chat-notices" data-testid="chat-notices">
             {approvalNotice === null ? null : (
               <ApprovalOffer
                 notice={approvalNotice}
                 onOpenTerminal={() => {
                   remember()
-                  setPane('terminal')
+                  change('terminal')
                 }}
               />
             )}
-            {historyNotes.length > 0 ? (
-              <ul className="m-notes" data-testid="history-notes">
-                {historyNotes.map((note) => (
-                  <li key={note}>{note}</li>
-                ))}
-              </ul>
-            ) : null}
             {read !== null && read.refusal !== null ? (
-              <Banner
-                tone="warning"
-                title="This conversation could not be read"
-                detail={read.refusal}
-              />
+              <Banner tone="warning" title="This conversation could not be read" detail={read.refusal} />
             ) : null}
-            {nodes.length === 0 ? (
-              read !== null && read.refusal !== null ? null : (
-                // Before the first answer the conversation is being read, which is not the same as
-                // empty: the view says which it knows.
-                <p className="m-empty">
-                  {read
-                    ? liveBinding === null
-                      ? NO_BINDING_PANE_WORDS
-                      : 'Nothing in this conversation yet.'
-                    : over
-                      ? 'None of this conversation was read.'
-                      : 'Reading the conversation…'}
-                </p>
-              )
-            ) : (
-              nodes.map((node) => (
-                <div key={node.id} className="m-node" data-kind={node.kind}>
-                  <p className="m-node-role">{node.role}</p>
-                  {node.markdown ? (
-                    // The same allowlisted renderer the desktop window uses: an element tree from
-                    // a parser's tokens, never a string of markup.
-                    <div>
-                      {renderMarkdown(node.text, {
-                        openLink: (url) => {
-                          ask(() => port.openExternal(url)).catch((failure: unknown) => {
-                            say(failureMessage(failure), 'danger')
-                          })
-                        },
-                        importImage: () => undefined,
-                        importedImages: NO_IMAGES
-                      })}
-                    </div>
-                  ) : (
-                    <p>{node.technical === true ? <TechnicalWord text={node.text} /> : node.text}</p>
-                  )}
-                </div>
-              ))
-            )}
           </div>
+        ) : null}
+      </div>
+
+      <div className="m-pane ms-view" ref={paneRef} tabIndex={-1} onScroll={remember}>
+        {pane === 'semantic' ? (
+          <Stream
+            items={session.conversation.nodes}
+            caption={caption}
+            keeper={keeper}
+            sends={mine}
+            aim={currentTarget}
+            earlierRun={lifecycle.earlierRun}
+            notes={historyNotes}
+            panel={standingOpen && !over ? <SessionImagesPanel images={images} target={target} /> : null}
+            // Before the first answer the conversation is being read, which is not the same as
+            // empty: the view says which it knows.
+            emptyWords={
+              read !== null && read.refusal !== null
+                ? null
+                : read
+                  ? liveBinding === null
+                    ? NO_BINDING_PANE_WORDS
+                    : 'No messages to show.'
+                  : over
+                    ? 'None of this conversation was read.'
+                    : 'Reading the conversation…'
+            }
+            openLink={openLink}
+            opening={token ?? ''}
+            over={over}
+          />
         ) : pane === 'output' ? (
           // What the session wrote, as the host keeps it: read as the desktop reads it, under this
           // screen's opening so the output is the grant's, and kept where the reader left it when
           // the view changes.
-          <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
+          <>
+            <div className="ms-output-close">
+              <Button
+                data-testid="close-output"
+                onClick={() => {
+                  remember()
+                  closeOutput()
+                  paneRef.current?.focus({ preventScroll: true })
+                }}
+              >
+                Close the output
+              </Button>
+            </div>
+            <RetainedOutput key={sessionId} sessionId={sessionId} gate={gate} />
+          </>
+        ) : pane === 'waiting' ? (
+          // Before the first decision: the one sentence, and the ways on that do not wait for it.
+          <div className="m-empty">
+            <p data-testid="terminal-unavailable">Reaching the session…</p>
+            {outputWay}
+          </div>
         ) : liveScreen === false ? (
-          <p className="m-empty" data-testid="no-live-screen">
-            This share does not include the live screen. Use the Output tab.
-          </p>
+          <div className="m-empty">
+            <p data-testid="no-live-screen">This share does not include the live screen.</p>
+            {outputWay}
+          </div>
         ) : !showsLiveScreen ? (
           // No view is attached until the host says the session is open, and none is once it is not.
-          <p className="m-empty" data-testid="terminal-unavailable">
-            {over ? 'The terminal is not shown: this session is no longer open here.' : 'Reaching the session…'}
-          </p>
+          <div className="m-empty">
+            <p data-testid="terminal-unavailable">
+              {over ? 'The terminal is not shown: this session is no longer open here.' : 'Reaching the session…'}
+            </p>
+            {outputWay}
+          </div>
         ) : (
           <>
             {terminal?.state === 'ended' ? (
@@ -1898,20 +2177,23 @@ export function MobileSession({
                 title="This terminal has ended"
                 detail={terminal.reason}
                 action={
-                  <Button
-                    id={attachAgainId}
-                    data-testid="attach-again"
-                    onClick={(event) => {
-                      attachAgain.press(event)
-                      again()
-                    }}
-                  >
-                    Attach again
-                  </Button>
+                  <>
+                    <Button
+                      id={attachAgainId}
+                      data-testid="attach-again"
+                      onClick={(event) => {
+                        attachAgain.press(event)
+                        again()
+                      }}
+                    >
+                      Attach again
+                    </Button>
+                    {outputButton}
+                  </>
                 }
               />
             ) : null}
-            <RawTerminal
+            <PhoneTerminal
               screen={frame}
               busy={terminal === null || terminalWaiting || moving}
               ended={terminal?.state === 'ended'}
@@ -1919,14 +2201,15 @@ export function MobileSession({
               shift={shift}
               roomNow={roomNow}
               onPan={pan}
-              surfaceRef={terminalSurface}
-              probeRef={cellProbe}
+              surfaceRef={grid.surfaceRef}
+              probeRef={grid.probeRef}
               mode={mode}
               zoom={zoom}
               onZoom={(steps) => {
                 setZoom((index) => zoomBy(index, steps))
               }}
               controlling={controlling}
+              onTap={toggle}
               programWheel={frame?.wheel ?? null}
               onProgramWheel={(at, turns) => {
                 toProgram({
@@ -1945,6 +2228,23 @@ export function MobileSession({
           </>
         )}
       </div>
+      {pane === 'terminal' && !dockStands ? thinLine : null}
+      </div>
+
+      {/*
+       * Under the terminal what stands above the field's line is one group, in this order on the screen and in the page:
+       * the status line, the draft's files, the reasons and the earlier sends, the state of the newest send. It is the
+       * one part that gives way where the room is short (session.css), and it is a scroll of its own: the field's line,
+       * the keys and the program's place stand under it and never scroll.
+       */}
+      {groupStands ? (
+        <div className="ms-above" ref={groupRef} data-typing={typingIn ?? undefined}>
+          {thinLine}
+          {draftFiles}
+          {aboveField}
+          {lastState}
+        </div>
+      ) : null}
 
       <div className="m-composer ms-composer">
         {/* One child, so a composer taller than the room it has scrolls with its bottom in view. */}
@@ -1959,227 +2259,40 @@ export function MobileSession({
             connected={connected === true}
             target={target}
             keyboardUp={keyboardUp}
-            terminalRoom={terminalRoom}
+            lowRoom={lowRoom}
+            terminalRoom={grid.terminalRoom}
           />
-          {pane === 'terminal' && liveScreen !== false && showsLiveScreen ? (
-            <TerminalDock
-              surface={surface}
-              latch={latch}
-              keysOff={!controlling || !canControl}
-              onKey={(key, locks) => {
-                tapKey({
-                  key,
-                  locks,
-                  held: controlling && canControl,
-                  latch: latchNow.current,
-                  setLatch: (next) => {
-                    latchNow.current = next
-                    setLatch(next)
-                  },
-                  takeLatch,
-                  toProgram
-                })
-              }}
-              control={{
-                id: modeButtonId,
-                held: controlling,
-                asking: control?.state === 'taking',
-                disabled: control === null || (mode === 'view' && !canControl),
-                reason: controlReason,
-                reasonId: noControlId,
-                reasonTestId: cannotControl ? 'no-terminal-input' : null,
-                onTake: takeControl,
-                onRelease: lookAround
-              }}
-              stop={
-                offers.interrupt.offered ? (
-                  <button
-                    type="button"
-                    id={interruptId}
-                    className="btn ms-stop"
-                    title="Interrupt the current turn"
-                    data-testid="composer-interrupt"
-                    disabled={connected !== true}
-                    style={{ minBlockSize: target, minInlineSize: target }}
-                    onClick={() => {
-                      send('interrupt', '')
-                    }}
-                  >
-                    Stop
-                  </button>
-                ) : null
-              }
-              thin={thinLine}
-              onConversation={showConversation}
-              trayId={trayId}
-              trayOpen={trayOpen}
-              onTray={setTrayOpen}
-              tray={
-                <div className="ms-tray-body">
-                  <div className="ms-tray-line">
-                    <span>{`Zoom ${Math.round((ZOOM_STEPS[zoom] ?? 1) * 100)}%`}</span>
-                    {mode === 'view' ? (
-                      // With larger text the four wrap onto a second line rather than run off the screen.
-                      <span className="row" role="group" aria-label="Move the window" style={{ flexWrap: 'wrap' }}>
-                        {PAGE_MOVES.map((move) => (
-                          <Button
-                            key={move.name}
-                            aria-label={`Move the window ${move.name}`}
-                            disabled={room === null || room[move.limit] === 0}
-                            onClick={() => {
-                              if (frame === null) return
-                              pan({
-                                across: move.across * frame.window.columns,
-                                down: move.down * frame.window.rows
-                              })
-                            }}
-                          >
-                            {move.label}
-                          </Button>
-                        ))}
-                      </span>
-                    ) : null}
-                  </div>
-                  {/* What the view says, all of it. A screen reader reads it as it reads the thin line. */}
-                  <div className="ms-tray-status">
-                    {note === null ? null : (
-                      <p>
-                        <Badge tone="warning" data-testid="terminal-place-note" data-kind={note}>
-                          {noteWords(note)}
-                        </Badge>
-                      </p>
-                    )}
-                    {terminalWarnings.length > 0 || terminalPosition !== null ? (
-                      <p>
-                        {terminalWarnings.map((warning) => (
-                          <Badge key={warning.id} tone="warning" data-testid={warning.id}>
-                            {warning.words}
-                          </Badge>
-                        ))}
-                        {terminalPosition === null ? null : (
-                          <span data-testid="terminal-position">{terminalPosition}</span>
-                        )}
-                      </p>
-                    ) : null}
-                    <p>
-                      {modeWords === controlReason ? null : <span role="status">{modeWords}</span>}{' '}
-                      {terminal === null ? (
-                        <span data-testid="terminal-presentation" data-presentation="attaching">
-                          {ATTACHING}
-                        </span>
-                      ) : presented === null ? null : (
-                        // Every presentation is said here whole and wrapped; the thin line, which stands in the page
-                        // whether this tray is open or shut, says any other than a direct one on one line that may cut.
-                        <span
-                          ref={sentenceRef}
-                          data-testid={presented.state === 'direct' ? 'terminal-presentation' : 'terminal-presentation-whole'}
-                          data-presentation={presented.state}
-                        >
-                          {presented.sentence}
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                </div>
-              }
-            />
-          ) : null}
-
-          {draft.attachments.length > 0 || pairedFiles.found.length > 0 ? (
-            <div className="m-attachments" data-testid="draft-attachments">
-              {draft.attachments.map((attachment) => {
-                const row = paired ? (pairedFiles.rows.get(attachment.localId) ?? waitingRow(attachment, filesShown)) : null
-                if (row !== null) {
-                  return (
-                    <UploadRowView
-                      key={attachment.localId}
-                      row={row}
-                      attachment={attachment}
-                      actions={actionsFor(pairedFiles, row)}
-                      target={target}
-                      others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
-                    />
-                  )
-                }
-                return (
-                  <span
-                    key={attachment.localId}
-                    className="m-attachment"
-                    data-upload={attachment.upload}
-                  >
-                    <AttachmentThumb attachment={attachment} />
-                    <span className="m-attachment-name">
-                      <TechnicalWord text={attachment.name} />
-                    </span>
-                    <span className="m-row-detail">
-                      {`${describeBytes(attachment.byteLen)} · ${UPLOAD_WORDS[attachment.upload]}`}
-                    </span>
-                    <Button
-                      tone="quiet"
-                      style={{ minBlockSize: target, minInlineSize: target }}
-                      aria-label={`Remove ${attachment.name} from this draft`}
-                      onClick={() => {
-                        removedFiles.current.add(attachment.localId)
-                        changeFiles((files) =>
-                          files.filter((each) => each.localId !== attachment.localId)
-                        )
-                      }}
-                    >
-                      Remove
-                    </Button>
-                  </span>
-                )
-              })}
-              {pairedFiles.found.map((row) => (
-                <UploadRowView
-                  key={row.key}
-                  row={row}
-                  attachment={null}
-                  actions={actionsFor(pairedFiles, row)}
-                  target={target}
-                  others={0}
-                />
-              ))}
-            </div>
-          ) : null}
-          {/* A paired host gives no path for a file: its files are on the draft as cards above. */}
-          {paired ? null : (
-            <AttachmentPaths
-              sessionId={sessionId}
-              subject={nameSession}
-              attachments={draft.attachments}
-              target={target}
-            />
-          )}
-
-          {pane !== 'semantic' ? null : (
+          {/*
+           * The composer: in the conversation its whole form or, with a keyboard up, its short form; in the terminal
+           * view, where the host offers a send, its short form above the keys, one draft with the conversation. The
+           * session says which of the field and the keys stands while a keyboard is up (`data-typing`). The draft's
+           * files stand first in it.
+           */}
+          <div
+            className="ms-compose"
+            onFocus={(event) => {
+              if (event.target instanceof HTMLTextAreaElement) setInComposer(true)
+            }}
+            onBlur={(event) => {
+              if (event.target instanceof HTMLTextAreaElement) setInComposer(false)
+            }}
+          >
+          {pane === 'terminal' ? null : draftFiles}
+          {showsComposer ? (
             <label className="visually-hidden" htmlFor={`composer-${sessionId}`}>
               Message this session
             </label>
-          )}
-          {typingToProgram && unsent !== null ? (
-            // Why an input did not reach the program stands above the program's keyboard, where it
-            // stays in view with a software keyboard up, until an input reaches it. The field's own
-            // status says it to a screen reader.
-            <p className="m-hint m-unsent" aria-hidden="true">
-              {unsent}
-            </p>
           ) : null}
-          {/*
-           * The conversation's composer is one line: the attach control, the field and Send. While the
-           * view controls the program, the program's keyboard stands in its own line under the terminal,
-           * and the draft waits for control to end.
-           */}
           {/* Above the field, where a keyboard under it and a composer that scrolls from its top do not
               take it out of view. */}
-          {typingToProgram || commands.length === 0 ? null : (
+          {!showsComposer || commands.length === 0 ? null : (
             // A polite status that is there before it has anything to say, so that a reader hears how
             // many commands the list holds when it opens or changes length, and nothing when it closes.
             <p className="visually-hidden" role="status" data-testid="slash-count">
               {listing ? slashCountWords(offeredCommands.length) : ''}
             </p>
           )}
-          {typingToProgram || !listing ? null : (
+          {!showsComposer || !listing ? null : (
             <ul className="m-slash-commands" id={slashListId} data-testid="slash-commands">
               {offeredCommands.map((command) => (
                 <li key={command.name}>
@@ -2201,26 +2314,11 @@ export function MobileSession({
               ))}
             </ul>
           )}
-          {typingToProgram ? <div className="m-composer-line ms-program">{programField}</div> : null}
-
-          {pane === 'semantic' ? (
+          {showsFacts ? (
             <>
-              {reasonFirst === null && release === null && retarget === null ? null : (
-                <div className="ms-reason-line">
-                  {reasonFirst}
-                  {release}
-                  {retarget}
-                </div>
-              )}
-              {reasonRest}
-              {earlierActions}
-              {steerNote}
-              {fileOffer.offered || connected !== true || over ? null : (
-                <p className="small muted ms-guidance" data-testid="attach-reason">
-                  {fileOffer.reason}
-                </p>
-              )}
+              {pane === 'terminal' ? null : aboveField}
               <div className="m-composer-line ms-composer-line" ref={lineRef} tabIndex={-1}>
+                {showsComposer ? (
                 <div className="ms-field">
                   {field}
                   {fit === null ? null : (
@@ -2235,8 +2333,10 @@ export function MobileSession({
                         onClick={() => {
                           // The press takes the field's focus like every press that blurs it, so it takes the guard's
                           // snapshot first. The mark goes with the keyboard: the focus goes where it goes after a
-                          // sheet, never to the page's body.
+                          // sheet, never to the page's body. In the terminal view the field stays one line until
+                          // the whole form is open, so the mark that says there is more of the draft opens it.
                           guard.pressed()
+                          if (pane === 'terminal') setComposerOpen(true)
                           leaveField()
                           focusAfterSheet()?.focus({ preventScroll: true })
                         }}
@@ -2257,12 +2357,44 @@ export function MobileSession({
                         </span>
                       </button>
                       <span className="visually-hidden" id={markHint}>
-                        Closes the keyboard.
+                        {pane === 'terminal' ? 'Closes the keyboard and opens the whole composer.' : 'Closes the keyboard.'}
                       </span>
                     </>
                   )}
                 </div>
+                ) : null}
                 <div className="ms-composer-actions">
+                {pane === 'terminal' ? (
+                  // The short form holds the field and Send; what needs more room (the reasons sending is held back,
+                  // earlier sends, files) is in the whole form, which this control opens and closes.
+                  <button
+                    type="button"
+                    className="ms-attach-button ms-compose-more"
+                    data-testid="composer-form"
+                    aria-label={
+                      composerOpen
+                        ? 'Show less of the composer'
+                        : draftFileCount === 0
+                          ? 'Show all of the composer'
+                          : `Show all of the composer. ${String(draftFileCount)} ${draftFileCount === 1 ? 'file' : 'files'} on the draft`
+                    }
+                    aria-expanded={composerOpen}
+                    data-files={composerOpen || draftFileCount === 0 ? undefined : draftFileCount}
+                    style={{ minBlockSize: target, minInlineSize: target }}
+                    onPointerDown={guard.pressed}
+                    onClick={() => {
+                      setComposerOpen(!composerOpen)
+                    }}
+                  >
+                    <span aria-hidden="true">{composerOpen ? '▾' : '▴'}</span>
+                    {composerOpen || draftFileCount === 0 ? null : (
+                      <span className="ms-compose-count" aria-hidden="true">
+                        {draftFileCount}
+                      </span>
+                    )}
+                  </button>
+                ) : null}
+                {showsComposer || fileOffer.offered ? (
                 <AttachControl
                   session={sessionId}
                   disabled={!fileOffer.offered}
@@ -2295,6 +2427,8 @@ export function MobileSession({
                     />
                   )}
                 </AttachControl>
+                ) : null}
+                {showsComposer ? (
                 <SendControl
                   key={`send:${sessionId}:${token ?? ''}`}
                   sendId={sendId}
@@ -2312,7 +2446,8 @@ export function MobileSession({
                   fieldEmpty={fieldEmpty}
                   steer={steerAction}
                   queue={queueAction}
-                  stop={stopAction}
+                  // In the terminal view Stop stands in the dock beside the keys, so Send keeps its slot.
+                  stop={pane === 'terminal' ? null : stopAction}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
@@ -2321,9 +2456,10 @@ export function MobileSession({
                   onDropped={onDropped}
                   focusWhenGone={focusAfterSheet}
                 />
+                ) : null}
                 </div>
               </div>
-              {lastState}
+              {pane === 'terminal' ? null : lastState}
               {/*
                * Always drawn, so a screen reader that watches it hears the words when they arrive. The words stand on
                * the composer's top edge, out of its flow and out of the reach of a finger (session.css), so that
@@ -2334,6 +2470,100 @@ export function MobileSession({
               </p>
             </>
           ) : null}
+          </div>
+          {dockStands ? (
+            <TerminalDock
+              surface={surface}
+              latch={latch}
+              keysOff={!controlling || !canControl}
+              origin={pressOrigin}
+              onKey={(key, locks, began) => {
+                tapKey({
+                  key,
+                  locks,
+                  held: controlling && canControl,
+                  began,
+                  now: pressOrigin(),
+                  latch: latchNow.current,
+                  setLatch: (next) => {
+                    latchNow.current = next
+                    setLatch(next)
+                  },
+                  takeLatch,
+                  toProgram
+                })
+              }}
+              control={{
+                id: modeButtonId,
+                held: controlling,
+                asking: control?.state === 'taking',
+                disabled: control === null || (mode === 'view' && !canControl),
+                reason: controlReason,
+                reasonId: noControlId,
+                onTake: takeControl,
+                onRelease: lookAround
+              }}
+              stop={
+                offers.interrupt.offered ? (
+                  <button
+                    type="button"
+                    id={interruptId}
+                    className="btn ms-stop"
+                    title="Interrupt the current turn"
+                    data-testid="composer-interrupt"
+                    disabled={connected !== true}
+                    style={{ minBlockSize: target, minInlineSize: target }}
+                    onClick={() => {
+                      send('interrupt', '')
+                    }}
+                  >
+                    Stop
+                  </button>
+                ) : null
+              }
+              trayId={trayId}
+              trayOpen={trayOpen}
+              onTray={setTrayOpen}
+              tray={
+                <TerminalTray
+                  zoom={zoom}
+                  mode={mode}
+                  room={room}
+                  onMove={(across, down) => {
+                    if (frame === null) return
+                    pan({ across: across * frame.window.columns, down: down * frame.window.rows })
+                  }}
+                  note={note}
+                  warnings={terminalWarnings}
+                  position={terminalPosition}
+                  modeWords={modeWords}
+                  contact={
+                    contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
+                  }
+                  unsent={typingToProgram ? unsent : null}
+                  attaching={terminal === null}
+                  presented={presented}
+                  sentenceRef={sentenceRef}
+                  keyboardUp={keyboardUp}
+                  onHideKeyboard={() => {
+                    // A person who lowers the keyboard wants to read the terminal: the tray goes with it, and the
+                    // focus rests on the pane, so a screen reader and a hardware keyboard keep a place and no keyboard comes back.
+                    leaveField()
+                    setTrayOpen(false)
+                    paneRef.current?.focus({ preventScroll: true })
+                  }}
+                  onOutput={() => {
+                    remember()
+                    setTrayOpen(false)
+                    openOutput()
+                    paneRef.current?.focus({ preventScroll: true })
+                  }}
+                />
+              }
+            />
+          ) : null}
+          {/* The program's field has a place of its own, one pixel high whether or not it is there, so taking control moves nothing. */}
+          {dockStands ? <div className="ms-program">{typingToProgram ? programField : null}</div> : null}
         </div>
       </div>
     </div>
@@ -2347,15 +2577,6 @@ export function MobileSession({
 function leaveField(): void {
   const active = document.activeElement
   if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) active.blur()
-}
-
-/** The zoom step nearest `scale`. */
-function nearestZoom(scale: number): number {
-  let nearest = 0
-  ZOOM_STEPS.forEach((step, index) => {
-    if (Math.abs(step - scale) < Math.abs((ZOOM_STEPS[nearest] ?? step) - scale)) nearest = index
-  })
-  return nearest
 }
 
 /**
@@ -2408,474 +2629,4 @@ const UPLOAD_WORDS: Readonly<Record<DraftAttachment['upload'], string>> = {
   uploading: 'uploading',
   uploaded: 'uploaded',
   failed: 'not uploaded'
-}
-
-/** How many cells the probe that measures the grid's cell holds. */
-const PROBE_CELLS = 10
-
-/** One cell of the phone's grid in pixels: a column of the probe, and a line of the grid. */
-function cellOf(probe: HTMLSpanElement | null): CellSize | null {
-  const box = probe?.getBoundingClientRect()
-  if (!probe || !box || box.width <= 0) return null
-  const grid = probe.parentElement
-  const style = grid ? getComputedStyle(grid) : null
-  const line = style?.lineHeight ?? ''
-  const size = parseFloat(style?.fontSize ?? '')
-  // A line is as tall as the grid's own line height, which a unitless one gives as a multiple.
-  const pitch = line.endsWith('px')
-    ? parseFloat(line)
-    : Number.isFinite(parseFloat(line)) && Number.isFinite(size)
-      ? parseFloat(line) * size
-      : box.height
-  return { width: box.width / PROBE_CELLS, height: pitch > 0 ? pitch : box.height }
-}
-
-/** The screen where it rests. */
-const AT_REST: Point = { x: 0, y: 0 }
-
-/** The four buttons that move the window a page each way, and the room each one needs. */
-const PAGE_MOVES = [
-  { name: 'up', label: 'Up', across: 0, down: -1, limit: 'up' },
-  { name: 'down', label: 'Down', across: 0, down: 1, limit: 'down' },
-  { name: 'left', label: 'Left', across: -1, down: 0, limit: 'left' },
-  { name: 'right', label: 'Right', across: 1, down: 0, limit: 'right' }
-] as const
-
-/** The session's screen, as cells drawn as text, zoomed by the pinch and moved by a drag in view mode. */
-function RawTerminal({
-  screen,
-  busy,
-  ended,
-  openingKey,
-  shift,
-  roomNow,
-  onPan,
-  surfaceRef,
-  probeRef,
-  mode,
-  zoom,
-  onZoom,
-  controlling,
-  programWheel,
-  onProgramWheel
-}: {
-  readonly screen: TerminalScreen | null
-  readonly busy: boolean
-  readonly ended: boolean
-  /** Which opening of which session the screen is, which a drag belongs to. */
-  readonly openingKey: string
-  /** Where the screen is drawn from its own place: moved by the moves not yet settled. */
-  readonly shift: Cells
-  readonly roomNow: () => TerminalRoom | null
-  readonly onPan: (cells: Cells) => Cells
-  readonly surfaceRef: React.RefObject<HTMLDivElement | null>
-  readonly probeRef: React.RefObject<HTMLSpanElement | null>
-  readonly mode: ViewMode
-  readonly zoom: number
-  readonly onZoom: (steps: number) => void
-  /** Whether the view controls the program, so a drag in control mode turns its wheel. */
-  readonly controlling: boolean
-  /** Whether a wheel turn reaches the program, or null with no screen. */
-  readonly programWheel: TerminalWheel | null
-  /** Turns the program's wheel `turns` times at the session's cell `at`. */
-  readonly onProgramWheel: (at: TerminalCell, turns: number) => void
-}): ReactNode {
-  // The fingers down in the gesture in progress, each where it is now. An event of any other finger
-  // belongs to no gesture and is ignored.
-  const pointers = useRef(new Map<number, Point>())
-  // Where the gesture began. A drag is the displacement from that origin, not a sum of each move's
-  // step: adding steps makes the distance depend on how many events the device sent.
-  const start = useRef<{ x: number; y: number; spread: number } | null>(null)
-  // The one-finger drag in progress in view mode. The part of it not sent is drawn on a layer of
-  // its own, which only the drag and the changes below touch.
-  const dragging = useRef<HeldDrag | null>(null)
-  const dragLayer = useRef<HTMLDivElement | null>(null)
-  // The one-finger drag in control mode, which turns the program's wheel: its finger, where it began
-  // counting rows from, the rows it has counted, and where the finger is.
-  const turning = useRef<{ pointer: number; origin: number; counted: number; last: Point } | null>(null)
-  // The pinch in progress: the zoom step it began at and how far apart the fingers were. While it
-  // lasts the screen is scaled with the fingers, and the zoom takes the step nearest where they end.
-  const pinching = useRef<{ zoom: number; spread: number } | null>(null)
-  // One cell in pixels, measured once laid out at each zoom and screen, for drawing the shift.
-  const [cell, setCell] = useState<CellSize | null>(null)
-  useLayoutEffect(() => {
-    const measured = cellOf(probeRef.current)
-    setCell((current) =>
-      current?.width === measured?.width && current?.height === measured?.height ? current : measured
-    )
-  }, [probeRef, zoom, screen])
-  const draggable = mode === 'view' && !ended
-
-  /** Draws the part of the drag not sent. */
-  const drawDrag = (at: Point) => {
-    const layer = dragLayer.current
-    if (layer === null) return
-    layer.style.transform = at.x === 0 && at.y === 0 ? '' : `translate(${at.x}px, ${at.y}px)`
-  }
-
-  /**
-   * Scales the screen with the fingers while a pinch lasts, from the point between them, so the
-   * text grows and shrinks as they move and follows them back if they reverse. Nothing is sent:
-   * the zoom changes once, when the pinch ends.
-   */
-  const drawPinch = (factor: number, around: Point | null) => {
-    const layer = dragLayer.current
-    const surface = surfaceRef.current
-    if (layer === null) return
-    if (factor === 1 || around === null || surface === null) {
-      layer.style.transform = ''
-      layer.style.transformOrigin = ''
-      return
-    }
-    // The point between the fingers, in the layer's own box as it is laid out. The layer's drawn
-    // box already carries the scale of the fingers' last movement, and an origin taken from it
-    // would move with every movement and carry the text away from under them.
-    const frame = surface.getBoundingClientRect()
-    const left = frame.left + surface.clientLeft + layer.offsetLeft - surface.scrollLeft
-    const top = frame.top + surface.clientTop + layer.offsetTop - surface.scrollTop
-    layer.style.transformOrigin = `${around.x - left}px ${around.y - top}px`
-    layer.style.transform = `scale(${factor})`
-  }
-
-  /** The scale the fingers have reached, as a factor of the zoom the pinch began at. */
-  const pinchFactor = (held: { zoom: number; spread: number }): number => {
-    const [first, second] = [...pointers.current.values()]
-    if (first === undefined || second === undefined || held.spread === 0) return 1
-    const spread = Math.hypot(first.x - second.x, first.y - second.y)
-    const from = ZOOM_STEPS[held.zoom] ?? 1
-    const lowest = ZOOM_STEPS[0]
-    const highest = ZOOM_STEPS[ZOOM_STEPS.length - 1] ?? from
-    const reached = Math.min(highest, Math.max(lowest, (from * spread) / held.spread))
-    return reached / from
-  }
-
-  /** Ends the drag in progress, sending nothing: its part not sent is dropped. */
-  const dropDrag = () => {
-    dragging.current = null
-    drawDrag(AT_REST)
-  }
-
-  /**
-   * Sends the whole cells a drag has crossed, and draws the screen at its new place before the next
-   * paint, so the screen and the drag's part on its own layer never show out of step. Drawing it may
-   * draw a change of the view that was waiting, whose effects end or begin again the drag, so a
-   * handler calls this last, once the drag and its part are stored.
-   */
-  const sendDragged = (cells: Cells) => {
-    if (cells.across === 0 && cells.down === 0) return
-    flushSync(() => {
-      onPan(cells)
-    })
-  }
-
-  // Every change of the view a gesture was made in ends it here, at the change itself: another
-  // opening, another mode, or the view's end. A change that comes back to where it was is a change
-  // too. The fingers still down leave the gesture, so what they do until they lift neither moves
-  // the window nor reaches the program.
-  useLayoutEffect(() => {
-    pointers.current.clear()
-    start.current = null
-    dragging.current = null
-    turning.current = null
-    pinching.current = null
-    const layer = dragLayer.current
-    if (layer !== null) {
-      layer.style.transform = ''
-      layer.style.transformOrigin = ''
-    }
-  }, [openingKey, mode, ended])
-  // A new cell size: a drag begins again from where the finger is, and its part not sent is dropped.
-  const cellWidth = cell?.width
-  const cellHeight = cell?.height
-  useLayoutEffect(() => {
-    const held = dragging.current
-    if (held !== null) {
-      dragging.current =
-        cellWidth === undefined || cellHeight === undefined
-          ? null
-          : restartDrag(held, { width: cellWidth, height: cellHeight })
-    }
-    const layer = dragLayer.current
-    if (layer !== null) layer.style.transform = ''
-  }, [cellWidth, cellHeight])
-  // A new cell size, or the program starting or stopping to read the wheel: a drag turning its wheel
-  // counts again from where the finger is, and the part of a row it had is dropped.
-  useLayoutEffect(() => {
-    const held = turning.current
-    if (held !== null) turning.current = { ...held, origin: held.last.y, counted: 0 }
-  }, [cellWidth, cellHeight, programWheel])
-
-  /** Takes the gesture's origin again from the fingers that are still down. */
-  const rebase = () => {
-    const points = [...pointers.current.values()]
-    const first = points[0]
-    if (!first) {
-      start.current = null
-      return
-    }
-    start.current = {
-      x: first.x,
-      y: first.y,
-      spread:
-        points.length >= 2 && points[1]
-          ? Math.hypot(first.x - points[1].x, first.y - points[1].y)
-          : 0
-    }
-  }
-
-  /** A finger the browser took away: it ends what it was doing and sends nothing. */
-  const forget = (pointer: number) => {
-    if (!pointers.current.delete(pointer)) return
-    rebase()
-    if (dragging.current?.pointer === pointer) dropDrag()
-    if (turning.current?.pointer === pointer) turning.current = null
-    if (pinching.current !== null && pointers.current.size < 2) {
-      // A pinch the browser ended changes nothing.
-      pinching.current = null
-      drawPinch(1, null)
-    }
-  }
-
-  const palette = screen?.palette
-  const gridName = useId()
-  return (
-    <div
-      className="m-terminal"
-      ref={surfaceRef}
-      data-mode={mode}
-      data-testid="mobile-terminal"
-      aria-busy={busy}
-      style={
-        {
-          '--zoom': ZOOM_STEPS[zoom] ?? 1,
-          ...(palette
-            ? {
-                background: `rgb(${palette.background.red}, ${palette.background.green}, ${palette.background.blue})`
-              }
-            : {}),
-          // In view mode the text is not selectable, so a press or a long press starts no selection.
-          ...(mode === 'view' ? { userSelect: 'none', WebkitUserSelect: 'none' } : {})
-        } as React.CSSProperties
-      }
-      onPointerDown={(event) => {
-        // In view mode the press is the view's: the browser neither starts a selection nor drags
-        // away text selected before, which would take the pointer from the drag.
-        if (mode === 'view') event.preventDefault()
-        event.currentTarget.setPointerCapture(event.pointerId)
-        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-        rebase()
-        // One finger in view mode drags the window, and one in control mode turns the program's
-        // wheel; a second one ends either and pinches.
-        const at = { x: event.clientX, y: event.clientY }
-        if (pointers.current.size === 1 && draggable && cell !== null) {
-          dragging.current = { pointer: event.pointerId, drag: beginDrag(at), cell, last: at }
-        } else if (pointers.current.size === 1 && mode === 'control' && controlling) {
-          turning.current = { pointer: event.pointerId, origin: at.y, counted: 0, last: at }
-        } else {
-          if (dragging.current !== null) dropDrag()
-          turning.current = null
-          if (pointers.current.size === 2) {
-            pinching.current = { zoom, spread: start.current?.spread ?? 0 }
-          }
-        }
-      }}
-      onPointerMove={(event) => {
-        if (!pointers.current.has(event.pointerId)) return
-        pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-        const pinch = pinching.current
-        if (pinch !== null) {
-          const [first, second] = [...pointers.current.values()]
-          drawPinch(
-            pinchFactor(pinch),
-            first !== undefined && second !== undefined
-              ? { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 }
-              : null
-          )
-          return
-        }
-        const turned = turning.current
-        if (turned !== null && turned.pointer === event.pointerId) {
-          // A turn for each row the finger has crossed since the last, sent at the session's cell
-          // under the finger now. Rows it crosses where no cell of the live screen is are dropped.
-          const at = { x: event.clientX, y: event.clientY }
-          const rows = cell === null ? turned.counted : dragRows(turned.origin, at.y, cell.height)
-          turning.current = { ...turned, counted: rows, last: at }
-          const turns = heldTurns(rows - turned.counted)
-          const surface = surfaceRef.current
-          const grid = probeRef.current?.parentElement
-          if (turns === 0 || programWheel !== 'reaches' || screen === null || cell === null) return
-          if (surface == null || grid == null) return
-          const under = cellUnder(at, grid, surface, screen, cell)
-          if (under !== null) onProgramWheel(under, turns)
-          return
-        }
-        const held = dragging.current
-        if (held === null || held.pointer !== event.pointerId) return
-        const room = roomNow()
-        if (room === null) return
-        const at = { x: event.clientX, y: event.clientY }
-        const element = event.currentTarget
-        const step = dragTo(held.drag, at, held.cell, room, {
-          width: element.clientWidth,
-          height: element.clientHeight
-        })
-        dragging.current = { ...held, drag: step.drag, last: at }
-        drawDrag(step.offset)
-        sendDragged(step.send)
-      }}
-      onPointerUp={(event) => {
-        if (!pointers.current.has(event.pointerId)) return
-        const pinch = pinching.current
-        // A pinch ends on the zoom step nearest where the fingers left the text.
-        const target = pinch === null ? null : nearestZoom((ZOOM_STEPS[pinch.zoom] ?? 1) * pinchFactor(pinch))
-        pointers.current.delete(event.pointerId)
-        // A finger leaving changes what the gesture is measured from, so the origin is taken
-        // again from the fingers still down. Keeping the old one makes the next gesture jump by
-        // whatever the lifted finger had travelled.
-        rebase()
-        const held = dragging.current
-        if (held?.pointer === event.pointerId) {
-          // A lifted finger sends only the cells rounding adds.
-          dropDrag()
-          const room = roomNow()
-          if (room === null) return
-          sendDragged(releaseDrag(held.drag, { x: event.clientX, y: event.clientY }, held.cell, room))
-          return
-        }
-        // A finger turning the program's wheel sends nothing more as it lifts: a part of a row is no
-        // turn, so a tap sends nothing.
-        if (turning.current?.pointer === event.pointerId) turning.current = null
-        if (pinch !== null) {
-          pinching.current = null
-          drawPinch(1, null)
-          // The nearest step decides, which is also what keeps an unsteady two-finger touch from
-          // changing anything: it ends nearer the step it began at than any other.
-          if (target !== null && target !== pinch.zoom) onZoom(target - pinch.zoom)
-        }
-      }}
-      onPointerCancel={(event) => {
-        forget(event.pointerId)
-      }}
-      onDragStart={(event) => {
-        if (mode === 'view') event.preventDefault()
-      }}
-      onLostPointerCapture={(event) => {
-        forget(event.pointerId)
-      }}
-    >
-      <div ref={dragLayer}>
-        <pre
-          className="m-terminal-grid"
-          data-terminal-grid={gridName}
-          style={{
-            transform: `translate(${-shift.across * (cell?.width ?? 0)}px, ${
-              -shift.down * (cell?.height ?? 0)
-            }px)`
-          }}
-        >
-          <span
-            ref={probeRef}
-            aria-hidden="true"
-            style={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none' }}
-          >
-            {'M'.repeat(PROBE_CELLS)}
-          </span>
-          {/* Selected text takes the session's selection colours, as it does on the desktop. */}
-          {palette ? <style data-terminal-selection="">{selectionRule(gridName, palette)}</style> : null}
-          {screen && palette
-            ? screen.lines.map((line, index) => (
-                <span key={`${index}-${line.row}`} data-testid="mobile-terminal-line">
-                  {stretchesOf(line).map((stretch) =>
-                    stretch.piece === null ? (
-                      <span key={stretch.column}>{stretch.text}</span>
-                    ) : (
-                      // A box of exactly the piece's cells that cuts what it holds at its edges, so
-                      // no glyph, an italic one's overhang included, reaches the cells beside it.
-                      <span
-                        key={stretch.column}
-                        data-cells={stretch.piece.cells}
-                        style={{
-                          ...styleOf(stretch.piece.rendition, palette),
-                          display: 'inline-block',
-                          width: `${stretch.text.length}ch`,
-                          overflow: 'hidden',
-                          verticalAlign: 'top'
-                        }}
-                      >
-                        {stretch.text}
-                      </span>
-                    )
-                  )}
-                  {'\n'}
-                </span>
-              ))
-            : null}
-        </pre>
-      </div>
-    </div>
-  )
-}
-
-/**
- * One document node, as the phone shows it.
- *
- * A phone shows less than a desktop window does, and what it shows is the node's own words rather
- * than a rendering of every kind it could be. Each kind names itself, so a node this build does
- * not draw fully is still a node the person can see is there.
- */
-function readNode(item: ConversationItem, index: number): ReadNode {
-  if (item.source === 'entry') {
-    const { entry } = item
-    return {
-      id: item.id,
-      role: entryLabel(entry.kind),
-      kind: entry.kind,
-      text: entry.text,
-      markdown: entry.kind === 'message'
-    }
-  }
-  const outer = item.node as { id?: string; body?: Record<string, unknown> }
-  const body = outer.body ?? {}
-  // Only a string is text. A field that is not one is a node shape this build does not draw, and
-  // showing "[object Object]" to a person would be worse than showing the kind alone.
-  const text = (name: string): string => (typeof body[name] === 'string' ? body[name] : '')
-  const kind = text('kind') || 'node'
-  const id = outer.id ?? String(index)
-  const read = (role: string, shown: string, markdown?: true): ReadNode => ({
-    id,
-    role,
-    kind,
-    text: shown,
-    markdown
-  })
-  switch (kind) {
-    case 'message':
-      return read(text('author') || nodeKindLabel(kind), text('text'))
-    case 'markdown':
-      return read(nodeKindLabel(kind), text('source'), true)
-    case 'tool': {
-      const summary = text('summary')
-      return read(
-        `${nodeKindLabel(kind)} · ${text('name')}`,
-        summary ? `${text('outcome')} · ${summary}` : text('outcome')
-      )
-    }
-    case 'diff': {
-      const files = (body['files'] as { path?: string; added?: number; removed?: number }[]) ?? []
-      return {
-        ...read(
-          nodeKindLabel(kind),
-          files.map((file) => `${file.path ?? ''} +${file.added ?? 0} −${file.removed ?? 0}`).join(', ')
-        ),
-        technical: true
-      }
-    }
-    case 'approval_ref':
-      return read(nodeKindLabel(kind), 'A decision is waiting in the inbox.')
-    case 'action_group':
-      return read(nodeKindLabel(kind), text('label'))
-    default:
-      // A kind this build does not draw fully is still named, in words: its identifier is data.
-      return read(nodeKindLabel(kind), '')
-  }
 }
