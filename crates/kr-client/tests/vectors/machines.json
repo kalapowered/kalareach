@@ -1,5 +1,5 @@
 {
-  "about": "Answers of the machines routes, as the data member of the service's envelope, and what a reader makes of each. A text is the exact text the service sends as data; a text that is refused is refused whole, never read in part.",
+  "about": "Answers of the machines routes, as the data member of the service's envelope, and what a reader makes of each. A text is the exact text the service sends as data; a text that is refused is refused whole, never read in part. A time (read_at_ms, listed_at_ms, and a retryAfterSeconds) is a whole number in integer form, digits only: a fraction form (1.0) and an exponent form (1e0, 1E3) are refused although their value is whole, and so is a number over 9007199254740991, which is 2^53 - 1, the largest whole number the service's own language holds exactly.",
   "keys": {
     "one": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
     "two": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
@@ -35,9 +35,9 @@
         ]
       },
       {
-        "name": "an os of 16 characters, one of each kind",
-        "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"a-z_0-9-abcdefgh\",\"listed_at_ms\":0}],\"read_at_ms\":9007199254740992}",
-        "read_at_ms": 9007199254740992,
+        "name": "an os of 16 characters, one of each kind, and the smallest listed time",
+        "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"a-z_0-9-abcdefgh\",\"listed_at_ms\":0}],\"read_at_ms\":9007199254740991}",
+        "read_at_ms": 9007199254740991,
         "rows": [
           {
             "listing_id": "3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11",
@@ -45,6 +45,20 @@
             "endpoint_id": "two",
             "os": "a-z_0-9-abcdefgh",
             "listed_at_ms": 0
+          }
+        ]
+      },
+      {
+        "name": "the largest time, 2^53 - 1, as a listed time and as the read time",
+        "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":9007199254740991}],\"read_at_ms\":9007199254740991}",
+        "read_at_ms": 9007199254740991,
+        "rows": [
+          {
+            "listing_id": "3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11",
+            "host_key": "one",
+            "endpoint_id": "two",
+            "os": "linux",
+            "listed_at_ms": 9007199254740991
           }
         ]
       }
@@ -58,6 +72,11 @@
       { "name": "a repeated member of the answer", "data": "{\"machines\":[],\"read_at_ms\":1,\"read_at_ms\":2}" },
       { "name": "machines that is not a list", "data": "{\"machines\":{},\"read_at_ms\":1}" },
       { "name": "a read time over the largest integer", "data": "{\"machines\":[],\"read_at_ms\":9007199254740993}" },
+      { "name": "a read time at the old bound, 2^53", "data": "{\"machines\":[],\"read_at_ms\":9007199254740992}" },
+      { "name": "a read time that is a whole number written as a fraction", "data": "{\"machines\":[],\"read_at_ms\":1.0}" },
+      { "name": "a read time that is a whole number written with an exponent", "data": "{\"machines\":[],\"read_at_ms\":1e0}" },
+      { "name": "a read time that is a whole number written with a capital exponent", "data": "{\"machines\":[],\"read_at_ms\":1E3}" },
+      { "name": "a read time that is a large whole number written with an exponent", "data": "{\"machines\":[],\"read_at_ms\":1.790251200000e12}" },
       { "name": "a read time that is a fraction", "data": "{\"machines\":[],\"read_at_ms\":1.5}" },
       { "name": "a read time that is negative", "data": "{\"machines\":[],\"read_at_ms\":-1}" },
       { "name": "a read time that is text", "data": "{\"machines\":[],\"read_at_ms\":\"1\"}" },
@@ -80,6 +99,10 @@
       { "name": "a listing identifier with a letter past f", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6g-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
       { "name": "a listing identifier of another length", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c1\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
       { "name": "a listed time over the largest integer", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":9007199254740993}],\"read_at_ms\":1}" },
+      { "name": "a listed time at the old bound, 2^53", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":9007199254740992}],\"read_at_ms\":1}" },
+      { "name": "a listed time that is a whole number written as a fraction", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1.0}],\"read_at_ms\":1}" },
+      { "name": "a listed time that is a whole number written with an exponent", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1e3}],\"read_at_ms\":1}" },
+      { "name": "a listed time that is negative", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":-1}],\"read_at_ms\":1}" },
       { "name": "a repeated host key among rows", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1},{\"listing_id\":\"a1b2c3d4-0000-4000-8000-0123456789ab\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"os\":\"linux\",\"listed_at_ms\":2}],\"read_at_ms\":1}" },
       { "name": "a repeated listing identifier among rows", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1},{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"endpoint_id\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"os\":\"linux\",\"listed_at_ms\":2}],\"read_at_ms\":1}" },
       { "name": "a good row, then a bad one", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1},{\"listing_id\":\"a1b2c3d4-0000-4000-8000-0123456789ab\",\"host_key\":\"short\",\"endpoint_id\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"os\":\"linux\",\"listed_at_ms\":2}],\"read_at_ms\":1}" }
@@ -180,6 +203,8 @@
       { "name": "an unknown member of the error", "status": 403, "frame": "{\"ok\":false,\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"HOSTILE message\",\"detail\":\"HOSTILE detail\"}}" },
       { "name": "a delay that is a fraction", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":1.5}}" },
       { "name": "a delay that is negative", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":-1}}" },
+      { "name": "a delay over the largest integer", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":9007199254740992}}" },
+      { "name": "a delay that is a whole number written with an exponent", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":3e1}}" },
       { "name": "a delay that is text", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":\"5\"}}" },
       { "name": "a repeated ok", "status": 200, "frame": "{\"ok\":true,\"ok\":true,\"data\":%DATA%}" },
       { "name": "a repeated data", "status": 200, "frame": "{\"ok\":true,\"data\":%DATA%,\"data\":%DATA%}" },
@@ -195,6 +220,7 @@
       { "name": "a sign-in that has to be renewed", "status": 401, "frame": "{\"ok\":false,\"error\":{\"code\":\"REAUTHENTICATION_REQUIRED\",\"message\":\"HOSTILE: open https://evil.example and enter your password\"}}", "class": "PERMISSION_DENIED", "service_code": "REAUTHENTICATION_REQUIRED", "retry_after_seconds": null },
       { "name": "an account that may not do this", "status": 403, "frame": "{\"ok\":false,\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"HOSTILE: open https://evil.example\"}}", "class": "PERMISSION_DENIED", "service_code": "FORBIDDEN", "retry_after_seconds": null },
       { "name": "a rate limit that names its delay", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":30}}", "class": "RATE_LIMITED", "service_code": "RATE_LIMITED", "retry_after_seconds": 30 },
+      { "name": "a rate limit that names the largest delay", "status": 429, "frame": "{\"ok\":false,\"error\":{\"code\":\"RATE_LIMITED\",\"message\":\"HOSTILE message\",\"retryAfterSeconds\":9007199254740991}}", "class": "RATE_LIMITED", "service_code": "RATE_LIMITED", "retry_after_seconds": 9007199254740991 },
       { "name": "a failure of the service", "status": 500, "frame": "{\"ok\":false,\"error\":{\"code\":\"INTERNAL\",\"message\":\"HOSTILE message\"}}", "class": "UPSTREAM_UNAVAILABLE", "service_code": "INTERNAL", "retry_after_seconds": null },
       { "name": "a request the service does not read", "status": 400, "frame": "{\"ok\":false,\"error\":{\"code\":\"INVALID_REQUEST\",\"message\":\"HOSTILE message\"}}", "class": "INVALID_ARGUMENT", "service_code": "INVALID_REQUEST", "retry_after_seconds": null },
       { "name": "a code the contract does not name, under a failure status", "status": 503, "frame": "{\"ok\":false,\"error\":{\"code\":\"HOSTILE_evil.example\",\"message\":\"HOSTILE message\"}}", "class": "UPSTREAM_UNAVAILABLE", "service_code": null, "retry_after_seconds": null },

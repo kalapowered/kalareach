@@ -55,9 +55,10 @@ pub const PUBLISH_DOMAIN: &str = "kr-relay-machine-publish/1";
 /// The most entries an account lists.
 pub const MAX_MACHINES: usize = 32;
 
-/// The largest time an answer carries, in milliseconds: the largest integer a number of the
-/// service's own language holds exactly.
-const MAX_TIME_MS: u64 = 1 << 53;
+/// The largest whole number an answer carries (a time in milliseconds, a delay in seconds): 2^53 - 1,
+/// the largest integer a number of the service's own language holds exactly. 2^53 is not safe: it
+/// and 2^53 + 1 read back there as the same number.
+const MAX_WHOLE: u64 = (1 << 53) - 1;
 
 /// The most characters an `os` has.
 const MAX_OS: usize = 16;
@@ -259,9 +260,11 @@ fn key_of(value: &Value, rule: &'static str) -> Result<[u8; 32]> {
     Ok(bytes)
 }
 
-/// A whole number of at most 2^53.
+/// A whole number in integer form of at most [`MAX_WHOLE`]: digits only. A number written with a
+/// fraction or an exponent is refused though its value is whole (`1.0`, `1e0`), because the service
+/// writes none, and so is a negative one.
 fn whole_of(value: &Value) -> Option<u64> {
-    value.as_u64().filter(|number| *number <= MAX_TIME_MS)
+    value.as_u64().filter(|number| *number <= MAX_WHOLE)
 }
 
 /// A time in milliseconds.
