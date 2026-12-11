@@ -848,6 +848,37 @@ describe('where the row keeps its place', () => {
     ])
   })
 
+  /** A recorded reading for an editor that is not verified, with the input and the reason changed. */
+  function unverified(input: string, reason: string): LaunchSurfaceReading {
+    const changed = reading('free_no_fence', 2) as unknown as { surface: { input: string; editor: { reason: string } } }
+    changed.surface.input = input
+    changed.surface.editor.reason = reason
+    return changed as unknown as LaunchSurfaceReading
+  }
+
+  // The computer's window or another device holds the input and its prompt is not verified: this phone may take the input,
+  // and the take brings the fence, so the place stays for the reasons that a take cures.
+  for (const reason of ['no_fence', 'reader_pending', 'changed_since_fence']) {
+    it(`keeps them where the computer holds the input and the prompt is not verified: ${reason}`, () => {
+      expect(kept({ reading: unverified('held_elsewhere', reason) })?.map((offer) => offer.label)).toEqual([
+        'Claude Code',
+        'Codex CLI'
+      ])
+    })
+  }
+
+  it('keeps nothing where the computer holds the input and text stands on the prompt, whose take brings no row', () => {
+    expect(kept({ reading: unverified('held_elsewhere', 'buffer_not_empty') })).toBeNull()
+    // Nor where it is this phone that holds the input.
+    expect(kept({ reading: unverified('held_here', 'buffer_not_empty') })).toBeNull()
+  })
+
+  it('keeps nothing where the computer holds the input and the prompt is not verified for another reason, or the input is withheld', () => {
+    expect(kept({ reading: unverified('held_elsewhere', 'not_at_prompt') })).toBeNull()
+    expect(kept({ reading: unverified('held_elsewhere', 'launch_in_progress') })).toBeNull()
+    expect(kept({ reading: unverified('withheld', 'no_fence') })).toBeNull()
+  })
+
   it('keeps nothing where control cannot come to this phone, or the prompt is not one a row is drawn at', () => {
     expect(kept({ holdsRight: false })).toBeNull()
     expect(kept({ terminal: false })).toBeNull()

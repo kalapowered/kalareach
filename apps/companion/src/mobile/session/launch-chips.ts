@@ -78,10 +78,13 @@ export interface PlaceConditions {
  * The row follows control wherever this phone can take it by its rights: where the host offers agents,
  * this device holds the right, and the reading says that nobody holds the input (no fence stands before
  * control, and control makes the prompt one a launch can be installed at), that the computer's window or
- * another device holds it and this phone may take it, that this phone holds it, or that this phone holds
+ * another device holds it and this phone may take it (with a verified prompt, or with one that is not
+ * verified because no fence stands, the reader is in the middle of an editing step, or the prompt changed
+ * since it was last checked: the take brings the fence), that this phone holds it, or that this phone holds
  * it and the reader has not proved the fence yet. It has no place where control cannot come to this phone
- * (no right, the input withheld, the session ended, a launch in flight, or no terminal view). The place has
- * the row's own height, so the foot keeps its height through a take, a takeover and the fence's exchange.
+ * (no right, the input withheld, the session ended, a launch in flight, or no terminal view), nor where text
+ * stands on the prompt or the shell is at no prompt (no row comes after a take there). The place has the
+ * row's own height, so the foot keeps its height through a take, a takeover and the fence's exchange.
  */
 export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceConditions): LaunchOffers | null {
   if (!terminal || !holdsRight || inFlight || reading === null) return null
@@ -99,7 +102,15 @@ export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceCon
     // This phone holds the input and the reader has not proved the fence yet: the take is made and the row is on its way.
     (drawn.kind === 'unverified' &&
       surface.input === 'held_here' &&
-      (drawn.reason === 'no_fence' || drawn.reason === 'reader_pending'))
+      (drawn.reason === 'no_fence' || drawn.reason === 'reader_pending')) ||
+    // The computer's window or another device holds the input and the prompt is not verified, for a reason that a
+    // take and the reader's next step cure: the take brings the fence and the row follows. Not text on the prompt
+    // (`buffer_not_empty`): no row comes after that.
+    (drawn.kind === 'unverified' &&
+      surface.input === 'held_elsewhere' &&
+      (drawn.reason === 'no_fence' ||
+        drawn.reason === 'reader_pending' ||
+        drawn.reason === 'changed_since_fence'))
   return follows && surface.offers.length > 0 ? surface.offers : null
 }
 
