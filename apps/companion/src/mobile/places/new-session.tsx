@@ -22,7 +22,7 @@ import type { SessionCreateParams } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
 import { Banner, Button, Sheet, Switch } from '../../components/ui'
-import { cameThroughBoundary, failureMessage } from '../../host/port'
+import { FAILED_WORDS, cameThroughBoundary, failureMessage } from '../../host/port'
 import { directoryName } from '../../model/describe'
 import { answeredState, leavesOutcomeUnknown, outcomeMessage } from '../../model/receipts'
 import { ask } from '../model/call'
@@ -396,9 +396,12 @@ export function NewSessionSheet({
           terminal: null
         }
         const answer = await ask(() => {
-          // The request leaves with the call, and not before: a throw while its parameters were made left nothing.
+          // The request leaves with the call, and not before: the mark is set where the call is made, once
+          // it has returned its promise. A throw on the way to it (while the parameters were made, or in
+          // the code that stands before the host) left nothing.
+          const answering = port.sessionCreate(params, {})
           sent = true
-          return port.sessionCreate(params, {})
+          return answering
         })
         const created = answer.value?.session ?? null
         const state = answeredState(answer)
@@ -427,6 +430,10 @@ export function NewSessionSheet({
         // its error has to say whether it is the computer's own answer and whether the request had left
         // the phone.
         if (sent && !(cameThroughBoundary(error) && !leavesOutcomeUnknown(error))) return { kind: 'unknown' }
+        // Nothing was sent, and the failure is not the boundary's: a throw of the page's own code (a read
+        // that holds nothing, parameters that could not be made). The sheet says it in its own words, and
+        // never in an engine's.
+        if (!sent && !cameThroughBoundary(error)) return { kind: 'failed', words: FAILED_WORDS }
         return { kind: 'failed', words: failureMessage(error) }
       }
     }

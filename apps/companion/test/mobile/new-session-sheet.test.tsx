@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider, useApp } from '../../src/app/state'
 import { FakeHostError, fakeHost } from '../../src/host/fake'
-import type { HostPort, HostRow } from '../../src/host/port'
+import { FAILED_WORDS, type HostPort, type HostRow } from '../../src/host/port'
 import {
   ANSWER_BOUND_MS,
   MOST_FOLDERS,
@@ -638,6 +638,40 @@ describe('the sheet that starts a session from the phone', () => {
     expect(dialog).toHaveAttribute('data-open', 'true')
     expect(said(NOT_KNOWN)).toHaveLength(0)
     expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('says its own words, and none of the engine’s, where its own code throws before the call', async () => {
+    const { port, controls } = fakeHost()
+    let empty = false
+    place({ ...port, hostInfo: () => (empty ? Promise.resolve(null as never) : port.hostInfo()) })
+    const dialog = await openSheet()
+    empty = true
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    const words = banner.parentElement?.textContent ?? ''
+    expect(words).toContain(FAILED_WORDS)
+    expect(words, 'no word of the engine’s').not.toMatch(/null|undefined|TypeError|Cannot/)
+    expect(controls.sessionCreates).toHaveLength(0)
+  })
+
+  it('has sent nothing where the port’s own call throws before it returns a promise: the sheet stays, and Start is ready again', async () => {
+    const { port } = fakeHost()
+    let calls = 0
+    place({
+      ...port,
+      sessionCreate: () => {
+        calls += 1
+        throw new Error('the port threw')
+      }
+    })
+    const dialog = await openSheet()
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const banner = await within(dialog).findByText(NOT_STARTED)
+    expect(banner.parentElement?.textContent).toContain(FAILED_WORDS)
+    expect(within(dialog).getByRole('button', START)).toBeEnabled()
+    expect(dialog).toHaveAttribute('data-open', 'true')
+    expect(said(NOT_KNOWN), 'not an outcome that is not known').toHaveLength(0)
+    expect(calls).toBe(1)
   })
 
   it('stops waiting 20 seconds after the press: the outcome is not known, and a late answer is only said', async () => {

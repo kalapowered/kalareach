@@ -3760,8 +3760,11 @@ export function failureWords(value: unknown): string {
   const own = failure !== null ? failure.message : value instanceof Error ? value.message : ''
   const codeFirst = failure === null ? '' : `${failure.code}: `
   const words = codeFirst !== '' && own.startsWith(codeFirst) ? own.slice(codeFirst.length) : own
-  return words.trim().length > 0 ? words : 'That did not work. Try again.'
+  return words.trim().length > 0 ? words : FAILED_WORDS
 }
+
+/** What is said of a failure that has no words of its own, and where a sheet shows none of an engine's. */
+export const FAILED_WORDS = 'That did not work. Try again.'
 
 /** The protocol code of a failure, or null when it did not carry one. */
 export function failureCode(value: unknown): string | null {
