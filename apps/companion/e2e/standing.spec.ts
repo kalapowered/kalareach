@@ -445,7 +445,11 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     page
   }) => {
     const release = await refusedWithAHeldSend(page, NARROW)
-    await expect(page.getByRole('button', { name: '1 more, notices' })).toBeVisible()
+    // The notices have no room, so they are inert and not drawn: the control that opens the stack stands in the page and is
+    // hidden, and a role query finds it only where it includes hidden content.
+    const opens = page.getByRole('button', { name: '1 more, notices', includeHidden: true })
+    await expect(opens).toHaveCount(1)
+    await expect(opens).toBeHidden()
     const stands = await bannerStackStands(page)
     console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(stands)}`)
     const said = `the boxes in px: ${JSON.stringify(stands)}`
