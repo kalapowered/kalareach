@@ -1849,6 +1849,12 @@
   opacity: 0.55;
 }
 
+/* The line of a remove that did not go takes the row's whole width, beneath Remove. */
+.paired-hosts .divided-row > .remove-listed-failure {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
 /* ---- The owner's confirmations -------------------------------------------------------------- */
 
 .confirmations {

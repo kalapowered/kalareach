@@ -306,6 +306,11 @@ export function MobileHosts({
         className="pl-card"
         data-status={status?.kind ?? 'unknown'}
         data-in-use={host.in_use ? 'true' : undefined}
+        data-removing={
+          listing !== null && inAccount.removals.get(listing.reference) === 'removing'
+            ? 'true'
+            : undefined
+        }
       >
         <div className="pl-card-top">
           {host.in_use ? (

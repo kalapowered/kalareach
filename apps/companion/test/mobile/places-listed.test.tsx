@@ -267,6 +267,45 @@ describe('removing a listed computer from the account’s list', () => {
     expect((await screen.findByTestId('remove-listed-failure')).textContent).toBe('Could not remove it.')
     expect(screen.getByTestId('listed-card')).toBeInTheDocument()
   })
+
+  it('says nothing, and draws no card, when the fresh list no longer holds the row that did not go', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    controls.account.holdRemoval()
+    const user = await opened(port)
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    // The service no longer lists it by the time the list is read again.
+    controls.account.setMachines(listing([]))
+    act(() => {
+      controls.account.answerRemoval(0, { state: 'failed' })
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+  })
+
+  it('dims a paired card while its remove is out, and says it did not go when the row still stands', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OF_STUDIO]))
+    controls.account.holdRemoval()
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('computer-details-toggle'))
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    const card = screen.getByTestId('computer-details').closest('li')
+    expect(card?.getAttribute('data-removing')).toBe('true')
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+    act(() => {
+      controls.account.answerRemoval(0, { state: 'failed' })
+    })
+    const line = await screen.findByTestId('remove-listed-failure')
+    expect(line.textContent).toBe('Could not remove it.')
+    expect(within(screen.getByTestId('computer-details')).getByTestId('remove-listed')).toBeInTheDocument()
+    expect(card?.getAttribute('data-removing')).toBeNull()
+  })
 })
 
 describe('no listed row reaches pairing, a grant, a connection or an owner action', () => {

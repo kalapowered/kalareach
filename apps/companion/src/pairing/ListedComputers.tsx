@@ -20,7 +20,6 @@ import { useListedComputers } from '../components/useListedComputers'
 import {
   LISTED_IN_ACCOUNT,
   LISTED_READ_FAILED,
-  LISTED_REMOVE_FAILED,
   listedOn,
   listedRowWords
 } from '../model/account'
@@ -82,11 +81,6 @@ export function ListedComputers({
                     {day}
                   </p>
                 )}
-                {removal === 'failed' ? (
-                  <p role="alert" className="small danger-text" data-testid="remove-listed-failure">
-                    {LISTED_REMOVE_FAILED}
-                  </p>
-                ) : null}
               </div>
               <RemoveListed computer={row} listed={listed} device="computer" onGone={onGone} />
             </li>

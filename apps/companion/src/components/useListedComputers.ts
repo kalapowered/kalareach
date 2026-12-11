@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { follow, type HostPort } from '../host/port'
 import type { ListedComputer, MachinesView, RemovalView } from '../model/account'
 
-/** What one row's remove stands at: asked and not answered, or answered with a failure. */
+/** What one row's remove stands at: not yet settled, or not done and the row still listed. */
 export type Removal = 'removing' | 'failed'
 
 /** The account's computers, and the one act on them. */
@@ -26,11 +26,15 @@ export interface ListedHandle {
   readonly read: MachinesView | null
   /** Whether the list is being read for a signed-in account. */
   readonly loading: boolean
-  /** Each row's remove that is in flight or failed, by the row's reference. */
+  /**
+   * Each row's remove that is in flight, or that did not go and whose row the list still holds, by
+   * the row's reference.
+   */
   readonly removals: ReadonlyMap<string, Removal>
   /**
-   * Asks the backend to remove the row `reference` names. Answers whether the row is gone. A row
-   * that did not go stays, and says why in `removals`.
+   * Asks the backend to remove the row `reference` names. Answers whether the service took it. After
+   * any other end the list is read again, and the row stays as it was while that read is out; if
+   * the fresh list still holds the row, `removals` marks it failed.
    */
   readonly remove: (reference: string) => Promise<boolean>
   /** Forgets what was read and reads again, for a read that could not be done. */
@@ -52,6 +56,19 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
   const [removals, setRemovals] = useState<ReadonlyMap<string, Removal>>(new Map())
   const current = useRef<string | null>(null)
   const reads = useRef(0)
+  // The rows whose remove ended without the row going, and whose fresh read has not yet answered.
+  const checking = useRef(new Set<string>())
+
+  // A sign-in that really changed leaves nothing of the old one: no row waits on a read, and no
+  // line of an old row stays.
+  const follows = useCallback((next: string | null): void => {
+    if (next !== current.current) {
+      checking.current.clear()
+      setRemovals(new Map())
+    }
+    current.current = next
+    setGeneration(next)
+  }, [])
 
   // Where the device stands is read once the listener is registered, so no change falls between the
   // two, and a change heard before the read answers is the newer one.
@@ -61,17 +78,30 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
         (listener) => port.onAccount(listener),
         () => port.accountStatus(),
         (view) => {
-          const next = view.state === 'signed_in' ? view.generation : null
-          current.current = next
-          setGeneration(next)
+          follows(view.state === 'signed_in' ? view.generation : null)
         },
         () => {
-          current.current = null
-          setGeneration(null)
+          follows(null)
         }
       ),
-    [port]
+    [port, follows]
   )
+
+  // A read that answers settles the rows that waited on it: a row the fresh list still holds under
+  // its reference did not go, so it says so; a row that is not in it needs nothing said.
+  const settle = useCallback((standing: ReadonlySet<string>): void => {
+    if (checking.current.size === 0) return
+    const waited = [...checking.current]
+    checking.current.clear()
+    setRemovals((held) => {
+      const copy = new Map(held)
+      for (const reference of waited) {
+        if (standing.has(reference)) copy.set(reference, 'failed')
+        else copy.delete(reference)
+      }
+      return copy
+    })
+  }, [])
 
   const read = useCallback(() => {
     const asked = current.current
@@ -82,8 +112,12 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
     const mine = reads.current
     const keep = (view: MachinesView): void => {
       if (asked !== current.current || mine !== reads.current) return
-      if (view.state === 'listed' && view.generation !== asked) return
+      if (view.state === 'listed' && view.generation !== asked) {
+        settle(new Set())
+        return
+      }
       setKept({ generation: asked, view })
+      settle(new Set(view.state === 'listed' ? view.rows.map((row) => row.reference) : []))
     }
     port
       .accountMachines()
@@ -91,7 +125,7 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
       .catch(() => {
         keep({ state: 'could_not_read' })
       })
-  }, [port])
+  }, [port, settle])
 
   useEffect(() => {
     if (generation !== null) read()
@@ -108,21 +142,21 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
 
   const remove = useCallback(
     async (reference: string): Promise<boolean> => {
+      const at = current.current
+      checking.current.delete(reference)
       mark(reference, 'removing')
-      let answer: RemovalView
+      let answer: RemovalView | null
       try {
         answer = await port.accountMachineRemove(reference)
       } catch {
-        mark(reference, 'failed')
-        return false
+        answer = null
       }
-      if (answer.state === 'failed') {
-        mark(reference, 'failed')
-        return false
-      }
-      mark(reference, null)
-      if (answer.state === 'removed') {
+      // The sign-in changed while the remove was out: the fresh state shows, and no line of the old
+      // row is left for it.
+      if (at !== current.current) return false
+      if (answer?.state === 'removed') {
         // The service has taken it: the row goes now, and the read that follows says what stands.
+        mark(reference, null)
         setKept((held) =>
           held !== null && held.view.state === 'listed'
             ? {
@@ -134,10 +168,15 @@ export function useListedComputers(port: HostPort, pairings: string): ListedHand
               }
             : held
         )
+        read()
+        return true
       }
-      // Whatever else it came to, the list this page holds may be stale: it is read again.
+      // Every other end, a call that was rejected too, leaves the list this page holds in doubt: it
+      // is read again, and the row stays as it was while that read is out. The row then says it was
+      // not removed only if the fresh list still holds it.
+      checking.current.add(reference)
       read()
-      return answer.state === 'removed'
+      return false
     },
     [port, mark, read]
   )

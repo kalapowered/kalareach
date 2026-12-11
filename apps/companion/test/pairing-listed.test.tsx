@@ -222,3 +222,122 @@ describe('the computers the account lists, on a computer', () => {
     expect(screen.getByTestId('listed-host')).toBeInTheDocument()
   })
 })
+
+/**
+ * Starts the pairing screen with every read of the list held, answers the first with `rows`, and
+ * returns once the rows show. The next read, the one after a remove, stays held until a case answers it.
+ */
+async function startHeld(
+  controls: FakeHostControls,
+  port: HostPort,
+  rows: readonly ListedComputer[]
+): Promise<void> {
+  controls.account.setMachines(listing(rows))
+  controls.account.holdMachines()
+  start(controls, port)
+  await waitFor(() => {
+    expect(controls.account.machineReads).toBe(1)
+  })
+  act(() => {
+    controls.account.answerMachines(0, listing(rows))
+  })
+  await screen.findByTestId('listed-host')
+}
+
+/** Removes the one row through its question, and returns once the list is read again. */
+async function removeOnly(controls: FakeHostControls): Promise<void> {
+  const user = userEvent.setup()
+  await user.click(screen.getByTestId('remove-listed'))
+  await user.click(await screen.findByTestId('remove-listed-confirm'))
+  await waitFor(() => {
+    expect(controls.account.machineReads).toBe(2)
+  })
+}
+
+describe('what a computer says after a remove that did not go', () => {
+  it('keeps the row as it was while the list is read again, then says it when the row still stands', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'failed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    expect(screen.getByTestId('listed-host')).toHaveAttribute('data-removing', 'true')
+    expect(screen.getByTestId('remove-listed')).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+    act(() => {
+      controls.account.answerMachines(1, listing([OTHER]))
+    })
+    expect((await screen.findByTestId('remove-listed-failure')).textContent).toBe('Could not remove it.')
+    expect(screen.getByTestId('listed-host')).not.toHaveAttribute('data-removing')
+    expect(screen.getByTestId('remove-listed')).toHaveAttribute('aria-disabled', 'false')
+  })
+
+  it('says nothing and draws no row when the fresh list no longer holds it', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'failed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    act(() => {
+      controls.account.answerMachines(1, listing([]))
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+  })
+
+  it('says nothing after a row that was not listed, whose fresh list does not hold it', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'not_listed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    act(() => {
+      controls.account.answerMachines(1, listing([]))
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+  })
+
+  it('reads the list again after a call that was rejected, and says it when the row still stands', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.failRemoval()
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+    act(() => {
+      controls.account.answerMachines(1, listing([OTHER]))
+    })
+    expect(await screen.findByTestId('remove-listed-failure')).toBeInTheDocument()
+  })
+
+  it('says nothing when the fresh list cannot be read: the place says that', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'failed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    act(() => {
+      controls.account.answerMachines(1, { state: 'could_not_read' })
+    })
+    expect(await screen.findByTestId('listed-read-failed')).toBeInTheDocument()
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+  })
+
+  it('leaves no line of the old row when the account signs out before the fresh list answers', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setRemoval({ state: 'failed' })
+    await startHeld(controls, port, [OTHER])
+    await removeOnly(controls)
+    act(() => {
+      controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
+    })
+    act(() => {
+      controls.account.answerMachines(1, listing([OTHER]))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('remove-listed-failure')).toBeNull()
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+  })
+})

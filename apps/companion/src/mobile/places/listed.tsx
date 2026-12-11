@@ -21,7 +21,6 @@ import type { HostRow } from '../../host/port'
 import {
   LISTED_IN_ACCOUNT,
   LISTED_READ_FAILED,
-  LISTED_REMOVE_FAILED,
   listedOn,
   listedRowWords,
   type ListedComputer
@@ -165,11 +164,6 @@ function ListedCard({
           </svg>
         </button>
       </div>
-      {removal === 'failed' ? (
-        <p role="alert" className="pl-fact danger-text" data-testid="remove-listed-failure">
-          {LISTED_REMOVE_FAILED}
-        </p>
-      ) : null}
       {open ? (
         <div className="pl-details" id={details} data-testid="listed-details">
           <dl className="pl-facts">

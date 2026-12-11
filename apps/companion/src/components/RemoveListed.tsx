@@ -5,12 +5,14 @@
  * on, so the question says so, and it is asked once. The question opens with the safe answer in
  * focus, and focus comes back to Remove when it closes, with an answer or without one. While a
  * remove is out the button stays where it is and says it is busy, because a button that is disabled
- * loses the focus a keyboard or a screen reader is on.
+ * loses the focus a keyboard or a screen reader is on. A remove that did not go has the list read
+ * again; if the row is still on it, the line under the button says it was not removed, and a row
+ * that is gone or a list that cannot be read has no such line.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { LISTED_REMOVE_QUESTION, type ListedComputer } from '../model/account'
+import { LISTED_REMOVE_FAILED, LISTED_REMOVE_QUESTION, type ListedComputer } from '../model/account'
 import type { ListedHandle } from './useListedComputers'
 import { Button } from './ui'
 
@@ -35,6 +37,7 @@ export function RemoveListed({
   const remove = useRef<HTMLButtonElement>(null)
   const restore = useRef(false)
   const removing = listed.removals.get(computer.reference) === 'removing'
+  const failed = listed.removals.get(computer.reference) === 'failed'
   const size = target === undefined ? undefined : { minBlockSize: target }
   const phone = device === 'phone'
 
@@ -90,19 +93,30 @@ export function RemoveListed({
     )
   }
   return (
-    <Button
-      ref={remove}
-      tone="quiet"
-      data-testid="remove-listed"
-      aria-label={`Remove ${computer.platform}`}
-      aria-disabled={removing}
-      style={size}
-      onClick={() => {
-        if (removing) return
-        setAsking(true)
-      }}
-    >
-      Remove
-    </Button>
+    <>
+      <Button
+        ref={remove}
+        tone="quiet"
+        data-testid="remove-listed"
+        aria-label={`Remove ${computer.platform}`}
+        aria-disabled={removing}
+        style={size}
+        onClick={() => {
+          if (removing) return
+          setAsking(true)
+        }}
+      >
+        Remove
+      </Button>
+      {failed ? (
+        <p
+          role="alert"
+          className={`remove-listed-failure danger-text ${phone ? 'pl-fact' : 'small'}`}
+          data-testid="remove-listed-failure"
+        >
+          {LISTED_REMOVE_FAILED}
+        </p>
+      ) : null}
+    </>
   )
 }
