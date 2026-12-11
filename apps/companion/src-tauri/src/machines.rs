@@ -558,7 +558,7 @@ impl Machines {
 /// Whether the account's own state says that no sign-in stands.
 ///
 /// An error's code never says it. The library gives the code `HostNotConfigured` for an account that
-/// is signed out, and also for an answer of the service itself (its own refusal of that name), which
+/// is signed out, and also for an answer of the service itself (its refusal `NOT_CONFIGURED`), which
 /// leaves a standing sign-in standing. A state that cannot be read says nothing either.
 fn no_sign_in_stands(account: &SignedInAccount) -> bool {
     matches!(
@@ -1297,9 +1297,12 @@ mod tests {
     async fn a_remove_the_service_refuses_is_failed_and_only_a_signed_out_account_says_otherwise() {
         let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
         let standin = Standin::answering(&[list_answer(&[row(1, 11, "macos")])]);
-        // A 4xx answer with no envelope: the library gives the code of an unknown outcome for it,
-        // and a standing sign-in stays standing.
-        standin.push_status(404, "not found");
+        // The service's own refusal: the library gives the code of a host that is not configured
+        // for it, and a standing sign-in stays standing.
+        standin.push_status(
+            503,
+            r#"{"ok":false,"error":{"code":"NOT_CONFIGURED","message":"It is not configured."}}"#,
+        );
         let machines = machines_over(&standin);
         let rows = rows_of(&machines, &account).await;
         assert_eq!(
