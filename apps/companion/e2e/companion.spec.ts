@@ -5243,23 +5243,23 @@ test.describe('the wheel of a raw view in control mode', () => {
     await expect(page.getByTestId('terminal-position')).toHaveText('')
   })
 
-  // KR-REQ-13.18: over a program that does not read the wheel, a wheel turned in control mode sends the
-  // program nothing, and the view neither takes the event nor moves its window with it: it leaves the
-  // event to the page. The wheel turns towards the history the window could move into, so a view that
-  // handed it to the pan would move. It shows the view in a scripted host, not what a real program does
-  // when it reports no mouse. The text size is read too, but a wheel without Control has no way to
-  // change it, so that read cannot fail here.
-  test('a wheel over a program that does not read it sends nothing and moves nothing', async ({ page }) => {
+  // KR-REQ-13.18: over a program that asks for the wheel in a form this view cannot write, a wheel turned
+  // in control mode sends the program nothing, and the view neither takes the event nor moves its window
+  // with it: it leaves the event to the page. The wheel turns towards the history the window could move
+  // into, so a view that handed it to the pan would move. It shows the view in a scripted host, not what
+  // a real program does. The text size is read too, but a wheel without Control has no way to change it,
+  // so that read cannot fail here.
+  test('a wheel over a program whose wheel this view cannot write sends nothing and moves nothing', async ({ page }) => {
     await openSession(page)
     await page.evaluate(() => {
-      window.krTestHost?.terminalWheel('unreported')
+      window.krTestHost?.terminalWheel('unwritable')
     })
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await page.getByTestId('raw-terminal').waitFor()
     await takeControl(page)
     const surface = page.getByTestId('terminal-surface')
     await expect(surface).toContainText('$ cargo test -p kr-client')
-    await expect(page.getByTestId('terminal-mode-sentence')).toContainText('not using the wheel')
+    await expect(page.getByTestId('terminal-mode-sentence')).toContainText('in a form this view cannot send')
     await recordWheels(page)
     const cell = await cellsOf(page)
     const size = await lineHeight(page)
@@ -5278,6 +5278,33 @@ test.describe('the wheel of a raw view in control mode', () => {
     expect(await wheelsSeen(page)).toEqual([{ held: false, cancelled: false }])
     expect(await lineHeight(page)).toBe(size)
     await expect(page.getByTestId('terminal-position')).toHaveText('')
+  })
+
+  // KR-REQ-13.18: over a program that reports no mouse there is no wheel to take a turn from, so a wheel
+  // turned in control mode moves the window, and the window's place is not who holds the input: control
+  // stays, no wheel reaches the program, and Live brings the window back with nothing else.
+  test('a wheel over a program that reports no mouse moves the window and leaves control alone', async ({ page }) => {
+    await openSession(page)
+    await page.evaluate(() => {
+      window.krTestHost?.terminalWheel('unreported')
+    })
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    await page.getByTestId('raw-terminal').waitFor()
+    await takeControl(page)
+    await expect(page.getByTestId('terminal-surface')).toContainText('$ cargo test -p kr-client')
+    await expect(page.getByTestId('terminal-mode-sentence')).toHaveText('Your keys go to the program; Control-Tab moves on.')
+    const cell = await cellsOf(page)
+    await page.mouse.move(cell.x + 4.5 * cell.width, cell.y + 2.5 * cell.height)
+    await page.mouse.wheel(0, -3 * cell.height)
+    await expect(page.getByTestId('terminal-position')).toHaveText('Showing the history, 3 rows above the live screen.')
+    const live = page.getByRole('button', { name: 'Back to the live screen' })
+    await expect(live).toHaveText('Live')
+    expect((await programInputs(page)).filter((input) => input.kind === 'wheel')).toEqual([])
+    await expect(page.getByTestId('terminal-mode')).toHaveText('Control')
+    await live.click()
+    await expect(page.getByTestId('terminal-position')).toHaveText('')
+    await expect(live).toHaveCount(0)
+    await expect(page.getByTestId('terminal-mode')).toHaveText('Control')
   })
 })
 
