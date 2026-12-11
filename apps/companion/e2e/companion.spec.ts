@@ -2481,10 +2481,11 @@ test.describe('how the host presents a raw view', () => {
           right: around.right,
           left: around.left,
           first: first === notice,
+          // A hit test that finds no element finds nothing: the missing element is not a notice.
           hit:
-            document
+            (document
               .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
-              ?.closest('.ms-banners-lead') !== null
+              ?.closest('.ms-banners-lead') ?? null) !== null
         }
       })
       expect(read, 'the notice stands in its own place at the head of the stack').not.toBeNull()
@@ -2523,12 +2524,20 @@ test.describe('how the host presents a raw view', () => {
         }
         const control = page.getByRole('button', { name: 'Show the conversation' })
         // A person scrolls the session to bring the control above the keyboard: the page's own scroll
-        // only brings it into the window, which a keyboard covers the foot of. The scroll, the control's
-        // box, its centre and the hit test at the centre are read in one evaluation, so one frame of the
-        // page answers all of them and no move of the layout can come between the box and the hit test.
-        // The scroll is instant: no style of the page makes a scroll smooth.
-        const read = await control.evaluate((node) => {
+        // only brings it into the window, which a keyboard covers the foot of. The scroll, two frames and
+        // then the control's box, its centre and the hit test at the centre are made in one evaluation:
+        // whatever the page does in answer to the scroll (an observer, a handler, a layout that comes to
+        // rest) has run before the reads, and the reads are one turn, so no move of the layout can come
+        // between the box and the hit test. The scroll is instant: no style of the page makes a scroll smooth.
+        const read = await control.evaluate(async (node) => {
           node.scrollIntoView({ block: 'center' })
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                resolve()
+              })
+            })
+          })
           const box = node.getBoundingClientRect()
           const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
           const named = (found: Element | null): string => {
