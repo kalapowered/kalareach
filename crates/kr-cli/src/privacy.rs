@@ -309,25 +309,30 @@ fn lines(report: &PrivacyReport) -> Vec<Line> {
     }
     if !report.exported.is_empty() {
         lines.push(stdout_line!("Already left this host:"));
-        lines.extend(report.exported.iter().map(|exported| {
-            stdout_line!(
-                "  {} {}, left at {} ms, {}",
-                Asked::text(Request::Privacy, &exported.kind),
-                Asked::text(Request::Privacy, &exported.reference),
-                exported.left_at_ms.get(),
-                if exported.deletable {
-                    "this host can ask for its removal: kr privacy delete <reference>"
-                } else {
-                    "this host has no way to ask for its removal"
-                }
-            )
-        }));
+        lines.extend(report.exported.iter().map(exported_line));
     }
     if !report.unlisted.is_empty() {
         lines.push(stdout_line!("What left this host could not all be listed:"));
         lines.extend(report.unlisted.iter().map(unavailable_line));
     }
     lines
+}
+
+/// One thing that has left this host, as a line, and what ends it where this host has a way.
+fn exported_line(exported: &PrivacyExported) -> Line {
+    stdout_line!(
+        "  {} {}, left at {} ms, {}",
+        Asked::text(Request::Privacy, &exported.kind),
+        Asked::text(Request::Privacy, &exported.reference),
+        exported.left_at_ms.get(),
+        if exported.deletable {
+            "this host can ask for its removal: kr privacy delete <reference>"
+        } else if exported.kind == "account list" {
+            "`kr account sign-out` ends it"
+        } else {
+            "this host has no way to ask for its removal"
+        }
+    )
 }
 
 /// One subsystem's outstanding work, as a line.
@@ -519,4 +524,56 @@ fn session_document(session: &PrivacySession) -> Document {
         .with("session_id", closed(&session.session_id))
         .with("generation", closed(&session.generation))
         .with("standing", standing)
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::scalars::TimestampMs;
+
+    use super::*;
+
+    fn exported(kind: &str, deletable: bool) -> PrivacyExported {
+        PrivacyExported {
+            kind: kind.to_owned(),
+            reference: "this computer".to_owned(),
+            left_at_ms: TimestampMs::new(1_790_000_000_000),
+            deletable,
+        }
+    }
+
+    #[test]
+    fn the_listing_in_the_account_says_that_signing_out_ends_it() {
+        let line = exported_line(&exported("account list", false));
+        assert!(
+            line.text().ends_with(", `kr account sign-out` ends it"),
+            "{}",
+            line.text()
+        );
+        assert!(line.text().contains("this computer"), "{}", line.text());
+        assert!(
+            !line.text().contains("no way to ask"),
+            "the listing has a way, and it is named: {}",
+            line.text()
+        );
+    }
+
+    #[test]
+    fn a_copy_that_nothing_here_removes_keeps_its_phrase_and_a_deletable_one_its_own() {
+        let other = exported_line(&exported("notification", false));
+        assert!(
+            other
+                .text()
+                .ends_with(", this host has no way to ask for its removal"),
+            "{}",
+            other.text()
+        );
+        let deletable = exported_line(&exported("notification", true));
+        assert!(
+            deletable
+                .text()
+                .ends_with(", this host can ask for its removal: kr privacy delete <reference>"),
+            "{}",
+            deletable.text()
+        );
+    }
 }

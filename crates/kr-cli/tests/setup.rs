@@ -3741,6 +3741,15 @@ fn the_sign_in_names_the_case_of_no_display_only_there_and_explains_nothing_befo
                 "{old} is no longer said"
             );
         }
+        let listing = events
+            .iter()
+            .position(|event| matches!(event, Event::Said(line) if line == "Signing in also lists this computer in your account."))
+            .expect("the account listing notice");
+        let started = events
+            .iter()
+            .position(|event| *event == Event::Ran(Call::AccountSignIn))
+            .expect("the sign-in ran");
+        assert!(listing < started);
         let forward = events
             .iter()
             .any(|event| matches!(event, Event::Said(line) if line.contains("On a host with no display, forward the port")));
@@ -5630,6 +5639,7 @@ fn each_step_that_changes_something_says_one_short_line() {
             "Set to stay awake while an agent works (mains power only).",
             "Claude Code is connected.",
             "Codex is connected. Open Codex once and trust its hooks.",
+            "Signing in also lists this computer in your account.",
             "Sign in on the browser page that opened. Setup waits up to ten minutes.",
             "This computer is signed in.",
         ]

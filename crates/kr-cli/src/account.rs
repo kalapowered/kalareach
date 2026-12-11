@@ -340,28 +340,34 @@ pub async fn sign_out(selector: &EnvironmentSelector, json: bool, storage: bool)
             Which::Managed => stdout_line!("No account was signed in."),
             Which::Storage => stdout_line!("No storage account was signed in."),
         });
-    } else if done.service_told {
-        output::line(&match which {
-            Which::Managed => {
-                stdout_line!("Signed out. The account service has ended the sign-in.")
-            }
-            Which::Storage => {
-                stdout_line!("Signed out. The storage service has ended the sign-in.")
-            }
-        });
     } else {
-        output::line(&match which {
-            Which::Managed => stdout_line!(
-                "Signed out. The account service could not be told, so the daemon tells it at a \
-                 later start that can reach it."
-            ),
-            Which::Storage => stdout_line!(
-                "Signed out. The storage service could not be told, so the daemon tells it at a \
-                 later start that can reach it."
-            ),
-        });
+        output::line(&signed_out_line(which, done.service_told));
     }
     Ok(())
+}
+
+/// What `kr account sign-out` says when an account was signed in. The managed account is the one
+/// that lists this computer, so its lines say whether the listing is gone or may stand until the
+/// service is told; a storage account lists nothing.
+fn signed_out_line(which: Which, service_told: bool) -> Line {
+    match (which, service_told) {
+        (Which::Managed, true) => stdout_line!(
+            "Signed out. The account service has ended the sign-in, so this computer is off your \
+             account's list."
+        ),
+        (Which::Managed, false) => stdout_line!(
+            "Signed out. The account service could not be told, so the daemon tells it at a later \
+             start. Until then this computer can stay on your account's list: remove it there in \
+             an app."
+        ),
+        (Which::Storage, true) => {
+            stdout_line!("Signed out. The storage service has ended the sign-in.")
+        }
+        (Which::Storage, false) => stdout_line!(
+            "Signed out. The storage service could not be told, so the daemon tells it at a \
+             later start that can reach it."
+        ),
+    }
 }
 
 /// `kr account show`: where this host's sign-in stands, and where its storage account stands when
@@ -577,5 +583,38 @@ const fn unavailable_name(unavailable: SignInUnavailable) -> &'static str {
         SignInUnavailable::NoManagedService => "no_managed_service",
         SignInUnavailable::BrokerIsAnotherService => "broker_is_another_service",
         SignInUnavailable::NotUsable => "not_usable",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_out_the_service_was_told_of_says_this_computer_is_off_the_list() {
+        assert_eq!(
+            signed_out_line(Which::Managed, true).text(),
+            "Signed out. The account service has ended the sign-in, so this computer is off your \
+             account's list."
+        );
+    }
+
+    #[test]
+    fn a_sign_out_the_service_was_not_told_of_says_the_listing_can_stand_and_how_to_end_it() {
+        assert_eq!(
+            signed_out_line(Which::Managed, false).text(),
+            "Signed out. The account service could not be told, so the daemon tells it at a later \
+             start. Until then this computer can stay on your account's list: remove it there in \
+             an app."
+        );
+    }
+
+    #[test]
+    fn a_storage_account_says_nothing_of_a_list() {
+        for told in [true, false] {
+            let line = signed_out_line(Which::Storage, told);
+            assert!(line.text().starts_with("Signed out. The storage service"));
+            assert!(!line.text().contains("list"), "{}", line.text());
+        }
     }
 }

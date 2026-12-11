@@ -1988,6 +1988,9 @@ fn account(at: &Setting<'_>, go: Option<Go>) -> Outcome {
     let Some(go) = go else {
         return later();
     };
+    surface.say(&Shown::said(
+        "Signing in also lists this computer in your account.",
+    ));
     // A Mac reached over a remote shell has a desktop, and the browser would open on its own
     // screen: the person's terminal is what counts. Where the person cannot see a page open, the
     // sign-in line gives the address, whatever the launcher answered.
