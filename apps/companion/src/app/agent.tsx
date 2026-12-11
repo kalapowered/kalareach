@@ -49,6 +49,8 @@ const MAX_PARTS_PER_READ = 16
 export interface SessionAgentView {
   /** Why the newest read was refused, for this session, or null. */
   readonly unread: string | null
+  /** Whether a read of this visit has answered, or failed. It is false while the opening is not open. */
+  readonly answered: boolean
   /** Reads again now, as after an action the view took. */
   readonly refresh: () => void
 }
@@ -98,6 +100,8 @@ export function useSessionAgent(
   const [unread, setUnread] = useState<{ readonly visit: object; readonly words: string } | null>(
     null
   )
+  // The visit whose first read has ended, in an answer or in a failure.
+  const [answeredVisit, setAnsweredVisit] = useState<object | null>(null)
   const again = useRef<() => void>(() => undefined)
 
   useEffect(() => {
@@ -207,10 +211,12 @@ export function useSessionAgent(
           if (!current()) return
           fold(found)
           setUnread(null)
+          setAnsweredVisit(visit)
         })
         .catch((failure: unknown) => {
           if (!current()) return
           setUnread({ visit, words: failureMessage(failure) })
+          setAnsweredVisit(visit)
         })
     }, cadenceMs)
 
@@ -239,5 +245,9 @@ export function useSessionAgent(
   }, [])
 
   // An opening that is not open reads nothing and says nothing of reading: what it read stays shown.
-  return { unread: !waiting && unread?.visit === visit ? unread.words : null, refresh }
+  return {
+    unread: !waiting && unread?.visit === visit ? unread.words : null,
+    answered: !waiting && answeredVisit === visit,
+    refresh
+  }
 }

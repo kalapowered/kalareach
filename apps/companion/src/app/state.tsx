@@ -33,6 +33,7 @@ import { QuestionForms } from '../model/question-forms'
 import { Openings } from '../model/openings'
 import { ReceiptReads } from '../model/receipt-reads'
 import { holdRemovable, type Submission } from '../model/receipts'
+import { SessionAnswers } from '../model/session-answers'
 import { SessionStates, type SessionState } from '../model/sessions'
 import { ConfirmationStore } from '../pairing/confirmationStore'
 import { applyMode, modeApplications } from '../theme-init'
@@ -63,6 +64,8 @@ interface AppValue {
   readonly sessions: SessionStates
   /** The newest opening of each session a screen has made, and what the host said of it. */
   readonly openings: Openings
+  /** The newest answer to a read of each session, for the screen that draws the session's state. */
+  readonly sessionAnswers: SessionAnswers
   /**
    * The drafts of this window, and the writer that keeps them on this device. It lives above both
    * layouts and every tab, so closing a tab or switching views forgets no draft.
@@ -162,6 +165,7 @@ export function AppProvider({
   // every render, and every session's state would go with the old one.
   const [sessions] = useState(() => new SessionStates())
   const [openings] = useState(() => new Openings())
+  const [sessionAnswers] = useState(() => new SessionAnswers())
   const [drafts] = useState(() => new DraftBook(port))
   const [channelMessages] = useState(() => new ChannelShelf(port))
   const [paths] = useState(() => new ManualPaths(port))
@@ -327,6 +331,7 @@ export function AppProvider({
       account: accountMark,
       sessions,
       openings,
+      sessionAnswers,
       drafts,
       channelMessages,
       paths,
@@ -354,6 +359,7 @@ export function AppProvider({
       accountMark,
       sessions,
       openings,
+      sessionAnswers,
       drafts,
       channelMessages,
       paths,

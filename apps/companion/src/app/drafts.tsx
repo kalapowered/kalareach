@@ -93,7 +93,7 @@ export function useRebind(
   connected: boolean,
   resumption: { readonly resumed: number; readonly resumedNow: () => number } = NO_RESUMPTION
 ): void {
-  const { port, drafts: book } = useApp()
+  const { port, drafts: book, sessionAnswers } = useApp()
   const { drafts: held } = useBook()
   const { resumed, resumedNow } = resumption
   const waiting = held.some((draft) => draft.state === 'detached')
@@ -116,7 +116,7 @@ export function useRebind(
         )
         const started = sessions.map((sessionId) => {
           bump(unfinished.current, sessionId, 1)
-          return observeSession(port, sessionId, wanted)
+          return observeSession(port, sessionId, wanted, sessionAnswers)
             .then((stands) => {
               // An answer read before the application came back again is about the drafts as they
               // were, and says nothing of what the break since then took away.
@@ -148,7 +148,7 @@ export function useRebind(
     }
     // `resumed` is here to run this again when the application comes back over a connection that
     // never dropped, which changes neither `connected` nor, once the drafts detach, `waiting`.
-  }, [port, book, connected, waiting, resumed, resumedNow])
+  }, [port, book, sessionAnswers, connected, waiting, resumed, resumedNow])
 }
 
 /** Changes a session's count of unfinished observations, and forgets a session whose count is 0. */

@@ -183,7 +183,7 @@ final class AccessibilityTests: HarnessTestCase {
         func measure(size: String?) throws -> (height: CGFloat, category: String) {
             start(size: size, colour: "light")
             go(to: .conversation)
-            let line = app.staticTexts["Find why the reconnect test is flaky."]
+            let line = app.staticTexts["Looking into why the reconnect test is flaky."]
             XCTAssertTrue(line.waitForExistence(timeout: 20))
             let element = probeElement("textsize")
             XCTAssertTrue(element.waitForExistence(timeout: 10), "the application did not say which text size it has")

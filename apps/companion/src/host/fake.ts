@@ -891,6 +891,12 @@ export interface FakeHostControls {
    */
   holdMutation(): HeldMutations
   /**
+   * Has the host answer every composer send from now on with a receipt that says it received the
+   * action, as a host does that has the request and is still working on it, until the test settles
+   * them: a read of each action's record says received until then, and applied after.
+   */
+  holdSendsAsReceived(): ReceivedSends
+  /**
    * Has the host answer the next composer send, or interrupt, with only the action's identity, as
    * a host does that took the request and lost the receipt: nobody knows what became of the action.
    */
@@ -915,6 +921,8 @@ export interface FakeHostControls {
   readonly openedLinks: string[]
   /** What the interface explicitly imported, in order. */
   readonly importedImages: string[]
+  /** Holds every image import from now on until the returned function is called, as a slow link does. */
+  holdImageImports(): () => void
   /** The files the interface sent to the host, in order. */
   readonly uploaded: string[]
   /**
@@ -1235,6 +1243,8 @@ export interface FakeTerminalView {
   readonly grids: readonly TerminalGrid[]
   /** Whether the page has closed it. */
   readonly closed: boolean
+  /** Whether it has ended, as a view whose session or control ended does: it shows nothing more. */
+  readonly ended: boolean
   /** The summary it attached with. */
   readonly attachment: AttachmentSummary
   /** The place it was opened to restore, or null when it was opened with none. */
@@ -1296,6 +1306,7 @@ export type HeldRead =
   | 'launch'
   | 'openSession'
   | 'sessionAgents'
+  | 'sessionConversation'
   | 'agentCapabilities'
   | 'agentSnapshot'
   | 'agentCommands'
@@ -1336,6 +1347,14 @@ export interface HeldMutations {
   readonly count: number
   /** Answers every send still held, with what the host did with it, and holds no more. */
   release(): void
+}
+
+/** The sends a test holds as received: the host has each, and has not said it did it. */
+export interface ReceivedSends {
+  /** How many sends the host has answered as received so far. */
+  readonly count: number
+  /** Has the host say that it did each of them, and answer later sends as it does without a hold. */
+  settle(): void
 }
 
 /** The shells a fake stock session can run. */
@@ -1571,6 +1590,8 @@ export function fakeHost(
   const exportedCasts: Parameters<HostPort['exportAsciicast']>[0][] = []
   const openedLinks: string[] = []
   const importedImages: string[] = []
+  // Set while the host holds image imports: each import waits for it.
+  let heldImports: Promise<void> | null = null
   const uploaded: string[] = []
   // How many presentation nodes the host has published.
   let presentation = 0
@@ -2097,6 +2118,9 @@ export function fakeHost(
   let heldSends: (() => void)[] | null = null
   let nextSendUnconfirmed = false
   let nextApprovalUnconfirmed = false
+  /** Whether the host answers a composer send as received, and what a read of each such action says. */
+  let holdingAsReceived = false
+  const receivedActions = new Map<string, Receipt['state']>()
   const readActions: string[] = []
   /** What the next reads of a receipt the worker holds say, in order, before it reads unknown. */
   const scriptedReceiptStates: Receipt['state'][] = []
@@ -2116,6 +2140,20 @@ export function fakeHost(
             resolve(answer)
           })
         })
+  }
+  /**
+   * The answer to a composer send: the host's own, or, while a test holds sends as received, a
+   * receipt that says the host has the action and has not done it.
+   */
+  const answeredOrReceived = <
+    T extends { readonly receipt: Receipt | null; readonly action_id: string | null; readonly value: unknown }
+  >(
+    answer: T
+  ) => {
+    if (!holdingAsReceived) return answer
+    const action = nextActionId()
+    receivedActions.set(action, 'received')
+    return { ...answer, receipt: receipt(action, 'received', 'agent.prompt'), action_id: action, value: null }
   }
   /**
    * Answers a read with what the host holds now: at once, or when the test answers it while it
@@ -2741,6 +2779,16 @@ export function fakeHost(
         checkOpening('sessionAgents', sessionId, opening)
         return records.sessionAgents(sessionId)
       }),
+    sessionConversation: (sessionId, opening) => {
+      // A host that does not answer leaves the read pending: the page's own bound ends the wait.
+      if (records.conversationSilent(sessionId)) return new Promise<never>(() => undefined)
+      return reading('sessionConversation', () => {
+        requireConnection()
+        if (!isSessionId(sessionId)) refuse('INVALID_ARGUMENT', 'that is not a session identifier')
+        checkOpening('sessionConversation', sessionId, opening)
+        return records.conversationAnswer(sessionId)
+      })
+    },
     agentCapabilities: (params, opening) =>
       reading('agentCapabilities', () => {
         requireConnection()
@@ -2777,7 +2825,7 @@ export function fakeHost(
         nextSendUnconfirmed = false
         return answeredWhenReleased({ ...answer, receipt: null, value: null })
       }
-      return answeredWhenReleased(answer)
+      return answeredWhenReleased(answeredOrReceived(answer))
     },
     composerQueue: (params, opening) => {
       requireConnection()
@@ -2791,7 +2839,7 @@ export function fakeHost(
         nextSendUnconfirmed = false
         return answeredWhenReleased({ ...answer, receipt: null, value: null })
       }
-      return answeredWhenReleased(answer)
+      return answeredWhenReleased(answeredOrReceived(answer))
     },
     composerSteer: (params, opening) => {
       requireConnection()
@@ -2950,6 +2998,11 @@ export function fakeHost(
         )
       }
       readActions.push(params.action_id)
+      // A send the host answered as received reads as it stands until the test settles it.
+      const received = receivedActions.get(params.action_id)
+      if (received !== undefined) {
+        return Promise.resolve({ receipt: receipt(params.action_id, received, 'agent.prompt'), result: null })
+      }
       // The answers the host could not confirm are the only receipts the scripted host keeps, and
       // each reads unknown unless a test scripts what the next reads say before it does.
       if (records.holdsUnknownReceipt(params.action_id)) {
@@ -3242,9 +3295,12 @@ export function fakeHost(
           view.end(`This session could not be reached: ${lostBecause}`)
         }, 0)
       } else if (!holdingTerminalViews) {
+        // A view that ended before one of these turns shows nothing after it.
         setTimeout(() => {
+          if (view.ended) return
           view.attach()
           setTimeout(() => {
+            if (view.ended) return
             view.show()
           }, 0)
         }, 0)
@@ -3502,11 +3558,14 @@ export function fakeHost(
         refuse('PERMISSION_DENIED', 'An image is imported over https and nothing else.')
       }
       importedImages.push(url)
-      return Promise.resolve({
-        url,
-        media_type: 'image/png',
-        bytes: [137, 80, 78, 71]
-      } satisfies ImportedImage)
+      return (heldImports ?? Promise.resolve()).then(
+        () =>
+          ({
+            url,
+            media_type: 'image/png',
+            bytes: [137, 80, 78, 71]
+          }) satisfies ImportedImage
+      )
     },
     exportSemanticJson: (request) => {
       exportedArchives.push(request)
@@ -4757,6 +4816,18 @@ export function fakeHost(
         }
       }
     },
+    holdSendsAsReceived() {
+      holdingAsReceived = true
+      return {
+        get count() {
+          return receivedActions.size
+        },
+        settle() {
+          holdingAsReceived = false
+          for (const action of receivedActions.keys()) receivedActions.set(action, 'applied')
+        }
+      }
+    },
     get submissions() {
       return submissions
     },
@@ -4768,6 +4839,13 @@ export function fakeHost(
     exportedCasts,
     openedLinks,
     importedImages,
+    holdImageImports() {
+      let finish: () => void = () => undefined
+      heldImports = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      return finish
+    },
     uploaded,
     pairedUploads,
     promptParams,
@@ -5618,6 +5696,9 @@ function fakeTerminalView(
     listener(state)
   }
   const screenAt = () => ({ ...terminalScreen(sessionId, grids.at(-1) ?? grid, place), wheel: held.wheel })
+  // What the last screen a test had shown set apart from the host's own drawing: a later frame at a
+  // new size keeps it.
+  let shownApart: Partial<TerminalScreen> = {}
   // A change of control is told with the state the page was last sent, once native code's task has
   // taken the request: after the call that made it has answered, as the view's own channel carries it.
   const controlChanged = () => {
@@ -5645,6 +5726,9 @@ function fakeTerminalView(
     },
     get closed() {
       return closed
+    },
+    get ended() {
+      return ended
     },
     attachment,
     anchor,
@@ -5681,6 +5765,7 @@ function fakeTerminalView(
     },
     show(screen, settled, note) {
       resolve(note)
+      shownApart = screen ?? {}
       publish({
         state: 'showing',
         attachment,
@@ -5713,9 +5798,18 @@ function fakeTerminalView(
         const refusal = sizeRefusal(args.columns, args.rows)
         if (refusal !== null) return refused('INVALID_ARGUMENT', refusal)
         const size = { columns: args.columns, rows: args.rows }
+        const before = grids.at(-1) ?? grid
         grids.push(size)
         // The host holds the window inside what a window of the new size can reach.
         place = heldInside(sessionId, size, place)
+        // A view that shows draws its screen again at a size it is told that differs from the last,
+        // after the call has answered, as the view's own channel carries it.
+        if (size.columns !== before.columns || size.rows !== before.rows) {
+          setTimeout(() => {
+            if (last === null || last.state !== 'showing' || closed || ended) return
+            publish({ ...last, screen: { ...screenAt(), ...shownApart } })
+          }, 0)
+        }
         return Promise.resolve()
       },
       // The move the page's port sends, read as native code reads it: one it refuses is neither
