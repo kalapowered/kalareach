@@ -108,6 +108,16 @@ impl Cut {
             },
         }
     }
+
+    /// The path a record cites, as this kind reads it. The records name the production bundle's
+    /// lock, and a tester cut cites its own lock in that place.
+    pub(crate) fn cited(self, path: &str) -> &str {
+        if path == Self::Production.bundle().lock {
+            self.bundle().lock
+        } else {
+            path
+        }
+    }
 }
 
 /// One bundled catalogue: the signed index a release reads its agent builds from, and what pins it.

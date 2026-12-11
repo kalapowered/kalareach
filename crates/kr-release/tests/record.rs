@@ -66,12 +66,57 @@ fn write(checkout: &Path, path: &str, contents: &str) {
     std::fs::write(file, contents).expect("a file");
 }
 
-/// A checkout with a lock, a bundled catalogue naming the plugins commit and the files the lock
-/// lists. `index` is the catalogue's index.
+/// Leaves `channel`'s folder as the only channel folder of the checkout's `release/`.
+fn select_channel(checkout: &Path, channel: &str) {
+    for name in ["production-channel", "tester-channel"] {
+        let _ = std::fs::remove_dir_all(checkout.join("release").join(name));
+    }
+    write(checkout, &format!("release/{channel}/root.json"), "{}");
+}
+
+/// Writes one bundled catalogue of a checkout: its lock, which names the plugins commit and pins the
+/// index and its targets metadata, and the two files. `folder` and `lock` are the bundle's own.
+fn write_bundle(root: &Path, folder: &str, lock: &str, commit: &str, index: &Value) {
+    let index_text = index.to_string();
+    let targets_text = json!({ "signed": { "targets": { "index.json": { "hashes": { "sha256": hex(index_text.as_bytes()) } } } } })
+        .to_string();
+    write(
+        root,
+        lock,
+        &json!({
+            "source": { "commit": commit },
+            "metadata": [
+                { "path": "targets/index.json", "digest": hex(index_text.as_bytes()) },
+                { "path": "metadata/targets.json", "digest": hex(targets_text.as_bytes()) },
+            ],
+        })
+        .to_string(),
+    );
+    write(root, &format!("{folder}/targets/index.json"), &index_text);
+    write(
+        root,
+        &format!("{folder}/metadata/targets.json"),
+        &targets_text,
+    );
+}
+
+/// The production bundle's folder and lock, and the tester bundle's.
+const PRODUCTION_BUNDLE: (&str, &str) = ("bundled-plugins", "bundled-plugins.lock");
+const TESTER_BUNDLE: (&str, &str) = ("bundled-plugins-tester", "bundled-plugins-tester.lock");
+
+/// A checkout of the production channel, with a lock, a bundled catalogue naming the plugins commit
+/// and the files the lock lists. `index` is the catalogue's index, in both bundles.
 fn fixture(index: &Value) -> Fixture {
+    fixture_in(index, "production-channel")
+}
+
+/// A checkout whose `release/` folder holds the named channel's folder, and both bundles with the
+/// same index and the one plugins commit.
+fn fixture_in(index: &Value, channel: &str) -> Fixture {
     let (plugins, commit) = repository_with("docs/qualification-notes.md", NOTES);
     let checkout = tempfile::tempdir().expect("a directory");
     let root = checkout.path();
+    write(root, &format!("release/{channel}/root.json"), "{}");
     write(root, "Cargo.lock", "# lock\n");
     write(
         root,
@@ -85,23 +130,9 @@ fn fixture(index: &Value) -> Fixture {
         })
         .to_string(),
     );
-    let index_text = index.to_string();
-    let targets_text = json!({ "signed": { "targets": { "index.json": { "hashes": { "sha256": hex(index_text.as_bytes()) } } } } })
-        .to_string();
-    write(
-        root,
-        "bundled-plugins.lock",
-        &json!({
-            "source": { "commit": commit },
-            "metadata": [
-                { "path": "targets/index.json", "digest": hex(index_text.as_bytes()) },
-                { "path": "metadata/targets.json", "digest": hex(targets_text.as_bytes()) },
-            ],
-        })
-        .to_string(),
-    );
-    write(root, "bundled-plugins/targets/index.json", &index_text);
-    write(root, "bundled-plugins/metadata/targets.json", &targets_text);
+    for (folder, lock) in [PRODUCTION_BUNDLE, TESTER_BUNDLE] {
+        write_bundle(root, folder, lock, &commit, index);
+    }
     let lock = json!({
         "format": 1,
         "classes": {
@@ -406,6 +437,149 @@ fn a_class_left_off_does_not_name_a_capability_that_is_enabled() {
     let refused = record::build(fixture.checkout.path(), TARGET, &elsewhere(&fixture), false)
         .expect_err("an enabled capability left off");
     assert!(refused.to_string().contains("metadata.match"), "{refused}");
+}
+
+/// An index whose one entry names a build, and whose qualification result has the `subject` given,
+/// so that a record shows which index it was read from.
+fn index_with_build(subject: &str) -> Value {
+    let mut index = no_builds();
+    index["entries"][0]["builds"] = json!([{
+        "application": "claude", "distribution": "npm", "version": "2.1.278",
+        "os": "mac_os", "architecture": "aarch64", "executable_digest": "ab".repeat(32),
+    }]);
+    let mut result = qualification();
+    result["subject"] = json!(subject);
+    index["entries"][0]["qualification"] = json!([result]);
+    index
+}
+
+/// KR-REQ-12.33, KR-REQ-01.26: a cut reads the bundle of its own kind and no other: a tester
+/// checkout reads the tester bundle's index and a production checkout the production one, though the
+/// other bundle's index and metadata cannot be read at all.
+#[test]
+fn a_cut_reads_the_bundle_of_its_own_kind_and_no_other() {
+    let production_index = index_with_build("claude 2.1.278");
+    let tester_index = index_with_build("claude 2.1.279");
+    for (channel, other, subject) in [
+        ("production-channel", TESTER_BUNDLE, "claude 2.1.278"),
+        ("tester-channel", PRODUCTION_BUNDLE, "claude 2.1.279"),
+    ] {
+        let fixture = fixture_in(&production_index, channel);
+        let root = fixture.checkout.path();
+        write_bundle(
+            root,
+            TESTER_BUNDLE.0,
+            TESTER_BUNDLE.1,
+            &fixture.commit,
+            &tester_index,
+        );
+        // The other bundle's index and metadata are made unreadable: a folder stands where each
+        // file was. Its lock stays, which a checkout holds one plugins commit by.
+        for file in ["targets/index.json", "metadata/targets.json"] {
+            let path = root.join(other.0).join(file);
+            std::fs::remove_file(&path).expect("a file");
+            std::fs::create_dir(&path).expect("a folder in its place");
+        }
+        let made = record::build(root, TARGET, &elsewhere(&fixture), false)
+            .unwrap_or_else(|refused| panic!("{channel}: {refused}"));
+        assert_eq!(
+            made["capabilities"][0]["qualification"][0]["subject"], subject,
+            "{channel}"
+        );
+    }
+}
+
+/// The record names the kind of its cut, and a tree whose record names the other kind is refused
+/// by the checkout that makes the other kind.
+#[test]
+fn the_record_names_the_kind_of_its_cut_and_a_tree_of_the_other_kind_is_refused() {
+    let fixture = fixture_in(&index_with_build("claude 2.1.278"), "tester-channel");
+    let root = fixture.checkout.path();
+    let made = record::build(root, TARGET, &elsewhere(&fixture), false).expect("a tester record");
+    assert_eq!(made["cut"], "tester");
+    let tree = tempfile::tempdir().expect("a tree");
+    record::write(tree.path(), &made).expect("the record is written");
+    record::held(tree.path(), root, TARGET, &elsewhere(&fixture), false)
+        .expect("the control: a tree of the checkout's own kind");
+
+    // The same tree, held to a checkout that carries the production channel's folder.
+    select_channel(root, "production-channel");
+    let production = record::build(root, TARGET, &elsewhere(&fixture), false).expect("a record");
+    assert_eq!(production["cut"], "production");
+    let refused = record::held(tree.path(), root, TARGET, &elsewhere(&fixture), false)
+        .expect_err("a tester tree under a production checkout");
+    assert!(
+        refused
+            .to_string()
+            .contains("not the record this checkout makes"),
+        "{refused}"
+    );
+}
+
+/// A checkout is made from one plugins revision: two locks that name two commits are refused, for a
+/// cut of either kind, and a checkout that holds one lock is not.
+#[test]
+fn two_bundles_that_name_two_plugins_commits_are_refused() {
+    let fixture = fixture(&no_builds());
+    let root = fixture.checkout.path();
+    record::build(root, TARGET, &elsewhere(&fixture), false)
+        .expect("the control: both locks name one commit");
+
+    let tester_lock = root.join(TESTER_BUNDLE.1);
+    let mut lock: Value =
+        serde_json::from_slice(&std::fs::read(&tester_lock).expect("a lock")).expect("a lock");
+    lock["source"]["commit"] = json!("1".repeat(40));
+    std::fs::write(&tester_lock, lock.to_string()).expect("the lock");
+    for channel in ["production-channel", "tester-channel"] {
+        select_channel(root, channel);
+        let refused = record::build(root, TARGET, &elsewhere(&fixture), false)
+            .expect_err("two plugins commits");
+        assert!(
+            refused.to_string().contains("different plugins commits"),
+            "{channel}: {refused}"
+        );
+    }
+
+    // With the tester bundle's lock gone, a production cut's lock stands alone and names the commit.
+    std::fs::remove_file(&tester_lock).expect("the lock goes");
+    select_channel(root, "production-channel");
+    record::build(root, TARGET, &elsewhere(&fixture), false)
+        .expect("a checkout with one lock is made from that lock's commit");
+}
+
+/// The lock a record cites is the one of its cut: the records name the production bundle's lock, and
+/// a tester cut cites the tester bundle's in that place.
+#[test]
+fn the_record_cites_the_lock_of_its_own_cut() {
+    for (channel, cited, other) in [
+        (
+            "production-channel",
+            "bundled-plugins.lock",
+            "bundled-plugins-tester.lock",
+        ),
+        (
+            "tester-channel",
+            "bundled-plugins-tester.lock",
+            "bundled-plugins.lock",
+        ),
+    ] {
+        let fixture = fixture_in(&no_builds(), channel);
+        edit_lock(&fixture, &|lock| {
+            lock["classes"]["dependency_and_runtime_revisions"]["records"] =
+                json!([{ "path": "Cargo.lock" }, { "path": "bundled-plugins.lock" }]);
+        });
+        let made = record::build(fixture.checkout.path(), TARGET, &elsewhere(&fixture), false)
+            .expect("a record");
+        let records = made["classes"][1]["records"].as_array().expect("records");
+        assert!(
+            records.iter().any(|record| record["path"] == cited),
+            "{channel} cites {cited}"
+        );
+        assert!(
+            records.iter().all(|record| record["path"] != other),
+            "{channel} does not cite {other}"
+        );
+    }
 }
 
 /// The record this repository's lock makes, with no other repository at hand: every class is
