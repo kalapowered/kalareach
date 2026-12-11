@@ -1,0 +1,299 @@
+//! The computers an account lists.
+//!
+//! A person's account keeps a list of the computers that signed in to it, which every application
+//! of the account can read and a host adds itself to. The list is a directory a service keeps, and
+//! the service is not trusted: nothing here is evidence that a device may reach a computer, and no
+//! other module reads an entry as one. An answer that is not exactly what this module reads is
+//! refused whole ([`wire`] holds every form and bound), and no entry of it is shown.
+
+mod wire;
+
+use std::fmt;
+use std::sync::Arc;
+
+use kr_protocol::scalars::{AuthorisationKey, EndpointKey};
+
+use super::ServiceFuture;
+use super::account::AccountToken;
+use super::relay::ManagedRelayLeaseService;
+use crate::error::{ClientError, Result};
+
+pub(crate) use wire::{LIST_METHOD, REMOVE_METHOD};
+pub use wire::{MAX_MACHINES, PUBLISH_DOMAIN, PUBLISH_METHOD};
+
+/// The identifier the service gave one entry of the list, which is what a remove names. It is
+/// made again whenever the entry's host signs in again, so an old one never removes a later entry.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ListingId(String);
+
+impl ListingId {
+    /// The text the service wrote; the readers of this module have checked its form.
+    fn from_text(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    /// The identifier as the service writes it.
+    #[must_use]
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl fmt::Debug for ListingId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_tuple("ListingId").field(&self.0).finish()
+    }
+}
+
+/// One computer the account lists, as the service says it.
+///
+/// Nothing in it is checked against anything the service did not say: the keys are the service's
+/// word for which computer this is, and it is a display aid until a pairing this device holds
+/// matches both of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine {
+    /// What a remove names.
+    pub listing_id: ListingId,
+    /// The computer's authorisation key.
+    pub host_key: AuthorisationKey,
+    /// The computer's endpoint.
+    pub endpoint_id: EndpointKey,
+    /// The computer's platform as a word of 1 to 16 characters of `a-z`, `0-9`, `_` and `-`.
+    pub os: String,
+    /// When the entry was made, in UTC milliseconds by the service's clock.
+    pub listed_at_ms: u64,
+}
+
+/// What the service answered to a read of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineList {
+    /// At most [`MAX_MACHINES`] entries, in the order the service gave them, none naming one host
+    /// key or one identifier twice.
+    pub machines: Vec<Machine>,
+    /// When the service read the list, in UTC milliseconds by its clock.
+    pub read_at_ms: u64,
+}
+
+/// A host's entry to publish.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PublishRequest {
+    account_id: String,
+    endpoint_id: EndpointKey,
+    os: String,
+}
+
+impl PublishRequest {
+    /// The entry of the host whose endpoint is `endpoint_id`, on the platform `os`, for the
+    /// account `account_id` as the account system names it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `account_id` is empty or `os` is not 1 to 16 characters of `a-z`,
+    /// `0-9`, `_` and `-`.
+    pub fn new(account_id: &str, endpoint_id: EndpointKey, os: &str) -> Result<Self> {
+        if account_id.is_empty() || !wire::is_os(os) {
+            return Err(ClientError::refusal(
+                kr_protocol::error::ErrorCode::InvalidArgument,
+                crate::shown::Shown::said("a computer's entry names no account or no platform"),
+            ));
+        }
+        Ok(Self {
+            account_id: account_id.to_owned(),
+            endpoint_id,
+            os: os.to_owned(),
+        })
+    }
+
+    const fn account_id(&self) -> &str {
+        self.account_id.as_str()
+    }
+
+    const fn endpoint_id(&self) -> EndpointKey {
+        self.endpoint_id
+    }
+
+    const fn os(&self) -> &str {
+        self.os.as_str()
+    }
+}
+
+impl fmt::Debug for PublishRequest {
+    /// Nothing: the account's identifier is in it, and a rendering does not repeat it.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PublishRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a publish came to, in the three words the service has for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishState {
+    /// The host's entry stands.
+    Listed,
+    /// The account lists as many computers as it keeps, and the host's is not among them.
+    Full,
+    /// The person removed this host's entry, and a removed entry is not made again by this
+    /// sign-in.
+    Removed,
+}
+
+/// The scopes a service offers, as its metadata names them.
+///
+/// A scope joins a request only where this names it: a service that has not been given a scope
+/// refuses a request that asks for it, so the sign-in of an older service is whole without it.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct OfferedScopes(Vec<String>);
+
+impl OfferedScopes {
+    /// Reads the service's metadata document. The whole document is refused when anything the
+    /// reader takes from it breaks a rule; a caller then asks for no scope that is optional.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the text is not a JSON document that names a list of at most 64
+    /// scopes of 1 to 64 printable ASCII characters without a space, none repeated, or when it
+    /// names one member twice.
+    pub fn from_metadata(document: &[u8]) -> Result<Self> {
+        let value: serde_json::Value = super::json::read(document).map_err(|fault| {
+            super::relay::unreadable(
+                200,
+                crate::shown!(
+                    "the service's metadata is not one this client reads: {}",
+                    fault
+                ),
+            )
+        })?;
+        wire::read_offered(&value).map(Self)
+    }
+
+    /// Whether the service names `scope`.
+    #[must_use]
+    pub fn offers(&self, scope: &str) -> bool {
+        self.0.iter().any(|offered| offered == scope)
+    }
+}
+
+impl fmt::Debug for OfferedScopes {
+    /// How many: a scope is text the service wrote.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OfferedScopes")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+/// The entries of a read of the account's computers, with the sign-in that read them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedMachines {
+    /// The sign-in the list was read with, as [`super::account::AccountStatus::SignedIn`] names it.
+    /// A later act on an entry reads it again and refuses when the sign-in changed.
+    pub generation: String,
+    /// The list.
+    pub list: MachineList,
+}
+
+/// What a read of the account's computers came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MachinesRead {
+    /// The service's list.
+    Listed(ListedMachines),
+    /// This sign-in was not granted the scope that lists the computers.
+    NoScope,
+    /// The service does not offer the scope, so it keeps no list.
+    NotOffered,
+}
+
+/// The routes that keep an account's list of computers.
+///
+/// Every request carries the account's token for the scope the route needs; a publish also carries
+/// the host's own signature.
+pub trait MachineService: Send + Sync + fmt::Debug {
+    /// Reads the list. The token is for the list scope.
+    fn list<'a>(&'a self, access: &'a AccountToken) -> ServiceFuture<'a, MachineList>;
+
+    /// Adds the host's entry, or says why it is not there. The token is for the publish scope.
+    fn publish<'a>(
+        &'a self,
+        access: &'a AccountToken,
+        request: &'a PublishRequest,
+    ) -> ServiceFuture<'a, PublishState>;
+
+    /// Removes an entry. The token is for the list scope. A listing already gone is a success.
+    fn remove<'a>(
+        &'a self,
+        access: &'a AccountToken,
+        listing: &'a ListingId,
+    ) -> ServiceFuture<'a, ()>;
+}
+
+/// The managed service's routes, reached through the relay client: the same origin, transport and
+/// host signer.
+#[derive(Clone)]
+pub struct ManagedMachineService {
+    relay: Arc<ManagedRelayLeaseService>,
+}
+
+crate::debug_fields!(ManagedMachineService { relay });
+
+impl ManagedMachineService {
+    /// The routes of the service `relay` addresses.
+    #[must_use]
+    pub const fn new(relay: Arc<ManagedRelayLeaseService>) -> Self {
+        Self { relay }
+    }
+}
+
+impl MachineService for ManagedMachineService {
+    fn list<'a>(&'a self, access: &'a AccountToken) -> ServiceFuture<'a, MachineList> {
+        Box::pin(async move {
+            let data = self
+                .relay
+                .read_as_account(wire::LIST_PATH, wire::LIST_METHOD, access)
+                .await?;
+            wire::read_list(&data)
+        })
+    }
+
+    fn publish<'a>(
+        &'a self,
+        access: &'a AccountToken,
+        request: &'a PublishRequest,
+    ) -> ServiceFuture<'a, PublishState> {
+        Box::pin(async move {
+            let body = wire::PublishBody::of(request);
+            let signing_input = body.signing_input()?;
+            let data = self
+                .relay
+                .call(
+                    wire::PUBLISH_PATH,
+                    wire::PUBLISH_METHOD,
+                    body,
+                    signing_input,
+                    Some(access),
+                )
+                .await?;
+            wire::read_publish(&data)
+        })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        access: &'a AccountToken,
+        listing: &'a ListingId,
+    ) -> ServiceFuture<'a, ()> {
+        Box::pin(async move {
+            let data = self
+                .relay
+                .post_as_account(
+                    wire::REMOVE_PATH,
+                    wire::REMOVE_METHOD,
+                    &wire::RemoveBody::of(listing),
+                    access,
+                )
+                .await?;
+            wire::read_remove(&data)
+        })
+    }
+}

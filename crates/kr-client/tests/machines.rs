@@ -1,0 +1,799 @@
+//! The account's list of computers: what the reader makes of the answers of a service that is not
+//! trusted, and what it sends.
+//!
+//! The service's answers are read whole or refused whole: each case that reads a good answer sits
+//! beside the refused answers that differ from it by one fault, so that removing a check fails a
+//! case. The answers and the forms of the requests are the vector file's, which is the one place
+//! where the contract's own vectors are brought to this suite.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use kr_client::error::{ClientError, Result};
+use kr_client::services::account::{
+    ACCOUNT_ORIGIN, AccountHttp, AccountService, AccountStatus, AccountToken, Client, IssuedGrant,
+    MACHINE_LIST_SCOPE, MACHINE_PUBLISH_SCOPE, ManagedAccountService, RECOVERY_BACKUP_SCOPES,
+    REQUESTED_SCOPES, RefreshToken, SignedInAccount,
+};
+use kr_client::services::machines::{
+    ListingId, MAX_MACHINES, MachineList, MachineService, MachinesRead, ManagedMachineService,
+    OfferedScopes, PUBLISH_DOMAIN, PUBLISH_METHOD, PublishRequest, PublishState,
+};
+use kr_client::services::relay::ManagedRelayLeaseService;
+use kr_client::services::{
+    NullService, ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttpAnswer, ServiceSigner,
+};
+use kr_crypto::keys::AuthorisationKeyPair;
+use kr_crypto::sign::{SigningTranscript, sign};
+use kr_crypto::store::{MemoryStore, SecretStore};
+use kr_protocol::error::ErrorCode;
+use kr_protocol::scalars::{AuthorisationKey, EndpointKey, Signature64, to_base64url};
+use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
+
+/// The contract's vectors: the answers of each route as the service writes them, and the forms of
+/// its requests.
+const VECTORS: &str = include_str!("vectors/machines.json");
+
+/// The test clock, in milliseconds.
+const NOW_MS: u64 = 1_790_251_200_000;
+
+fn clock_ms() -> u64 {
+    NOW_MS
+}
+
+fn vectors() -> serde_json::Value {
+    serde_json::from_str(VECTORS).expect("the vector file")
+}
+
+/// The text of a vector member.
+fn text_of<'a>(value: &'a serde_json::Value, member: &str) -> &'a str {
+    value[member]
+        .as_str()
+        .unwrap_or_else(|| panic!("the vector names {member}"))
+}
+
+/// The service's envelope around the text of a `data` member.
+fn envelope(data: &str) -> String {
+    format!(r#"{{"ok":true,"data":{data}}}"#)
+}
+
+/// The 32 bytes the vector file names by a word.
+fn key_bytes(name: &str) -> [u8; 32] {
+    match name {
+        "one" => [1; 32],
+        "two" => [2; 32],
+        "three" => [3; 32],
+        other => panic!("a key of the vector file: {other}"),
+    }
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hexadecimal"))
+        .collect()
+}
+
+fn token() -> AccountToken {
+    AccountToken::new("the-access-token").expect("a token")
+}
+
+/// The authorisation header of a request that carries the token above.
+fn bearer() -> Vec<(String, String)> {
+    vec![(
+        "authorization".to_owned(),
+        "Bearer the-access-token".to_owned(),
+    )]
+}
+
+/* ---- The stand-in service -------------------------------------------------------------------- */
+
+/// One request as it was sent.
+#[derive(Clone, Debug)]
+struct Sent {
+    method: &'static str,
+    url: String,
+    body: Vec<u8>,
+    headers: Vec<(String, String)>,
+}
+
+/// A service that records what it is sent and answers each request with the next answer it was
+/// given, over both of the transports the library has for it.
+#[derive(Debug, Default)]
+struct Standin {
+    answers: Mutex<VecDeque<ServiceHttpAnswer>>,
+    sent: Mutex<Vec<Sent>>,
+}
+
+impl Standin {
+    fn answering(answers: &[(u16, &str)]) -> Arc<Self> {
+        let standin = Arc::new(Self::default());
+        for (status, body) in answers {
+            standin.push(*status, body);
+        }
+        standin
+    }
+
+    fn push(&self, status: u16, body: &str) {
+        self.answers
+            .lock()
+            .expect("the answers")
+            .push_back(ServiceHttpAnswer {
+                status,
+                body: body.as_bytes().to_vec(),
+            });
+    }
+
+    fn take(
+        &self,
+        method: &'static str,
+        url: &str,
+        body: &[u8],
+        headers: &[ServiceHeader<'_>],
+    ) -> ServiceHttpAnswer {
+        self.sent.lock().expect("the record").push(Sent {
+            method,
+            url: url.to_owned(),
+            body: body.to_vec(),
+            headers: headers
+                .iter()
+                .map(|header| (header.name.to_owned(), header.value.to_owned()))
+                .collect(),
+        });
+        self.answers
+            .lock()
+            .expect("the answers")
+            .pop_front()
+            .expect("the stand-in has an answer for every request")
+    }
+
+    fn sent(&self) -> Vec<Sent> {
+        self.sent.lock().expect("the record").clone()
+    }
+}
+
+impl ServiceHttp for Standin {
+    fn post_json<'a>(
+        &'a self,
+        url: &'a str,
+        body: &'a [u8],
+        headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        let answer = self.take("POST", url, body, headers);
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn get_json<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        let answer = self.take("GET", url, &[], headers);
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+impl AccountHttp for Standin {
+    fn post_form<'a>(
+        &'a self,
+        url: &'a str,
+        body: &'a [u8],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        let answer = self.take("POST", url, body, &[]);
+        Box::pin(async move { Ok(answer) })
+    }
+
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [ServiceHeader<'a>],
+    ) -> ServiceFuture<'a, ServiceHttpAnswer> {
+        let answer = self.take("GET", url, &[], headers);
+        Box::pin(async move { Ok(answer) })
+    }
+}
+
+/// A host's authorisation key, held the way a host holds it.
+#[derive(Debug)]
+struct Host {
+    pair: AuthorisationKeyPair,
+}
+
+impl ServiceSigner for Host {
+    fn signer(&self) -> ServiceRequestSigner {
+        ServiceRequestSigner::Host
+    }
+
+    fn public_key(&self) -> AuthorisationKey {
+        *self.pair.public()
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Signature64> {
+        let transcript = SigningTranscript::from_canonical_bytes(
+            ServiceRequestSigner::Host.domain(),
+            message.to_vec(),
+        )
+        .expect("a domain-tagged transcript");
+        Ok(sign(&self.pair, &transcript).expect("a signature"))
+    }
+}
+
+fn service_over(standin: &Arc<Standin>) -> ManagedMachineService {
+    let host = Arc::new(Host {
+        pair: AuthorisationKeyPair::generate().expect("a key pair"),
+    });
+    let origin = GatewayOrigin::new("https://reach.kala.to").expect("an origin");
+    let relay = ManagedRelayLeaseService::new(
+        origin,
+        Arc::clone(standin) as Arc<dyn ServiceHttp>,
+        host as Arc<dyn ServiceSigner>,
+    );
+    ManagedMachineService::new(Arc::new(relay))
+}
+
+/* ---- The list -------------------------------------------------------------------------------- */
+
+/// Every list the vectors accept is read as the vector says, and every list they refuse is refused
+/// whole: no row of it is read, and the refusal says the rule and none of what the answer held.
+#[tokio::test]
+async fn each_list_in_the_vectors_is_read_whole_or_refused_whole() {
+    let vectors = vectors();
+    for case in vectors["list"]["accepted"].as_array().expect("accepted") {
+        let name = text_of(case, "name");
+        let standin = Standin::answering(&[(200, &envelope(text_of(case, "data")))]);
+        let list = service_over(&standin)
+            .list(&token())
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(
+            list.read_at_ms,
+            case["read_at_ms"].as_u64().expect("a time"),
+            "{name}"
+        );
+        let rows = case["rows"].as_array().expect("rows");
+        assert_eq!(list.machines.len(), rows.len(), "{name}");
+        for (machine, row) in list.machines.iter().zip(rows) {
+            assert_eq!(machine.listing_id.as_str(), text_of(row, "listing_id"));
+            assert_eq!(
+                machine.host_key.as_bytes(),
+                &key_bytes(text_of(row, "host_key")),
+                "{name}"
+            );
+            assert_eq!(
+                machine.endpoint_id.as_bytes(),
+                &key_bytes(text_of(row, "endpoint_id")),
+                "{name}"
+            );
+            assert_eq!(machine.os, text_of(row, "os"), "{name}");
+            assert_eq!(
+                machine.listed_at_ms,
+                row["listed_at_ms"].as_u64().expect("a time"),
+                "{name}"
+            );
+        }
+    }
+    let held = [
+        "AQEBAQEB",
+        "AgICAgIC",
+        "AwMDAwMD",
+        "3f0c9f6e",
+        "a1b2c3d4",
+        "abcdefghijklmnopq",
+        "linux",
+        "macos",
+    ];
+    for case in vectors["list"]["refused"].as_array().expect("refused") {
+        let name = text_of(case, "name");
+        let standin = Standin::answering(&[(200, &envelope(text_of(case, "data")))]);
+        let error = service_over(&standin).list(&token()).await.expect_err(name);
+        let said = error.to_string();
+        for text in held {
+            assert!(!said.contains(text), "{name}: the refusal repeats {text}");
+        }
+    }
+}
+
+/// One row of a list, distinct from every other by its index.
+fn row_text(index: usize) -> String {
+    let key = to_base64url(&[u8::try_from(index).expect("a small index"); 32]);
+    format!(
+        r#"{{"listing_id":"{index:08x}-0000-4000-8000-000000000000","host_key":"{key}","endpoint_id":"{key}","os":"linux","listed_at_ms":{index}}}"#
+    )
+}
+
+fn list_of(count: usize) -> String {
+    let rows: Vec<String> = (1..=count).map(row_text).collect();
+    format!(r#"{{"machines":[{}],"read_at_ms":1}}"#, rows.join(","))
+}
+
+/// The most entries an account keeps are read, and one more is not: the count is the bound, and
+/// the answer that exceeds it gives no row.
+#[tokio::test]
+async fn a_list_of_the_most_entries_is_read_and_one_more_is_refused_whole() {
+    assert_eq!(MAX_MACHINES, 32);
+    let standin = Standin::answering(&[(200, &envelope(&list_of(MAX_MACHINES)))]);
+    let list = service_over(&standin)
+        .list(&token())
+        .await
+        .expect("the most entries");
+    assert_eq!(list.machines.len(), MAX_MACHINES);
+
+    let standin = Standin::answering(&[(200, &envelope(&list_of(MAX_MACHINES + 1)))]);
+    service_over(&standin)
+        .list(&token())
+        .await
+        .expect_err("one entry over the bound");
+}
+
+/// A list is a read of the service's route with the account's token as its one credential: no body,
+/// no signature, no other header.
+#[tokio::test]
+async fn a_list_is_a_read_with_the_account_token_and_nothing_else() {
+    let standin = Standin::answering(&[(200, &envelope(&list_of(0)))]);
+    service_over(&standin).list(&token()).await.expect("a list");
+    let sent = standin.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, "GET");
+    assert_eq!(sent[0].url, "https://reach.kala.to/api/machines");
+    assert!(sent[0].body.is_empty());
+    assert_eq!(sent[0].headers, bearer());
+}
+
+/// A failure of the service on any route is a transient fault that the caller may repeat: a list is
+/// a read, a remove finishes whatever it began, and a publish writes the same entry again.
+#[tokio::test]
+async fn a_failure_of_the_service_on_a_route_is_a_fault_to_try_again() {
+    let failure = r#"{"ok":false,"error":{"code":"INTERNAL","message":"It failed."}}"#;
+    let one = Standin::answering(&[(200, &envelope(&list_of(1)))]);
+    let listing = service_over(&one)
+        .list(&token())
+        .await
+        .expect("a list")
+        .machines[0]
+        .listing_id
+        .clone();
+    let request = PublishRequest::new("acct-1", EndpointKey::from_bytes([2; 32]), "linux")
+        .expect("a request");
+
+    let standin = Standin::answering(&[(500, failure), (500, failure), (500, failure)]);
+    let service = service_over(&standin);
+    for error in [
+        service.list(&token()).await.expect_err("a list"),
+        service
+            .remove(&token(), &listing)
+            .await
+            .expect_err("a remove"),
+        service
+            .publish(&token(), &request)
+            .await
+            .expect_err("a publish"),
+    ] {
+        assert_eq!(error.code(), ErrorCode::UpstreamUnavailable, "{error}");
+    }
+}
+
+/* ---- The remove ------------------------------------------------------------------------------ */
+
+/// A remove names the listing it was given and carries the account's token: no signature, no other
+/// header. Its answer is an empty object, and one that says anything else is refused.
+#[tokio::test]
+async fn a_remove_names_the_listing_and_its_answer_is_an_empty_object() {
+    let vectors = vectors();
+    let two = vectors["list"]["accepted"]
+        .as_array()
+        .expect("accepted")
+        .iter()
+        .find(|case| text_of(case, "name") == "two computers")
+        .expect("the vector of two computers");
+    let standin = Standin::answering(&[(200, &envelope(text_of(two, "data")))]);
+    let service = service_over(&standin);
+    let listing = service.list(&token()).await.expect("a list").machines[0]
+        .listing_id
+        .clone();
+
+    let remove = &vectors["remove_request"];
+    for case in vectors["remove"]["accepted"].as_array().expect("accepted") {
+        standin.push(200, &envelope(text_of(case, "data")));
+        service
+            .remove(&token(), &listing)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", text_of(case, "name")));
+    }
+    let sent = standin.sent();
+    let request = sent.last().expect("a request");
+    assert_eq!(request.method, "POST");
+    assert_eq!(
+        request.url,
+        format!("https://reach.kala.to{}", text_of(remove, "path"))
+    );
+    let body: serde_json::Value = serde_json::from_slice(&request.body).expect("a JSON body");
+    assert_eq!(
+        body, remove["body"],
+        "the listing's identifier, and nothing"
+    );
+    assert_eq!(request.headers, bearer());
+
+    for case in vectors["remove"]["refused"].as_array().expect("refused") {
+        standin.push(200, &envelope(text_of(case, "data")));
+        service
+            .remove(&token(), &listing)
+            .await
+            .expect_err(text_of(case, "name"));
+    }
+}
+
+/* ---- The publish ----------------------------------------------------------------------------- */
+
+fn publish_request(vectors: &serde_json::Value) -> PublishRequest {
+    let case = &vectors["publish_request"];
+    PublishRequest::new(
+        text_of(case, "account_id"),
+        EndpointKey::from_bytes(key_bytes(text_of(case, "endpoint_id"))),
+        text_of(case, "os"),
+    )
+    .expect("a request")
+}
+
+/// A publish is a signed relay request of the method the vectors name, over the body and the
+/// canonical bytes the vectors give, and carries the account's token beside the credential. Each
+/// state the vectors accept is read, and every other answer is refused.
+#[tokio::test]
+async fn a_publish_is_signed_over_the_vectors_bytes_and_its_answer_is_one_of_three_states() {
+    let vectors = vectors();
+    let case = &vectors["publish_request"];
+    assert_eq!(text_of(case, "method"), PUBLISH_METHOD);
+    assert_eq!(text_of(case, "domain"), PUBLISH_DOMAIN);
+
+    let standin = Standin::answering(&[]);
+    let service = service_over(&standin);
+    let request = publish_request(&vectors);
+    for answer in vectors["publish"]["accepted"].as_array().expect("accepted") {
+        standin.push(200, &envelope(text_of(answer, "data")));
+        let state = service
+            .publish(&token(), &request)
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", text_of(answer, "name")));
+        let expected = match text_of(answer, "state") {
+            "listed" => PublishState::Listed,
+            "full" => PublishState::Full,
+            "removed" => PublishState::Removed,
+            other => panic!("a state of the vector file: {other}"),
+        };
+        assert_eq!(state, expected, "{}", text_of(answer, "name"));
+    }
+
+    let sent = standin.sent();
+    let first = &sent[0];
+    assert_eq!(first.method, "POST");
+    assert_eq!(
+        first.url,
+        format!("https://reach.kala.to{}", text_of(case, "path"))
+    );
+    assert_eq!(first.headers, bearer());
+    let signed: serde_json::Value = serde_json::from_slice(&first.body).expect("a JSON body");
+    assert_eq!(signed["body"], case["body"], "the body, member for member");
+    assert_eq!(signed["signature"]["signer"], "host");
+    assert_eq!(signed["signature"]["payload"]["method"], PUBLISH_METHOD);
+    assert_eq!(
+        signed["signature"]["payload"]["body_digest"],
+        to_base64url(&unhex(text_of(case, "sha256_hex"))),
+        "the digest of the vector's canonical bytes"
+    );
+
+    for answer in vectors["publish"]["refused"].as_array().expect("refused") {
+        let name = text_of(answer, "name");
+        standin.push(200, &envelope(text_of(answer, "data")));
+        let error = service.publish(&token(), &request).await.expect_err(name);
+        assert_eq!(
+            error.code(),
+            ErrorCode::OutcomeUnknown,
+            "{name}: the service may have carried the request out"
+        );
+    }
+}
+
+/// An entry names an account and a platform word, or it is not made.
+#[test]
+fn an_entry_to_publish_names_an_account_and_a_platform_word() {
+    let endpoint = EndpointKey::from_bytes([2; 32]);
+    assert!(PublishRequest::new("acct-1", endpoint, "linux").is_ok());
+    assert!(PublishRequest::new("acct-1", endpoint, "a-z_0-9-abcdefgh").is_ok());
+    for (account, os) in [
+        ("", "linux"),
+        ("acct-1", ""),
+        ("acct-1", "Linux"),
+        ("acct-1", "mac os"),
+        ("acct-1", "abcdefghijklmnopq"),
+        ("acct-1", "linux\n"),
+    ] {
+        assert!(
+            PublishRequest::new(account, endpoint, os).is_err(),
+            "{account:?} {os:?}"
+        );
+    }
+}
+
+/* ---- The scopes a service offers ------------------------------------------------------------- */
+
+/// Every metadata document the vectors accept offers the scopes the vector says, and every one
+/// they refuse is refused whole.
+#[test]
+fn each_metadata_document_in_the_vectors_is_read_whole_or_refused_whole() {
+    let vectors = vectors();
+    for case in vectors["scopes"]["accepted"].as_array().expect("accepted") {
+        let name = text_of(case, "name");
+        let offered = OfferedScopes::from_metadata(text_of(case, "text").as_bytes())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for scope in case["scopes"].as_array().expect("scopes") {
+            assert!(offered.offers(scope.as_str().expect("a scope")), "{name}");
+        }
+        assert!(!offered.offers("machine.remove"), "{name}");
+    }
+    for case in vectors["scopes"]["refused"].as_array().expect("refused") {
+        assert!(
+            OfferedScopes::from_metadata(text_of(case, "text").as_bytes()).is_err(),
+            "{}",
+            text_of(case, "name")
+        );
+    }
+}
+
+fn metadata_naming(scopes: &[String]) -> String {
+    serde_json::json!({ "scopes_supported": scopes }).to_string()
+}
+
+/// The list of offered scopes and each scope in it have a bound, and the bound is the largest
+/// count and length that is read.
+#[test]
+fn the_scopes_a_service_offers_are_bounded() {
+    let scopes: Vec<String> = (0..64).map(|number| format!("scope.{number}")).collect();
+    assert!(OfferedScopes::from_metadata(metadata_naming(&scopes).as_bytes()).is_ok());
+    let scopes: Vec<String> = (0..65).map(|number| format!("scope.{number}")).collect();
+    assert!(OfferedScopes::from_metadata(metadata_naming(&scopes).as_bytes()).is_err());
+
+    let longest = "s".repeat(64);
+    assert!(OfferedScopes::from_metadata(metadata_naming(&[longest]).as_bytes()).is_ok());
+    let over = "s".repeat(65);
+    assert!(OfferedScopes::from_metadata(metadata_naming(&[over]).as_bytes()).is_err());
+    for edge in ["!", "~"] {
+        let one = edge.to_owned();
+        assert!(OfferedScopes::from_metadata(metadata_naming(&[one]).as_bytes()).is_ok());
+    }
+    for outside in ["\u{7f}", " ", "\u{20ac}"] {
+        let one = outside.to_owned();
+        assert!(OfferedScopes::from_metadata(metadata_naming(&[one]).as_bytes()).is_err());
+    }
+}
+
+/// The offered list is read by a plain GET of the service's own metadata address, with no header
+/// and no credential, and only an answer of 200 is read.
+#[tokio::test]
+async fn the_offered_scopes_are_read_by_a_get_with_no_header() {
+    let vectors = vectors();
+    let accepted = &vectors["scopes"]["accepted"][0];
+    let standin = Standin::answering(&[(200, text_of(accepted, "text"))]);
+    let service = ManagedAccountService::new(
+        Arc::clone(&standin) as Arc<dyn AccountHttp>,
+        Client::Desktop,
+    );
+    let offered = service.offered_scopes().await.expect("the offered scopes");
+    assert!(offered.offers(MACHINE_LIST_SCOPE));
+    assert!(offered.offers(MACHINE_PUBLISH_SCOPE));
+    let sent = standin.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method, "GET");
+    assert_eq!(
+        sent[0].url,
+        format!("{ACCOUNT_ORIGIN}/auth/.well-known/oauth-authorization-server")
+    );
+    assert!(sent[0].headers.is_empty());
+
+    for (status, body) in [
+        (404, text_of(accepted, "text")),
+        (503, text_of(accepted, "text")),
+        (200, "{}"),
+        (200, "not json"),
+    ] {
+        let standin = Standin::answering(&[(status, body)]);
+        let service = ManagedAccountService::new(
+            Arc::clone(&standin) as Arc<dyn AccountHttp>,
+            Client::Desktop,
+        );
+        service
+            .offered_scopes()
+            .await
+            .expect_err("an answer that is not the document");
+    }
+}
+
+/* ---- The reader of a sign-in ----------------------------------------------------------------- */
+
+/// A sign-in that holds `scopes`, as the account of a device that asked for them.
+async fn signed_in(scopes: &[&str], refresh: &str) -> Arc<SignedInAccount> {
+    let account = Arc::new(
+        SignedInAccount::new(
+            Arc::new(NullService) as Arc<dyn AccountService>,
+            Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+            Client::Desktop,
+        )
+        .with_clock(clock_ms),
+    );
+    keep(&account, scopes, refresh).await;
+    account
+}
+
+async fn keep(account: &SignedInAccount, scopes: &[&str], refresh: &str) {
+    let issued = IssuedGrant {
+        access_token: AccountToken::new(format!("{refresh}-access")).expect("a token"),
+        expires_in_seconds: 600,
+        refresh_token: RefreshToken::new(refresh).expect("a token"),
+        scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        subject: "account-1".to_owned(),
+        client: Client::Desktop,
+    };
+    account
+        .commit(issued, "a-nonce", || Some(()))
+        .await
+        .expect("a sign-in");
+}
+
+fn offering(scopes: &[&str]) -> OfferedScopes {
+    let scopes: Vec<String> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
+    OfferedScopes::from_metadata(metadata_naming(&scopes).as_bytes()).expect("a document")
+}
+
+fn generation_of(account: &SignedInAccount) -> String {
+    match account.status().expect("a status") {
+        AccountStatus::SignedIn { generation, .. } => generation,
+        other => panic!("signed in: {other:?}"),
+    }
+}
+
+/// The reader gives the rows of a sign-in that may list, read with the token the sign-in holds for
+/// the list scope, and the generation of that sign-in.
+#[tokio::test]
+async fn the_reader_gives_the_rows_with_the_generation_of_the_sign_in() {
+    let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let standin = Standin::answering(&[(200, &envelope(&list_of(2)))]);
+    let read = account
+        .machines(&service_over(&standin), &offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    let MachinesRead::Listed(listed) = read else {
+        panic!("a list: {read:?}");
+    };
+    assert_eq!(listed.list.machines.len(), 2);
+    assert_eq!(listed.generation, generation_of(&account));
+    let sent = standin.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].headers,
+        [(
+            "authorization".to_owned(),
+            "Bearer grant-a-access".to_owned()
+        )]
+    );
+
+    keep(&account, &["openid", MACHINE_LIST_SCOPE], "grant-b").await;
+    assert_ne!(
+        generation_of(&account),
+        listed.generation,
+        "a later sign-in is another generation"
+    );
+}
+
+/// A sign-in that was not granted the scope, and a service that does not offer it, each answer by
+/// name and send nothing; a signed-out device is an error; and a list that is refused is an error
+/// with no row.
+#[tokio::test]
+async fn the_reader_names_a_missing_scope_and_an_unoffered_one_and_sends_nothing() {
+    let standin = Standin::answering(&[]);
+    let service = service_over(&standin);
+
+    let without = signed_in(&["openid"], "grant-a").await;
+    let read = without
+        .machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    assert_eq!(read, MachinesRead::NoScope);
+
+    let with = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let read = with
+        .machines(&service, &offering(&["openid"]))
+        .await
+        .expect("a read");
+    assert_eq!(read, MachinesRead::NotOffered);
+    let read = with
+        .machines(&service, &OfferedScopes::default())
+        .await
+        .expect("a read");
+    assert_eq!(read, MachinesRead::NotOffered, "a failed read offers none");
+    assert!(standin.sent().is_empty(), "no request went out");
+
+    let account = Arc::new(
+        SignedInAccount::new(
+            Arc::new(NullService) as Arc<dyn AccountService>,
+            Arc::new(MemoryStore::new()) as Arc<dyn SecretStore>,
+            Client::Desktop,
+        )
+        .with_clock(clock_ms),
+    );
+    account
+        .machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect_err("no account is signed in");
+
+    standin.push(200, &envelope(r#"{"machines":[],"read_at_ms":1,"more":1}"#));
+    with.machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect_err("a refused list");
+}
+
+/// A service that replaces the sign-in while its list is out.
+#[derive(Debug)]
+struct Replacing {
+    account: Arc<SignedInAccount>,
+}
+
+impl MachineService for Replacing {
+    fn list<'a>(&'a self, _access: &'a AccountToken) -> ServiceFuture<'a, MachineList> {
+        Box::pin(async move {
+            keep(&self.account, &["openid", MACHINE_LIST_SCOPE], "grant-b").await;
+            Ok(MachineList {
+                machines: Vec::new(),
+                read_at_ms: 1,
+            })
+        })
+    }
+
+    fn publish<'a>(
+        &'a self,
+        _access: &'a AccountToken,
+        _request: &'a PublishRequest,
+    ) -> ServiceFuture<'a, PublishState> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("a publish")) })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        _access: &'a AccountToken,
+        _listing: &'a ListingId,
+    ) -> ServiceFuture<'a, ()> {
+        Box::pin(async { Err(ClientError::ServiceNotConfigured("a remove")) })
+    }
+}
+
+/// The generation a list carries is the one of the sign-in whose token read it, taken with the
+/// token: a sign-in that replaces it while the list is out leaves the list tagged with the sign-in
+/// that asked, so that a later act on a row finds the sign-in changed.
+#[tokio::test]
+async fn the_generation_is_the_one_of_the_sign_in_that_asked() {
+    let account = signed_in(&["openid", MACHINE_LIST_SCOPE], "grant-a").await;
+    let before = generation_of(&account);
+    let service = Replacing {
+        account: Arc::clone(&account),
+    };
+    let read = account
+        .machines(&service, &offering(&[MACHINE_LIST_SCOPE]))
+        .await
+        .expect("a read");
+    let MachinesRead::Listed(listed) = read else {
+        panic!("a list: {read:?}");
+    };
+    assert_eq!(listed.generation, before);
+    assert_ne!(generation_of(&account), before, "the sign-in was replaced");
+}
+
+/* ---- The scopes ------------------------------------------------------------------------------ */
+
+/// No sign-in of the applications or of recovery asks for a machine scope: they join a request only
+/// where a caller names them and the service offers them, and no list in this library holds one.
+#[test]
+fn no_request_list_holds_a_machine_scope() {
+    assert_eq!(MACHINE_PUBLISH_SCOPE, "machine.publish");
+    assert_eq!(MACHINE_LIST_SCOPE, "machine.list");
+    for scope in [MACHINE_PUBLISH_SCOPE, MACHINE_LIST_SCOPE] {
+        assert!(!REQUESTED_SCOPES.contains(&scope), "{scope}");
+        assert!(!RECOVERY_BACKUP_SCOPES.contains(&scope), "{scope}");
+    }
+}

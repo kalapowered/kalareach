@@ -82,6 +82,7 @@ use url::Url;
 pub mod deletion;
 
 use super::json::Unreadable;
+use super::machines::{ListedMachines, MachineService, MachinesRead, OfferedScopes};
 use super::{ServiceFuture, ServiceHeader, ServiceHttpAnswer};
 use crate::error::{ClientError, Result};
 use crate::shown::Shown;
@@ -123,6 +124,9 @@ pub const TOKEN_PATH: &str = "/auth/oauth2/token";
 /// Where a grant is revoked.
 pub const REVOKE_PATH: &str = "/auth/oauth2/revoke";
 
+/// Where the service's metadata document is read, which names the scopes it offers.
+pub const OFFERED_SCOPES_PATH: &str = "/auth/.well-known/oauth-authorization-server";
+
 /// Where the signed-in account's address and name are read.
 pub const USERINFO_PATH: &str = "/auth/oauth2/userinfo";
 
@@ -150,6 +154,19 @@ pub const BACKUP_RESTORE_SCOPE: &str = "backup.restore";
 /// application's sign-in does not: leases are asked for by the host, never by a companion.
 pub const RELAY_LEASE_SCOPE: &str = "relay.lease";
 
+/// The scope a host's token needs before the host can publish its own entry among the account's
+/// computers ([`super::machines`]).
+///
+/// No request list holds it. A host's sign-in asks for it where the host names it and the service
+/// offers it ([`super::machines::OfferedScopes`]), and the application's sign-in never does.
+pub const MACHINE_PUBLISH_SCOPE: &str = "machine.publish";
+
+/// The scope a token needs to list the account's computers and to remove one from the list.
+///
+/// No request list holds it: a sign-in asks for it where its caller names it and the service
+/// offers it.
+pub const MACHINE_LIST_SCOPE: &str = "machine.list";
+
 /// The scopes every authorisation asks for, whatever resources it asks for beside them.
 ///
 /// The identity claims, which the ID token an exchange is checked by carries and the identity read
@@ -157,8 +174,15 @@ pub const RELAY_LEASE_SCOPE: &str = "relay.lease";
 pub const IDENTITY_SCOPES: [&str; 4] = ["openid", "profile", "email", "offline_access"];
 
 /// The scopes this build knows by name beside the ones an application sign-in asks for: the ones
-/// an authorisation for one purpose asks for, and the one a host's own sign-in asks for.
-const PURPOSE_SCOPES: [&str; 3] = [BACKUP_WRITE_SCOPE, BACKUP_RESTORE_SCOPE, RELAY_LEASE_SCOPE];
+/// an authorisation for one purpose asks for, the ones a host's own sign-in asks for, and the ones
+/// that join a request only where the service offers them.
+const PURPOSE_SCOPES: [&str; 5] = [
+    BACKUP_WRITE_SCOPE,
+    BACKUP_RESTORE_SCOPE,
+    RELAY_LEASE_SCOPE,
+    MACHINE_PUBLISH_SCOPE,
+    MACHINE_LIST_SCOPE,
+];
 
 /// A scope this build knows, as this build's own name for it: one an application sign-in or an
 /// authorisation for one purpose asks for.
@@ -1232,6 +1256,24 @@ impl ManagedAccountService {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.origin)
+    }
+
+    /// The scopes the service offers, read from its metadata document with no credential.
+    ///
+    /// A scope that a request does not need joins it only where this names the scope, so a service
+    /// that has not been given the scope is asked for nothing it would refuse.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the service cannot be asked, does not answer 200, or answers a
+    /// document that is not read whole ([`OfferedScopes::from_metadata`]). The caller then asks
+    /// for no scope that it may do without, and the sign-in goes on.
+    pub async fn offered_scopes(&self) -> Result<OfferedScopes> {
+        let answer = self.http.get(&self.url(OFFERED_SCOPES_PATH), &[]).await?;
+        if answer.status != 200 {
+            return Err(upstream("the read of the offered scopes", answer.status));
+        }
+        OfferedScopes::from_metadata(&answer.body)
     }
 
     /// Reads a token answer's fields, and checks them all.
@@ -3120,6 +3162,64 @@ impl SignedInAccount {
             }
         }
     }
+
+    /// The computers the account lists, read with this sign-in's token for the list scope.
+    ///
+    /// The answer is the service's list whole, none of it where the service's answer was refused;
+    /// or that this sign-in was not granted the scope; or that the service does not offer it
+    /// (`offered` is what a read of the service's metadata gave, which names no scope where that
+    /// read failed). Nothing is sent for either of the last two. The list is the grant's whose
+    /// token asked for it: the generation is taken together with the token under the lock, so a
+    /// sign-in that replaces this one while the list is out leaves the list tagged with the
+    /// sign-in that asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no account is signed in, when the sign-in changed between its token
+    /// and the read of its generation, or when the list could not be read or was refused whole.
+    pub async fn machines(
+        &self,
+        service: &dyn MachineService,
+        offered: &OfferedScopes,
+    ) -> Result<MachinesRead> {
+        let Some(grant) = self.read_grant()? else {
+            return Err(signed_out());
+        };
+        if !offered.offers(MACHINE_LIST_SCOPE) {
+            return Ok(MachinesRead::NotOffered);
+        }
+        if !grant.carries(MACHINE_LIST_SCOPE) {
+            return Ok(MachinesRead::NoScope);
+        }
+        let access = match self.token(MACHINE_LIST_SCOPE).await {
+            Ok(access) => access,
+            Err(error) => {
+                // A refresh can narrow a grant to one that no longer carries the scope.
+                return match self.read_grant()? {
+                    Some(current) if !current.carries(MACHINE_LIST_SCOPE) => {
+                        Ok(MachinesRead::NoScope)
+                    }
+                    Some(_) | None => Err(error),
+                };
+            }
+        };
+        let generation = {
+            let _held = self.hold().await?;
+            match self.read_grant()? {
+                Some(current) if current.access_token.expose() == access.expose() => {
+                    generation(&current)
+                }
+                Some(_) | None => {
+                    return Err(ClientError::refusal(
+                        ErrorCode::OutcomeUnknown,
+                        Shown::said("the sign-in changed while its computers were being read"),
+                    ));
+                }
+            }
+        };
+        let list = service.list(&access).await?;
+        Ok(MachinesRead::Listed(ListedMachines { generation, list }))
+    }
 }
 
 /// Usage, with the generation of the grant it was read with.
@@ -3829,6 +3929,22 @@ mod tests {
         for scope in RECOVERY_BACKUP_SCOPES {
             after.token(scope).await.expect(scope);
         }
+    }
+
+    /// The machine scopes are named by this build, and no list that a sign-in asks for holds one: a
+    /// scope joins a request only where its caller names it and the service offers it, so the
+    /// application's list and the recovery list never carry a machine scope, as they never carry
+    /// the backup scope that a purpose of its own asks for.
+    #[test]
+    fn the_machine_scopes_are_known_and_no_request_list_holds_one() {
+        for scope in [MACHINE_PUBLISH_SCOPE, MACHINE_LIST_SCOPE] {
+            assert_eq!(known_scope(scope), Some(scope));
+            assert!(!REQUESTED_SCOPES.contains(&scope), "{scope}");
+            assert!(!RECOVERY_BACKUP_SCOPES.contains(&scope), "{scope}");
+            assert!(!IDENTITY_SCOPES.contains(&scope), "{scope}");
+        }
+        assert_ne!(MACHINE_PUBLISH_SCOPE, MACHINE_LIST_SCOPE);
+        assert_eq!(known_scope("machine.remove"), None);
     }
 
     /// A gateway in front of the account service, answering every request with one status and a

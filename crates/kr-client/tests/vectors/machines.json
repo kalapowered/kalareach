@@ -1,0 +1,157 @@
+{
+  "about": "Answers of the machines routes, as the data member of the service's envelope, and what a reader makes of each. A text is the exact text the service sends as data; a text that is refused is refused whole, never read in part.",
+  "keys": {
+    "one": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "two": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+    "three": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+  },
+  "list": {
+    "accepted": [
+      {
+        "name": "no computer",
+        "data": "{\"machines\":[],\"read_at_ms\":1790251200000}",
+        "read_at_ms": 1790251200000,
+        "rows": []
+      },
+      {
+        "name": "two computers",
+        "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1790251100000},{\"listing_id\":\"a1b2c3d4-0000-4000-8000-0123456789ab\",\"host_key\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"endpoint_id\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"os\":\"macos\",\"listed_at_ms\":1790251000000}],\"read_at_ms\":1790251200000}",
+        "read_at_ms": 1790251200000,
+        "rows": [
+          {
+            "listing_id": "3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11",
+            "host_key": "one",
+            "endpoint_id": "two",
+            "os": "linux",
+            "listed_at_ms": 1790251100000
+          },
+          {
+            "listing_id": "a1b2c3d4-0000-4000-8000-0123456789ab",
+            "host_key": "three",
+            "endpoint_id": "one",
+            "os": "macos",
+            "listed_at_ms": 1790251000000
+          }
+        ]
+      },
+      {
+        "name": "an os of 16 characters, one of each kind",
+        "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"a-z_0-9-abcdefgh\",\"listed_at_ms\":0}],\"read_at_ms\":9007199254740992}",
+        "read_at_ms": 9007199254740992,
+        "rows": [
+          {
+            "listing_id": "3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11",
+            "host_key": "one",
+            "endpoint_id": "two",
+            "os": "a-z_0-9-abcdefgh",
+            "listed_at_ms": 0
+          }
+        ]
+      }
+    ],
+    "refused": [
+      { "name": "no data object", "data": "[]" },
+      { "name": "a null", "data": "null" },
+      { "name": "no read time", "data": "{\"machines\":[]}" },
+      { "name": "no machines", "data": "{\"read_at_ms\":1}" },
+      { "name": "an unknown member of the answer", "data": "{\"machines\":[],\"read_at_ms\":1,\"more\":true}" },
+      { "name": "a repeated member of the answer", "data": "{\"machines\":[],\"read_at_ms\":1,\"read_at_ms\":2}" },
+      { "name": "machines that is not a list", "data": "{\"machines\":{},\"read_at_ms\":1}" },
+      { "name": "a read time over the largest integer", "data": "{\"machines\":[],\"read_at_ms\":9007199254740993}" },
+      { "name": "a read time that is a fraction", "data": "{\"machines\":[],\"read_at_ms\":1.5}" },
+      { "name": "a read time that is negative", "data": "{\"machines\":[],\"read_at_ms\":-1}" },
+      { "name": "a read time that is text", "data": "{\"machines\":[],\"read_at_ms\":\"1\"}" },
+      { "name": "an unknown member of a row", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1,\"name\":\"x\"}],\"read_at_ms\":1}" },
+      { "name": "a row with no os", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a repeated member of a row", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"host_key\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "an os of 17 characters", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"abcdefghijklmnopq\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "an empty os", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "an os with a capital letter", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"Linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "an os with a space", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"mac os\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "an os that is not text", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":1,\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a host key of 42 characters", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a host key of 44 characters", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a host key with padding", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a host key that is not canonical", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQF\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a host key in the standard alphabet", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA+E\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "an endpoint of 42 characters", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a listing identifier in capitals", "data": "{\"machines\":[{\"listing_id\":\"3F0C9F6E-4B1D-4C3A-9A57-0D2E8A6B7C11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a listing identifier with no hyphens", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e4b1d4c3a9a570d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a listing identifier with a letter past f", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6g-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a listing identifier of another length", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c1\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1}],\"read_at_ms\":1}" },
+      { "name": "a listed time over the largest integer", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":9007199254740993}],\"read_at_ms\":1}" },
+      { "name": "a repeated host key among rows", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1},{\"listing_id\":\"a1b2c3d4-0000-4000-8000-0123456789ab\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"os\":\"linux\",\"listed_at_ms\":2}],\"read_at_ms\":1}" },
+      { "name": "a repeated listing identifier among rows", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1},{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"endpoint_id\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"os\":\"linux\",\"listed_at_ms\":2}],\"read_at_ms\":1}" },
+      { "name": "a good row, then a bad one", "data": "{\"machines\":[{\"listing_id\":\"3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11\",\"host_key\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"endpoint_id\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"os\":\"linux\",\"listed_at_ms\":1},{\"listing_id\":\"a1b2c3d4-0000-4000-8000-0123456789ab\",\"host_key\":\"short\",\"endpoint_id\":\"AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM\",\"os\":\"linux\",\"listed_at_ms\":2}],\"read_at_ms\":1}" }
+    ]
+  },
+  "publish_request": {
+    "about": "The body of a publish and the canonical bytes its digest is taken over: the array of the domain text and the body as a map with the keys in canonical order (shorter first).",
+    "method": "machine.publish",
+    "domain": "kr-machine-publish/1",
+    "path": "/api/machines/publish",
+    "account_id": "acct-1",
+    "endpoint_id": "two",
+    "os": "linux",
+    "body": { "account_id": "acct-1", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "linux" },
+    "signing_input_hex": "82746b722d6d616368696e652d7075626c6973682f31a3626f73656c696e75786a6163636f756e745f696466616363742d316b656e64706f696e745f696458200202020202020202020202020202020202020202020202020202020202020202",
+    "sha256_hex": "d4158dc9b751cdb0904513ba237c739c8914679504af268e2c07b47a670ddfd0"
+  },
+  "remove_request": {
+    "path": "/api/machines/remove",
+    "body": { "listing_id": "3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11" }
+  },
+  "publish": {
+    "accepted": [
+      { "name": "listed", "data": "{\"state\":\"listed\"}", "state": "listed" },
+      { "name": "full", "data": "{\"state\":\"full\"}", "state": "full" },
+      { "name": "removed", "data": "{\"state\":\"removed\"}", "state": "removed" }
+    ],
+    "refused": [
+      { "name": "a state outside the closed set", "data": "{\"state\":\"pending\"}" },
+      { "name": "a state in capitals", "data": "{\"state\":\"Listed\"}" },
+      { "name": "no state", "data": "{}" },
+      { "name": "a state that is not text", "data": "{\"state\":true}" },
+      { "name": "an unknown member beside the state", "data": "{\"state\":\"listed\",\"id\":\"x\"}" },
+      { "name": "a repeated state", "data": "{\"state\":\"listed\",\"state\":\"full\"}" },
+      { "name": "not an object", "data": "\"listed\"" }
+    ]
+  },
+  "remove": {
+    "accepted": [
+      { "name": "an empty object", "data": "{}" }
+    ],
+    "refused": [
+      { "name": "a member in the answer", "data": "{\"removed\":true}" },
+      { "name": "not an object", "data": "true" },
+      { "name": "a null", "data": "null" },
+      { "name": "a list", "data": "[]" }
+    ]
+  },
+  "scopes": {
+    "accepted": [
+      {
+        "name": "the service's own list beside other members",
+        "text": "{\"issuer\":\"https://example.test/auth\",\"scopes_supported\":[\"openid\",\"profile\",\"machine.list\",\"machine.publish\"],\"response_types_supported\":[\"code\"]}",
+        "scopes": ["openid", "profile", "machine.list", "machine.publish"]
+      },
+      {
+        "name": "an empty list",
+        "text": "{\"scopes_supported\":[]}",
+        "scopes": []
+      }
+    ],
+    "refused": [
+      { "name": "no list", "text": "{\"issuer\":\"x\"}" },
+      { "name": "not an object", "text": "[\"machine.list\"]" },
+      { "name": "a list that is an object", "text": "{\"scopes_supported\":{}}" },
+      { "name": "a scope that is a number", "text": "{\"scopes_supported\":[\"openid\",1]}" },
+      { "name": "an empty scope", "text": "{\"scopes_supported\":[\"openid\",\"\"]}" },
+      { "name": "a scope with a space", "text": "{\"scopes_supported\":[\"openid profile\"]}" },
+      { "name": "a scope with a newline", "text": "{\"scopes_supported\":[\"openid\\n\"]}" },
+      { "name": "a scope that is not ASCII", "text": "{\"scopes_supported\":[\"machine.list\\u00e9\"]}" },
+      { "name": "a repeated scope", "text": "{\"scopes_supported\":[\"openid\",\"openid\"]}" },
+      { "name": "a repeated list", "text": "{\"scopes_supported\":[\"openid\"],\"scopes_supported\":[\"machine.list\"]}" }
+    ]
+  }
+}

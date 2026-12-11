@@ -1000,6 +1000,54 @@ impl ManagedRelayLeaseService {
             .collect();
         self.http.post_json(&url, &request, &headers).await
     }
+
+    /// Reads `path` with an account's token as the request's one credential, and returns the
+    /// `data` of the envelope that answers.
+    pub(crate) async fn read_as_account(
+        &self,
+        path: &str,
+        method: &str,
+        bearer: &AccountToken,
+    ) -> Result<serde_json::Value> {
+        let url = format!("{}{path}", self.origin.as_str());
+        let authorisation = format!("Bearer {}", bearer.expose());
+        let answer = self
+            .http
+            .get_json(
+                &url,
+                &[ServiceHeader::secret("authorization", &authorisation)],
+            )
+            .await?;
+        data_of(&answer, method)
+    }
+
+    /// Posts `body` to `path` with an account's token as the request's one credential, and no
+    /// signature, and returns the `data` of the envelope that answers.
+    pub(crate) async fn post_as_account<T: Serialize + Sync>(
+        &self,
+        path: &str,
+        method: &str,
+        body: &T,
+        bearer: &AccountToken,
+    ) -> Result<serde_json::Value> {
+        let request = serde_json::to_vec(body).map_err(|error| {
+            malformed(crate::shown!(
+                "a request could not be written: {}",
+                Shown::json(&error)
+            ))
+        })?;
+        let url = format!("{}{path}", self.origin.as_str());
+        let authorisation = format!("Bearer {}", bearer.expose());
+        let answer = self
+            .http
+            .post_json(
+                &url,
+                &request,
+                &[ServiceHeader::secret("authorization", &authorisation)],
+            )
+            .await?;
+        data_of(&answer, method)
+    }
 }
 
 impl RelayLeaseService for ManagedRelayLeaseService {
@@ -1226,8 +1274,19 @@ fn classify(code: &str, status: u16) -> (ErrorCode, UserAction) {
 /// authorisation. A lease request may not: the service may have reserved bytes and
 /// installed a lease before it failed, so what became of it is unknown, and a caller sends it again
 /// only to find that out, never as a retry the caller did not decide on.
+///
+/// A publish of a computer's entry may: the service writes the same entry again, or answers that it
+/// stands. A read of the list may, and so may a removal of an entry, which is a success where the
+/// entry is already gone.
 fn repeat_is_safe(method: &str) -> bool {
-    method == RELAY_LEASE_REVOKE_METHOD || method == RELAY_PAYER_SIGN_IN_METHOD
+    method == RELAY_LEASE_REVOKE_METHOD
+        || method == RELAY_PAYER_SIGN_IN_METHOD
+        || [
+            super::machines::PUBLISH_METHOD,
+            super::machines::LIST_METHOD,
+            super::machines::REMOVE_METHOD,
+        ]
+        .contains(&method)
 }
 
 /// An answer this client could not read, classified by the status that carried it.

@@ -130,6 +130,7 @@ pub mod description;
 pub mod host_call;
 pub mod http;
 pub mod json;
+pub mod machines;
 pub mod mailbox;
 pub mod matrix;
 pub mod organisation;
