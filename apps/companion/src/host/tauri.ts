@@ -275,7 +275,7 @@ interface PublishedEvent {
  *
  * A request that fails is logged once and is not asked again. What a person sees then depends on the
  * load. On a first load the framework holds no channel for the page, so its own Back acts: with no
- * history entry it sends the application to the background, a surface open or not. After a reload the
+ * history entry it sends the application away, a surface open or not. After a reload the
  * old page's channel stays the only one, and a Back does nothing until the page is loaded again.
  *
  * Other platforms ask for nothing: the phone of Apple has no Back key and its web view's swipe-back
