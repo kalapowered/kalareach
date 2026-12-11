@@ -410,8 +410,6 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     })
   }
 
-  // On the large phone the stack has room, so the person opens the closed row and presses the refusal's own control.
-  // (On 320 by 720 the foot takes the screen and the stack gets no room: the case below holds that.)
   test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
     // A screen tall enough for the stack in every engine; the case below holds what a phone's screen leaves.
     const release = await refusedWithAHeldSend(page, { width: 390, height: 1200 })
