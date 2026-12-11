@@ -558,8 +558,9 @@ async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_conn
         told["message"]
             .as_str()
             .is_some_and(|words| words.contains("this computer forgot the host.")
-                && words.contains("data for the host is gone")),
-        "the failure says what the step read of the list (not listed) and that the data is gone: {told}"
+                && words.contains("data for the host is gone")
+                && words.contains("The host may come back after a restart.")),
+        "the failure says what the step read of the list (not listed), that the data is gone and that the host may come back: {told}"
     );
     assert!(
         listed_by(companion).is_empty(),
@@ -1040,7 +1041,8 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
     assert!(
         refused["message"].as_str().is_some_and(|words| words
             .contains("did not finish forgetting the host: try again")
-            && !words.contains("nothing was")),
+            && !words.contains("nothing was")
+            && !words.contains("restart")),
         "the refusal says that it did not finish, as the step's read of the list shows: {refused}"
     );
     assert_eq!(
@@ -1105,7 +1107,8 @@ async fn a_forget_whose_first_write_fails_at_the_flush_leaves_the_file_as_it_sta
         refused["message"].as_str().is_some_and(|words| words
             .contains("did not finish forgetting the host: try again")
             && !words.contains("the file was written")
-            && !words.contains("put back")),
+            && !words.contains("put back")
+            && !words.contains("restart")),
         "the refusal says that the forget did not finish, and nothing of the file: {refused}"
     );
     assert!(

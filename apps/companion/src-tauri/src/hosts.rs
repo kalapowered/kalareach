@@ -192,7 +192,8 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
 /// - the list could not be read: whether the host is forgotten is not known.
 ///
 /// `cleaned` says that the rest of the forgetting ran (this computer's contact, lease and data for
-/// the host), whatever proof the removal came to: the sentence then says that the data is gone. The
+/// the host), whatever proof the removal came to: the sentence then says that the data is gone, and,
+/// where the list no longer holds the host, that it may come back after a restart. The
 /// branch that tried no change to the file says that nothing was written. What the store said goes
 /// to the log.
 fn forget_failed(
@@ -202,7 +203,8 @@ fn forget_failed(
     cleaned: bool,
 ) -> CommandError {
     tracing::warn!(error = %failure.error().message, "the forget of a host did not come to proof");
-    let mut words = match read.and_then(|read| read.lists(host)) {
+    let listed = read.and_then(|read| read.lists(host));
+    let mut words = match listed {
         Some(true) => "this computer did not finish forgetting the host: try again.",
         Some(false) => "this computer forgot the host.",
         None => "this computer could not read whether the host is forgotten.",
@@ -213,6 +215,11 @@ fn forget_failed(
     }
     if cleaned {
         words.push_str(" This computer's data for the host is gone.");
+        // The removal ran and was not confirmed as saved, and the list no longer holds the host: a
+        // power loss can bring the earlier file back. No other branch says it.
+        if listed == Some(false) {
+            words.push_str(" The host may come back after a restart.");
+        }
     }
     CommandError::local_failure(words)
 }

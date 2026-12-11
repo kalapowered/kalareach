@@ -1325,8 +1325,9 @@ async fn a_forget_whose_write_reports_a_failure_once_the_record_is_gone_still_en
         told["message"]
             .as_str()
             .is_some_and(|words| words.contains("this computer forgot the host.")
-                && words.contains("data for the host is gone")),
-        "the failure says what the step read of the list (not listed) and that the data is gone: {told}"
+                && words.contains("data for the host is gone")
+                && words.contains("The host may come back after a restart.")),
+        "the failure says what the step read of the list (not listed), that the data is gone and that the host may come back: {told}"
     );
 
     let view = companion
