@@ -785,6 +785,130 @@ async fn a_paired_device_whose_grant_reaches_every_moment_pans_above_the_live_sc
     rig.stop().await;
 }
 
+/// Attaches `device` to the rig's session and subscribes it to the session's output, so that the
+/// daemon relays to it what the worker sends.
+async fn attached_and_subscribed(rig: &Rig, device: &RawDevice) {
+    let attached: SessionAttachResult = device
+        .mutate(
+            Method::SessionAttach,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &attach_small(rig.session_id()),
+        )
+        .await
+        .expect("the device attaches")
+        .to_typed()
+        .expect("an attachment");
+    device
+        .read(
+            Method::EventsSubscribe,
+            &kr_protocol::recovery::EventsSubscribeParams {
+                session_id: rig.session_id(),
+                attachment_id: attached.attachment.attachment_id,
+                streams: [kr_protocol::recovery::EventStream::Output]
+                    .into_iter()
+                    .collect(),
+                from_cursor: Nullable::null(),
+            },
+        )
+        .await
+        .expect("the device subscribes");
+}
+
+/// KR-REQ-13.15, KR-REQ-10.49: the daemon ends the link of a paired device that is drawn the rows
+/// above the live screen when privacy mode changes, and the link of no other device.
+///
+/// A device whose pairing reaches every moment, a device whose pairing begins later and a device
+/// that holds a share are each attached and subscribed to the session. Privacy mode goes on and
+/// the application prints. The first device's link is ended by the daemon, which recorded when it
+/// forwarded that device's attach that the device is drawn the rows above the live screen and which
+/// privacy generation it read before it did; the links of the other two stand, because the daemon
+/// recorded nothing for an attach that is drawn the live screen alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_that_relays_the_rows_above_is_ended_when_privacy_mode_changes_and_no_other_is() {
+    use std::io::Write as _;
+
+    let rig = Rig::start().await;
+    rig.write(&lines("before", 60)).await;
+    until_the_clock_has_moved(Duration::from_millis(150)).await;
+    let bound = kr_ipc::now_ms().get();
+
+    let mut every_moment = proposal(&[ActionRight::SessionView]);
+    every_moment.history.lower_bound_ms = Nullable(Some(TimestampMs::new(0)));
+    let (every_moment_device, every_moment_record) = rig.pair(every_moment).await;
+    let every_moment =
+        RawDevice::connect(&rig.host, &every_moment_device, &every_moment_record).await;
+    attached_and_subscribed(&rig, &every_moment).await;
+
+    let mut from_later = proposal(&[ActionRight::SessionView]);
+    from_later.history.lower_bound_ms = Nullable(Some(TimestampMs::new(bound)));
+    let (from_later_device, from_later_record) = rig.pair(from_later).await;
+    let from_later = RawDevice::connect(&rig.host, &from_later_device, &from_later_record).await;
+    attached_and_subscribed(&rig, &from_later).await;
+
+    // The device's pairing reaches another session, so the share is what reaches this one.
+    let mut elsewhere = proposal(&[ActionRight::SessionView]);
+    elsewhere.session_selector = SessionSelector::These {
+        session_ids: [SessionId::new(kr_ipc::new_uuid())].into_iter().collect(),
+    };
+    let (shared_device, shared_record) = rig.pair(elsewhere).await;
+    let share = share_with(
+        &rig.host,
+        rig.session_id(),
+        shared_record.device_id,
+        RoleSelection::plain(SessionRole::Viewer),
+        None,
+    )
+    .await
+    .expect("the session is shared");
+    let redeeming = RawDevice::connect(&rig.host, &shared_device, &shared_record).await;
+    redeeming
+        .mutate(
+            Method::GrantRedeem,
+            ActionId::new(kr_ipc::new_uuid()),
+            on_the_host(&rig.host),
+            &GrantRedeemParams {
+                invitation_id: share.preview.invitation_id,
+            },
+        )
+        .await
+        .expect("the share is redeemed");
+    redeeming.close();
+    let shared = RawDevice::connect(&rig.host, &shared_device, &shared_record).await;
+    attached_and_subscribed(&rig, &shared).await;
+
+    assert!(
+        every_moment.close_reason().is_none()
+            && from_later.close_reason().is_none()
+            && shared.close_reason().is_none(),
+        "every link stands before privacy mode changes"
+    );
+
+    // Nothing is retained while the mode is on, so the file is added to without waiting for the
+    // owner to read it back.
+    rig.privacy(true).await;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&rig.output)
+        .and_then(|mut file| file.write_all(&lines("during", 5)))
+        .expect("the output is added to");
+    until(
+        "the link of the device drawn the rows above being ended",
+        || async { every_moment.close_reason().is_some() },
+    )
+    .await;
+    until_the_clock_has_moved(Duration::from_millis(500)).await;
+    assert!(
+        from_later.close_reason().is_none(),
+        "the link of a pairing that begins later stands"
+    );
+    assert!(
+        shared.close_reason().is_none(),
+        "the link of a share stands"
+    );
+    rig.stop().await;
+}
+
 /// KR-REQ-13.15: a paired device is refused the retained output of a session that has closed, and
 /// told why.
 ///

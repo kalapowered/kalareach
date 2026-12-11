@@ -3021,6 +3021,14 @@ async fn forwarded_outcome_for_device<T: serde::Serialize>(
     .await
 }
 
+/// The paired device that every forwarded mutation of these cases is for, unless a case names
+/// another: the name of its actor and the byte its device, grant and connection are made from.
+const THE_PHONE: (&str, u8) = ("device:a-test-phone", 9);
+
+/// A second paired device, which the daemon holds apart from [`THE_PHONE`] under its own actor,
+/// device, grant and connection.
+const ANOTHER_PHONE: (&str, u8) = ("device:another-test-phone", 19);
+
 /// As [`forwarded_outcome_for_device`], for a grant whose history scope is `history`.
 async fn forwarded_outcome_under_history<T: serde::Serialize>(
     host: &Host,
@@ -3030,23 +3038,37 @@ async fn forwarded_outcome_under_history<T: serde::Serialize>(
     basis: Option<kr_protocol::local::ScreenBasis>,
     history: kr_protocol::grant::HistoryScope,
 ) -> std::result::Result<kr_protocol::envelope::ParamsValue, kr_protocol::error::ProtocolError> {
+    forwarded_outcome_by(host, client, method, params, basis, history, THE_PHONE).await
+}
+
+/// As [`forwarded_outcome_under_history`], for the mutation of `phone`.
+async fn forwarded_outcome_by<T: serde::Serialize>(
+    host: &Host,
+    client: &mut Client<impl Codec>,
+    method: Method,
+    params: &T,
+    basis: Option<kr_protocol::local::ScreenBasis>,
+    history: kr_protocol::grant::HistoryScope,
+    phone: (&str, u8),
+) -> std::result::Result<kr_protocol::envelope::ParamsValue, kr_protocol::error::ProtocolError> {
     use kr_protocol::envelope::{MutationRequest, Outcome};
+    let (actor_name, seed) = phone;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
     let request_id =
         kr_protocol::ids::RequestId::new(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let actor = kr_protocol::actor::ActorEnvelope {
-        actor_id: kr_protocol::ids::ActorId::new("device:a-test-phone").expect("an actor"),
+        actor_id: kr_protocol::ids::ActorId::new(actor_name).expect("an actor"),
         ingress: kr_protocol::actor::ActorIngress::PairedDevice,
         device_id: Nullable::some(kr_protocol::ids::DeviceId::new(
-            kr_protocol::scalars::Uuid::from_bytes([9; 16]),
+            kr_protocol::scalars::Uuid::from_bytes([seed; 16]),
         )),
         grant_id: Nullable::some(kr_protocol::ids::GrantId::new(
-            kr_protocol::scalars::Uuid::from_bytes([8; 16]),
+            kr_protocol::scalars::Uuid::from_bytes([seed - 1; 16]),
         )),
         grant_revision: Nullable::some(kr_protocol::ids::AuthorityRevision::new(1)),
         controller_generation: ControllerGeneration::new(1),
         connection_id: kr_protocol::ids::ConnectionId::new(kr_protocol::scalars::Uuid::from_bytes(
-            [7; 16],
+            [seed - 2; 16],
         )),
     };
     // What the daemon does before it forwards a device's mutation: the worker acknowledges the
@@ -3519,6 +3541,81 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
     );
 }
 
+/// A report from another paired device that names an attachment of the first one's is refused as
+/// one that does not exist, before any position changes: an attachment identifier is not
+/// permission, and the window of the device that holds the attachment stays where it was put.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_report_from_another_actor_for_an_attachment_it_does_not_hold_moves_no_window() {
+    use kr_protocol::attachment::{AttachmentViewportParams, ViewportPosition};
+    use kr_protocol::local::ScreenBasis;
+    use kr_protocol::scalars::U64;
+
+    let host = host_with_rows_above().await;
+    let basis = Some(ScreenBasis::Pairing);
+    let mut device = device_connection(&host).await;
+    let attachment_id = device_attach_under(&host, &mut device, history_from(Some(0), true), basis)
+        .await
+        .expect("the pairing attaches")
+        .attachment
+        .attachment_id;
+    device_window_at(
+        &host,
+        &mut device,
+        attachment_id,
+        basis,
+        Some(ViewportPosition::Above(U64::new(40))),
+    )
+    .await
+    .expect("the pairing places its window above the screen");
+    let before = host.runtime.session().history_window(attachment_id);
+    assert!(before.is_some(), "the window is above the screen");
+
+    // Another paired device, on a connection of its own and under its own grant, that has the
+    // identifier of an attachment which is not its own.
+    let mut other = device_connection(&host).await;
+    let report = |attachment_id| AttachmentViewportParams {
+        attachment_id,
+        dimensions: Dimensions::new(CANONICAL.0, CANONICAL.1),
+        position: Nullable(Some(ViewportPosition::Above(U64::new(10)))),
+        column: U64::ZERO,
+    };
+    let refusal = forwarded_outcome_by(
+        &host,
+        &mut other,
+        Method::AttachmentViewport,
+        &report(attachment_id),
+        basis,
+        common::a_scope_with_the_live_screen(),
+        ANOTHER_PHONE,
+    )
+    .await
+    .expect_err("an attachment of another actor is refused");
+    assert_eq!(
+        host.runtime.session().history_window(attachment_id),
+        before,
+        "and the window that the first device holds did not move"
+    );
+
+    // The refusal is the one an identifier that names nothing is given.
+    let nothing = forwarded_outcome_by(
+        &host,
+        &mut other,
+        Method::AttachmentViewport,
+        &report(AttachmentId::new(kr_ipc::new_uuid())),
+        basis,
+        common::a_scope_with_the_live_screen(),
+        ANOTHER_PHONE,
+    )
+    .await
+    .expect_err("an attachment that does not exist is refused");
+    assert_eq!(refusal.code, nothing.code, "{refusal:?} {nothing:?}");
+    assert_ne!(
+        refusal.code,
+        kr_protocol::error::ErrorCode::UnsupportedCapability,
+        "the refusal is about whose attachment it is: {refusal:?}"
+    );
+}
+
 /// A session that prints `lines` numbered lines, waits to be typed to, and then prints `more`
 /// further lines and waits again.
 fn numbered_then_more(lines: u32, more: u32) -> String {
@@ -3698,6 +3795,228 @@ async fn a_window_at_the_oldest_row_is_installed_again_when_the_oldest_rows_are_
             .iter()
             .all(|(id, _)| *id >= oldest),
         "no row that was given up is sent again"
+    );
+}
+
+/// The width of the filler of a line of [`wide_lines`]: with the words before it, the line is wider
+/// than a grid of 60 columns and narrower than one of 80.
+const WIDE_FILLER: usize = 60;
+
+/// A session that prints `lines` numbered lines, each of which wraps in a grid of 60 columns and
+/// fits in one of 80, and then waits to be typed to.
+fn wide_lines(lines: u32) -> String {
+    let filler = "x".repeat(WIDE_FILLER);
+    format!(
+        "i=0; while [ $i -lt {lines} ]; do printf 'line %d {filler}\\r\\n' $i; i=$((i+1)); done; \
+         read -r _"
+    )
+}
+
+/// A caller drawn the rows above the live screen whose window is above it when a resize lays the
+/// rows out again is installed the screen of the new layout: the window it held is held to the rows
+/// that there are now, no row it is sent is below the oldest of them, and a report that names the
+/// row it held lands where that row is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_above_the_live_screen_is_installed_again_when_a_resize_lays_the_rows_out_again() {
+    use kr_protocol::attachment::ViewportPosition;
+    use kr_protocol::scalars::U64;
+
+    let narrow = Dimensions::new(60, CANONICAL.1);
+    let host = host_with(&wide_lines(300), narrow, None, 1024 * 1024).await;
+    produced(
+        &host.runtime,
+        format!("line 299 {}\r\r\n", "x".repeat(WIDE_FILLER)).as_bytes(),
+    )
+    .await;
+    // The owner takes the size, so that it can change it.
+    let mut owner = attach_claiming(&host, narrow, None).await;
+    let _ = collect_until_installed(&mut owner.client).await;
+
+    let window = Dimensions::new(SMALLER.0, SMALLER.1);
+    let mut watcher = attach(&host, window, Some("xterm-256color")).await;
+    let _ = collect_until_installed(&mut watcher.client).await;
+    host.runtime.session().narrow_content(
+        watcher.attachment_id,
+        kr_worker::render::Scope::LiveScreenAndRowsAbove,
+    );
+    let answer = report_viewport(
+        &host,
+        &mut watcher,
+        window,
+        Some(ViewportPosition::Above(U64::new(80))),
+    )
+    .await;
+    let held = landed_row(&answer);
+    let _ = collect_until_installed(&mut watcher.client).await;
+
+    // Wider, the rows that wrapped are joined, so the row the window held is not where it was.
+    let wide = Dimensions::new(CANONICAL.0, CANONICAL.1);
+    let epoch = host.runtime.session().geometry().epoch;
+    let _: kr_protocol::attachment::GeometryResult = owner
+        .client
+        .mutate(
+            Method::TerminalResize,
+            ActionId::new(kr_ipc::new_uuid()),
+            target(&host),
+            &kr_protocol::attachment::TerminalResizeParams {
+                attachment_id: owner.attachment_id,
+                dimensions: wide,
+                expected_geometry_epoch: epoch,
+            },
+        )
+        .await
+        .expect("the call reaches the worker")
+        .expect("the owner resizes")
+        .to_typed()
+        .expect("decodes");
+    let after = collect_until(
+        &mut watcher.client,
+        "the watcher's screen for the new layout",
+        |seen| {
+            complete_screens(seen)
+                .iter()
+                .any(|(reset, _)| reset.reason == ProjectionResetReason::Geometry)
+        },
+    )
+    .await;
+    let (_, header) = complete_screens(&after)
+        .into_iter()
+        .find(|(reset, _)| reset.reason == ProjectionResetReason::Geometry)
+        .expect("the reinstall for the new layout");
+    assert_eq!(header.dimensions, wide);
+    let oldest = header.oldest_retained_row.get();
+    let top = header.viewport.top_row.get();
+    let live = header.viewport.screen_top_row.get();
+    assert!(
+        oldest <= top && top <= live,
+        "the window is among the rows that there are now: {oldest} {top} {live}"
+    );
+    assert_eq!(
+        top,
+        held.clamp(oldest, live),
+        "the row it held is held to them, and is never used as it was: {held}"
+    );
+    assert!(
+        installed_rows(&after, ProjectedBuffer::Primary)
+            .iter()
+            .all(|(id, _)| *id >= oldest),
+        "no row below the oldest one is sent"
+    );
+
+    // The row it held, asked for again, is placed as the new layout places it.
+    let again = report_viewport(
+        &host,
+        &mut watcher,
+        window,
+        Some(ViewportPosition::Row(U64::new(held))),
+    )
+    .await;
+    match again.position.0 {
+        Some(ViewportPosition::Row(row)) => assert_eq!(row.get(), top, "{again:?}"),
+        None => assert_eq!(top, live, "{again:?}"),
+        other => panic!("a window of the rows is placed by a row or by the live screen: {other:?}"),
+    }
+}
+
+/// A session that prints `lines` numbered lines, waits to be typed to, resets the terminal and
+/// waits again.
+fn numbered_then_reset(lines: u32) -> String {
+    format!(
+        "stty -echo -echonl || exit 1; \
+         i=0; while [ $i -lt {lines} ]; do printf 'line %d\\r\\n' $i; i=$((i+1)); done; \
+         read -r _; printf '\\033c'; read -r _"
+    )
+}
+
+/// A caller drawn the rows above the live screen whose window is above it when the application
+/// resets the terminal, which takes every row above the screen away, is installed the screen that
+/// follows: none of the rows the reset took away is sent again, and a report that names the row it
+/// held lands on the live screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_above_the_live_screen_is_installed_again_when_the_application_resets_the_terminal()
+ {
+    use kr_protocol::attachment::ViewportPosition;
+    use kr_protocol::scalars::U64;
+
+    let host = host_with(
+        &numbered_then_reset(300),
+        Dimensions::new(CANONICAL.0, CANONICAL.1),
+        None,
+        1024 * 1024,
+    )
+    .await;
+    produced(&host.runtime, b"line 299\r\r\n").await;
+    let mut typist = typist(&host).await;
+
+    let window = Dimensions::new(SMALLER.0, SMALLER.1);
+    let mut watcher = attach(&host, window, Some("xterm-256color")).await;
+    let _ = collect_until_installed(&mut watcher.client).await;
+    host.runtime.session().narrow_content(
+        watcher.attachment_id,
+        kr_worker::render::Scope::LiveScreenAndRowsAbove,
+    );
+    let answer = report_viewport(
+        &host,
+        &mut watcher,
+        window,
+        Some(ViewportPosition::Above(U64::new(80))),
+    )
+    .await;
+    let held = landed_row(&answer);
+    let _ = collect_until_installed(&mut watcher.client).await;
+    assert!(
+        host.runtime
+            .session()
+            .history_window(watcher.attachment_id)
+            .is_some(),
+        "the window is above the screen"
+    );
+
+    typist.release(&host).await;
+    let after = collect_until(
+        &mut watcher.client,
+        "the screen that follows the reset",
+        |seen| !complete_screens(seen).is_empty(),
+    )
+    .await;
+    let (_, header) = installed_screen(&after);
+    let oldest = header.oldest_retained_row.get();
+    let top = header.viewport.top_row.get();
+    let live = header.viewport.screen_top_row.get();
+    assert!(
+        oldest <= top && top <= live,
+        "the window is among the rows that are left: {oldest} {top} {live}"
+    );
+    assert_eq!(
+        top,
+        held.clamp(oldest, live),
+        "the row it held is held to them, and is never used as it was: {held}"
+    );
+    let rows = installed_rows(&after, ProjectedBuffer::Primary);
+    assert!(
+        rows.iter().all(|(id, _)| *id >= oldest),
+        "no row below the oldest one is sent: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|(_, text)| !text.contains("line ")),
+        "none of the rows that the reset took away is sent again: {rows:?}"
+    );
+
+    // The row it held is gone, so a report that names it lands on the live screen.
+    let again = report_viewport(
+        &host,
+        &mut watcher,
+        window,
+        Some(ViewportPosition::Row(U64::new(held))),
+    )
+    .await;
+    assert!(again.position.0.is_none(), "{again:?}");
+    assert!(
+        host.runtime
+            .session()
+            .history_window(watcher.attachment_id)
+            .is_none(),
+        "and no window is held above it"
     );
 }
 
