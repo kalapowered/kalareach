@@ -1390,7 +1390,9 @@ describe('where focus goes when an invitation is withdrawn from the row that is 
     await waitFor(() => {
       expect(screen.getByTestId('access').querySelector('[data-state="pending"]')).toBeNull()
     })
-    expect(screen.getByRole('heading', { level: 2, name: 'Sharing' })).toHaveFocus()
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Sharing' })).toHaveFocus()
+    })
   })
 
   it('moves off a row that asks the host about a live invitation to the heading', async () => {
@@ -1416,8 +1418,10 @@ describe('where focus goes when an invitation is withdrawn from the row that is 
     await waitFor(() => {
       expect(screen.getByTestId('access').querySelector('[data-state="pending"]')).toBeNull()
     })
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 2, name: 'Sharing' })).toHaveFocus()
+    })
     expect(document.body).not.toHaveFocus()
-    expect(screen.getByRole('heading', { level: 2, name: 'Sharing' })).toHaveFocus()
   })
 })
 
@@ -1464,7 +1468,9 @@ describe('what is left of the sharing page when a control goes', () => {
     await waitFor(() => {
       expect(within(screen.getByTestId('recently-revoked')).queryByTestId('check-again')).toBeNull()
     })
-    expect(screen.getByTestId('recently-revoked')).toHaveFocus()
+    await waitFor(() => {
+      expect(screen.getByTestId('recently-revoked')).toHaveFocus()
+    })
   })
 
   it('does not bring a dismissed line back when the answer to its Check again is recovered', async () => {

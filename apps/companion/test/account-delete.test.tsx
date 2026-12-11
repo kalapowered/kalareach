@@ -492,7 +492,9 @@ describe('the result', () => {
     })
     expect(deletion.hides).toBe(1)
     expect(within(setup.panel).getByText(/sam@example\.com/)).toBeVisible()
-    expect(within(setup.panel).getByTestId('delete-account-open')).toHaveFocus()
+    await waitFor(() => {
+      expect(within(setup.panel).getByTestId('delete-account-open')).toHaveFocus()
+    })
   })
 
   it('stays at the step, with the reason, when another window holds the deletion', async () => {

@@ -322,7 +322,9 @@ describe('the row of agent controls', () => {
     await waitFor(() => {
       expect(row()).toBeNull()
     })
-    expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
+    })
   })
 
   it('leaves the focus alone where the pressed control did not hold it', async () => {
@@ -366,7 +368,9 @@ describe('the row of agent controls', () => {
     await waitFor(() => {
       expect(row()).toBeNull()
     })
-    expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
+    })
   })
 })
 

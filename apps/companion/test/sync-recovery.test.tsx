@@ -300,14 +300,18 @@ describe('recovery', () => {
     expect(readAloud(within(recovery).getByTestId('recovery-status'))).not.toContain('reach.kala.to')
     expect(within(recovery).queryByTestId('recovery-turn-on')).toBeNull()
     // The pressed control is gone, so focus is on the line that says what happened.
-    expect(within(recovery).getByTestId('recovery-status')).toHaveFocus()
+    await waitFor(() => {
+      expect(within(recovery).getByTestId('recovery-status')).toHaveFocus()
+    })
 
     await person.click(within(recovery).getByTestId('recovery-save-kit'))
     await waitFor(() => {
       expect(within(recovery).getByTestId('recovery-said')).toBeInTheDocument()
     })
     expect(controls.recovery.kitsSaved).toEqual(['/tmp/kalareach-recovery-kit.txt'])
-    expect(within(recovery).getByTestId('recovery-status')).toHaveFocus()
+    await waitFor(() => {
+      expect(within(recovery).getByTestId('recovery-status')).toHaveFocus()
+    })
   })
 
   it('says what stops it, and offers only what mends that', async () => {

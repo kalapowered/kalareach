@@ -2158,7 +2158,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
     })
-    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
+    })
   })
 
   it('pays the focus owed once the mode button can take it, unless the person put it on another control first', async () => {
@@ -2298,7 +2300,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     await waitFor(() => {
       expect(programKeyboard()).toBeNull()
     })
-    expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Take control', checked: false })).toHaveFocus()
+    })
   })
 
   it('asks the host for no take while the opening does not let the person control the session (KR-REQ-13.18)', async () => {

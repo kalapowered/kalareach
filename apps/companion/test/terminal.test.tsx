@@ -1523,7 +1523,9 @@ describe("the desktop's keys reach the program while the view controls it (KR-RE
         expect(controls.terminalViews).toHaveLength(3)
       })
       await screen.findByTestId('palette-provenance')
-      expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
+      })
       unmount()
     } finally {
       restore()
@@ -1545,7 +1547,9 @@ describe("the desktop's keys reach the program while the view controls it (KR-RE
       await waitFor(() => {
         expect(programKeyboard()).toBeNull()
       })
-      expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Take control' })).toHaveFocus()
+      })
     } finally {
       restore()
     }

@@ -445,7 +445,9 @@ describe('starting a call', () => {
       expect(screen.getByText('This host cannot be contacted right now.')).toBeInTheDocument()
     })
     expect(screen.queryByRole('button', { name: 'Start voice session' })).not.toBeInTheDocument()
-    expect(heading).toHaveFocus()
+    await waitFor(() => {
+      expect(heading).toHaveFocus()
+    })
   })
 })
 

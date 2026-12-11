@@ -448,7 +448,10 @@ describe('the sheet of the attach choices', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
-    expect(toggle).toHaveFocus()
+    // The sheet gives the focus back as its close takes effect, which can come after its words are gone.
+    await waitFor(() => {
+      expect(toggle).toHaveFocus()
+    })
   })
 
   it('is shut in the drawing that shows another session, and the focus does not go back to its control', async () => {
@@ -466,7 +469,10 @@ describe('the sheet of the attach choices', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull()
     })
-    expect(screen.getByText('where the focus goes')).toHaveFocus()
+    // The sheet gives the focus back as its close takes effect, which can come after its words are gone.
+    await waitFor(() => {
+      expect(screen.getByText('where the focus goes')).toHaveFocus()
+    })
 
     // It stays shut where the first session is shown again.
     view.rerender(<Attach left={left} session="one" />)
