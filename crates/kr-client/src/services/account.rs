@@ -1118,8 +1118,9 @@ pub trait AccountService: Send + Sync + fmt::Debug {
     /// Replaces a stored grant's tokens, and checks what comes back against what is stored.
     fn refresh<'a>(&'a self, stored: &'a StoredGrant) -> ServiceFuture<'a, Refreshed>;
 
-    /// Revokes the grant a refresh token belongs to.
-    fn revoke<'a>(&'a self, refresh: &'a RefreshToken) -> ServiceFuture<'a, ()>;
+    /// Revokes the grant a refresh token belongs to, as the client that the grant was issued to:
+    /// a service answers a revocation made as another client with success and ends nothing.
+    fn revoke<'a>(&'a self, refresh: &'a RefreshToken, client: Client) -> ServiceFuture<'a, ()>;
 
     /// Reads who is signed in.
     fn identity<'a>(&'a self, access: &'a AccountToken) -> ServiceFuture<'a, AccountIdentity>;
@@ -1531,12 +1532,12 @@ impl AccountService for ManagedAccountService {
         })
     }
 
-    fn revoke<'a>(&'a self, refresh: &'a RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(&'a self, refresh: &'a RefreshToken, client: Client) -> ServiceFuture<'a, ()> {
         Box::pin(async move {
             let body = form(&[
                 ("token", refresh.expose()),
                 ("token_type_hint", "refresh_token"),
-                ("client_id", self.client.id()),
+                ("client_id", client.id()),
             ]);
             let answer = self.http.post_form(&self.url(REVOKE_PATH), &body).await?;
             if answer.status == 200 {
@@ -1950,6 +1951,8 @@ impl StoredGrant {
 struct PendingRevocation {
     grant_id: String,
     refresh_token: RefreshToken,
+    /// The client the grant was issued to: the revocation names it, or the service ends nothing.
+    client: Client,
     queued_at_ms: u64,
 }
 
@@ -1964,6 +1967,12 @@ struct PendingDocument {
 struct PendingEntry {
     grant_id: String,
     refresh_token: String,
+    /// Always written. An entry kept by a build that did not know the field has none; it is read
+    /// as the carrier's own client and written back whole when a store is opened
+    /// ([`SignedInAccount::recover`]). This reader goes when no supported build can still write an
+    /// entry without the field.
+    #[serde(default)]
+    client_id: Option<String>,
     queued_at_ms: u64,
 }
 
@@ -2142,7 +2151,7 @@ pub struct SignedInAccount {
     /// Tokens that wait to be ended and that the queue could not take, kept in memory until a send
     /// can queue them or the service acknowledges them: a sign-in token whose grant the store holds
     /// is the sign-in and is let go of, and any other is ended at the service.
-    unsettled: Mutex<Vec<(String, RefreshToken)>>,
+    unsettled: Mutex<Vec<(String, RefreshToken, Client)>>,
     status: tokio::sync::watch::Sender<AccountStatus>,
 }
 
@@ -2408,6 +2417,12 @@ impl SignedInAccount {
     }
 
     fn read_pending(&self) -> Result<Vec<PendingRevocation>> {
+        self.read_pending_marked().map(|(entries, _)| entries)
+    }
+
+    /// The queue as the store holds it, and whether any entry was written without a client, which
+    /// is read as this account's own client: the carrier's client at the time of the write.
+    fn read_pending_marked(&self) -> Result<(Vec<PendingRevocation>, bool)> {
         let Some(bytes) = self.store.get(&self.name(PENDING_ITEM)?).map_err(|error| {
             storage(crate::shown!(
                 "the pending revocations could not be read: {}",
@@ -2415,7 +2430,7 @@ impl SignedInAccount {
             ))
         })?
         else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         };
         let document: PendingDocument =
             serde_json::from_slice(bytes.expose()).map_err(|error| {
@@ -2424,17 +2439,29 @@ impl SignedInAccount {
                     Shown::json(&error)
                 ))
             })?;
-        document
+        let mut carried = false;
+        let entries = document
             .entries
             .into_iter()
             .map(|entry| {
+                let client = match entry.client_id.as_deref() {
+                    Some(id) => Client::from_id(id).ok_or_else(|| {
+                        storage("a pending revocation names a client this build does not know")
+                    })?,
+                    None => {
+                        carried = true;
+                        self.client
+                    }
+                };
                 Ok(PendingRevocation {
                     grant_id: entry.grant_id,
                     refresh_token: RefreshToken::new(entry.refresh_token)?,
+                    client,
                     queued_at_ms: entry.queued_at_ms,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        Ok((entries, carried))
     }
 
     fn write_pending(&self, entries: &[PendingRevocation]) -> Result<()> {
@@ -2453,6 +2480,7 @@ impl SignedInAccount {
                 .map(|entry| PendingEntry {
                     grant_id: entry.grant_id.clone(),
                     refresh_token: entry.refresh_token.expose().to_owned(),
+                    client_id: Some(entry.client.id().to_owned()),
                     queued_at_ms: entry.queued_at_ms,
                 })
                 .collect(),
@@ -2473,8 +2501,8 @@ impl SignedInAccount {
 
     /// Adds a revocation to the list, dropping entries whose grants have ended by themselves and,
     /// past the limit, the oldest.
-    fn queue(&self, grant_id: &str, refresh_token: RefreshToken) -> Result<()> {
-        let entries = self.queued(grant_id, refresh_token)?;
+    fn queue(&self, grant_id: &str, refresh_token: RefreshToken, client: Client) -> Result<()> {
+        let entries = self.queued(grant_id, refresh_token, client)?;
         self.write_pending(&entries)
     }
 
@@ -2485,6 +2513,7 @@ impl SignedInAccount {
         &self,
         grant_id: &str,
         refresh_token: RefreshToken,
+        client: Client,
     ) -> Result<Vec<PendingRevocation>> {
         let now = (self.clock_ms)();
         let mut entries = self.read_pending()?;
@@ -2497,6 +2526,7 @@ impl SignedInAccount {
             entries.push(PendingRevocation {
                 grant_id: grant_id.to_owned(),
                 refresh_token,
+                client,
                 queued_at_ms: now,
             });
         }
@@ -2508,13 +2538,13 @@ impl SignedInAccount {
 
     /// Keeps a token in memory until a send can queue it or the service acknowledges it: the one
     /// way in, so a token is held once however often it is added.
-    fn keep_in_memory(&self, grant_id: &str, refresh_token: RefreshToken) {
+    fn keep_in_memory(&self, grant_id: &str, refresh_token: RefreshToken, client: Client) {
         let mut waiting = self
             .unsettled
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !waiting.iter().any(|(_, held)| *held == refresh_token) {
-            waiting.push((grant_id.to_owned(), refresh_token));
+        if !waiting.iter().any(|(_, held, _)| *held == refresh_token) {
+            waiting.push((grant_id.to_owned(), refresh_token, client));
         }
     }
 
@@ -2522,7 +2552,9 @@ impl SignedInAccount {
     /// sign-in an open call turned away, one a refused exchange left behind, or one of a sign-in
     /// whose caller's standing did not hold where the grant would have been written, and says what
     /// the caller owes. It is the one way such a token is ended. It is queued before it is sent, so
-    /// a service that cannot be reached is told again at the next recovery.
+    /// a service that cannot be reached is told again at the next recovery. `client` is the client
+    /// the request that led to the token was made as ([`IssuedGrant::client`], or the client of
+    /// the attempt): the revocation names it at every send.
     ///
     /// The token is sent to the service at least once. When the queue cannot be written or the lock
     /// cannot be taken, it is sent on its own; when sending the queue fails, it is sent on its own
@@ -2534,9 +2566,13 @@ impl SignedInAccount {
     /// ([`Unrevoked`]). After an input or output failure the state of the queue is uncertain: a
     /// write that failed at the last step of installing the entry can have left it there, and the
     /// token is then sent again at the next recovery, which the service does not mind.
-    pub async fn end_withheld(&self, refresh_token: RefreshToken) -> (Commit, Option<Unrevoked>) {
+    pub async fn end_withheld(
+        &self,
+        refresh_token: RefreshToken,
+        client: Client,
+    ) -> (Commit, Option<Unrevoked>) {
         let queued = match self.hold().await {
-            Ok(_held) => self.queue("unkept", refresh_token.clone()),
+            Ok(_held) => self.queue("unkept", refresh_token.clone(), client),
             Err(error) => Err(error),
         };
         let refused = queued.is_err();
@@ -2546,13 +2582,13 @@ impl SignedInAccount {
         };
         let unrevoked = match sent {
             Ok(_) => None,
-            Err(error) if self.service.revoke(&refresh_token).await.is_ok() => {
+            Err(error) if self.service.revoke(&refresh_token, client).await.is_ok() => {
                 Some(Unrevoked::Ended(error))
             }
             Err(error) if refused => {
                 // Neither the queue nor the service took it: memory keeps it for the next send. A
                 // token the queue took is the queue's, and the send that failed leaves it there.
-                self.keep_in_memory("unkept", refresh_token.clone());
+                self.keep_in_memory("unkept", refresh_token.clone(), client);
                 Some(Unrevoked::Held(error))
             }
             Err(error) => Some(Unrevoked::Queued(error)),
@@ -2636,7 +2672,7 @@ impl SignedInAccount {
                 // The queue is prepared first, with every read it makes, and asked for after them
                 // with only its write after the ask. Where a read fails or the ask says no, nothing
                 // was queued, so nothing is put back.
-                let entries = self.queued(&old.grant_id, old.refresh_token.clone())?;
+                let entries = self.queued(&old.grant_id, old.refresh_token.clone(), old.client)?;
                 let Some(guard) = stands() else {
                     return Ok(Commit::Withheld);
                 };
@@ -2683,10 +2719,14 @@ impl SignedInAccount {
                     // read the store. The queue keeps the replaced grant's entry as it stands.
                     Err(_) => {
                         if self
-                            .queue(&grant.grant_id, grant.refresh_token.clone())
+                            .queue(&grant.grant_id, grant.refresh_token.clone(), grant.client)
                             .is_err()
                         {
-                            self.keep_in_memory(&grant.grant_id, grant.refresh_token.clone());
+                            self.keep_in_memory(
+                                &grant.grant_id,
+                                grant.refresh_token.clone(),
+                                grant.client,
+                            );
                         }
                         return Ok(Commit::Unsettled);
                     }
@@ -2741,6 +2781,7 @@ impl SignedInAccount {
         stands: impl Fn() -> Option<G>,
     ) -> KeepOutcome {
         let refresh = issued.refresh_token.clone();
+        let client = issued.client;
         let said = |answer| KeepOutcome {
             answer,
             unrevoked: None,
@@ -2749,7 +2790,7 @@ impl SignedInAccount {
             Ok(Commit::Kept) => said(Ok(Commit::Kept)),
             Ok(Commit::Withheld | Commit::WithheldOwing) => {
                 // The caller's standing did not hold where the grant would have been written.
-                let (commit, unrevoked) = self.end_withheld(refresh).await;
+                let (commit, unrevoked) = self.end_withheld(refresh, client).await;
                 KeepOutcome {
                     answer: Ok(commit),
                     unrevoked,
@@ -2779,7 +2820,7 @@ impl SignedInAccount {
             }
             Err(error) => {
                 // The grant is not kept, so its token is ended, and the failure is the answer.
-                let (_, unrevoked) = self.end_withheld(refresh).await;
+                let (_, unrevoked) = self.end_withheld(refresh, client).await;
                 KeepOutcome {
                     answer: Err(error),
                     unrevoked,
@@ -2892,7 +2933,9 @@ impl SignedInAccount {
                 .read_grant()?
                 .filter(|grant| only.is_none_or(|id| id == grant.grant_id));
             let queued = match &removed {
-                Some(grant) => Some(self.queued(&grant.grant_id, grant.refresh_token.clone())?),
+                Some(grant) => {
+                    Some(self.queued(&grant.grant_id, grant.refresh_token.clone(), grant.client)?)
+                }
                 None => None,
             };
             if let Err(refusal) = stands() {
@@ -2924,10 +2967,12 @@ impl SignedInAccount {
         {
             let _held = self.hold().await?;
             let now = (self.clock_ms)();
-            let mut entries = self.read_pending()?;
+            let (mut entries, carried) = self.read_pending_marked()?;
             let before = entries.len();
             entries.retain(|entry| now.saturating_sub(entry.queued_at_ms) < PENDING_LIFETIME_MS);
-            if entries.len() != before {
+            // An entry kept without its client is written back with the client it was read as, so
+            // none is left in the store when a later release changes this account's own client.
+            if entries.len() != before || carried {
                 self.write_pending(&entries)?;
             }
             if let Some(grant) = self.read_grant()?
@@ -2973,12 +3018,15 @@ impl SignedInAccount {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let waiting = std::mem::take(&mut *memory);
             let mut refused = Vec::new();
-            for (grant_id, refresh_token) in waiting {
+            for (grant_id, refresh_token, client) in waiting {
                 if kept.as_deref() == Some(grant_id.as_str()) {
                     continue;
                 }
-                if self.queue(&grant_id, refresh_token.clone()).is_err() {
-                    refused.push((grant_id, refresh_token));
+                if self
+                    .queue(&grant_id, refresh_token.clone(), client)
+                    .is_err()
+                {
+                    refused.push((grant_id, refresh_token, client));
                 }
             }
             // A queue write can install its entry and then report a failure: what the queue holds
@@ -2990,7 +3038,7 @@ impl SignedInAccount {
                     return Err(error);
                 }
             };
-            refused.retain(|(grant_id, refresh_token)| {
+            refused.retain(|(grant_id, refresh_token, _)| {
                 !entries.iter().any(|entry| {
                     entry.grant_id == *grant_id && entry.refresh_token == *refresh_token
                 })
@@ -2998,12 +3046,12 @@ impl SignedInAccount {
             memory.extend(refused.iter().cloned());
             (entries, kept, refused)
         };
-        for (grant_id, refresh_token) in in_memory {
-            if self.service.revoke(&refresh_token).await.is_ok() {
+        for (grant_id, refresh_token, client) in in_memory {
+            if self.service.revoke(&refresh_token, client).await.is_ok() {
                 self.unsettled
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|(held, token)| !(*held == grant_id && *token == refresh_token));
+                    .retain(|(held, token, _)| !(*held == grant_id && *token == refresh_token));
             }
         }
         for entry in entries {
@@ -3014,7 +3062,12 @@ impl SignedInAccount {
             if kept.as_deref() == Some(entry.grant_id.as_str()) {
                 continue;
             }
-            if self.service.revoke(&entry.refresh_token).await.is_ok() {
+            if self
+                .service
+                .revoke(&entry.refresh_token, entry.client)
+                .await
+                .is_ok()
+            {
                 let _held = self.hold().await?;
                 let mut current = self.read_pending()?;
                 current.retain(|held| {
@@ -3239,7 +3292,7 @@ impl SignedInAccount {
                 Refreshed::Refused { leftover } => {
                     let queued = leftover.is_some();
                     if let Some(leftover) = leftover {
-                        self.queue(&stored.grant_id, leftover)?;
+                        self.queue(&stored.grant_id, leftover, stored.client)?;
                     }
                     self.delete_grant()?;
                     self.note_ended(&stored.subject);
@@ -3891,7 +3944,7 @@ mod tests {
             let service = behind(status, page);
             for error in [
                 service
-                    .revoke(stored.refresh_token())
+                    .revoke(stored.refresh_token(), stored.client())
                     .await
                     .expect_err("not revoked"),
                 service.identity(&access).await.expect_err("not read"),

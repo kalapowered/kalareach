@@ -1000,6 +1000,11 @@ struct Stub {
     /// as a service that cannot be reached.
     revoke_once: std::sync::atomic::AtomicBool,
     revoked: Mutex<Vec<String>>,
+    /// Each revocation the service took with the client it was made as, in order.
+    revoked_as: Mutex<Vec<(String, Client)>>,
+    /// When set, the service ends a grant only for a revocation made as this client, and answers
+    /// one made as another client as taken, ending nothing, as the real service does.
+    ends_only_as: Mutex<Option<Client>>,
 }
 
 /// What the stub's next refresh answers, given how many refreshes it has seen.
@@ -1096,13 +1101,18 @@ async fn usage_is_read_from_the_summary_inside_the_services_envelope() {
 }
 
 fn issued_for(subject: &str, refresh: &str, scopes: &[&str]) -> IssuedGrant {
+    issued_as(Client::Desktop, subject, refresh, scopes)
+}
+
+/// Tokens issued to a request made as `client`.
+fn issued_as(client: Client, subject: &str, refresh: &str, scopes: &[&str]) -> IssuedGrant {
     IssuedGrant {
         access_token: AccountToken::new(format!("{refresh}-access")).expect("a token"),
         expires_in_seconds: 600,
         refresh_token: RefreshToken::new(refresh).expect("a token"),
         scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
         subject: subject.to_owned(),
-        client: Client::Desktop,
+        client,
     }
 }
 
@@ -1154,6 +1164,11 @@ impl Stub {
     fn revoked(&self) -> Vec<String> {
         self.revoked.lock().expect("the record").clone()
     }
+
+    /// The tokens the service took, each with the client its revocation named.
+    fn revoked_as(&self) -> Vec<(String, Client)> {
+        self.revoked_as.lock().expect("the record").clone()
+    }
 }
 
 impl AccountService for Stub {
@@ -1172,7 +1187,7 @@ impl AccountService for Stub {
         })
     }
 
-    fn revoke<'a>(&'a self, refresh: &'a RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(&'a self, refresh: &'a RefreshToken, client: Client) -> ServiceFuture<'a, ()> {
         Box::pin(async move {
             if !self.revoke_works.load(Ordering::SeqCst) {
                 return Err(ClientError::Host(ProtocolError::new(
@@ -1180,10 +1195,18 @@ impl AccountService for Stub {
                     "the service cannot be reached".to_owned(),
                 )));
             }
+            let only = *self.ends_only_as.lock().expect("the plan");
+            if only.is_some_and(|only| only != client) {
+                return Ok(());
+            }
             self.revoked
                 .lock()
                 .expect("the record")
                 .push(refresh.expose().to_owned());
+            self.revoked_as
+                .lock()
+                .expect("the record")
+                .push((refresh.expose().to_owned(), client));
             if self.revoke_once.load(Ordering::SeqCst) {
                 self.revoke_works.store(false, Ordering::SeqCst);
             }
@@ -1227,14 +1250,31 @@ fn clock_ms() -> u64 {
 }
 
 fn account(stub: &Arc<Stub>, store: &Arc<MemoryStore>) -> Arc<SignedInAccount> {
+    account_as(Client::Desktop, stub, store)
+}
+
+/// An account whose own client, the one it signs in as by default, is `client`.
+fn account_as(client: Client, stub: &Arc<Stub>, store: &Arc<MemoryStore>) -> Arc<SignedInAccount> {
     Arc::new(
         SignedInAccount::new(
             Arc::clone(stub) as Arc<dyn AccountService>,
             Arc::clone(store) as Arc<dyn SecretStore>,
-            Client::Desktop,
+            client,
         )
         .with_clock(clock_ms),
     )
+}
+
+/// The revocation queue's entries as the store holds them, read from the store itself.
+fn queue_entries(store: &MemoryStore) -> Vec<serde_json::Value> {
+    let Some(bytes) = store
+        .get(&SecretName::new("account/revoke").expect("a name"))
+        .expect("a read")
+    else {
+        return Vec::new();
+    };
+    let document: serde_json::Value = serde_json::from_slice(bytes.expose()).expect("json");
+    document["entries"].as_array().expect("entries").clone()
 }
 
 /// The stored grant's refresh token, read from the store itself.
@@ -1304,6 +1344,374 @@ async fn a_kept_grant_holds_the_client_of_its_request_and_refreshes_as_it() {
         assert_eq!(refresh["grant_type"], "refresh_token");
         assert_eq!(refresh["client_id"], requested.id());
         rewind();
+    }
+}
+
+/// A revocation names the client it is given, whichever client the service object was made for.
+#[tokio::test]
+async fn a_revocation_names_the_client_it_is_given() {
+    let token = RefreshToken::new("a-refresh-token").expect("a token");
+    for (by_default, given) in [
+        (Client::Desktop, Client::Host),
+        (Client::Host, Client::Desktop),
+        (Client::Desktop, Client::Mobile),
+        (Client::Mobile, Client::Mobile),
+    ] {
+        let http = Scripted::answering(vec![(200, serde_json::json!({}))]);
+        service(&http, by_default)
+            .revoke(&token, given)
+            .await
+            .expect("a revocation");
+        let seen = http.seen();
+        assert_eq!(seen.len(), 1, "one request");
+        let fields = form_fields(&seen[0].2);
+        assert_eq!(fields["client_id"], given.id());
+        assert_eq!(fields["token"], "a-refresh-token");
+        assert_eq!(fields["token_type_hint"], "refresh_token");
+    }
+}
+
+/// A sign-out revokes the grant as the client it is stored under. The service answers a revocation
+/// made as another client and ends nothing, so each case runs against a service that ends the
+/// grant only for the right client: the sign-out says the service was told, and the grant is ended.
+#[tokio::test]
+async fn a_sign_out_revokes_the_grant_as_the_client_it_is_stored_under() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for (stored, by_default) in [
+        (Client::Host, Client::Desktop),
+        (Client::Desktop, Client::Host),
+        (Client::Mobile, Client::Desktop),
+        (Client::Desktop, Client::Desktop),
+    ] {
+        let stub = Arc::new(Stub::new());
+        *stub.ends_only_as.lock().expect("the plan") = Some(stored);
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account_as(by_default, &stub, &store);
+        signed_in
+            .commit(
+                issued_as(stored, "account-1", "grant-a", &["openid"]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("a sign-in");
+        let out = signed_in
+            .sign_out(|| Ok::<(), ()>(()))
+            .await
+            .expect("a sign-out")
+            .expect("nothing refuses it");
+        assert!(out.was_signed_in && out.service_told, "{stored:?}");
+        assert_eq!(stub.revoked(), ["grant-a"], "the grant was ended");
+        assert_eq!(
+            stub.revoked_as(),
+            [("grant-a".to_owned(), stored)],
+            "as the client it is stored under, not the account's own ({by_default:?})"
+        );
+    }
+}
+
+/// A revocation that waits in the queue holds its client, and is sent as that client at the next
+/// start, whichever client the restarted account signs in as by default.
+#[tokio::test]
+async fn a_queued_revocation_holds_its_client_and_is_sent_as_it_after_a_restart() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for stored in [Client::Host, Client::Desktop, Client::Mobile] {
+        let stub = Arc::new(Stub::new());
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account_as(Client::Desktop, &stub, &store);
+        signed_in
+            .commit(
+                issued_as(stored, "account-1", "grant-a", &["openid"]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("a sign-in");
+        stub.revoke_works.store(false, Ordering::SeqCst);
+        let out = signed_in
+            .sign_out(|| Ok::<(), ()>(()))
+            .await
+            .expect("a sign-out")
+            .expect("nothing refuses it");
+        assert!(out.was_signed_in && !out.service_told);
+        let entries = queue_entries(&store);
+        assert_eq!(entries.len(), 1, "{stored:?}");
+        assert_eq!(entries[0]["refreshToken"], "grant-a");
+        assert_eq!(entries[0]["clientId"], stored.id());
+
+        stub.revoke_works.store(true, Ordering::SeqCst);
+        *stub.ends_only_as.lock().expect("the plan") = Some(stored);
+        let restarted = account_as(Client::Host, &stub, &store);
+        assert_eq!(restarted.recover().await.expect("a recovery"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-a".to_owned(), stored)]);
+        assert!(queue_entries(&store).is_empty(), "the service took it");
+    }
+}
+
+/// The revocation of a grant that a sign-in replaced is queued with the replaced grant's client,
+/// not the new grant's and not the account's own.
+#[tokio::test]
+async fn the_entry_of_a_replaced_grant_holds_the_replaced_grants_client() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for (old, new) in [
+        (Client::Host, Client::Desktop),
+        (Client::Desktop, Client::Host),
+        (Client::Mobile, Client::Host),
+    ] {
+        let stub = Arc::new(Stub::new());
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account_as(Client::Desktop, &stub, &store);
+        signed_in
+            .commit(
+                issued_as(old, "account-1", "grant-a", &["openid"]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("A");
+        stub.revoke_works.store(false, Ordering::SeqCst);
+        signed_in
+            .commit(
+                issued_as(new, "account-1", "grant-b", &["openid"]),
+                "b-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("B");
+        assert_eq!(stored_refresh(&store).as_deref(), Some("grant-b"));
+        let entries = queue_entries(&store);
+        assert_eq!(entries.len(), 1, "{old:?} then {new:?}");
+        assert_eq!(entries[0]["refreshToken"], "grant-a");
+        assert_eq!(entries[0]["clientId"], old.id());
+
+        stub.revoke_works.store(true, Ordering::SeqCst);
+        *stub.ends_only_as.lock().expect("the plan") = Some(old);
+        assert_eq!(signed_in.send_pending().await.expect("a send"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-a".to_owned(), old)]);
+        assert_eq!(stored_refresh(&store).as_deref(), Some("grant-b"));
+    }
+}
+
+/// A token that an exchange issued and nothing kept is ended as the client the exchange was made
+/// as, in each of the ways it is ended: sent at once, queued, and held in memory.
+#[tokio::test]
+async fn an_unkept_token_is_ended_as_the_client_of_its_exchange() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for attempted in [Client::Host, Client::Mobile, Client::Desktop] {
+        // Sent at once: the queue takes it and the service takes it in the send of the queue.
+        let stub = Arc::new(Stub::new());
+        *stub.ends_only_as.lock().expect("the plan") = Some(attempted);
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account_as(Client::Desktop, &stub, &store);
+        let (commit, unrevoked) = signed_in
+            .end_withheld(RefreshToken::new("grant-x").expect("a token"), attempted)
+            .await;
+        assert_eq!(commit, Commit::Withheld);
+        assert!(unrevoked.is_none(), "{unrevoked:?}");
+        assert_eq!(stub.revoked_as(), [("grant-x".to_owned(), attempted)]);
+
+        // Queued: the service cannot be reached, so the entry holds the client, and the next send
+        // after a restart names it.
+        let stub = Arc::new(Stub::new());
+        stub.revoke_works.store(false, Ordering::SeqCst);
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account_as(Client::Desktop, &stub, &store);
+        let (_, unrevoked) = signed_in
+            .end_withheld(RefreshToken::new("grant-x").expect("a token"), attempted)
+            .await;
+        assert!(unrevoked.is_none(), "the queue holds it: {unrevoked:?}");
+        let entries = queue_entries(&store);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["clientId"], attempted.id());
+        stub.revoke_works.store(true, Ordering::SeqCst);
+        *stub.ends_only_as.lock().expect("the plan") = Some(attempted);
+        let restarted = account_as(Client::Mobile, &stub, &store);
+        assert_eq!(restarted.recover().await.expect("a recovery"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-x".to_owned(), attempted)]);
+
+        // Held in memory: neither the queue nor the service took it; the next send ends it as the
+        // client it was issued to.
+        let stub = Arc::new(Stub::new());
+        stub.revoke_works.store(false, Ordering::SeqCst);
+        let store = Arc::new(FaultyStore::new());
+        let signed_in = account_on(&stub, &store);
+        store.queue_writes(&[true]);
+        let (commit, unrevoked) = signed_in
+            .end_withheld(RefreshToken::new("grant-x").expect("a token"), attempted)
+            .await;
+        assert_eq!(commit, Commit::WithheldOwing);
+        assert!(
+            matches!(unrevoked, Some(Unrevoked::Held(_))),
+            "{unrevoked:?}"
+        );
+        assert!(stub.revoked_as().is_empty());
+        stub.revoke_works.store(true, Ordering::SeqCst);
+        *stub.ends_only_as.lock().expect("the plan") = Some(attempted);
+        assert_eq!(signed_in.send_pending().await.expect("a send"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-x".to_owned(), attempted)]);
+    }
+}
+
+/// A keep whose caller's standing ended ends the tokens as the client they were issued to, which is
+/// not the account's own client.
+#[tokio::test]
+async fn a_keep_that_is_withheld_ends_its_token_as_the_client_it_was_issued_to() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for (issued_to, by_default) in [
+        (Client::Host, Client::Desktop),
+        (Client::Desktop, Client::Host),
+    ] {
+        let stub = Arc::new(Stub::new());
+        *stub.ends_only_as.lock().expect("the plan") = Some(issued_to);
+        let store = Arc::new(MemoryStore::new());
+        let signed_in = account_as(by_default, &stub, &store);
+        let outcome = signed_in
+            .keep(
+                issued_as(issued_to, "account-1", "grant-c", &["openid"]),
+                "a-nonce",
+                || None::<()>,
+            )
+            .await;
+        assert!(matches!(outcome.answer, Ok(Commit::Withheld)));
+        assert_eq!(stored_refresh(&store), None);
+        assert_eq!(stub.revoked_as(), [("grant-c".to_owned(), issued_to)]);
+    }
+}
+
+/// The token a refused refresh answer carried is revoked as the client the grant is stored under.
+#[tokio::test]
+async fn the_token_of_a_refused_refresh_is_revoked_as_the_stored_client() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::new());
+    *stub.ends_only_as.lock().expect("the plan") = Some(Client::Host);
+    let store = Arc::new(MemoryStore::new());
+    let signed_in = account_as(Client::Desktop, &stub, &store);
+    signed_in
+        .commit(
+            issued_as(Client::Host, "account-1", "first", &["openid", "voice"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("a sign-in");
+    expire();
+    stub.answer_refresh(|_| {
+        Ok(Refreshed::Refused {
+            leftover: Some(RefreshToken::new("leftover").expect("a token")),
+        })
+    });
+    assert!(signed_in.token("voice").await.is_err());
+    assert_eq!(stored_refresh(&store), None);
+    assert_eq!(stub.revoked_as(), [("leftover".to_owned(), Client::Host)]);
+    rewind();
+}
+
+/// An entry written before the queue held a client is read as the client of the account that
+/// opens the store, and a recovery writes the whole queue back with the client in every entry, so
+/// none is left to be read as another client when a later release changes the account's own.
+#[tokio::test]
+async fn an_entry_without_a_client_is_carried_forward_when_the_store_is_opened() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for carrier in [Client::Desktop, Client::Mobile, Client::Host] {
+        let stub = Arc::new(Stub::new());
+        stub.revoke_works.store(false, Ordering::SeqCst);
+        let store = Arc::new(MemoryStore::new());
+        let pending = serde_json::json!({"entries": [
+            {"grantId": "old-1", "refreshToken": "grant-a", "queuedAtMs": NOW * 1000},
+            {
+                "grantId": "new-1", "refreshToken": "grant-b",
+                "clientId": Client::Host.id(), "queuedAtMs": NOW * 1000
+            },
+            {"grantId": "old-2", "refreshToken": "grant-c", "queuedAtMs": NOW * 1000}
+        ]});
+        store
+            .set(
+                &SecretName::new("account/revoke").expect("a name"),
+                &serde_json::to_vec(&pending).expect("json"),
+            )
+            .expect("a write");
+        let opened = account_as(carrier, &stub, &store);
+        assert_eq!(opened.recover().await.expect("a recovery"), 3, "none sent");
+        let entries = queue_entries(&store);
+        let held: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry["refreshToken"].as_str().expect("a token"),
+                    entry["clientId"]
+                        .as_str()
+                        .expect("every entry holds its client"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("grant-a", carrier.id()),
+                ("grant-b", Client::Host.id()),
+                ("grant-c", carrier.id()),
+            ]
+        );
+
+        // Another release changes the account's own client: what was carried stays as it was.
+        stub.revoke_works.store(true, Ordering::SeqCst);
+        let later = account_as(Client::Mobile, &stub, &store);
+        assert_eq!(later.recover().await.expect("a recovery"), 0);
+        assert_eq!(
+            stub.revoked_as(),
+            [
+                ("grant-a".to_owned(), carrier),
+                ("grant-b".to_owned(), Client::Host),
+                ("grant-c".to_owned(), carrier),
+            ]
+        );
+    }
+}
+
+/// An entry that names a client this build does not know is refused as the stored sign-in that
+/// names one is, whole: nothing is sent and the queue is left as it was.
+#[tokio::test]
+async fn an_entry_that_names_an_unknown_client_is_refused() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for unknown in [
+        "kalareach-unknown",
+        "Kalareach-Desktop",
+        "kalareach-desktop ",
+        "",
+    ] {
+        let stub = Arc::new(Stub::new());
+        let store = Arc::new(MemoryStore::new());
+        let pending = serde_json::json!({"entries": [
+            {
+                "grantId": "g-1", "refreshToken": "grant-a",
+                "clientId": Client::Desktop.id(), "queuedAtMs": NOW * 1000
+            },
+            {
+                "grantId": "g-2", "refreshToken": "grant-b",
+                "clientId": unknown, "queuedAtMs": NOW * 1000
+            }
+        ]});
+        let bytes = serde_json::to_vec(&pending).expect("json");
+        store
+            .set(&SecretName::new("account/revoke").expect("a name"), &bytes)
+            .expect("a write");
+        let opened = account_as(Client::Desktop, &stub, &store);
+        let error = opened.recover().await.expect_err("refused whole");
+        assert_eq!(error.code(), ErrorCode::StorageUnavailable, "{unknown:?}");
+        assert!(stub.revoked().is_empty(), "nothing was sent: {unknown:?}");
+        let held = store
+            .get(&SecretName::new("account/revoke").expect("a name"))
+            .expect("a read")
+            .expect("the queue stands");
+        assert_eq!(held.expose(), bytes.as_slice(), "left as it was");
     }
 }
 
@@ -2237,7 +2645,10 @@ async fn a_commit_that_cannot_write_the_new_grant_leaves_the_old_one_whole() {
 
     // Ending a token that was never kept sends the queue too. The queue holds nothing of A.
     let (commit, unrevoked) = signed_in
-        .end_withheld(RefreshToken::new("grant-b").expect("a token"))
+        .end_withheld(
+            RefreshToken::new("grant-b").expect("a token"),
+            Client::Desktop,
+        )
         .await;
     assert_eq!(commit, Commit::Withheld, "nothing is left waiting");
     assert!(unrevoked.is_none(), "the token is sent: {unrevoked:?}");
@@ -2323,7 +2734,10 @@ async fn a_grant_whose_queue_could_not_be_put_back_is_not_ended_while_it_is_held
         .await
         .expect_err("the new grant cannot be written");
     let (_, unrevoked) = signed_in
-        .end_withheld(RefreshToken::new("grant-b").expect("a token"))
+        .end_withheld(
+            RefreshToken::new("grant-b").expect("a token"),
+            Client::Desktop,
+        )
         .await;
     assert!(unrevoked.is_none(), "the token is sent: {unrevoked:?}");
     assert_eq!(stub.revoked(), ["grant-b"], "A is held, so A is not sent");
@@ -2741,7 +3155,10 @@ async fn a_token_waiting_to_be_ended_is_queued_once() {
     let signed_in = account_on(&stub, &store);
     for _ in 0..2 {
         let (commit, unrevoked) = signed_in
-            .end_withheld(RefreshToken::new("grant-x").expect("a token"))
+            .end_withheld(
+                RefreshToken::new("grant-x").expect("a token"),
+                Client::Desktop,
+            )
             .await;
         assert_eq!(commit, Commit::Withheld, "the queue holds the token");
         assert!(unrevoked.is_none(), "the token is queued: {unrevoked:?}");
@@ -2923,7 +3340,10 @@ async fn a_token_neither_the_queue_nor_the_service_took_is_kept_for_the_next_sen
     let signed_in = account_on(&stub, &store);
     store.queue_writes(&[true]);
     let _ = signed_in
-        .end_withheld(RefreshToken::new("grant-x").expect("a token"))
+        .end_withheld(
+            RefreshToken::new("grant-x").expect("a token"),
+            Client::Desktop,
+        )
         .await;
     assert!(stub.revoked().is_empty());
     stub.revoke_works.store(true, Ordering::SeqCst);
@@ -3026,7 +3446,10 @@ async fn ending_a_withheld_sign_ins_tokens_says_what_is_owed_and_how_the_revocat
             store.session_reads(&[true]);
         }
         let (commit, unrevoked) = signed_in
-            .end_withheld(RefreshToken::new("grant-c").expect("a token"))
+            .end_withheld(
+                RefreshToken::new("grant-c").expect("a token"),
+                Client::Desktop,
+            )
             .await;
         let told = match unrevoked {
             None => None,
@@ -3063,7 +3486,10 @@ async fn a_failed_revocation_says_where_the_token_stands_in_the_orders_that_leav
     let signed_in = account_on(&stub, &store);
     store.queue_write_lands_then_fails();
     let (commit, unrevoked) = signed_in
-        .end_withheld(RefreshToken::new("grant-c").expect("a token"))
+        .end_withheld(
+            RefreshToken::new("grant-c").expect("a token"),
+            Client::Desktop,
+        )
         .await;
     assert_eq!(commit, Commit::WithheldOwing);
     assert!(
@@ -3082,7 +3508,10 @@ async fn a_failed_revocation_says_where_the_token_stands_in_the_orders_that_leav
     let signed_in = account_on(&stub, &store);
     store.queue_writes(&[false, true]);
     let (commit, unrevoked) = signed_in
-        .end_withheld(RefreshToken::new("grant-d").expect("a token"))
+        .end_withheld(
+            RefreshToken::new("grant-d").expect("a token"),
+            Client::Desktop,
+        )
         .await;
     assert_eq!(commit, Commit::Withheld);
     assert_eq!(stub.revoked(), ["grant-d"], "the service took it once");
@@ -3101,7 +3530,10 @@ async fn a_failed_revocation_says_where_the_token_stands_in_the_orders_that_leav
     let signed_in = account_on(&stub, &store);
     store.queue_removal_lands_then_fails();
     let (commit, unrevoked) = signed_in
-        .end_withheld(RefreshToken::new("grant-e").expect("a token"))
+        .end_withheld(
+            RefreshToken::new("grant-e").expect("a token"),
+            Client::Desktop,
+        )
         .await;
     assert_eq!(commit, Commit::Withheld);
     assert_eq!(stub.revoked(), ["grant-e"], "the service took it once");
@@ -3248,7 +3680,10 @@ async fn a_token_refused_twice_is_held_in_memory_once() {
     store.queue_writes(&[true, true, true, true]);
     for _ in 0..2 {
         let _ = signed_in
-            .end_withheld(RefreshToken::new("grant-x").expect("a token"))
+            .end_withheld(
+                RefreshToken::new("grant-x").expect("a token"),
+                Client::Desktop,
+            )
             .await;
     }
     assert_eq!(

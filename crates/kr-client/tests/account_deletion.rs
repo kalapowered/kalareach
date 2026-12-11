@@ -232,7 +232,7 @@ impl AccountService for Service {
         })
     }
 
-    fn revoke<'a>(&'a self, refresh: &'a RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(&'a self, refresh: &'a RefreshToken, _client: Client) -> ServiceFuture<'a, ()> {
         self.revoked
             .lock()
             .expect("revoked")

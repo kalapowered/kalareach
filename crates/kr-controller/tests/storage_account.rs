@@ -209,7 +209,10 @@ async fn doctor(host: &Host) -> HostDoctorResult {
 async fn ask_the_account_service(service: &Arc<dyn AccountService>) {
     let token = AccountToken::new("a-token").expect("a token");
     let _ = service
-        .revoke(&RefreshToken::new("a-refresh").expect("a token"))
+        .revoke(
+            &RefreshToken::new("a-refresh").expect("a token"),
+            kr_client::services::account::Client::Desktop,
+        )
         .await;
     let _ = service.identity(&token).await;
     let _ = service.usage(&token).await;

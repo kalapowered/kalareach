@@ -1475,7 +1475,11 @@ impl AccountService for NullService {
         unconfigured(ManagedService::AccountLogin.as_str())
     }
 
-    fn revoke<'a>(&'a self, _refresh: &'a account::RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(
+        &'a self,
+        _refresh: &'a account::RefreshToken,
+        _client: account::Client,
+    ) -> ServiceFuture<'a, ()> {
         unconfigured(ManagedService::AccountLogin.as_str())
     }
 
@@ -1738,6 +1742,7 @@ mod tests {
         let error = AccountService::revoke(
             &NullService,
             &account::RefreshToken::new("a-refresh-token").expect("a token"),
+            account::Client::Desktop,
         )
         .await
         .expect_err("nothing is configured");

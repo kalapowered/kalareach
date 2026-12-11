@@ -143,7 +143,7 @@ impl AccountService for PhoneService {
         Box::pin(async { Ok(Refreshed::Rotated(phone_grant(PHONE_TOKEN_REFRESHED, 3600))) })
     }
 
-    fn revoke<'a>(&'a self, _refresh: &'a RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(&'a self, _refresh: &'a RefreshToken, _client: Client) -> ServiceFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 

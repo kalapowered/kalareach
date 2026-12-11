@@ -224,7 +224,7 @@ impl AccountService for RunAccounts {
         Box::pin(async { Ok(Refreshed::Rotated(self.grant())) })
     }
 
-    fn revoke<'a>(&'a self, _refresh: &'a RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(&'a self, _refresh: &'a RefreshToken, _client: Client) -> ServiceFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 

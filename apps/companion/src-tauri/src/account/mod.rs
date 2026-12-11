@@ -487,7 +487,7 @@ impl Account {
             }
             Ok(Exchanged::Refused { leftover }) => {
                 if let Some(leftover) = leftover {
-                    let _ = self.service.revoke(&leftover).await;
+                    let _ = self.service.revoke(&leftover, grant.client()).await;
                 }
                 Some(Outcome::ServiceRefused)
             }

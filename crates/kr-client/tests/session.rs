@@ -5823,6 +5823,7 @@ async fn a_session_a_draft_and_a_control_need_no_managed_service_and_do_not_chan
                 .revoke(
                     &kr_client::services::account::RefreshToken::new("a-refresh-token")
                         .expect("a token"),
+                    kr_client::services::account::Client::Desktop,
                 )
                 .await
                 .expect_err("a service that answers nothing");
@@ -5921,6 +5922,7 @@ impl kr_client::services::AccountService for ForkServices {
     fn revoke<'a>(
         &'a self,
         _refresh: &'a kr_client::services::account::RefreshToken,
+        _client: kr_client::services::account::Client,
     ) -> kr_client::services::ServiceFuture<'a, ()> {
         self.refuses("account.revoke")
     }
@@ -6251,6 +6253,7 @@ async fn a_fork_replaces_every_service_client_and_availability_only_explains_it(
             .revoke(
                 &kr_client::services::account::RefreshToken::new("a-refresh-token")
                     .expect("a token"),
+                kr_client::services::account::Client::Desktop,
             )
             .await
             .err(),

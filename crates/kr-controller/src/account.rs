@@ -1727,7 +1727,8 @@ impl Inner {
                     // browser or the exchange was out, so no change is begun: what the service
                     // issued is revoked, queued before it is sent, and nothing is kept. The person
                     // is told as the keep tells them, so a revocation that is still owed is said.
-                    let (commit, unrevoked) = held.signed_in.end_withheld(refresh).await;
+                    let (commit, unrevoked) =
+                        held.signed_in.end_withheld(refresh, grant.client()).await;
                     say_failed_revocation(WITHHELD, unrevoked.as_ref());
                     return Outcome::withheld(commit);
                 };
@@ -1737,7 +1738,8 @@ impl Inner {
                     // A call opened while the exchange was out. The token is ended as a withheld
                     // sign-in's is, queued before it is sent, and the browser is told of a
                     // revocation that is still owed as it is there.
-                    let (commit, unrevoked) = held.signed_in.end_withheld(refresh).await;
+                    let (commit, unrevoked) =
+                        held.signed_in.end_withheld(refresh, grant.client()).await;
                     say_failed_revocation(CALL_OPEN, unrevoked.as_ref());
                     return Outcome::call_open(commit);
                 };
@@ -1792,7 +1794,7 @@ impl Inner {
             Ok(Exchanged::Refused { leftover }) => {
                 let mut unrevoked = None;
                 if let Some(leftover) = leftover {
-                    (_, unrevoked) = held.signed_in.end_withheld(leftover).await;
+                    (_, unrevoked) = held.signed_in.end_withheld(leftover, grant.client()).await;
                     say_failed_revocation(REFUSED_EXCHANGE, unrevoked.as_ref());
                 }
                 Outcome::service_refused(unrevoked.as_ref())

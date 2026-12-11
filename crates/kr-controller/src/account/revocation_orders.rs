@@ -125,7 +125,7 @@ impl AccountService for Service {
         Box::pin(async { panic!("a revocation makes no refresh") })
     }
 
-    fn revoke<'a>(&'a self, refresh: &'a RefreshToken) -> ServiceFuture<'a, ()> {
+    fn revoke<'a>(&'a self, refresh: &'a RefreshToken, _client: Client) -> ServiceFuture<'a, ()> {
         Box::pin(async move {
             let takes = self
                 .takes
@@ -218,7 +218,7 @@ async fn run_under(order: &Order, lock: Option<std::path::PathBuf>) -> Seen {
         account = account.with_shared_lock(lock);
     }
     let (commit, unrevoked) = account
-        .end_withheld(RefreshToken::new(TOKEN).expect("a token"))
+        .end_withheld(RefreshToken::new(TOKEN).expect("a token"), Client::Desktop)
         .await;
     let placed = match &unrevoked {
         None => Placed::Nothing,
