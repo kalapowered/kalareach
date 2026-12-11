@@ -570,7 +570,7 @@ describe('the row of agent controls', () => {
     expect(row()).toBeNull()
   })
 
-  it('weighs its fit again where the pane changes size and the session’s and the row’s boxes do not', async () => {
+  it('weighs its fit again where the pane changes size and the session’s and the row’s sizes do not', async () => {
     // The notices above the body change the pane's height with no change of the session's box or of the row's: only a
     // watch on the pane tells the row. The observer here records what it watches, and the case tells it.
     const watchers: { readonly targets: Set<Element>; readonly callback: () => void }[] = []
@@ -605,7 +605,7 @@ describe('the row of agent controls', () => {
       await screen.findByRole('button', { name: 'Start Claude Code' })
       const before = room.mock.calls.length
       expect(before, 'the fit was weighed when the row was drawn').toBeGreaterThan(0)
-      // The pane's height changes; the boxes of the session and of the row are the same, so nothing that watches them
+      // The pane's height changes; the sizes of the session and of the row are the same, so nothing that watches them
       // is told. What watches the pane is.
       const pane = screen.getByTestId('pane')
       act(() => {
