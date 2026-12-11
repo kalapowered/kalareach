@@ -154,6 +154,9 @@ export function RetainedOutput({
   const filling = useRef<Fill>({ requests: 0, bytes: 0, over: false, begun: false, under: undefined })
   // Whether the view has closed, which ends the reads that fill it.
   const closed = useRef(false)
+  // Where the view put the scroller itself, read back after the write: a scroll event that finds the
+  // scroller there is the view's own, not the reader's.
+  const own = useRef<number | null>(null)
   // Where the reader is now, kept as they scroll and recorded as they leave.
   const position = useRef<OutputWindow['anchor']>(null)
   const [initial] = useState(() => output)
@@ -429,7 +432,7 @@ export function RetainedOutput({
     position.current = initial.anchor
     if (element === null || initial.following || initial.anchor === null) return
     const block = element.querySelector<HTMLElement>(`[data-from="${initial.anchor.from}"]`)
-    if (block !== null) element.scrollTop = block.offsetTop - initial.anchor.offset
+    if (block !== null) own.current = placeAt(element, block.offsetTop - initial.anchor.offset)
   }, [initial])
 
   useLayoutEffect(() => {
@@ -439,10 +442,10 @@ export function RetainedOutput({
     if (held !== null) {
       keep.current = null
       const block = element.querySelector<HTMLElement>(`[data-from="${held.from}"]`)
-      if (block !== null) element.scrollTop = block.offsetTop - held.offset
+      if (block !== null) own.current = placeAt(element, block.offsetTop - held.offset)
       return
     }
-    if (output.following) element.scrollTop = element.scrollHeight
+    if (output.following) own.current = placeAt(element, element.scrollHeight)
   }, [output.pages, output.following])
 
   // After a layout, while the text does not fill the view, the next older page is read.
@@ -470,6 +473,11 @@ export function RetainedOutput({
   const onScroll = () => {
     const element = scroller.current
     if (element === null) return
+    // The view's own moves of the scroller raise this event too: one that finds the scroller where
+    // the view put it is not the reader's, and neither ends the fill nor reads a page.
+    const mine = own.current === element.scrollTop
+    own.current = null
+    if (mine) return
     // A reader who scrolls has taken the view over: it is no longer filled for them.
     filling.current.over = true
     const window = now()
@@ -555,6 +563,12 @@ function reachedStart(window: OutputWindow): boolean {
   if (first === undefined) return true
   if (BigInt(first.from) === 0n) return true
   return window.gap !== null && BigInt(first.from) <= BigInt(window.gap.to_cursor)
+}
+
+/** Moves the scroller to `top` and says where it stands, which is not `top` where the browser clamped it. */
+function placeAt(element: HTMLElement, top: number): number {
+  element.scrollTop = top
+  return element.scrollTop
 }
 
 /** The page the reader is looking at, and how far its top is from the top of the view. */
