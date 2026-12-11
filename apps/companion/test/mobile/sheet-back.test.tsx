@@ -51,7 +51,7 @@ async function arrived(sheet: HTMLElement): Promise<void> {
 }
 
 /** The phone application on Android, with a person ready to drive it. */
-function startApp(answer?: 'held' | 'unknown') {
+function startApp(answer?: 'held' | 'unknown', told: string[] = []) {
   const { port, controls } = fakeHost()
   controls.withDefaultShell('managed', 'default')
   if (answer !== undefined) controls.withCreateAnswer(answer)
@@ -59,6 +59,7 @@ function startApp(answer?: 'held' | 'unknown') {
   render(
     <AppProvider port={port}>
       <MobileApp surface="android" storage={null} />
+      <Told into={told} />
     </AppProvider>
   )
   return { person, controls }
@@ -362,8 +363,13 @@ function Said(): ReactNode {
   return <p data-testid="said">{toast?.text ?? ''}</p>
 }
 
-/** The sheet that starts a session, over `connection`, with the message in passing beside it. */
-function sheetOver(port: HostPort, connection: Connection, onClose: () => void): ReactNode {
+/** The sheet that starts a session, over `connection`, with the message in passing beside it and the record of each one said. */
+function sheetOver(
+  port: HostPort,
+  connection: Connection,
+  onClose: () => void,
+  told: string[]
+): ReactNode {
   return (
     <AppProvider port={port}>
       <NewSessionSheet
@@ -381,8 +387,16 @@ function sheetOver(port: HostPort, connection: Connection, onClose: () => void):
         onUnknown={() => undefined}
       />
       <Said />
+      <Told into={told} />
     </AppProvider>
   )
+}
+
+/** Gives a second message the time that it would need to come. */
+async function later(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  })
 }
 
 function gate(): { readonly promise: Promise<void>; readonly open: () => void } {
@@ -400,12 +414,13 @@ describe('the sheet that starts a session, where the connection changes under it
     const wait = gate()
     const slow: HostPort = { ...port, hostInfo: () => wait.promise.then(() => port.hostInfo()) }
     const onClose = vi.fn()
-    const { rerender } = render(sheetOver(slow, HERE, onClose))
+    const told: string[] = []
+    const { rerender } = render(sheetOver(slow, HERE, onClose, told))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
     await within(sheet).findByRole('button', { name: 'Starting…' })
-    rerender(sheetOver(slow, ELSEWHERE, onClose))
+    rerender(sheetOver(slow, ELSEWHERE, onClose, told))
     expect(onClose).toHaveBeenCalled()
     await act(async () => {
       wait.open()
@@ -414,6 +429,8 @@ describe('the sheet that starts a session, where the connection changes under it
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
     })
+    await later()
+    expect(told, 'the message was said once').toEqual(['Not started. The connection changed.'])
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
@@ -426,12 +443,13 @@ describe('the sheet that starts a session, where the connection changes under it
       hostInfo: () => wait.promise.then(() => Promise.reject(new Error('the link broke')))
     }
     const onClose = vi.fn()
-    const { rerender } = render(sheetOver(failing, HERE, onClose))
+    const told: string[] = []
+    const { rerender } = render(sheetOver(failing, HERE, onClose, told))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
     await within(sheet).findByRole('button', { name: 'Starting…' })
-    rerender(sheetOver(failing, ELSEWHERE, onClose))
+    rerender(sheetOver(failing, ELSEWHERE, onClose, told))
     await act(async () => {
       wait.open()
       await wait.promise
@@ -439,6 +457,8 @@ describe('the sheet that starts a session, where the connection changes under it
     await waitFor(() => {
       expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
     })
+    await later()
+    expect(told, 'the message was said once').toEqual(['Not started. The connection changed.'])
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
@@ -448,7 +468,8 @@ describe('the sheet that starts a session, where the connection changes under it
     const wait = gate()
     const slow: HostPort = { ...port, hostInfo: () => wait.promise.then(() => port.hostInfo()) }
     const onClose = vi.fn()
-    const { rerender } = render(sheetOver(slow, HERE, onClose))
+    const told: string[] = []
+    const { rerender } = render(sheetOver(slow, HERE, onClose, told))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     // The case's clock takes the wait for an answer; the page's other timers stay as they are.
@@ -459,11 +480,13 @@ describe('the sheet that starts a session, where the connection changes under it
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
-    rerender(sheetOver(slow, ELSEWHERE, onClose))
+    rerender(sheetOver(slow, ELSEWHERE, onClose, told))
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ANSWER_BOUND_MS)
     })
     expect(screen.getByTestId('said').textContent).toBe('Not started. The connection changed.')
+    // The case's clock stands: a second message would have come with the same answer, and has not.
+    expect(told, 'the message was said once').toEqual(['Not started. The connection changed.'])
     expect(controls.sessionCreates).toHaveLength(0)
   })
 
@@ -483,14 +506,15 @@ describe('the sheet that starts a session, where the connection changes under it
     // The connection names the environment that the stand-in host owns, as a paired computer's does:
     // the host refuses a request for any other, and its refusal is not an answer that is not known.
     const own: Connection = { ...HERE, environmentId: (await port.hostInfo()).environment_id }
-    const { rerender } = render(sheetOver(slow, own, vi.fn()))
+    const told: string[] = []
+    const { rerender } = render(sheetOver(slow, own, vi.fn(), told))
     const sheet = await screen.findByRole('dialog', { name: 'New session' })
     await arrived(sheet)
     fireEvent.click(within(sheet).getByRole('button', { name: 'Start' }))
     await waitFor(() => {
       expect(sent).toBe(true)
     })
-    rerender(sheetOver(slow, ELSEWHERE, vi.fn()))
+    rerender(sheetOver(slow, ELSEWHERE, vi.fn(), told))
     await act(async () => {
       wait.open()
       await wait.promise
@@ -620,7 +644,8 @@ describe('the platform’s Back while a sheet holds its own controls', () => {
   })
 
   it('closes the sheet that starts a session while the host is asked, says the outcome once in passing, and sends nothing again', async () => {
-    const { person, controls } = startApp('held')
+    const told: string[] = []
+    const { person, controls } = startApp('held', told)
     const sheet = await openNewSession(person)
     await person.click(within(sheet).getByRole('button', { name: 'Start' }))
     await within(sheet).findByRole('button', { name: 'Starting…' })
@@ -634,7 +659,12 @@ describe('the platform’s Back while a sheet holds its own controls', () => {
     act(() => {
       controls.answerHeldCreates()
     })
-    expect((await screen.findAllByText(/^Session \d+ started\.$/)).length).toBeGreaterThan(0)
+    const started = (): string[] => told.filter((text) => /^Session \d+ started\.$/.test(text))
+    await waitFor(() => {
+      expect(started()).toHaveLength(1)
+    })
+    await later()
+    expect(started(), 'one message said the session started').toHaveLength(1)
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Sessions')
     expect(controls.sessionCreates).toHaveLength(1)
   })
