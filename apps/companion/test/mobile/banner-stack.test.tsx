@@ -1,14 +1,17 @@
 /**
  * The notices above a session on the phone (KR-REQ-13.02).
  *
- * The notice that the phone is out of contact stands first and whole, whatever else is standing, and
- * is never behind the control that shows the rest. The stack's one live region says each notice once
- * as it arrives, the notices that the fold hides included.
+ * The notice that the phone is out of contact stands first, whatever else is standing, and is never
+ * behind the control that shows the rest: whole in the open form, its title in the closed row. The
+ * closed row draws the first notice alone, with the control only where it hides something. The stack
+ * has no height where the layout leaves it none, and then it shows nothing and is inert, and it is a
+ * region only where it is open and has a range to scroll. The stack's one live region says each notice
+ * once as it arrives, the notices that the closed row hides included.
  */
 
 import { type ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 import { Banner } from '../../src/components/ui'
@@ -63,8 +66,8 @@ const OPEN: SessionStanding = {
   ends_at_ms: null
 }
 
-describe('the notice of lost contact stands first and whole', () => {
-  it('is outside the fold, with other notices standing, and the control counts only the others', async () => {
+describe('the notice of lost contact stands first; whole in the open form; its title in the closed row', () => {
+  it('is the closed row, with other notices standing, and the control counts the others, all of them behind it', async () => {
     const person = userEvent.setup()
     const drafts = new FakeDraftStore()
     drafts.refuseSaves({ code: 'STORAGE_UNAVAILABLE', message: 'the disk is full' })
@@ -88,18 +91,17 @@ describe('the notice of lost contact stands first and whole', () => {
     expect(notice?.parentElement?.className).toBe('ms-banners-lead')
     expect(notice?.hasAttribute('data-rest')).toBe(false)
     expect(lost.closest('.ms-banners-list')).toBeNull()
-    // Whole: its sentence and the next step that it names are all there.
-    expect(notice?.textContent).toContain(
-      'Its processes may still be running. Check that the computer is on and online. To find the cause, run kr doctor on that computer.'
-    )
-    // The other notices stand in the list: the first shows and each of the rest is behind the fold. The
-    // control that shows the rest counts the notices behind the fold, and the lost-contact notice is
-    // not one of them: with every other notice listed, one fewer than the list holds is behind.
+    // The closed row: its title is the first notice's, and the notice is not behind the control.
+    expect(lost.tagName).toBe('STRONG')
+    expect(lost.textContent).toBe(LOST)
+    expect(document.querySelector('.ms-banners')?.hasAttribute('data-open')).toBe(false)
+    // The other notices stand in the list, every one of them behind the control: the notice of lost
+    // contact is the first, so the list's first is not drawn beside it. The control counts them all.
     const listed = () => document.querySelectorAll('.ms-banners-list > .banner').length
     const behind = () => document.querySelectorAll('.ms-banners-list > [data-rest]').length
     await waitFor(() => {
       expect(listed()).toBeGreaterThanOrEqual(2)
-      expect(behind()).toBe(listed() - 1)
+      expect(behind()).toBe(listed())
     })
     const control = await screen.findByRole('button', { name: /, notices$/ })
     expect(control.textContent).toBe(`${String(behind())} more`)
@@ -107,6 +109,214 @@ describe('the notice of lost contact stands first and whole', () => {
     const standing = screen.getByTestId('standing-banner')
     expect(notice?.compareDocumentPosition(standing)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(notice?.compareDocumentPosition(noticeOf(NOT_KEPT) as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    // Whole in the open form: its sentence and the next step that it names are all there.
+    await person.click(control)
+    expect(document.querySelector('.ms-banners')?.hasAttribute('data-open')).toBe(true)
+    expect(control.textContent).toBe('Less')
+    expect(notice?.textContent).toContain(
+      'Its processes may still be running. Check that the computer is on and online. To find the cause, run kr doctor on that computer.'
+    )
+  })
+})
+
+describe('the closed row draws the first notice alone, and the control shows only where it hides something', () => {
+  const NOTICE_CONTROL = 'Dismiss'
+
+  function Stack({ children, lead }: { readonly children?: ReactNode; readonly lead?: ReactNode }): ReactNode {
+    return <BannerStack lead={lead}>{children}</BannerStack>
+  }
+
+  const control = () => screen.queryByRole('button', { name: /, notices$/ })
+  const rest = () => Array.from(document.querySelectorAll('.ms-banners-list > .banner')).map((each) => each.hasAttribute('data-rest'))
+
+  it('draws the first of the list, and the others are behind the control, which counts them', async () => {
+    render(
+      <Stack>
+        <Banner tone="warning" title="First notice" detail="It stands first." />
+        <Banner tone="warning" title="Second notice" detail="It is behind." />
+        <Banner tone="accent" title="Third notice" detail="It is behind too." />
+      </Stack>
+    )
+    await waitFor(() => {
+      expect(rest()).toEqual([false, true, true])
+    })
+    expect(control()?.textContent).toBe('2 more')
+    expect(control()?.getAttribute('aria-label')).toBe('2 more, notices')
+  })
+
+  it('draws the notice of lost contact as the first, with every notice of the list behind the control', async () => {
+    render(
+      <Stack lead={<Banner tone="danger" title={LOST} detail="Check the computer." />}>
+        <Banner tone="warning" title="Listed notice" detail="It is behind." />
+      </Stack>
+    )
+    await waitFor(() => {
+      expect(rest()).toEqual([true])
+    })
+    expect(control()?.textContent).toBe('1 more')
+  })
+
+  it('has no control for a single notice that is only a title', async () => {
+    render(
+      <Stack>
+        <Banner tone="warning" title="Only a title" detail="" />
+      </Stack>
+    )
+    await screen.findByText('Only a title')
+    expect(control()).toBeNull()
+  })
+
+  it('has the control Details for a single notice with a detail', async () => {
+    render(
+      <Stack>
+        <Banner tone="warning" title="A title" detail="With its detail." />
+      </Stack>
+    )
+    expect((await screen.findByRole('button', { name: 'Details, notices' })).textContent).toBe('Details')
+  })
+
+  it('has the control Details for a single notice that has a control of its own', async () => {
+    render(
+      <Stack>
+        <Banner tone="warning" title="A title" detail="" action={<button type="button">{NOTICE_CONTROL}</button>} />
+      </Stack>
+    )
+    expect((await screen.findByRole('button', { name: 'Details, notices' })).textContent).toBe('Details')
+  })
+
+  it('has the control Details for the notice of lost contact alone', async () => {
+    render(<Stack lead={<Banner tone="danger" title={LOST} detail="Check the computer." />} />)
+    expect((await screen.findByRole('button', { name: 'Details, notices' })).textContent).toBe('Details')
+  })
+
+  it('closes when the control goes, so that a notice that comes later does not arrive open', async () => {
+    const person = userEvent.setup()
+    const { rerender } = render(
+      <Stack>
+        <Banner tone="warning" title="First notice" detail="It stands first." />
+        <Banner tone="warning" title="Second notice" detail="It is behind." />
+      </Stack>
+    )
+    await person.click(await screen.findByRole('button', { name: '1 more, notices' }))
+    expect(document.querySelector('.ms-banners')?.hasAttribute('data-open')).toBe(true)
+    rerender(
+      <Stack>
+        <Banner tone="warning" title="First notice" detail="" />
+      </Stack>
+    )
+    await waitFor(() => {
+      expect(control()).toBeNull()
+    })
+    expect(document.querySelector('.ms-banners')?.hasAttribute('data-open')).toBe(false)
+  })
+})
+
+/**
+ * The geometry that a page with no layout lacks, for the stack's own box alone: its height, and how tall its
+ * content is. A box with a height is drawn; a page without layout has no box to read.
+ */
+function lay(height: number, content: number): void {
+  const stack = (element: Element): boolean => element.classList.contains('ms-banners')
+  const rect = (element: Element): DOMRect => {
+    const own = stack(element) ? height : 0
+    return { x: 0, y: 0, left: 0, top: 0, right: 0, bottom: own, width: 0, height: own, toJSON: () => ({}) }
+  }
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+    return rect(this)
+  })
+  vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    return (stack(this) ? [rect(this)] : []) as unknown as DOMRectList
+  })
+  vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+    return stack(this) ? height : 0
+  })
+  vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+    return stack(this) ? content : 0
+  })
+}
+
+describe('the stack with no height shows nothing and is inert, and it is a region only where it scrolls', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function Notices(): ReactNode {
+    return (
+      <BannerStack>
+        <Banner tone="warning" title="First notice" detail="It stands first." />
+        <Banner tone="warning" title="Second notice" detail="It is behind." />
+      </BannerStack>
+    )
+  }
+
+  const stack = () => document.querySelector('.ms-banners') as HTMLElement
+  const drawn = () => document.querySelector('.ms-banners-notices') as HTMLElement
+
+  it('is inert with no tab stop where the layout leaves it no height, and its live region, outside it, still speaks', async () => {
+    lay(0, 120)
+    render(<Notices />)
+    expect(drawn().hasAttribute('inert')).toBe(true)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
+    expect(stack().hasAttribute('role')).toBe(false)
+    const region = document.querySelector('.ms-banners [data-announcements]')
+    expect(region).not.toBeNull()
+    expect(region?.closest('[inert]')).toBeNull()
+    await waitFor(() => {
+      expect(said()).toEqual(['First notice. It stands first.', 'Second notice. It is behind.'])
+    })
+    // The notices come back when the room does.
+    lay(80, 80)
+    fireEvent.scroll(stack())
+    expect(drawn().hasAttribute('inert')).toBe(false)
+  })
+
+  it('is not inert where the page has no layout to read', () => {
+    render(<Notices />)
+    expect(drawn().hasAttribute('inert')).toBe(false)
+  })
+
+  it('is no region as the closed row, even where its content runs past its box', async () => {
+    lay(40, 120)
+    render(<Notices />)
+    await screen.findByRole('button', { name: '1 more, notices' })
+    expect(stack().hasAttribute('role')).toBe(false)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
+    expect(stack().hasAttribute('data-below')).toBe(false)
+  })
+
+  it('is a region with its name and a tab stop where it is open, has a height and scrolls', async () => {
+    const person = userEvent.setup()
+    lay(40, 120)
+    render(<Notices />)
+    await person.click(await screen.findByRole('button', { name: '1 more, notices' }))
+    expect(stack().getAttribute('role')).toBe('region')
+    expect(stack().getAttribute('aria-label')).toBe('Notices')
+    expect(stack().getAttribute('tabindex')).toBe('0')
+    expect(stack().hasAttribute('data-below')).toBe(true)
+    expect(stack().hasAttribute('data-above')).toBe(false)
+    // At its end only the upper edge stands.
+    stack().scrollTop = 80
+    fireEvent.scroll(stack())
+    expect(stack().hasAttribute('data-above')).toBe(true)
+    expect(stack().hasAttribute('data-below')).toBe(false)
+  })
+
+  it('is no region where it is open and holds all its notices', async () => {
+    const person = userEvent.setup()
+    lay(100, 100)
+    render(<Notices />)
+    await person.click(await screen.findByRole('button', { name: '1 more, notices' }))
+    expect(stack().hasAttribute('role')).toBe(false)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
+  })
+
+  it('is no region where it is open and has no height', async () => {
+    const person = userEvent.setup()
+    lay(0, 120)
+    render(<Notices />)
+    await person.click(await screen.findByRole('button', { name: '1 more, notices' }))
+    expect(stack().hasAttribute('role')).toBe(false)
+    expect(stack().hasAttribute('tabindex')).toBe(false)
   })
 })
 
