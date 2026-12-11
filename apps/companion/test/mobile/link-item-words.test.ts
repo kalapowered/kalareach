@@ -78,8 +78,8 @@ describe('the words for a refusal', () => {
     expect(refusalWords('credentials'), 'no second sentence where none helps').toBe(CANNOT_OPEN)
   })
 
-  it('says_nothing_of_the_text_a_refusal_may_still_carry', () => {
-    // The contract's refusal can hold a string; the words are made from the kind alone, so none of them
+  it('says_nothing_of_an_address_in_any_words_of_a_refusal', () => {
+    // A refusal carries its kind alone, and the words are made from the kind alone, so none of them
     // holds an address or a path.
     for (const kind of ALL) expect(refusalWords(kind)).not.toMatch(/https?:|\.com|\//)
   })

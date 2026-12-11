@@ -410,11 +410,10 @@ describe('an item whose address this phone does not offer', () => {
     ['own_callback', CANNOT_OPEN]
   ])('says_the_item_cannot_be_opened_and_offers_only_dismiss_for_%s', async (kind, words) => {
     const world = linkWorld()
-    // A refusal that carries text: nothing of it may reach the screen.
-    world.controls.linkItems.script(world.questionId, {
-      outcome: 'refused',
-      refusal: { kind, text: 'http://evil.example.net/‮bad' }
-    })
+    // A refusal carries its kind alone. A malformed one that also carries text, which the contract no
+    // longer allows, is built apart from the typed call: nothing of its text may reach the screen.
+    const malformed = { kind, text: 'http://evil.example.net/‮bad' }
+    world.controls.linkItems.script(world.questionId, { outcome: 'refused', refusal: malformed })
     start(world.port)
     await userEvent.click(await screen.findByRole('button', { name: CARD }))
     await screen.findByTestId('link-said')
