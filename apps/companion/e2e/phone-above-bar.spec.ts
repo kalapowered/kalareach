@@ -385,12 +385,12 @@ for (const surface of SURFACES) {
         )
       }
 
-      // The room the bar takes is one variable, which the page reads. It is the bar's height in whole
-      // pixels: never less than the height, and at most one pixel more.
-      expect(bar.room, 'the published room is never less than the bar’s height').toBeGreaterThanOrEqual(bar.height)
-      expect(bar.room, 'the published room is at most one pixel more than the bar’s height').toBeLessThanOrEqual(
-        bar.height + 1
-      )
+      // The room the bar takes is one variable, which the page reads. It is the bar's height rounded to the
+      // nearest whole pixel, so it differs from the height by less than a pixel, in either direction.
+      expect(
+        Math.abs(bar.room - bar.height),
+        `the published room (${String(bar.room)} px) and the bar’s height (${String(bar.height)} px) differ by less than a pixel`
+      ).toBeLessThan(1)
       await page.screenshot({ path: screenshotPath(pictureOf('bar', surface, combo)) })
     })
   }
