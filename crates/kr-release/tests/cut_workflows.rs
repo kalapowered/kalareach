@@ -8,6 +8,26 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+use kr_ipc::testing::started_environment::StartedEnvironment;
+
+#[path = "support/bounded.rs"]
+mod bounded_run;
+use bounded_run::bounded;
+
+/// How long `cargo tree` may take.
+const TREE_BOUND: Duration = Duration::from_secs(300);
+
+/// What `cargo` takes of the test program's environment besides what a started program is given:
+/// the search path that holds the toolchain, and where the toolchain and the crates are kept.
+const CARGO_ENVIRONMENT: [&str; 5] = [
+    "PATH",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "RUSTC",
+];
 
 /// The feature, in the form a build line gives it: the one of the controller's build step.
 const FEATURE: &str = "kr-plugin-catalogue/tester-trust";
@@ -165,19 +185,38 @@ fn no_manifest_but_the_catalogues_own_names_the_tester_feature() {
     assert_eq!(naming, [own_shown], "the manifests that name the feature");
 }
 
-/// Of the packages that the release programs are built from, only the controller's links the
-/// catalogue the feature belongs to: the tester root enters no other program, whichever build line
-/// it is built by.
+/// Of the packages that the release programs are built from, the controller's and the command
+/// line's link the catalogue the feature belongs to, and no other does: the command line links it
+/// through the controller's library, without the feature, and the feature rides only the
+/// controller's own build line, which the workflow's case above holds. The question is asked for
+/// every target.
 #[test]
-fn only_the_controller_of_the_release_programs_links_the_catalogue() {
+fn only_the_controller_and_the_command_line_of_the_release_programs_link_the_catalogue() {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = Command::new(cargo)
-        .args(["tree", "--locked", "--offline", "--workspace"])
-        .args(["--invert", "kr-plugin-catalogue", "--edges", "normal,build"])
-        .args(["--prefix", "none", "--format", "{p}"])
-        .current_dir(repository())
-        .output()
-        .expect("cargo runs");
+    let root = tempfile::tempdir().expect("a directory");
+    let mut tree = Command::new(cargo);
+    tree.args([
+        "tree",
+        "--locked",
+        "--offline",
+        "--workspace",
+        "--target",
+        "all",
+    ])
+    .args(["--invert", "kr-plugin-catalogue", "--edges", "normal,build"])
+    .args(["--prefix", "none", "--format", "{p}"]);
+    StartedEnvironment::within(root.path()).apply_keeping(&mut tree, &CARGO_ENVIRONMENT);
+    // The home folder is the case's own now, so where cargo and the toolchain keep what they need
+    // under the person's home is named, when no variable names it.
+    if let Some(home) = std::env::var_os("HOME") {
+        for (name, folder) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+            if std::env::var_os(name).is_none() {
+                tree.env(name, Path::new(&home).join(folder));
+            }
+        }
+    }
+    tree.current_dir(repository());
+    let output = bounded(&mut tree, TREE_BOUND, "cargo tree");
     assert!(
         output.status.success(),
         "cargo tree failed: {}",
@@ -206,5 +245,8 @@ fn only_the_controller_of_the_release_programs_links_the_catalogue() {
         .filter(|package| dependents.contains(*package))
         .map(str::to_owned)
         .collect();
-    assert_eq!(linking, BTreeSet::from(["kr-controller".to_owned()]));
+    assert_eq!(
+        linking,
+        BTreeSet::from(["kr-cli".to_owned(), "kr-controller".to_owned()])
+    );
 }
