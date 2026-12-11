@@ -2523,22 +2523,39 @@ test.describe('how the host presents a raw view', () => {
         }
         const control = page.getByRole('button', { name: 'Show the conversation' })
         // A person scrolls the session to bring the control above the keyboard: the page's own scroll
-        // only brings it into the window, which a keyboard covers the foot of.
-        await control.evaluate((node) => {
+        // only brings it into the window, which a keyboard covers the foot of. The scroll, the control's
+        // box, its centre and the hit test at the centre are read in one evaluation, so one frame of the
+        // page answers all of them and no move of the layout can come between the box and the hit test.
+        // The scroll is instant: no style of the page makes a scroll smooth.
+        const read = await control.evaluate((node) => {
           node.scrollIntoView({ block: 'center' })
+          const box = node.getBoundingClientRect()
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+          const named = (found: Element | null): string => {
+            if (found === null) return 'no element'
+            const classes = Array.from(found.classList, (name) => `.${name}`).join('')
+            const id = found.getAttribute('data-testid')
+            return `<${found.localName}${classes}${id === null ? '' : ` data-testid="${id}"`}>`
+          }
+          return {
+            drawn: node.getClientRects().length > 0,
+            width: box.width,
+            height: box.height,
+            centre: box.y + box.height / 2,
+            found: (hit?.closest('[data-testid="show-conversation"]') ?? null) !== null,
+            hit: named(hit)
+          }
         })
-        const box = await control.boundingBox()
-        expect(box, 'the control is drawn').not.toBeNull()
-        expect(box?.width ?? 0, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
-        expect(box?.height ?? 0, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
-        const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
-        const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
-        expect(y, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
-        const found = await page.evaluate(
-          ([px, py]) => document.elementFromPoint(px, py)?.closest('[data-testid="show-conversation"]') !== null,
-          [x, y] as const
-        )
-        expect(found, 'what a hit test at its centre finds').toBe(true)
+        expect(read.drawn, 'the control is drawn').toBe(true)
+        expect(read.width, 'its width is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+        expect(read.height, 'its height is a touch target').toBeGreaterThanOrEqual(target - 0.5)
+        expect(read.centre, 'its centre lies above the keyboard').toBeLessThan(where.height - where.covered)
+        expect(
+          read.found,
+          read.found
+            ? 'what a hit test at its centre finds'
+            : `what a hit test at its centre finds: ${read.hit}, and not the control`
+        ).toBe(true)
         await control.click()
         await expect(page.getByRole('tab', { name: 'Conversation' })).toHaveAttribute('aria-selected', 'true')
         // And back: the conversation draws its tab row at every height. The tap is made at once, while the
