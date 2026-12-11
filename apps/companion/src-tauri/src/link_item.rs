@@ -19,6 +19,7 @@ pub use address::{ParsedLink, read_link};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use companion_platform::link::HandOff;
 use kr_protocol::ids::{EnvironmentId, QuestionId, QuestionRevision, SessionId};
@@ -248,10 +249,14 @@ const MAX_KEPT: usize = 64;
 
 /// One day. An idle entry stays kept for this long after the end that the computer gave its item, so
 /// that a clock that runs ahead of the computer's never drops an entry whose item is still pending. An
-/// entry whose open was taken stays kept for this long after its hand-off began, by this phone's own
-/// clock and never by a figure of the computer: a computer that gives an end in the past cannot make
-/// the phone forget a taken open.
+/// entry whose open was taken stays kept for this long after its hand-off began, by this phone's
+/// monotonic clock and never by a figure of the computer or by the wall clock: a computer that gives
+/// an end in the past cannot make the phone forget a taken open, and a wall clock that is moved
+/// cannot either.
 const KEPT_FOR_MS: u64 = 86_400_000;
+
+/// The same day as a span, for the age of an open that was taken.
+const KEPT_FOR: Duration = Duration::from_millis(KEPT_FOR_MS);
 
 /// Hands an address to the platform and says what that came to.
 type Opener = Arc<dyn Fn(&str) -> HandOff + Send + Sync>;
@@ -277,9 +282,11 @@ struct Kept {
     expires_at_ms: TimestampMs,
     parsed: ParsedLink,
     taken: Taken,
-    /// This phone's clock when the open began, in milliseconds since the epoch. Zero while the open
-    /// is idle. It ages an entry whose open runs or was taken.
-    handed_at_ms: u64,
+    /// When the latest hand-off of this item began, by this phone's monotonic clock, which a change of
+    /// the wall clock does not move. None before the first claim. A hand-off that the platform did not
+    /// take frees the open and leaves this as it was; the next claim sets it again. It ages an entry
+    /// whose open was taken. An entry whose open runs is never aged.
+    handed_at: Option<Instant>,
 }
 
 /// The items this application has parsed for the person to review, by question.
@@ -334,8 +341,10 @@ impl LinkDesk {
     ///
     /// First the desk lets go of what has aged. An idle entry goes a day after the end that the
     /// computer gave its item. An entry whose open was taken goes a day after its hand-off began, by
-    /// this phone's clock alone. An entry whose open runs is never let go while the hand-off is out,
-    /// so that the mark of a taken open always finds it.
+    /// this phone's monotonic clock alone. That clock does not jump, and it stops while the phone
+    /// sleeps, so an entry stays longer then, which is the safe side. An entry whose open runs is
+    /// never aged: it is not let go while the hand-off is out, so that the mark of a taken open
+    /// always finds it.
     ///
     /// At the bound, the idle entry that ends soonest makes room. An entry whose open runs or was
     /// taken is never given up for room: where every entry is one of those, the new item is refused
@@ -344,17 +353,30 @@ impl LinkDesk {
     /// # Errors
     ///
     /// [`LinkRefusalKind::Busy`] where the desk is full and no entry is idle.
-    fn keep(&self, question_id: QuestionId, mut entry: Kept) -> Result<Taken, LinkRefusalKind> {
+    fn keep(&self, question_id: QuestionId, entry: Kept) -> Result<Taken, LinkRefusalKind> {
+        self.keep_at(question_id, entry, Instant::now())
+    }
+
+    /// [`Self::keep`] with the present of the sweep given: an open that was taken is aged by the span
+    /// from its start to `now`.
+    fn keep_at(
+        &self,
+        question_id: QuestionId,
+        mut entry: Kept,
+        now: Instant,
+    ) -> Result<Taken, LinkRefusalKind> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        let now = now_ms();
+        let wall_ms = now_ms();
         kept.retain(|_, held| match held.taken {
-            Taken::Idle => held.expires_at_ms.get().saturating_add(KEPT_FOR_MS) > now,
+            Taken::Idle => held.expires_at_ms.get().saturating_add(KEPT_FOR_MS) > wall_ms,
             Taken::Running => true,
-            Taken::Consumed => held.handed_at_ms.saturating_add(KEPT_FOR_MS) > now,
+            Taken::Consumed => held
+                .handed_at
+                .is_some_and(|began| now.saturating_duration_since(began) < KEPT_FOR),
         });
         if let Some(held) = kept.get(&question_id) {
             entry.taken = held.taken;
-            entry.handed_at_ms = held.handed_at_ms;
+            entry.handed_at = held.handed_at;
         } else if kept.len() >= MAX_KEPT {
             let room = kept
                 .iter()
@@ -385,7 +407,7 @@ impl LinkDesk {
             return Err(LinkRefusalKind::Busy);
         }
         held.taken = Taken::Running;
-        held.handed_at_ms = now_ms();
+        held.handed_at = Some(Instant::now());
         Ok(held.clone())
     }
 
@@ -562,7 +584,7 @@ pub async fn view(
             expires_at_ms: question.expires_at_ms,
             parsed,
             taken: Taken::Idle,
-            handed_at_ms: 0,
+            handed_at: None,
         },
     );
     match kept {
@@ -722,7 +744,7 @@ mod tests {
             expires_at_ms: TimestampMs::new(u64::MAX),
             parsed,
             taken: Taken::Idle,
-            handed_at_ms: 0,
+            handed_at: None,
         }
     }
 
@@ -821,23 +843,28 @@ mod tests {
         Kept {
             expires_at_ms: TimestampMs::new(FAR + ends),
             taken,
-            handed_at_ms: if taken == Taken::Idle { 0 } else { now_ms() },
+            handed_at: (taken != Taken::Idle).then(Instant::now),
             ..kept_entry()
         }
     }
 
     /// An entry whose item the computer says ended at `ended_at_ms`, and whose open stands in `taken`
-    /// and began `began_ago_ms` milliseconds ago by this phone's clock where it does not stand idle.
-    fn entry_ended(taken: Taken, ended_at_ms: u64, began_ago_ms: u64) -> Kept {
+    /// and began just now where it does not stand idle.
+    fn entry_ended(taken: Taken, ended_at_ms: u64) -> Kept {
         Kept {
             expires_at_ms: TimestampMs::new(ended_at_ms),
-            handed_at_ms: if taken == Taken::Idle {
-                0
-            } else {
-                now_ms().saturating_sub(began_ago_ms)
-            },
             ..entry_in(taken, 0)
         }
+    }
+
+    /// The start of the hand-off that the desk holds for an item.
+    fn began_of(desk: &LinkDesk, number: u8) -> Instant {
+        desk.kept
+            .lock()
+            .expect("the desk")
+            .get(&id_of(number))
+            .and_then(|held| held.handed_at)
+            .expect("the entry holds the start of its hand-off")
     }
 
     fn taken_of(desk: &LinkDesk, number: u8) -> Option<Taken> {
@@ -925,9 +952,9 @@ mod tests {
     #[test]
     fn the_sweep_by_the_computers_end_lets_go_of_idle_entries_only() {
         let desk = LinkDesk::default();
-        desk.keep(id_of(1), entry_ended(Taken::Idle, 1, 0))
+        desk.keep(id_of(1), entry_ended(Taken::Idle, 1))
             .expect("the idle entry is kept");
-        desk.keep(id_of(2), entry_ended(Taken::Consumed, 1, 0))
+        desk.keep(id_of(2), entry_ended(Taken::Consumed, 1))
             .expect("the entry whose open was taken is kept");
         desk.keep(id_of(3), entry_in(Taken::Idle, 0))
             .expect("a new item is kept, and the desk is swept");
@@ -944,34 +971,52 @@ mod tests {
         assert_eq!(taken_of(&desk, 3), Some(Taken::Idle));
     }
 
-    /// An entry whose open was taken is aged by this phone's clock from the start of its hand-off:
-    /// past the day it is let go, whatever end the computer gave, and inside the day it is kept,
-    /// whatever end the computer gave. The clock in these cases is the system's: the age is the value
-    /// that the case gives to the entry's start.
+    /// A minute: the margin on each side of the day in the cases of an entry's age.
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// An entry whose open was taken is aged by the span from the start of its hand-off to the
+    /// sweep's present, by the monotonic clock: inside the day it is kept, whatever end the computer
+    /// gave, and past the day it is let go, whatever end the computer gave. The case gives the sweep
+    /// a present after the entry's start, and reads no clock to go back from.
     #[test]
-    fn an_open_that_was_taken_is_let_go_a_day_after_its_hand_off_began_by_the_phones_clock() {
+    fn an_open_that_was_taken_is_let_go_a_day_after_its_hand_off_began() {
         let desk = LinkDesk::default();
-        desk.keep(
-            id_of(1),
-            entry_ended(Taken::Consumed, FAR, KEPT_FOR_MS + 60_000),
+        desk.keep(id_of(1), entry_ended(Taken::Consumed, 1))
+            .expect("the entry with an end long past is kept");
+        desk.keep(id_of(2), entry_ended(Taken::Consumed, FAR))
+            .expect("the entry with an end far ahead is kept");
+        let began = began_of(&desk, 1);
+        desk.keep_at(
+            id_of(3),
+            entry_in(Taken::Idle, 0),
+            began + KEPT_FOR - MINUTE,
         )
-        .expect("the old entry is kept");
-        desk.keep(
-            id_of(2),
-            entry_ended(Taken::Consumed, 1, KEPT_FOR_MS - 60_000),
-        )
-        .expect("the entry inside the day is kept");
-        desk.keep(id_of(3), entry_in(Taken::Idle, 0))
-            .expect("a new item is kept, and the desk is swept");
+        .expect("a new item is kept, and the desk is swept a minute short of the day");
         assert_eq!(
             taken_of(&desk, 1),
-            None,
-            "a taken open older than the day is let go though the computer's end is far ahead"
+            Some(Taken::Consumed),
+            "a taken open inside the day is kept though the computer's end is long past"
         );
         assert_eq!(
             taken_of(&desk, 2),
             Some(Taken::Consumed),
-            "a taken open inside the day is kept though the computer's end is long past"
+            "a taken open inside the day is kept"
+        );
+        desk.keep_at(
+            id_of(4),
+            entry_in(Taken::Idle, 0),
+            began + KEPT_FOR + MINUTE,
+        )
+        .expect("a new item is kept, and the desk is swept a minute past the day");
+        assert_eq!(
+            taken_of(&desk, 1),
+            None,
+            "a taken open older than the day is let go"
+        );
+        assert_eq!(
+            taken_of(&desk, 2),
+            None,
+            "a taken open older than the day is let go though the computer's end is far ahead"
         );
     }
 
@@ -980,7 +1025,7 @@ mod tests {
     #[test]
     fn a_sweep_while_a_hand_off_is_out_keeps_the_entry_and_the_end_of_the_open_marks_it() {
         let desk = LinkDesk::default();
-        let held = entry_ended(Taken::Idle, 1, 0);
+        let held = entry_ended(Taken::Idle, 1);
         let open = LinkItemOpenParams {
             session_id: held.session_id,
             question_id: id_of(1),
@@ -998,7 +1043,7 @@ mod tests {
             "an open that runs is not let go while its hand-off is out"
         );
         assert_eq!(
-            desk.keep(id_of(1), entry_ended(Taken::Idle, 1, 0)),
+            desk.keep(id_of(1), entry_ended(Taken::Idle, 1)),
             Ok(Taken::Running),
             "a view of it says that the open runs"
         );
