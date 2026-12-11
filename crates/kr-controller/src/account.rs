@@ -1104,10 +1104,15 @@ impl HostAccount {
     /// of what the host told the service under such a sign-in may still stand there. Empty for a
     /// host that signs in nowhere.
     ///
+    /// What an earlier run left is settled first, as for a token, so the endings read here are the
+    /// ones the service has not taken after that attempt, and this waits for it.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the store cannot be read.
+    /// Returns an error when what an earlier run left cannot be settled, or when the store cannot
+    /// be read.
     pub async fn sign_ins_held(&self) -> kr_client::Result<Vec<String>> {
+        self.inner.settled_first().await?;
         match &self.inner.held {
             Some(held) => held.signed_in.generations_held().await,
             None => Ok(Vec::new()),
@@ -1120,6 +1125,17 @@ impl HostAccount {
     #[must_use]
     pub fn changes(&self) -> watch::Receiver<bool> {
         self.inner.changing.subscribe()
+    }
+
+    /// Where the sign-in stands, as the account publishes it each time it changes: a sign-in kept,
+    /// one that the service ended or that a refresh narrowed during another caller's request, a
+    /// sign-out. A host that signs in nowhere publishes no change.
+    #[must_use]
+    pub fn statuses(&self) -> watch::Receiver<AccountStatus> {
+        match &self.inner.held {
+            Some(held) => held.signed_in.subscribe(),
+            None => watch::channel(AccountStatus::SignedOut).1,
+        }
     }
 
     /// Whether the account service this host signs in at offers the scope that lists this
@@ -1686,6 +1702,19 @@ impl Inner {
         Ok(())
     }
 
+    /// [`Self::recover`] for a caller that has no other way to say why it failed: the refusal that
+    /// says this host's account could not be settled.
+    async fn settled_first(&self) -> kr_client::Result<()> {
+        self.recover().await.map_err(|_| {
+            kr_client::ClientError::refusal(
+                ErrorCode::StorageUnavailable,
+                kr_client::shown::Shown::said(
+                    "this host's account could not be settled because its secret store failed",
+                ),
+            )
+        })
+    }
+
     /// The account service, when this host could set up how to reach it, or why it could not.
     fn service(&self) -> Result<&Held> {
         self.held.as_ref().ok_or_else(|| {
@@ -2076,14 +2105,7 @@ impl HostTokens {
                 until_down(count, &mut changing).await;
             }
         }
-        if self.inner.recover().await.is_err() {
-            return Err(kr_client::ClientError::refusal(
-                ErrorCode::StorageUnavailable,
-                kr_client::shown::Shown::said(
-                    "this host's account could not be settled because its secret store failed",
-                ),
-            ));
-        }
+        self.inner.settled_first().await?;
         Ok(held)
     }
 }

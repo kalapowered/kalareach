@@ -130,12 +130,26 @@ struct Account {
     owed: Mutex<Vec<String>>,
     /// Where the next token waits for the case before it reads the sign-in the host holds.
     gate: Mutex<Option<Arc<TokenGate>>>,
+    /// Where the next read of the endings that are owed waits for what an earlier run left to be
+    /// settled, which is when the service takes the endings it was sent.
+    settling: Mutex<Option<Arc<TokenGate>>>,
+    /// What the account publishes of the sign-in, which a refresh of another caller changes.
+    statuses: watch::Sender<AccountStatus>,
 }
 
 /// Where a token waits until the case lets it go.
 struct TokenGate {
     reached: watch::Sender<bool>,
     release: Notify,
+}
+
+impl TokenGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            reached: watch::channel(false).0,
+            release: Notify::new(),
+        })
+    }
 }
 
 impl Account {
@@ -148,16 +162,31 @@ impl Account {
             offers: Mutex::new(Some(true)),
             owed: Mutex::default(),
             gate: Mutex::default(),
+            settling: Mutex::default(),
+            statuses: watch::channel(AccountStatus::SignedOut).0,
         }
+    }
+
+    /// The next read of the endings that are owed waits while what an earlier run left is settled,
+    /// as the host's account does before it reads its queue; when the case lets it go, the service
+    /// has taken every ending that was owed. The receiver says that the read has reached the wait.
+    fn settles_before_the_next_read(&self) -> (watch::Receiver<bool>, Arc<TokenGate>) {
+        let gate = TokenGate::new();
+        *self.settling.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
+        (gate.reached.subscribe(), gate)
+    }
+
+    /// The service ended the sign-in, as a refresh made for another caller learned: the account
+    /// publishes the state, and no change of the account begins or ends.
+    fn is_ended_by_the_service(&self) {
+        *self.mark.lock().unwrap_or_else(PoisonError::into_inner) = GrantMark::signed_out();
+        self.statuses.send_replace(AccountStatus::Ended);
     }
 
     /// The next token waits for the case before it reads the sign-in. The receiver says that the
     /// token has reached the wait, and the gate lets it go.
     fn holds_the_next_token(&self) -> (watch::Receiver<bool>, Arc<TokenGate>) {
-        let gate = Arc::new(TokenGate {
-            reached: watch::channel(false).0,
-            release: Notify::new(),
-        });
+        let gate = TokenGate::new();
         *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
         (gate.reached.subscribe(), gate)
     }
@@ -201,6 +230,10 @@ impl SignIn for Account {
         self.changes.subscribe()
     }
 
+    fn statuses(&self) -> watch::Receiver<AccountStatus> {
+        self.statuses.subscribe()
+    }
+
     fn token<'a>(&'a self, _origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {
         Box::pin(async move {
             self.tokens.fetch_add(1, Ordering::SeqCst);
@@ -238,6 +271,23 @@ impl SignIn for Account {
 
     fn held(&self) -> ServiceFuture<'_, Vec<String>> {
         Box::pin(async move {
+            let settling = self
+                .settling
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(settling) = settling {
+                settling.reached.send_replace(true);
+                within(
+                    "the settling of what an earlier run left",
+                    settling.release.notified(),
+                )
+                .await;
+                self.owed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+            }
             let mut held: Vec<String> = self
                 .mark()
                 .sign_in()
@@ -827,6 +877,55 @@ async fn a_host_that_is_signed_out_keeps_the_row_of_a_sign_in_it_still_owes_an_e
     assert_eq!(rig.service.publishes(), 0);
     assert!(rig.keeper.row_of("owed").expect("reads").is_some());
     assert_eq!(rig.keeper.row_of("acknowledged").expect("reads"), None);
+}
+
+#[tokio::test]
+async fn a_start_signed_out_lets_go_of_a_row_whose_ending_the_service_takes_late() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
+    record
+        .sending("owed", "https://account.example", 6)
+        .expect("a row");
+    let account = Account::holding(GrantMark::signed_out());
+    account.owes_an_ending_for("owed");
+    let (mut reached, settling) = account.settles_before_the_next_read();
+    let rig = rig_with(account, Vec::new(), directory, record);
+    rig.run();
+
+    // The first look waits for what the last run left to be settled, and the ending stands.
+    within(
+        "the first look's wait",
+        reached.wait_for(|reached| *reached),
+    )
+    .await
+    .expect("the gate lives");
+    assert!(rig.keeper.row_of("owed").expect("reads").is_some());
+
+    // The service takes the ending, and nothing else happens: no change of the account, no timer.
+    settling.release.notify_one();
+    rig.waits(1).await;
+    assert_eq!(rig.keeper.row_of("owed").expect("reads"), None);
+    assert_eq!(rig.service.publishes(), 0);
+    assert!(rig.timer.asked_for().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_that_the_service_ends_during_another_callers_refresh_wakes_the_keeper() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+    assert!(rig.keeper.row_of("one").expect("reads").is_some());
+
+    // The refresh that found the sign-in ended was made for another caller, so no change of the
+    // account begins or ends: the account publishes its state, and the keeper looks again.
+    rig.account.is_ended_by_the_service();
+    rig.waits(2).await;
+    assert_eq!(
+        rig.keeper.row_of("one").expect("reads"),
+        None,
+        "the sign-in is neither held nor owed an ending"
+    );
+    assert!(rig.timer.asked_for().is_empty());
 }
 
 #[tokio::test]

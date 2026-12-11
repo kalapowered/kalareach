@@ -25,7 +25,11 @@
 //! after [`STANDING_RETRY`] when the account is full, when the request failed or was cut, and when
 //! the service says the person must sign in; another after [`MIN_ASK_GAP`] when a sign-out
 //! cancelled the try or the configuration no longer names an account service; and nothing when the
-//! sign-in was not given the scope or the service does not offer it.
+//! sign-in was not given the scope or the service does not offer it. The keeper looks again
+//! whenever the account changes or publishes another state, as when the service ends the sign-in
+//! during the request of another caller, and its first look comes after what an earlier run left
+//! has been settled, so that the endings it reads are the ones the service has not taken. No
+//! timer is set for a look.
 //!
 //! # What it keeps
 //!
@@ -52,7 +56,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kr_client::ClientError;
-use kr_client::services::account::TokenOfAccount;
+use kr_client::services::account::{AccountStatus, TokenOfAccount};
 use kr_client::services::machines::{
     MachineService, ManagedMachineService, PublishRequest, PublishState,
 };
@@ -177,6 +181,10 @@ pub trait SignIn: Send + Sync {
     /// A signal that changes whenever the account does.
     fn changes(&self) -> watch::Receiver<bool>;
 
+    /// Where the sign-in stands, which changes also when the service ends it, or a refresh narrows
+    /// it, during the request of another caller.
+    fn statuses(&self) -> watch::Receiver<AccountStatus>;
+
     /// The token that lists this computer, with the account and the sign-in it was read under.
     fn token<'a>(&'a self, origin: &'a str) -> ServiceFuture<'a, TokenOfAccount>;
 
@@ -194,6 +202,10 @@ impl SignIn for HostAccount {
 
     fn changes(&self) -> watch::Receiver<bool> {
         Self::changes(self)
+    }
+
+    fn statuses(&self) -> watch::Receiver<AccountStatus> {
+        Self::statuses(self)
     }
 
     fn token<'a>(&'a self, origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {
@@ -520,6 +532,7 @@ impl Drop for Keeper {
 /// What the keeper does for as long as the daemon lives.
 async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
     let mut changes = shared.account.changes();
+    let mut states = shared.account.statuses();
     // The grant the last try was made under, when it began, and when the answer asked for another.
     let mut tried: Option<GrantMark> = None;
     let mut last_try: Option<Instant> = None;
@@ -530,6 +543,7 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
         }
         // A change of the account after this point is seen by the wait below.
         let _ = changes.borrow_and_update();
+        let _ = states.borrow_and_update();
         shared.forget_ended().await;
         let now = shared.timer.now();
         let mark = shared.account.mark();
@@ -567,10 +581,16 @@ async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
                 std::future::pending::<()>().await;
             }
         };
+        let state_changed = async {
+            if states.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
         let woken = shared.wake.notified();
         tokio::select! {
             () = sleeping => {}
             () = changed => {}
+            () = state_changed => {}
             () = woken => {}
         }
     }
