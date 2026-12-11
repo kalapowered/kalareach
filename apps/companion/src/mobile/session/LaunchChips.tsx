@@ -24,6 +24,7 @@ import { CommitButton } from '../../components/ui'
 import { CHIPS_NAME, chipName } from './launch-chips'
 import { rowGivesWay } from './launch-room'
 import { useLaunchChips, type LaunchChipsInput } from './useLaunchChips'
+import { useStartPress, type RowStands } from './useStartPress'
 import './launch-chips.css'
 
 /** The room a control has, in points, at the least. */
@@ -113,6 +114,16 @@ export function LaunchChips({
   const needsControl = drawing.kind !== 'row' && chips.place !== null
   const offers = drawing.kind === 'row' ? drawing.offers : chips.place
   const wanted = offers !== null
+  // What stands in the row's place now decides the settle time of a press and what a press must meet again at its
+  // release: see `useStartPress`.
+  const stands: RowStands = offers === null || gives ? 'none' : needsControl ? 'place' : 'row'
+  const guard = useStartPress({
+    stands,
+    live: stands === 'row' && chips.lit,
+    controlState: input.controlState,
+    drawing,
+    offers
+  })
   // The row is weighed at a change of layout: a keyboard, a resize, a text size, the row's own content.
   // While a keyboard stands it gives way. With none, only a short window weighs the room: the answer
   // comes from the heights in pixels of the terminal's pane, the row's take and one terminal row, and
@@ -190,6 +201,7 @@ export function LaunchChips({
             key={offer.plugin_id}
             data-offer={offer.plugin_id}
             disabled={!chips.lit || needsControl}
+            guard={guard}
             // The words of the switch that gives the control: a dimmed start says what it waits for.
             aria-description={needsControl ? 'Take control' : undefined}
             style={{ minBlockSize: size }}

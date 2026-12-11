@@ -1,0 +1,134 @@
+/**
+ * What decides whether a press on one of the row's start buttons starts an agent.
+ *
+ * A start is a deliberate act of one press, from its begin to its release, on the button that the person
+ * aimed at. Two guards keep it so, as Send and Stop keep theirs:
+ *
+ * - The settle time (`SETTLE_MS`). A row that is drawn, or comes back where nothing of it stood a moment
+ *   before (a command ended, an agent quit, a keyboard went down, a launch settled), takes no press that
+ *   begins within the settle time: a tap that was meant for what stood there before does not start an
+ *   agent, and nothing is said of it. A button that turns from dimmed to live in its place has no settle
+ *   time: the person aimed at that button, and a take of control followed at once by a start must work.
+ * - The press's own values. A press commits only where the button stayed live for the whole press and, at
+ *   the release, the command that the button shows, the prompt's generation and buffer revision that the
+ *   launch quotes and the control (how many times it has changed hands) are those at the press's begin.
+ *   A press that began live, passed a dimmed moment and met a new control, or that met another command
+ *   under the same agent, commits nothing.
+ *
+ * The shared commit button is not changed: the row hands it this guard.
+ */
+
+import { useLayoutEffect, useMemo, useRef } from 'react'
+
+import type { PressGuard } from '../../components/ui'
+import type { LaunchOffers } from '../../model/launch'
+import type { ChipsDrawing } from './launch-chips'
+import { SETTLE_MS } from './settle'
+
+/** What stands in the row's place: nothing of it, its dimmed place, or its live buttons. */
+export type RowStands = 'none' | 'place' | 'row'
+
+/** What a press keeps from its begin, and meets again at its release. */
+interface Kept {
+  readonly plugin: string
+  /** The offer's command, as the host gave it. */
+  readonly command: string
+  readonly generation: string
+  readonly revision: string
+  /** How many times the control has changed hands. */
+  readonly control: number
+  /** How many times the buttons have gone from live to not live. */
+  readonly run: number
+}
+
+/** What the row shows now: read at a press's begin and at its release. */
+interface Shown {
+  readonly drawing: ChipsDrawing
+  readonly offers: LaunchOffers | null
+}
+
+/**
+ * The guard of the row's start buttons.
+ *
+ * `stands` is what stands in the row's place now, `live` whether its buttons can be pressed, and
+ * `controlState` who holds the program's input.
+ */
+export function useStartPress({
+  stands,
+  live,
+  controlState,
+  drawing,
+  offers
+}: {
+  readonly stands: RowStands
+  readonly live: boolean
+  readonly controlState: string | null
+  readonly drawing: ChipsDrawing
+  readonly offers: LaunchOffers | null
+}): PressGuard {
+  // When the row last came where nothing of it stood, on the clock that a press's begin is read on.
+  const settleFrom = useRef(Number.NEGATIVE_INFINITY)
+  const stood = useRef<RowStands>('none')
+  useLayoutEffect(() => {
+    if (stands === 'row' && stood.current === 'none') settleFrom.current = performance.now()
+    stood.current = stands
+  }, [stands])
+
+  // How many times the buttons have gone from live to not live (dimmed, or gone with the row), and whether
+  // they are live now.
+  const run = useRef(0)
+  const wasLive = useRef(false)
+  useLayoutEffect(() => {
+    if (!live && wasLive.current) run.current += 1
+    wasLive.current = live
+  }, [live])
+
+  // How many times the control has changed hands.
+  const control = useRef({ state: controlState, count: 0 })
+  useLayoutEffect(() => {
+    if (control.current.state !== controlState) {
+      control.current = { state: controlState, count: control.current.count + 1 }
+    }
+  }, [controlState])
+
+  const shown = useRef<Shown>({ drawing, offers })
+  useLayoutEffect(() => {
+    shown.current = { drawing, offers }
+  })
+
+  return useMemo<PressGuard>(
+    () => ({
+      begin: (button, began) => {
+        if (began < settleFrom.current + SETTLE_MS) return null
+        const { drawing: now, offers: offered } = shown.current
+        if (now.kind !== 'row' || !wasLive.current) return null
+        const plugin = button.dataset['offer']
+        const offer = offered?.find((each) => each.plugin_id === plugin)
+        if (plugin === undefined || offer === undefined) return null
+        const kept: Kept = {
+          plugin,
+          command: JSON.stringify(offer.command),
+          generation: now.promptGeneration,
+          revision: now.bufferRevision,
+          control: control.current.count,
+          run: run.current
+        }
+        return kept
+      },
+      end: (_button, kept) => {
+        const was = kept as Kept
+        const { drawing: now, offers: offered } = shown.current
+        if (now.kind !== 'row' || !wasLive.current || was.run !== run.current) return false
+        const offer = offered?.find((each) => each.plugin_id === was.plugin)
+        return (
+          offer !== undefined &&
+          JSON.stringify(offer.command) === was.command &&
+          now.promptGeneration === was.generation &&
+          now.bufferRevision === was.revision &&
+          control.current.count === was.control
+        )
+      }
+    }),
+    []
+  )
+}

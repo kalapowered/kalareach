@@ -7,7 +7,7 @@
  */
 
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ShellLaunchResult } from '@kalareach/protocol'
 
@@ -17,11 +17,62 @@ import { fakeHost } from '../../src/host/fake'
 import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing, chipsPlace } from '../../src/mobile/session/launch-chips'
 import { LaunchChips } from '../../src/mobile/session/LaunchChips'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import type { LaunchChipsInput, LaunchLink } from '../../src/mobile/session/useLaunchChips'
+
+/**
+ * The clock that a press is dated on, in milliseconds. The row takes no press that begins within the settle time after
+ * it is drawn where nothing of it stood: a case moves the clock on by `settle()` where it means to press the row, and
+ * leaves it where it means to press at once.
+ */
+let clock = 0
+const settle = (): void => {
+  clock += SETTLE_MS + 1
+}
+
+beforeEach(() => {
+  clock = 10_000
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
+})
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
 })
+
+/** A finger at the origin of a page with no layout, which stands on every control. */
+const FINGER = { pointerId: 1, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 } as const
+
+/** An event of `type` dated on the case's clock, as the press's begin is read from the event's own stamp. */
+function dated(type: string, init: PointerEventInit = {}): Event {
+  const event = type.startsWith('pointer')
+    ? new PointerEvent(type, { bubbles: true, cancelable: true, ...FINGER, ...init })
+    : new MouseEvent(type, { bubbles: true, cancelable: true, ...init })
+  Object.defineProperty(event, 'timeStamp', { value: clock })
+  return event
+}
+
+/** A finger that goes down on a control. */
+function down(target: Element): void {
+  fireEvent(target, dated('pointerdown'))
+}
+
+/** A finger that lifts from a control, and the click that the browser makes of the press. */
+function up(target: Element): void {
+  fireEvent(target, dated('pointerup'))
+  fireEvent(target, dated('click', { detail: 1 }))
+}
+
+/** One press, down and up on a control, and the click that the browser makes of it. */
+function tap(target: Element): void {
+  down(target)
+  up(target)
+}
+
+/** An activation with no pointer (an assistive tool's or a switch's), which begins and ends at the click. */
+function activate(target: Element): void {
+  fireEvent(target, dated('click', { detail: 0 }))
+}
 
 /** A reading the host recorded, with the agents it offers cut to `count` where one is given. */
 function reading(name: keyof typeof recorded, count?: number): LaunchSurfaceReading {
@@ -143,6 +194,13 @@ function draw(link: LaunchLink, given: Drawn = {}): { redraw: (next?: Drawn) => 
 
 const row = () => screen.queryByRole('group', { name: 'Start an agent' })
 
+/** Waits for a start control, lets the settle time pass, and clicks it as an assistive tool does (no pointer). */
+async function pressStart(name: string): Promise<void> {
+  const control = await screen.findByRole('button', { name })
+  settle()
+  activate(control)
+}
+
 /** Waits until the surface has been read once and the answer has been taken. */
 async function surfaceRead(host: { readonly reads: { readonly count: number } }): Promise<void> {
   await waitFor(() => {
@@ -239,7 +297,8 @@ describe('the row of agent controls', () => {
       expect(control).toBeEnabled()
       expect(control.hasAttribute('aria-description')).toBe(false)
     }
-    fireEvent.click(before[1])
+    // A press that begins at once, with no settle time: the control is the one that the person aimed at.
+    tap(before[1])
     expect(host.pressed).toHaveLength(1)
   })
 
@@ -272,7 +331,7 @@ describe('the row of agent controls', () => {
   it('goes while a launch of the screen is in flight', async () => {
     const host = scripted()
     draw(host.link)
-    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await pressStart('Start Claude Code')
     await waitFor(() => {
       expect(row()).toBeNull()
     })
@@ -283,11 +342,10 @@ describe('the row of agent controls', () => {
     const host = scripted()
     draw(host.link)
     const codex = await screen.findByRole('button', { name: 'Start Codex CLI' })
+    settle()
     // A second press before the first has settled does nothing.
-    act(() => {
-      codex.click()
-      codex.click()
-    })
+    activate(codex)
+    activate(codex)
     expect(host.pressed).toEqual([
       {
         command: { arguments: ['codex'] },
@@ -311,7 +369,8 @@ describe('the row of agent controls', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Start Codex CLI' }))
+    settle()
+    activate(screen.getByRole('button', { name: 'Start Codex CLI' }))
     expect(host.pressed).toEqual([
       {
         command: { arguments: ['codex'] },
@@ -324,7 +383,7 @@ describe('the row of agent controls', () => {
   it('goes after the launch and comes back when the prompt is ready again', async () => {
     const host = scripted()
     const view = draw(host.link)
-    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await pressStart('Start Claude Code')
     // The launch put an agent on the prompt: the next reading says it is not ready.
     host.now.reading = reading('not_at_prompt', 2)
     await act(async () => {
@@ -344,7 +403,7 @@ describe('the row of agent controls', () => {
   it('says the host’s reason in a message in passing when it refuses a launch, with the row away', async () => {
     const host = scripted()
     draw(host.link)
-    fireEvent.click(await screen.findByRole('button', { name: 'Start Claude Code' }))
+    await pressStart('Start Claude Code')
     // The launch took the row, and the line the reason would stand under, with it.
     await waitFor(() => {
       expect(row()).toBeNull()
@@ -395,7 +454,8 @@ describe('the row of agent controls', () => {
     const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
     chip.focus()
     expect(document.activeElement).toBe(chip)
-    fireEvent.click(chip)
+    settle()
+    activate(chip)
     await waitFor(() => {
       expect(row()).toBeNull()
     })
@@ -409,7 +469,8 @@ describe('the row of agent controls', () => {
     draw(host.link)
     const chip = await screen.findByRole('button', { name: 'Start Claude Code' })
     expect(document.activeElement).toBe(document.body)
-    fireEvent.click(chip)
+    settle()
+    activate(chip)
     await waitFor(() => {
       expect(row()).toBeNull()
     })
@@ -486,6 +547,135 @@ describe('the row of agent controls', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(screen.getByLabelText('Type to the program'))
     })
+  })
+})
+
+/** The ready reading with the first agent's command another one under the same plugin. */
+function changedCommand(): LaunchSurfaceReading {
+  const next = READY() as unknown as { surface: { offers: { command: { arguments: string[] } }[] } }
+  next.surface.offers[0].command.arguments = ['claude', '--resume']
+  return next as unknown as LaunchSurfaceReading
+}
+
+/** Wakes a new read of the surface, and waits until its answer has been taken. */
+async function reread(host: { readonly reads: { readonly count: number } }, view: { redraw: (next?: Drawn) => void }, stamp: number): Promise<void> {
+  const before = host.reads.count
+  view.redraw({ stamp })
+  await waitFor(() => {
+    expect(host.reads.count).toBeGreaterThan(before)
+  })
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
+describe('a press on a control of the row', () => {
+  const SHOWN = [
+    { command: { arguments: ['claude'] }, expected_prompt_generation: '1', expected_buffer_revision: '1' }
+  ]
+
+  it('starts nothing where it begins within the settle time after the row is drawn, and says nothing', async () => {
+    const host = scripted()
+    draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    // A tap meant for what stood there a moment ago: the row has just come.
+    tap(control)
+    expect(host.pressed).toEqual([])
+    expect(screen.getByTestId('said').textContent).toBe('')
+  })
+
+  it('starts one agent where the press begins after the settle time, with the command that was shown', async () => {
+    const host = scripted()
+    draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    tap(control)
+    expect(host.pressed).toEqual(SHOWN)
+  })
+
+  it('takes no press within the settle time after the row comes back, where a keyboard had taken it away', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    await screen.findByRole('group', { name: 'Start an agent' })
+    settle()
+    view.redraw({ keyboardUp: true })
+    await waitFor(() => {
+      expect(row()).toBeNull()
+    })
+    view.redraw({ keyboardUp: false })
+    const back = await screen.findByRole('button', { name: 'Start Claude Code' })
+    tap(back)
+    expect(host.pressed).toEqual([])
+    settle()
+    tap(back)
+    expect(host.pressed).toEqual(SHOWN)
+  })
+
+  it('has no settle time where a dimmed control turns live in its place: a start follows a take at once', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    const view = draw(host.link, { typing: false, controlState: 'viewing' })
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    expect(control).toBeDisabled()
+    host.now.reading = READY()
+    view.redraw({ typing: true, controlState: 'controlling' })
+    await waitFor(() => {
+      expect(control).toBeEnabled()
+    })
+    // No time has passed since the row was drawn, dimmed: the control is the one the person aimed at.
+    tap(control)
+    expect(host.pressed).toEqual(SHOWN)
+  })
+
+  it('starts nothing where the control was live, dimmed and live again within one press', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    down(control)
+    // The control is dimmed for a moment under the finger (control given back), and live again (taken).
+    view.redraw({ typing: false })
+    expect(control).toBeDisabled()
+    view.redraw({ typing: true })
+    expect(control).toBeEnabled()
+    up(control)
+    expect(host.pressed).toEqual([])
+  })
+
+  it('starts nothing where the control changed hands within one press', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    down(control)
+    view.redraw({ controlState: 'viewing' })
+    view.redraw({ controlState: 'controlling' })
+    up(control)
+    expect(host.pressed).toEqual([])
+  })
+
+  it('starts nothing where the same agent has another command at the release than at the begin', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    down(control)
+    host.now.reading = changedCommand()
+    await reread(host, view, 1)
+    up(control)
+    expect(host.pressed).toEqual([])
+  })
+
+  it('starts nothing where the prompt moved on within one press', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    const control = await screen.findByRole('button', { name: 'Start Claude Code' })
+    settle()
+    down(control)
+    host.now.reading = later('2', '7')
+    await reread(host, view, 1)
+    up(control)
+    expect(host.pressed).toEqual([])
   })
 })
 
