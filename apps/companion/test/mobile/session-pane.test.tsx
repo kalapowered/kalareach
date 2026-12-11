@@ -208,6 +208,44 @@ describe('the view the phone session screen opens on', () => {
     expect(document.body).not.toHaveTextContent('This agent shows in Terminal.')
   })
 
+  it('draws_the_palette_after_the_history_of_an_agent_that_has_ended_and_never_before_it', async () => {
+    const { port } = fakeHost()
+    const listed = port.sessionAgents.bind(port)
+    let ended = false
+    // The host's list of the session's agents once the agent that wrote the history has ended: the history stays.
+    const wrapped: HostPort = {
+      ...port,
+      sessionAgents: async (sessionId, opening) => {
+        const found = await listed(sessionId, opening)
+        if (!ended) return found
+        const instances = found.instances.instances.map((each) => ({ ...each, ended_at: each.started_at }))
+        return { ...found, instances: { ...found.instances, instances } }
+      }
+    }
+    render(
+      <AppProvider port={wrapped}>
+        <OnSession />
+      </AppProvider>
+    )
+    await waitFor(
+      () => {
+        expect(document.querySelector('[data-row]')).not.toBeNull()
+      },
+      { timeout: 8000 }
+    )
+    expect(screen.queryByTestId('palette')).toBeNull()
+    ended = true
+    const palette = await screen.findByTestId('palette', {}, { timeout: 8000 })
+    const stream = screen.getByTestId('mobile-conversation')
+    const rows = Array.from(stream.querySelectorAll('[data-row]'))
+    expect(rows.length).toBeGreaterThan(0)
+    // The order on the page: every row of the history comes before the palette, and the palette closes the stream.
+    for (const row of rows) {
+      expect(row.compareDocumentPosition(palette) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    }
+    expect(stream.lastElementChild).toBe(palette)
+  })
+
   it('shows_the_terminal_by_the_act_beside_the_line_that_says_it_shows_in_terminal', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()

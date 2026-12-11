@@ -2,10 +2,11 @@
  * An agent start that is pressed in the conversation and made in the terminal.
  *
  * The host takes a launch only from the link that holds the terminal's input, which lives only while the
- * terminal view shows. A press arms one offer, shows the terminal, takes control where the phone may and does
- * not have it, and makes the same launch on the view's link when that link's read says the row is live: one
- * launch for one press, within ten seconds. The mark of a session this phone started is spent at the first
- * press and not at the opening.
+ * terminal view shows. A press arms one offer and shows the terminal. The take of control waits for the
+ * view's own read and is made only where that read says that nobody holds the input; where it says that
+ * another holds it, the start ends with no take and no launch, in the holder's words. The same launch is made
+ * on the view's link when that link's read says the row is live and still offers the same agent with the
+ * same complete command: one launch for one press, within ten seconds.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

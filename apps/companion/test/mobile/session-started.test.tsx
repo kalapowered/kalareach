@@ -15,7 +15,8 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 
-import { AppProvider } from '../../src/app/state'
+import { AppProvider, useApp } from '../../src/app/state'
+import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
@@ -46,14 +47,31 @@ function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
   )
 }
 
-/** A shell session of the stand-in that runs no agent, and the screen on it. */
-function openShellSession(port: HostPort, controls: FakeHostControls): void {
+/**
+ * The shell's own passing card, drawn beside the screen with the properties that `MobileApp` gives it: what the
+ * screen says in passing is seen there, and nowhere else on the screen.
+ */
+function PassingCard(): ReactNode {
+  const { toast, dismissToast } = useApp()
+  return <Toast message={toast} onDismiss={dismissToast} leaves />
+}
+
+/** A shell session of the stand-in that runs no agent, and the screen on it. Answers the session's id. */
+function openShellSession(port: HostPort, controls: FakeHostControls): string {
   const sessionId = controls.addWorkingSession()
   render(
     <AppProvider port={port}>
       <OnSession sessionId={sessionId} />
+      <PassingCard />
     </AppProvider>
   )
+  return sessionId
+}
+
+/** What holds the focus now, as its role (or tag) and its words. */
+function focused(): string {
+  const node = document.activeElement
+  return node === null ? 'nothing' : `${node.getAttribute('role') ?? node.tagName.toLowerCase()} ${node.textContent}`
 }
 
 /** How many times any terminal view of the session was asked to take control. */
@@ -141,10 +159,6 @@ describe('the conversation of a session with no agent', () => {
 
   it('leaves_the_focus_on_the_terminal_tab_where_the_switchs_own_show_leaves_it', async () => {
     const person = userEvent.setup()
-    const focused = (): string => {
-      const node = document.activeElement
-      return node === null ? 'nothing' : `${node.getAttribute('role') ?? node.tagName.toLowerCase()} ${node.textContent}`
-    }
     // The switch's own show, by the keyboard: an arrow key from Chat shows the terminal and the focus follows to its tab.
     const viaSwitch = fakeHost()
     openShellSession(viaSwitch.port, viaSwitch.controls)
@@ -187,6 +201,10 @@ describe('the conversation of a session with no agent', () => {
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     })
+    // The act leaves the focus on the Terminal tab, as the switch's own show does.
+    await waitFor(() => {
+      expect(focused()).toBe('tab Terminal')
+    }, WAIT)
     await quiet(300)
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
@@ -197,15 +215,85 @@ describe('the conversation of a session with no agent', () => {
     const { port, controls } = fakeHost()
     openShellSession(port, controls)
     // The palette lights from a read that said that nobody held the input.
-    await litPalette()
-    // The computer takes the input after that read and before the press.
-    controls.computerHoldsInput(true)
-    const first = within(screen.getByRole('group', { name: 'Start an agent' })).getAllByRole('button')[0]
+    const group = await litPalette()
+    const first = within(group).getAllByRole('button')[0]
     if (first === undefined) throw new Error('The palette has no start.')
-    if (!first.hasAttribute('disabled')) await person.click(first)
-    // The terminal's own read says who holds the input: the start ends with no take and no launch, in the holder's words.
-    await screen.findAllByText(HOLDER, {}, WAIT)
+    // The computer takes the input after that read and before the press. The palette reads again only on its own
+    // visits, so the start that the old read lit is still lit: the case waits for that state and then presses it.
+    controls.computerHoldsInput(true)
+    await quiet()
+    expect(first).toBeEnabled()
+    await person.click(first)
+    // The press showed the terminal, whose own read says who holds the input: the start ended with no take and no
+    // launch, and the holder's words stand on the screen in the shell's passing card.
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    const words = await screen.findByText(HOLDER, {}, WAIT)
+    expect(words.closest('.toast')).not.toBeNull()
     await quiet(300)
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('draws_no_palette_before_the_agents_read_of_the_visit_has_settled_also_where_the_conversation_is_served', async () => {
+    const { port, controls } = fakeHost()
+    const sessionId = controls.addWorkingSession()
+    controls.records.setConversation(sessionId, 'served')
+    // The host's answer of the conversation comes at once and says served; the agent's read stays out.
+    const answers = controls.hold('sessionConversation')
+    const reads = controls.hold('sessionAgents')
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={sessionId} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(answers.count).toBeGreaterThan(0)
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    answers.release()
+    await screen.findByTestId('mobile-conversation', {}, WAIT)
+    await quiet(500)
+    expect(screen.queryByTestId('palette')).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    // The agent's read settles: the palette follows.
+    reads.release()
+    await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+  })
+
+  it('lights_no_start_after_a_return_from_the_terminal_before_that_visits_own_read_arrives_and_then_follows_it', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    // The first visit's read said that nobody holds the input, and its starts are lit.
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    await quiet()
+    // While the person is in the terminal the computer takes the input, and the next read is held on its way.
+    controls.computerHoldsInput(true)
+    const reads = controls.hold('launchSurface')
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    await quiet(300)
+    // The old reading says free; none of it is drawn before this visit's own read has arrived.
+    const lit = screen
+      .queryAllByRole('button', { name: /^Start / })
+      .filter((start) => !start.hasAttribute('disabled'))
+    expect(lit).toHaveLength(0)
+    reads.release()
+    // The visit's own read says that another holds the input: the starts follow it, dimmed, with the holder named.
+    await screen.findByText(HOLDER, {}, WAIT)
+    const group = screen.getByRole('group', { name: 'Start an agent' })
+    for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
   })
