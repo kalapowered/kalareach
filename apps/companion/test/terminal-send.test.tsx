@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 
 import { fakeHost } from '../src/host/fake'
-import { failureMessage, type HostPort, type ProgramInput, type TerminalMove } from '../src/host/port'
+import { failureCode, type HostPort, type ProgramInput, type TerminalMove } from '../src/host/port'
 import { useTerminalView } from '../src/terminal/view'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -23,15 +23,23 @@ const kept = { begin: () => ({ place: null, keep: () => undefined }) }
 const REFUSED = { code: 'INVALID_ARGUMENT', message: 'That move was refused.', retry: 'never' }
 
 /**
+ * The failure of an act whose window did not come back to the live screen: a code and words of the
+ * page's own, whatever failure the move itself gave.
+ */
+const NOT_BACK = { code: 'LIVE_RETURN_FAILED', message: 'Not sent: the terminal could not go back to the live screen.' }
+
+/**
  * Wraps a port so the page's calls on its views are written down in the order it made them and the
  * answers of its moves wait for the test, once `gate.holding` is set. A held move reaches the
- * scripted host only as the test answers it.
+ * scripted host only as the test answers it, and 'answered' is written once the host's call has
+ * settled, which is all the page can see of it. While `gate.keepsAbove` is set the host is given a
+ * move of no cells in the place of a return, so it settles the return and leaves the window above.
  */
 function gated(port: HostPort) {
   const order: string[] = []
   const held: { readonly move: TerminalMove; readonly answer: () => void; readonly refuse: (failure: unknown) => void }[] =
     []
-  const gate = { holding: false }
+  const gate = { holding: false, keepsAbove: false }
   const wrapped: HostPort = {
     ...port,
     openTerminalView: async (sessionId, grid, listener, opening, anchor) => {
@@ -45,8 +53,15 @@ function gated(port: HostPort) {
             held.push({
               move,
               answer: () => {
-                order.push('answered')
-                view.move(move).then(resolve, reject)
+                const given = gate.keepsAbove && 'live' in move ? { number: move.number, across: 0, down: 0 } : move
+                void view
+                  .move(given)
+                  // The host draws and settles the move a moment after its call answers.
+                  .then(() => (gate.keepsAbove ? new Promise<void>((done) => setTimeout(done, 20)) : undefined))
+                  .then(() => {
+                    order.push('answered')
+                    resolve()
+                  }, reject)
               },
               refuse: (failure) => {
                 order.push('refused')
@@ -96,9 +111,30 @@ async function aboveTheLiveScreen() {
   return { view, controls, ...calls }
 }
 
+/**
+ * Answers the held move at `index`, waits until its answer has been written down, and lets what the
+ * answer set off run. A move that was never made fails here, in the case's own words.
+ */
+async function answerHeld(
+  calls: { readonly order: readonly string[]; readonly held: readonly { readonly answer: () => void }[] },
+  index: number
+): Promise<void> {
+  expect(calls.held.length).toBeGreaterThan(index)
+  await act(async () => {
+    calls.held[index]?.answer()
+  })
+  await waitFor(() => {
+    expect(calls.order.filter((each) => each === 'answered')).toHaveLength(index + 1)
+  })
+  await act(async () => undefined)
+}
+
 const TEXT: ProgramInput = { kind: 'text', text: 'ls' }
 const PASTE: ProgramInput = { kind: 'paste', text: 'echo one' }
 const WHEEL: ProgramInput = { kind: 'wheel', column: 3, line: 2, turns: 1, shift: false, alt: false, control: false }
+
+/** A launch as a chip presses it: the host decides what it makes of it. */
+const PRESS = { command: 'claude', expected_prompt_generation: 1, expected_buffer_revision: 1 } as never
 
 describe('what is sent to the program from a window above the live screen', () => {
   for (const [name, input] of [
@@ -150,13 +186,14 @@ describe('what is sent to the program from a window above the live screen', () =
     })
     await act(async () => {
       held[0]?.refuse(REFUSED)
-      await expect(sent).rejects.toBe(REFUSED)
+      // The failure is the page's own, whatever the move failed with: the program was sent nothing.
+      await expect(sent).rejects.toMatchObject(NOT_BACK)
     })
     expect(order).toEqual(['move', 'refused'])
     expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toEqual([])
     // The words of an input that failed, as any failed input gets them.
     await waitFor(() => {
-      expect(view.result.current.unsent).toBe(failureMessage(REFUSED))
+      expect(view.result.current.unsent).toBe(NOT_BACK.message)
     })
     // The refused move moved nothing: the window is still above, and the next act returns it again.
     expect(view.result.current.frame?.window.above).toBe(3)
@@ -227,6 +264,156 @@ describe('what is sent to the program from a window above the live screen', () =
     expect(view.result.current.backToLive()).toBeNull()
     expect(held).toHaveLength(1)
     expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toHaveLength(1)
+  })
+})
+
+describe('every return to the live screen is waited for, and nothing goes after one that failed', () => {
+  it('sends text only after the Live move has answered', async () => {
+    const { view, controls, order, held } = await aboveTheLiveScreen()
+    act(() => {
+      view.result.current.live()
+    })
+    expect(order).toEqual(['move'])
+    let sent: Promise<void> | undefined
+    act(() => {
+      sent = view.result.current.toProgram(TEXT)
+    })
+    // The Live move is a return on its way, as any act's return is: the text waits for its answer.
+    expect(order).toEqual(['move'])
+    expect(held).toHaveLength(1)
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toEqual([])
+    await act(async () => {
+      held[0]?.answer()
+      await sent
+    })
+    expect(order).toEqual(['move', 'answered', 'text'])
+    expect(held).toHaveLength(1)
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toHaveLength(1)
+  })
+
+  it('sends nothing where the Live move fails, and the failed move no longer waits', async () => {
+    const { view, controls, order, held } = await aboveTheLiveScreen()
+    act(() => {
+      view.result.current.live()
+    })
+    expect(view.result.current.moving).toBe(true)
+    let sent: Promise<void> | undefined
+    act(() => {
+      sent = view.result.current.toProgram(TEXT)
+    })
+    expect(order).toEqual(['move'])
+    await act(async () => {
+      held[0]?.refuse(REFUSED)
+      await expect(sent).rejects.toMatchObject(NOT_BACK)
+    })
+    expect(order).toEqual(['move', 'refused'])
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toEqual([])
+    // No move waits for a screen: the failed one is out of the waiting moves, as a refused return is.
+    expect(view.result.current.moving).toBe(false)
+    expect(view.result.current.frame?.window.above).toBe(3)
+  })
+
+  it('returns again where a drag put the window above before the key had its turn', async () => {
+    const calls = await aboveTheLiveScreen()
+    const { view, controls, order, held } = calls
+    let sent: Promise<unknown> | undefined
+    act(() => {
+      sent = view.result.current.toProgram(TEXT).then(
+        () => 'sent',
+        (failure: unknown) => failure
+      )
+    })
+    expect(order).toEqual(['move'])
+    // A drag made while the return waits is a move of its own and keeps its response.
+    act(() => {
+      view.result.current.pan({ across: 0, down: -1 })
+    })
+    expect(order).toEqual(['move', 'move'])
+    await answerHeld(calls, 0)
+    // At its turn the key finds the window above again: it makes a second return and waits for it.
+    expect(order).toEqual(['move', 'move', 'answered', 'move'])
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toEqual([])
+    await answerHeld(calls, 1)
+    await answerHeld(calls, 2)
+    expect(await sent).toBe('sent')
+    expect(order.at(-1)).toBe('text')
+    expect(held).toHaveLength(3)
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toHaveLength(1)
+  })
+
+  it('sends nothing, and says so in its own words, where three returns do not leave the window at the live screen', async () => {
+    const calls = await aboveTheLiveScreen()
+    const { view, controls, order, held, gate } = calls
+    gate.keepsAbove = true
+    let sent: Promise<unknown> | undefined
+    act(() => {
+      sent = view.result.current.toProgram(TEXT).then(
+        () => 'sent',
+        (failure: unknown) => failure
+      )
+    })
+    for (let returned = 0; returned < 3; returned += 1) {
+      expect(held).toHaveLength(returned + 1)
+      await answerHeld(calls, returned)
+    }
+    // The third return leaves the window above too: no fourth, and the text is not sent.
+    expect(held).toHaveLength(3)
+    expect(order).toEqual(['move', 'answered', 'move', 'answered', 'move', 'answered'])
+    expect(failureCode(await sent)).toBe(NOT_BACK.code)
+    expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toEqual([])
+    await waitFor(() => {
+      expect(view.result.current.unsent).toBe(NOT_BACK.message)
+    })
+  })
+
+  it('presses no launch where control is lost while the window comes back', async () => {
+    const { view, controls, order, held } = await aboveTheLiveScreen()
+    await waitFor(() => {
+      expect(view.result.current.launch).not.toBeNull()
+    })
+    let pressed: Promise<unknown> | undefined
+    act(() => {
+      pressed = view.result.current.launch?.press(PRESS).then(
+        () => 'pressed',
+        (failure: unknown) => failure
+      )
+    })
+    expect(order).toEqual(['move'])
+    act(() => {
+      controls.terminalViews[0]?.loseControl()
+    })
+    await waitFor(() => {
+      expect(view.result.current.controlTake()).toBeNull()
+    })
+    await act(async () => {
+      held[0]?.answer()
+      await pressed
+    })
+    expect(order).toEqual(['move', 'answered'])
+    // The press ends as the host ends one the view cannot make: the view does not hold the terminal.
+    expect(failureCode(await pressed)).toBe('LEASE_LOST')
+  })
+
+  it('presses no launch where the view is closed while the window comes back', async () => {
+    const { view, order, held } = await aboveTheLiveScreen()
+    await waitFor(() => {
+      expect(view.result.current.launch).not.toBeNull()
+    })
+    let pressed: Promise<unknown> | undefined
+    act(() => {
+      pressed = view.result.current.launch?.press(PRESS).then(
+        () => 'pressed',
+        (failure: unknown) => failure
+      )
+    })
+    expect(order).toEqual(['move'])
+    view.unmount()
+    await act(async () => {
+      held[0]?.answer()
+      await pressed
+    })
+    expect(order).toEqual(['move', 'answered'])
+    expect(failureCode(await pressed)).toBe('LEASE_LOST')
   })
 })
 
