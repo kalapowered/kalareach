@@ -25,7 +25,7 @@ async function openTerminal(
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await page.waitForFunction(() => window.krTestHost !== undefined)
   await beforeTerminal?.()
-  // The host serves the session's conversation, so the session opens on Chat: the terminal is one tap away.
+  // Every session opens on Chat: the terminal is one tap away.
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
   await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()

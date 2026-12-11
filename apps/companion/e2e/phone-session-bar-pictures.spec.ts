@@ -1,7 +1,8 @@
 /**
  * Pictures of the session's own bar with its control for the session's actions, for a person to look at:
- * a session with a switch row, a session with none (its host serves no conversation), the keyboard up, and
- * the sheet of actions open, each at the two phone sizes in the light and in the dark. Each picture is taken
+ * a session with an agent, a session with none (it opens on its conversation), the keyboard up, and the sheet
+ * of actions open, each at the two phone sizes in the light and in the dark. Every session draws its switch
+ * row. Each picture is taken
  * when no animation or transition runs. The pictures are for a person's eye and prove nothing alone: before
  * each one the case asserts the one visible fact that the picture's name claims.
  */
@@ -37,16 +38,16 @@ async function picture(page: Page, name: string, width: number, height: number, 
   })
 }
 
-/** Opens the session of the host that serves a conversation, so that its switch row is drawn. */
-async function openWithSwitch(page: Page, width: number, height: number, scheme: 'light' | 'dark'): Promise<void> {
+/** Opens the session of the host that serves a conversation, where an agent runs. */
+async function openWithAgent(page: Page, width: number, height: number, scheme: 'light' | 'dark'): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme })
   await page.setViewportSize({ width, height })
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
   await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
 }
 
-/** Opens a session of a host that serves no conversation for it, from the list, so that no switch row is drawn. */
-async function openWithoutSwitch(page: Page, width: number, height: number, scheme: 'light' | 'dark'): Promise<void> {
+/** Opens a session where no agent runs, from the list: it opens on its conversation, with the switch row drawn. */
+async function openWithoutAgent(page: Page, width: number, height: number, scheme: 'light' | 'dark'): Promise<void> {
   await page.emulateMedia({ colorScheme: scheme })
   await page.setViewportSize({ width, height })
   await page.goto('/harness.html?surface=ios&tab=attention')
@@ -58,8 +59,8 @@ async function openWithoutSwitch(page: Page, width: number, height: number, sche
   expect(working).not.toBe('')
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
   await page.locator(`.pl-row[data-session="${working}"]`).click()
-  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
-  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(1)
 }
 
 /** The control for the session's actions, in the session's own bar. */
@@ -69,26 +70,26 @@ function actionsOf(page: Page): ReturnType<Page['locator']> {
 
 for (const scheme of ['light', 'dark'] as const) {
   for (const { width, height } of SCREENS) {
-    test(`draws the session's bar with its actions beside a switch row, ${String(width)} by ${String(height)}, ${scheme}`, async ({
+    test(`draws the session's bar with its actions beside a switch row where an agent runs, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
-      await openWithSwitch(page, width, height, scheme)
+      await openWithAgent(page, width, height, scheme)
       await expect(actionsOf(page)).toBeVisible()
-      await picture(page, 'with-switch', width, height, scheme)
+      await picture(page, 'with-agent', width, height, scheme)
     })
 
-    test(`draws the session's bar with its actions where no switch row stands, ${String(width)} by ${String(height)}, ${scheme}`, async ({
+    test(`draws the session's bar with its actions beside a switch row where no agent runs, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
-      await openWithoutSwitch(page, width, height, scheme)
+      await openWithoutAgent(page, width, height, scheme)
       await expect(actionsOf(page)).toBeVisible()
-      await picture(page, 'without-switch', width, height, scheme)
+      await picture(page, 'no-agent', width, height, scheme)
     })
 
     test(`draws the session's bar with its actions while the keyboard is up, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
-      await openWithSwitch(page, width, height, scheme)
+      await openWithAgent(page, width, height, scheme)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
       await page.getByRole('switch', { name: 'Take control' }).click()
@@ -102,7 +103,7 @@ for (const scheme of ['light', 'dark'] as const) {
     test(`draws the sheet of the session's actions open over its bar, ${String(width)} by ${String(height)}, ${scheme}`, async ({
       page
     }) => {
-      await openWithSwitch(page, width, height, scheme)
+      await openWithAgent(page, width, height, scheme)
       await actionsOf(page).click()
       await expect(page.getByRole('dialog', { name: 'Session actions' })).toBeVisible()
       await expect(page.getByRole('button', { name: 'Close session', exact: true })).toBeVisible()

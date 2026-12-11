@@ -45,9 +45,8 @@ const NARROW = { width: 320, height: 720 } as const
 
 /**
  * Opens the session screen on the narrowest phone (or on the `viewport` that a case names), with the host
- * saying `answer` to its open, and presses Chat where `onChat` is true. A session whose open the host refuses
- * has no conversation to show: its first view is the terminal alone, and Chat is offered only once the host
- * serves one.
+ * saying `answer` to its open, and presses Chat where `onChat` is true. Every session opens on its
+ * conversation with both views offered, and a session whose open the host refuses shows the refusal there.
  */
 async function openSession(
   page: Page,
@@ -81,7 +80,7 @@ async function openSession(
     )
   }
   await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-  // A session opened with no pane named opens on Chat where the host serves its conversation, which it does for this one.
+  // A session opened with no pane named opens on Chat; the press is the person's own choice of it.
   if (onChat) await page.getByRole('tab', { name: 'Chat' }).click()
 }
 
@@ -178,7 +177,7 @@ for (const size of SIZES) {
         })
       }, SESSION)
       await banner.getByRole('button', { name: 'Try again' }).click()
-      // The view stays where it was decided, the terminal; once the host serves a conversation Chat is offered.
+      // The view stays where it opened, on Chat; once the host serves the conversation, its history shows.
       await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.getByText('Looking into why the reconnect test is flaky.')).toBeVisible()
       await expect(page.getByTestId('standing-banner')).toHaveCount(0)

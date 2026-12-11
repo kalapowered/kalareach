@@ -52,7 +52,9 @@ for (const look of LOOKS) {
     })
   }
 
-  test(`draws the waiting sentence with the way in to the output, ${look.name}`, async ({ page }) => {
+  test(`draws the conversation while the host's answer is waited for, with both views offered, ${look.name}`, async ({
+    page
+  }) => {
     await withSystemTextScale(page, look.scale)
     await page.setViewportSize({ width: look.width, height: look.height })
     await page.goto('/harness.html?surface=ios&tab=sessions')
@@ -62,8 +64,11 @@ for (const look of LOOKS) {
       window.krTestHost?.records.setConversation(session, 'silent')
     }, SESSION)
     await page.getByRole('button', { name: /Session 1/ }).click()
-    await expect(page.getByTestId('terminal-unavailable')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Open the output' })).toBeVisible()
+    // The session opens on its conversation while the answer is waited for: no view of the terminal stands in its place.
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('tab', { name: 'Terminal' })).toBeVisible()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    await expect(page.getByTestId('terminal-unavailable')).toHaveCount(0)
     await picture(page, `p0-waiting-${look.name}-light`)
   })
 
@@ -78,6 +83,9 @@ for (const look of LOOKS) {
     })
     await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
     await page.locator(`.pl-row[data-session="${working}"]`).click()
+    // A session with no agent opens on its conversation, with the switch drawn; the terminal is the person's press.
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
     await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
     await picture(page, `p0-terminal-alone-${look.name}-light`)
