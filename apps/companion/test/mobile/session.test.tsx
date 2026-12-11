@@ -15,6 +15,7 @@ import userEvent from '@testing-library/user-event'
 import { useRebind } from '../../src/app/drafts'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, LOST_CONTROL, terminalScreen, type HeldReads } from '../../src/host/fake'
+import type { TerminalInput, TerminalMove } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { DraftBook } from '../../src/model/draft-book'
 import capacityRefusals from '../fixtures/capacity-refusals.json'
@@ -1414,6 +1415,29 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     )
   }
 
+  /**
+   * What the first view takes from now on, moves and inputs in one list in the order it took them:
+   * `live` for a return to the live screen, `pan` for any other move, and an input by its kind.
+   */
+  function takenInOrder(controls: ReturnType<typeof fakeHost>['controls']): string[] {
+    const view = controls.terminalViews[0]
+    const taken: string[] = []
+    if (view === undefined) return taken
+    const moves = view.moves as TerminalMove[]
+    const inputs = view.inputs as TerminalInput[]
+    const takeMoves = moves.push.bind(moves)
+    const takeInputs = inputs.push.bind(inputs)
+    moves.push = (...made) => {
+      taken.push(...made.map((move) => ('live' in move ? 'live' : 'pan')))
+      return takeMoves(...made)
+    }
+    inputs.push = (...made) => {
+      taken.push(...made.map((input) => input.kind))
+      return takeInputs(...made)
+    }
+    return taken
+  }
+
   /** A key's press or release under take 1, named as the page names it, with nothing held unless told. */
   function key(name: string, event: 'press' | 'release', over: Record<string, unknown> = {}) {
     return {
@@ -2010,7 +2034,65 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     }
   })
 
-  it('sends nothing while the program does not use the wheel, and says so', async () => {
+  it('sends nothing while the program asks for the wheel in a form this view cannot write, and says so', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unwritable')
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      await takeControl(person, controls)
+      expect(
+        screen.getByText(
+          'Control: your keys go to the program, which asks for the wheel in a form this view cannot send. Turn control off to scroll.'
+        )
+      ).toBeInTheDocument()
+      finger('pointerdown', 1, 49, 105)
+      finger('pointermove', 1, 49, 40)
+      finger('pointerup', 1, 49, 40)
+      expect(programInputs(controls)).toEqual([])
+      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+    } finally {
+      restore()
+    }
+  })
+
+  it('moves the window with a one-finger drag in control mode while the program does not read the wheel, and touches no lease', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalWheel('unreported')
+      controls.holdTerminalMoves()
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      await takeControl(person, controls)
+      // The tip that sent the person to turn control off is gone.
+      expect(screen.queryByText(/not using the wheel/)).toBeNull()
+      expect(screen.getAllByText('Control: your keys go to the program in this terminal.').length).toBeGreaterThan(0)
+      // Two rows of finger down the screen: the window goes up into the history and the screen follows.
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 100, 132)
+      expect(controls.terminalViews[0]?.moves).toEqual([
+        { number: 1, live: true },
+        { number: 2, across: 0, down: -2 }
+      ])
+      expect(gridShift()).toEqual({ x: 0, y: 32 })
+      finger('pointerup', 1, 100, 132)
+      // The window's place is not who holds the input: one take, no release, control kept, nothing sent
+      // to the program.
+      expect(controls.terminalViews[0]?.inputs.map((input) => input.kind)).toEqual(['take'])
+      expect(controls.terminalViews[0]?.control.state).toBe('controlling')
+      expect(programInputs(controls)).toEqual([])
+    } finally {
+      restore()
+    }
+  })
+
+  it('moves to the live screen before a key goes to the program from a window above it, and sends the key once', async () => {
     const restore = laidOutPhone()
     try {
       const { port, controls } = fakeHost()
@@ -2020,14 +2102,80 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
         expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
       })
       await takeControl(person, controls)
-      expect(
-        screen.getByText('Control: your keys go to the program, which is not using the wheel. Turn control off to scroll.')
-      ).toBeInTheDocument()
-      finger('pointerdown', 1, 49, 105)
-      finger('pointermove', 1, 49, 40)
-      finger('pointerup', 1, 49, 40)
-      expect(programInputs(controls)).toEqual([])
-      expect(controls.terminalViews[0]?.moves).toEqual([{ number: 1, live: true }])
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 100, 132)
+      finger('pointerup', 1, 100, 132)
+      await waitFor(() => {
+        expect(firstLine()).toBe('$ echo earlier 11')
+      })
+      const taken = takenInOrder(controls)
+      await person.click(screen.getByRole('button', { name: 'Escape' }))
+      await waitFor(() => {
+        expect(taken).toEqual(['live', 'key', 'key'])
+      })
+      expect(programInputs(controls)).toEqual([key('Escape', 'press'), key('Escape', 'release')])
+      expect(controls.terminalViews[0]?.control.state).toBe('controlling')
+    } finally {
+      restore()
+    }
+  })
+
+  it('shows Live while the window is above the live screen: beside the place words in the tray, on the screen while it is shut', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      const person = await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 100, 132)
+      finger('pointerup', 1, 100, 132)
+      await waitFor(() => {
+        expect(firstLine()).toBe('$ echo earlier 11')
+      })
+      // The tray is open: Live stands in it, in the paragraph of the place words.
+      const words = screen.getByTestId('terminal-position')
+      expect(words).toHaveTextContent('Showing the history, 2 rows above the live screen.')
+      const inTray = screen.getByRole('button', { name: 'Back to the live screen' })
+      expect(inTray).toHaveTextContent('Live')
+      expect(words.parentElement).toContainElement(inTray)
+      // The tray shut: Live stands on the screen, and only there.
+      await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+      const onScreen = screen.getByRole('button', { name: 'Back to the live screen' })
+      expect(screen.getByTestId('mobile-terminal')).toContainElement(onScreen)
+      // One press is one move to the live screen: this view took no control and releases none.
+      await person.click(onScreen)
+      expect(controls.terminalViews[0]?.moves.at(-1)).toEqual({ number: 2, live: true })
+      expect(controls.terminalViews[0]?.moves).toHaveLength(2)
+      expect(controls.terminalViews[0]?.inputs).toEqual([])
+      expect(controls.terminalViews[0]?.control.state).toBe('watching')
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
+      })
+    } finally {
+      restore()
+    }
+  })
+
+  it('offers no room up to a device that is not given the rows above: Up is off, a drag moves nothing, no Live', async () => {
+    const restore = laidOutPhone()
+    try {
+      const { port, controls } = fakeHost()
+      controls.terminalRowsAbove(false)
+      await onTerminal(port)
+      await waitFor(() => {
+        expect(screen.getAllByTestId('mobile-terminal-line').length).toBeGreaterThan(0)
+      })
+      expect(screen.getByRole('button', { name: 'Move the window up' })).toBeDisabled()
+      finger('pointerdown', 1, 100, 100)
+      finger('pointermove', 1, 100, 164)
+      finger('pointerup', 1, 100, 164)
+      expect(controls.terminalViews[0]?.moves).toEqual([])
+      expect(gridShift()).toEqual({ x: 0, y: 0 })
+      expect(firstLine()).toBe('$ cargo test -p kr-client')
+      expect(screen.queryByRole('button', { name: 'Back to the live screen' })).toBeNull()
     } finally {
       restore()
     }
