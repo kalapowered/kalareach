@@ -74,7 +74,8 @@ function linkWorld() {
   controls.linkItems.script(questionId, { outcome: 'facts', facts: factsOf(questionId) })
   const read = port.attentionRead.bind(port)
   const gate = { held: null as Promise<void> | null }
-  const calls = { open: 0 }
+  const dismissalGate = { held: null as Promise<void> | null }
+  const calls = { open: 0, dismiss: 0 }
   const wrapped: HostPort = {
     ...port,
     attentionRead: async (params) => {
@@ -86,9 +87,14 @@ function linkWorld() {
       calls.open += 1
       if (gate.held !== null) await gate.held
       return port.linkItemOpen(params, opening)
+    },
+    linkItemDismiss: async (params, opening) => {
+      calls.dismiss += 1
+      if (dismissalGate.held !== null) await dismissalGate.held
+      return port.linkItemDismiss(params, opening)
     }
   }
-  return { port: wrapped, controls, questionId, gate, calls }
+  return { port: wrapped, controls, questionId, gate, dismissalGate, calls }
 }
 
 function start(port: HostPort, storage: Storage | null = null): void {
@@ -392,6 +398,35 @@ describe('Dismiss on a link item', () => {
     ])
     expect(world.controls.linkItems.opened).toEqual([])
     expect(screen.getByTestId('needs-you-ended')).toHaveTextContent(DISMISSED)
+  })
+
+  it('locks_open_while_a_dismissal_runs_and_opens_nothing', async () => {
+    const world = linkWorld()
+    let release: () => void = () => undefined
+    world.dismissalGate.held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    start(world.port)
+    await openSheet()
+    await stoodStill()
+    const open = inFoot().getByRole('button', { name: 'Open' })
+    await userEvent.click(inFoot().getByRole('button', { name: 'Dismiss' }))
+    await waitFor(() => {
+      expect(world.calls.dismiss).toBe(1)
+      expect(open).toBeDisabled()
+    })
+    await userEvent.click(open)
+    fireEvent.click(open)
+    expect(world.controls.linkItems.opened, 'a press while a dismissal runs hands nothing over').toEqual([])
+    expect(inFoot().getByRole('button', { name: 'Dismiss' }), 'Dismiss is locked while it runs').toBeDisabled()
+    act(() => {
+      release()
+    })
+    await screen.findByTestId('needs-you-ended')
+    expect(screen.getByTestId('needs-you-ended')).toHaveTextContent(DISMISSED)
+    expect(world.controls.linkItems.opened, 'nothing was opened').toEqual([])
+    expect(world.controls.linkItems.dismissed, 'the item was dismissed once').toHaveLength(1)
+    expect(world.calls.dismiss).toBe(1)
   })
 })
 

@@ -108,6 +108,7 @@ export function LinkRequest({
   const [said, setSaid] = useState<Said | null>(null)
   const [running, setRunning] = useState(false)
   const opening = useRef(false)
+  const dismissal = useRef(false)
   const [dismissing, setDismissing] = useState(false)
   const [refusals, setRefusals] = useState(0)
 
@@ -228,8 +229,9 @@ export function LinkRequest({
   }
 
   const openIt = (link: LinkFacts) => {
-    // The lock is set before the press returns: a second press while an open runs opens nothing.
-    if (opening.current || held === null) return
+    // The lock is set before the press returns: a second press while an open runs opens nothing, and
+    // nothing opens while a dismissal runs.
+    if (opening.current || dismissal.current || held === null) return
     opening.current = true
     setRunning(true)
     const id = held
@@ -264,8 +266,9 @@ export function LinkRequest({
   }
 
   const dismissIt = () => {
-    if (held === null || revision === null || opening.current || dismissing) return
+    if (held === null || revision === null || opening.current || dismissal.current) return
     const id = held
+    dismissal.current = true
     setDismissing(true)
     void ask(() => port.linkItemDismiss({ session_id: sessionId, question_id: id, expected_revision: revision }))
       .then((answer) => {
@@ -281,6 +284,7 @@ export function LinkRequest({
         setSaid({ id, kind: 'words', words: failureMessage(failure) })
       })
       .finally(() => {
+        dismissal.current = false
         setDismissing(false)
       })
   }
@@ -408,7 +412,7 @@ export function LinkRequest({
                   tone="primary"
                   data-testid="link-open"
                   guard={guard}
-                  disabled={running}
+                  disabled={running || dismissing}
                   onCommit={() => {
                     openIt(link)
                   }}
