@@ -3352,6 +3352,10 @@ pub struct TokenOfAccount {
     pub token: AccountToken,
     /// The account's stable identifier, as the service names it.
     pub account_id: String,
+    /// The sign-in the token was read under, as [`AccountStatus::SignedIn`] names it, taken from
+    /// the same read of the grant as the token: a caller that keeps what it did under one sign-in
+    /// knows whether a later token belongs to the same one.
+    pub generation: String,
 }
 
 impl fmt::Debug for TokenOfAccount {
@@ -3427,6 +3431,7 @@ impl SignedInAccount {
             self.token_for(scope, renew, |grant, token| TokenOfAccount {
                 token,
                 account_id: grant.subject.clone(),
+                generation: generation(grant),
             })
             .await
         })

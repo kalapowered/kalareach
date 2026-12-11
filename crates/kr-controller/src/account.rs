@@ -1029,6 +1029,37 @@ impl HostAccount {
             .await
     }
 
+    /// The token this host lists its computer in the account with, the account it belongs to and
+    /// the sign-in it was read under: its sign-in at the account service, handed out as any token
+    /// is and only when `origin` is that service. The sign-in's name comes from the same read of
+    /// the grant as the token, so an answer that a later sign-in replaced is told from one that was
+    /// not.
+    ///
+    /// The path is the relay payer's: a request for a token waits while the account is being
+    /// changed, and the account is settled first, which can send revocations that were queued.
+    /// Nothing here bounds that wait or the refresh the token may need: a refresh that is dropped
+    /// after the service rotated the grant would leave the host holding a spent token.
+    ///
+    /// # Errors
+    ///
+    /// Returns why no token can be handed out: the service at `origin` is not the account service,
+    /// this is the account of a storage service, no account is signed in, the sign-in has ended or
+    /// was not granted the scope (a sign-in made where the service did not offer it), or the store
+    /// or the service failed.
+    pub async fn machine_token(&self, origin: &str) -> kr_client::Result<TokenOfAccount> {
+        self.inner.counted(MACHINE_PUBLISH_SCOPE);
+        self.inner.allows(MACHINE_PUBLISH_SCOPE)?;
+        let tokens = HostTokens {
+            inner: Arc::clone(&self.inner),
+            origin: origin.to_owned(),
+            held_to: HeldTo::Nothing,
+        };
+        let held = tokens.presented().await?;
+        held.signed_in
+            .token_of_account(MACHINE_PUBLISH_SCOPE, false)
+            .await
+    }
+
     /// The token source the backup clients present, held to `binding`: it hands out a token only
     /// when the account signed in now is the one the backups belong to, and, for a request made
     /// inside a carrier iteration, only when no replacement of that account committed since the

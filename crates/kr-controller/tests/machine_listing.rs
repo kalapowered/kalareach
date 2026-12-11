@@ -566,3 +566,139 @@ async fn a_storage_sign_in_asks_as_the_desktop_and_reads_no_offered_scopes() {
     assert_eq!(managed.metadata_reads(), 0);
     host.stop().await;
 }
+
+/// The publish token is the signed-in host's, for the publish scope, with the account and the
+/// sign-in it was read under; it is the same sign-in's name on every read, and it is asked for by
+/// that scope.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_publish_token_names_the_account_and_the_sign_in_it_was_read_under() {
+    let managed = AccountServer::start(Offers::These(vec![
+        "openid",
+        "voice",
+        "relay.lease",
+        "machine.publish",
+    ]))
+    .await;
+    let host = host_over(
+        &document(Some(&managed.origin), Some(&managed.origin), None),
+        &managed,
+    )
+    .await;
+    signed_in_at(&host, &managed).await;
+
+    let account = host.controller().host_account();
+    let first = account
+        .machine_token(&managed.origin)
+        .await
+        .expect("the publish token");
+    let second = account
+        .machine_token(&managed.origin)
+        .await
+        .expect("the publish token again");
+    assert_eq!(first.account_id, "account-1");
+    assert_eq!(first.generation.len(), 16, "a digest of the grant's name");
+    assert_eq!(first.generation, second.generation);
+    assert!(
+        account
+            .token_scopes_asked()
+            .iter()
+            .any(|scope| scope == "machine.publish"),
+        "the token is asked for by the publish scope"
+    );
+    host.stop().await;
+}
+
+/// A sign-in made where the service did not offer the scope holds no publish token, and asking for
+/// one sends the service nothing: the sign-in is not refreshed for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_without_the_publish_scope_holds_no_publish_token() {
+    let managed = AccountServer::start(Offers::These(vec!["openid", "voice", "relay.lease"])).await;
+    let host = host_over(
+        &document(Some(&managed.origin), Some(&managed.origin), None),
+        &managed,
+    )
+    .await;
+    signed_in_at(&host, &managed).await;
+
+    let refused = host
+        .controller()
+        .host_account()
+        .machine_token(&managed.origin)
+        .await
+        .expect_err("no publish scope");
+    assert_eq!(
+        refused.code(),
+        kr_protocol::error::ErrorCode::PermissionDenied
+    );
+    assert!(
+        refreshed_as(&managed).is_empty(),
+        "no refresh was made for a scope the grant does not carry"
+    );
+    host.stop().await;
+}
+
+/// No publish token goes to a service other than the account service, to a host that is signed
+/// out, or from the account of a storage service.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_publish_token_is_handed_to_another_service_or_from_another_account() {
+    let managed = AccountServer::start(Offers::These(vec![
+        "openid",
+        "voice",
+        "relay.lease",
+        "machine.publish",
+    ]))
+    .await;
+    let storage = AccountServer::start(Offers::These(vec!["openid", "backup.write"])).await;
+    let host = host_over(
+        &document(
+            Some(&managed.origin),
+            Some(&managed.origin),
+            Some(&storage.origin),
+        ),
+        &managed,
+    )
+    .await;
+
+    // Signed out: no token, and the service is asked for nothing.
+    let signed_out = host
+        .controller()
+        .host_account()
+        .machine_token(&managed.origin)
+        .await
+        .expect_err("signed out");
+    assert_eq!(
+        signed_out.code(),
+        kr_protocol::error::ErrorCode::HostNotConfigured
+    );
+
+    signed_in_at(&host, &managed).await;
+    let account = host.controller().host_account();
+    // Another service, which a bearer token is never sent to.
+    account
+        .machine_token(&storage.origin)
+        .await
+        .expect_err("a token for the account service only");
+    account
+        .machine_token("http://127.0.0.1:9")
+        .await
+        .expect_err("a token for the account service only");
+    // The storage account hands out its one scope and no other, signed in or not.
+    let from_storage = host
+        .controller()
+        .storage_account()
+        .machine_token(&storage.origin)
+        .await
+        .expect_err("the storage account hands out backup storage only");
+    assert_eq!(
+        from_storage.code(),
+        kr_protocol::error::ErrorCode::PermissionDenied
+    );
+    assert!(
+        storage
+            .seen()
+            .iter()
+            .all(|seen| !seen.path.starts_with("/auth/oauth2/")),
+        "the storage service was asked for nothing"
+    );
+    host.stop().await;
+}
