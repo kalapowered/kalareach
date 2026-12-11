@@ -153,7 +153,10 @@ pub fn is_listing_text(text: &str) -> bool {
 ///   dropped;
 /// - a row is "paired here" only when one pairing has BOTH the row's host key and its endpoint;
 /// - a row with the endpoint of a pairing and another key is dropped: it claims a computer this
-///   device is paired with, under a key that is not that computer's.
+///   device is paired with, under a key that is not that computer's;
+/// - a row with the key of a pairing and another endpoint stays, and is not paired here: pairing
+///   happens at the computer, by its own ceremony, so such a row gives nothing, and where a
+///   computer's endpoint has changed the row tells the person what the service now lists.
 ///
 /// The rows keep the order the service gave them. The keys of a row are canonical by their type.
 #[must_use]
@@ -839,6 +842,21 @@ mod tests {
         let whole = guard(&list, &[]).expect("a list within the bound");
         assert_eq!(first_bytes(&whole), [1, 2, 3]);
         assert!(whole.iter().all(|row| !row.here));
+    }
+
+    #[tokio::test]
+    async fn a_row_with_a_pairings_key_at_another_endpoint_stays_and_is_not_paired_here() {
+        let list = read(&[row(1, 21, "macos"), row(2, 12, "linux")]).await;
+        // The pairing holds the first row's key at the endpoint 11; the service lists that key at
+        // the endpoint 21, and no pairing has the endpoint 21.
+        let pairings = [Pairing::new(key(1), endpoint(11))];
+        let kept = guard(&list, &pairings).expect("a list within the bound");
+        assert_eq!(first_bytes(&kept), [1, 2]);
+        assert_eq!(
+            kept.iter().map(|row| row.here).collect::<Vec<_>>(),
+            [false, false]
+        );
+        assert_eq!(kept[0].mark, mark_of(&endpoint(21)));
     }
 
     #[tokio::test]
