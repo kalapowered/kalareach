@@ -323,8 +323,10 @@ fn name_of(name: Option<&str>) -> String {
 }
 
 /// Puts what a decision came to in the words of the connection's state: why it could not be made,
-/// or nothing when it could. A failure that has no sentence leaves the words as they are.
-fn tell<R: Runtime>(app: &AppHandle<R>, answer: &Answer) {
+/// or nothing when it could. A failure that has no sentence leaves the words as they are. The
+/// words are those of the choice that the decision's settle step ended in, `generation`: a later
+/// choice keeps its own.
+fn tell<R: Runtime>(app: &AppHandle<R>, answer: &Answer, generation: u64) {
     let words = match answer {
         Answer::Failed(Failure {
             told: Some(told), ..
@@ -334,7 +336,7 @@ fn tell<R: Runtime>(app: &AppHandle<R>, answer: &Answer) {
     };
     app.state::<AppState>()
         .contact_owner()
-        .say_takeup(words.as_deref());
+        .say_takeup(generation, words.as_deref());
 }
 
 /// What the log says about a failure that goes on: the first once, a count at most once an hour,
@@ -378,10 +380,10 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
         slot.wake.notified().await;
         loop {
             let number = slot.begun.fetch_add(1, Ordering::AcqRel) + 1;
-            let answer = decide(slot, &app).await;
+            let (answer, generation) = decide(slot, &app).await;
             // The words are in the connection's state before an asker hears that the decision
             // ended.
-            tell(&app, &answer);
+            tell(&app, &answer, generation);
             slot.ended.send_replace(number);
             match answer {
                 Answer::Done => {
@@ -411,8 +413,9 @@ async fn run<R: Runtime>(slot: &Slot, app: AppHandle<R>) {
     }
 }
 
-/// One decision, on a thread that may wait for the choice gate.
-async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> Answer {
+/// One decision, on a thread that may wait for the choice gate: its answer, and the number of the
+/// choice that its settle step ended in.
+async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> (Answer, u64) {
     let handle = app.clone();
     let (told, heard) = tokio::sync::oneshot::channel();
     let task = tauri::async_runtime::spawn_blocking(move || {
@@ -436,10 +439,14 @@ async fn decide<R: Runtime>(slot: &Slot, app: &AppHandle<R>) -> Answer {
         Ok(answer) => answer,
         Err(error) => {
             tracing::error!(%error, "the decision of which computer to use stopped part of the way");
-            Answer::Failed(Failure {
-                words: "the decision of which computer to use stopped part of the way".to_owned(),
-                told: None,
-            })
+            (
+                Answer::Failed(Failure {
+                    words: "the decision of which computer to use stopped part of the way"
+                        .to_owned(),
+                    told: None,
+                }),
+                0,
+            )
         }
     }
 }
@@ -454,27 +461,33 @@ enum Step {
     Failed(Failure),
 }
 
-fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> Answer {
+/// One decision, with the number of the choice that its settle step ended in.
+fn decide_blocking<R: Runtime>(app: &AppHandle<R>) -> (Answer, u64) {
     let state = app.state::<AppState>();
     let Ok(device) = state.device() else {
-        return Answer::Done;
+        return (Answer::Done, 0);
     };
     for _ in 0..ATTEMPTS {
         let mut step = Step::Settled;
         let chosen = state.decide_host(|| read_and_decide(app, &device, &mut step));
+        let generation = chosen.generation;
+        let made = chosen.act.is_ok_and(|made| made);
         match step {
-            Step::Settled if chosen.act.is_ok_and(|made| made) => return Answer::Started,
-            Step::Settled => return Answer::Done,
-            Step::Failed(failure) => return Answer::Failed(failure),
+            Step::Settled if made => return (Answer::Started, generation),
+            Step::Settled => return (Answer::Done, generation),
+            Step::Failed(failure) => return (Answer::Failed(failure), generation),
             Step::Changed => {}
         }
     }
     // A list that changes for a moment is no state to tell: the decision is made again at the
     // ladder's pace, and the log counts it.
-    Answer::Failed(Failure {
-        words: "the list of computers changed while it was read".to_owned(),
-        told: None,
-    })
+    (
+        Answer::Failed(Failure {
+            words: "the list of computers changed while it was read".to_owned(),
+            told: None,
+        }),
+        0,
+    )
 }
 
 /// Records why a decision failed, and what the person is told of it, and answers that it starts no

@@ -1251,9 +1251,12 @@ impl ContactOwner {
     /// Where the words are read, and what takes them away besides this, is
     /// `State::shown_reason`. Words that are already the ones said change nothing, so nothing is
     /// published and nobody is woken.
-    pub fn say_takeup(&self, words: Option<&str>) {
+    ///
+    /// The words are those of a decision that settled `choice`: where a later choice has been made
+    /// they are dropped, and never replace what the later choice's own state says.
+    pub fn say_takeup(&self, choice: u64, words: Option<&str>) {
         drop(self.commit(|state, _| {
-            if state.takeup.as_deref() != words {
+            if state.choice == choice && state.takeup.as_deref() != words {
                 state.takeup = words.map(str::to_owned);
             }
         }));
@@ -1362,6 +1365,12 @@ impl ContactOwner {
             }
             true
         })
+    }
+
+    /// The number of the choice in force, which advances with every choice that ends.
+    #[must_use]
+    pub fn choice(&self) -> u64 {
+        self.lock().choice
     }
 
     /// The choice in force as the settle step compares it: the host on this machine, a keeper's
@@ -2808,23 +2817,23 @@ pub mod tests {
         const SAID: &str = "this phone could not read its list of computers";
         let owner = ContactOwner::new();
         let standing = owner.snapshot().reason.clone();
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
         let said = owner.revision();
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         assert_eq!(
             owner.revision(),
             said,
             "the same words change nothing the page sees"
         );
-        owner.say_takeup(None);
+        owner.say_takeup(owner.choice(), None);
         assert_eq!(
             owner.snapshot().reason,
             standing,
             "the words that stood come back"
         );
 
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         let choice = owner.choose(&paired(1, 2), "reaching").value;
         assert_eq!(
             owner.snapshot().reason.as_deref(),
@@ -2833,7 +2842,7 @@ pub mod tests {
         );
         let keeper = tauri::async_runtime::spawn(std::future::pending::<()>());
         drop(owner.set_task(choice, keeper));
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         assert_eq!(
             owner.snapshot().reason.as_deref(),
             Some("reaching"),
@@ -2843,7 +2852,7 @@ pub mod tests {
         let choice = owner.choose(&paired(1, 2), "reaching again").value;
         drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         assert_eq!(
             owner.snapshot().reason.as_deref(),
             Some(SAID),
@@ -2865,7 +2874,7 @@ pub mod tests {
             "this phone is paired with host 1 but could not save its choice of computer";
         let owner = ContactOwner::new();
         let standing = owner.snapshot().reason.clone();
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         assert_eq!(owner.snapshot().reason.as_deref(), Some(SAID));
 
         drop(owner.forget(host(1), "forgotten"));
@@ -2875,7 +2884,7 @@ pub mod tests {
             "the words that named the forgotten host are gone"
         );
         let said = owner.revision();
-        owner.say_takeup(Some(SAID));
+        owner.say_takeup(owner.choice(), Some(SAID));
         assert!(
             owner.revision() > said,
             "the next decision can say its words again"

@@ -98,6 +98,9 @@ pub struct Settled<T> {
     /// Whether the act's own writes are proved durable: it did not fail, and nothing it wrote is
     /// left to a flush that failed.
     pub proved: bool,
+    /// The number of the choice in force once the step ended. Words that an act leaves for the
+    /// person carry it, and are dropped where a later choice has been made.
+    pub generation: u64,
 }
 
 /// The file chosen for the next run of the disclosed checks, and whether the dialog that may
@@ -297,6 +300,7 @@ impl AppState {
             proved: act.is_ok() && proved,
             act,
             seen,
+            generation: self.contact.choice(),
         }
     }
 
