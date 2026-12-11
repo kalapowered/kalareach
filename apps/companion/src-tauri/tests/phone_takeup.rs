@@ -3445,7 +3445,11 @@ async fn a_damaged_choice_file_leaves_the_host_unknown_until_a_choice_by_hand() 
 }
 
 /// A failed decision never says what a keeper that tries has not: a host in use that is not reached
-/// keeps the words of its own try, and the decision chooses nothing.
+/// keeps the words of its own try, and the decision chooses nothing. A decision that fails over an
+/// attempt that cannot be read leaves the file and the list as they are, so the settle step still
+/// names the pairing that the keeper tries. A file that keeps the choice and is damaged is another
+/// case: the step ends the keeper (the choice is not known), no keeper tries, and the decision's
+/// words are then true and stand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     let owner = DeviceKeys::generate().expect("keys");
@@ -3453,8 +3457,9 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     let live = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     let record = list_without_an_application(data.path(), &dead, "Studio");
+    let id = PairingId::of(&record);
     let file = UseState {
-        in_use: Some(Mark::of(&PairingId::of(&record))),
+        in_use: Some(Mark::of(&id)),
         seen: marks_of(&[record]),
     };
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
@@ -3465,14 +3470,18 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
     let state = companion.app.state::<companion_tauri::AppState>();
+    assert!(
+        state.contact_owner().keeps_pairing(&id),
+        "a keeper tries the host in use"
+    );
     let chosen = state.contact_owner().stand().choice;
-    std::fs::write(phone.data.path().join("command-host"), "not a host")
-        .expect("the file is damaged");
+    let attempt = phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json");
+    std::fs::write(&attempt, "not an attempt").expect("the attempt file is damaged");
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
 
     assert!(
-        !reason_of(companion).contains("pick the computer in your list"),
+        !reason_of(companion).contains("last pairing"),
         "the keeper's own words stand: {}",
         reason_of(companion)
     );
@@ -3480,6 +3489,36 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
         state.contact_owner().stand().choice,
         chosen,
         "the decision chose nothing"
+    );
+    assert!(
+        state.contact_owner().keeps_pairing(&id),
+        "the keeper that tries stands: the file and the list still name its pairing"
+    );
+
+    // The file that keeps the choice is damaged: the choice is not known, the keeper ends with the
+    // choice, and the decision's words stand over no keeper.
+    std::fs::remove_file(&attempt).expect("the attempt file is gone");
+    std::fs::write(phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "the choice is not known while the file is damaged"
+    );
+    assert!(
+        !state.contact_owner().keeps_pairing(&id),
+        "no keeper tries a host that the file does not name"
+    );
+    assert!(
+        state.contact_owner().stand().choice > chosen,
+        "the choice ended through the owner"
+    );
+    assert!(
+        reason_of(companion).contains("pick the computer in your list"),
+        "the decision's words stand over no keeper: {}",
+        reason_of(companion)
     );
     live.stop().await;
 }
