@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
 
 use kr_client::retry::UserAction;
@@ -459,12 +460,117 @@ impl SignIn for Account {
     }
 }
 
+/// The clock of the keeper's cases: a held clock, and waits that a case ends. Every wait that the
+/// keeper asked for is listed by [`PacedTimer::asked_for`]; a wait that the keeper dropped, because
+/// an account signal ended it first, is no wait that a case can end any more.
+#[derive(Debug)]
+struct PacedTimer {
+    clock: Arc<HeldTimer>,
+    waits: Mutex<Vec<PacedWait>>,
+    asked: Notify,
+}
+
+#[derive(Debug)]
+struct PacedWait {
+    duration: Duration,
+    release: Arc<Notify>,
+    /// Whether the keeper still waits on it.
+    live: Arc<AtomicBool>,
+    /// Whether a case has taken it to end.
+    taken: bool,
+}
+
+/// Says, when it is dropped, that the wait it belongs to is over for the keeper.
+struct EndsWait(Arc<AtomicBool>);
+
+impl Drop for EndsWait {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+impl PacedTimer {
+    fn held() -> Arc<Self> {
+        Arc::new(Self {
+            clock: HeldTimer::held(),
+            waits: Mutex::default(),
+            asked: Notify::new(),
+        })
+    }
+
+    fn advance(&self, by: Duration) {
+        self.clock.advance(by);
+    }
+
+    fn advance_day(&self, by: Duration) {
+        self.clock.advance_day(by);
+    }
+
+    /// The length of every wait the keeper has asked for, those it dropped too.
+    fn asked_for(&self) -> Vec<Duration> {
+        self.waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|wait| wait.duration)
+            .collect()
+    }
+
+    /// The oldest wait that the keeper still waits on and that no case has taken: its length, and
+    /// what ends it.
+    async fn next_wait(&self) -> (Duration, Arc<Notify>) {
+        loop {
+            {
+                let mut waits = self.waits.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(wait) = waits
+                    .iter_mut()
+                    .find(|wait| !wait.taken && wait.live.load(Ordering::SeqCst))
+                {
+                    wait.taken = true;
+                    return (wait.duration, Arc::clone(&wait.release));
+                }
+            }
+            self.asked.notified().await;
+        }
+    }
+}
+
+impl Timer for PacedTimer {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let release = Arc::new(Notify::new());
+        let live = Arc::new(AtomicBool::new(true));
+        self.waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(PacedWait {
+                duration,
+                release: Arc::clone(&release),
+                live: Arc::clone(&live),
+                taken: false,
+            });
+        self.asked.notify_one();
+        let ends = EndsWait(live);
+        Box::pin(async move {
+            let _ends = ends;
+            release.notified().await;
+        })
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
+    fn unix_ms(&self) -> u64 {
+        self.clock.unix_ms()
+    }
+}
+
 /// A keeper over the stand-ins, not yet started.
 struct Rig {
     keeper: Keeper,
     service: Arc<Service>,
     account: Arc<Account>,
-    timer: Arc<HeldTimer>,
+    timer: Arc<PacedTimer>,
     record: Arc<Record>,
     directory: tempfile::TempDir,
 }
@@ -487,7 +593,7 @@ fn rig_with(
         ..Service::default()
     });
     let account = Arc::new(account);
-    let timer = HeldTimer::held();
+    let timer = PacedTimer::held();
     let keeper = Keeper::new(
         Arc::clone(&service) as Arc<dyn MachineService>,
         "https://account.example".to_owned(),
