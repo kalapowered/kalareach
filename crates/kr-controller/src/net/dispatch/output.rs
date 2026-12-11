@@ -260,6 +260,11 @@ pub(super) struct RelayGrant {
     /// still publishes the snapshot it was decided under, and neither of that snapshot's deadlines
     /// has passed. A renewal publishes a new snapshot, so the batch is decided again under it.
     pub(super) under: Vec<HeldBound>,
+    /// The privacy generation that a link relaying the rows above the live screen was made under,
+    /// or `None` for a link that relays none. The batch holds only while the generation published
+    /// is that one: a change of privacy mode in either direction ends such a link, so a frame
+    /// that was read, queued or half written before the change is never written after it.
+    pub(super) privacy_generation: Option<u64>,
 }
 
 impl RelayGrant {
@@ -268,6 +273,13 @@ impl RelayGrant {
     /// clock ([`Copied`]).
     fn holds(&self, controller: &Controller, copies: &[BoundSnapshot]) -> bool {
         if controller.authority_epoch() != self.epoch {
+            return false;
+        }
+        // One word, read without waiting for a change of privacy mode.
+        if self
+            .privacy_generation
+            .is_some_and(|made_under| controller.privacy.generation_now() != made_under)
+        {
             return false;
         }
         if self

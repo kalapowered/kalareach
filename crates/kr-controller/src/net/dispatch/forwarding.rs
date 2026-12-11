@@ -710,6 +710,17 @@ impl RemoteConnection {
             super::acting::Held::Share => kr_protocol::local::ScreenBasis::Share,
             super::acting::Held::Pairing => kr_protocol::local::ScreenBasis::Pairing,
         });
+        // A pairing whose grant gives the scope with the rows above the live screen is drawn them
+        // by the worker, which asks the same rule of the same history scope. The privacy generation
+        // is read before the attach is forwarded: whatever the worker sends this connection from
+        // here on was read under that generation or a later one, and a change of it ends the link
+        // ([`RelayGrant`]).
+        if answering == Method::SessionAttach
+            && acting.held == super::acting::Held::Pairing
+            && kr_worker::history_filter::reaches_rows_above(&history)
+        {
+            self.note_rows_above(self.controller.privacy.generation_now());
+        }
         // The rights this request was decided with travel with the mutation: the grant as this
         // host's policy and its configured ceiling leave it. The worker admits an attachment and
         // holds no grants: section 8's intersection of requested capabilities with the actor's
@@ -1538,6 +1549,7 @@ impl RemoteConnection {
                 .and_then(HeldBound::continuous_deadline),
             lapses_at_ms: decision.decided.lapses_at_ms,
             under: decision.bounds(),
+            privacy_generation: self.rows_above_under(),
         })
     }
 }

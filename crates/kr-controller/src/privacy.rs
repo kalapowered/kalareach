@@ -54,7 +54,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 use kr_delivery::privacy::DeliveryOutbox;
@@ -125,6 +125,12 @@ pub struct PrivacyState {
     /// Every copy of this state shares it with the lock, and only [`Change`] and [`Queued`] write
     /// it.
     observed: Arc<Mutex<Observed>>,
+    /// The generation in force, as a word that a poll reads without waiting.
+    ///
+    /// It is written in one place, [`Change::publish`], while the change holds the write side, and
+    /// before the state itself is written, so a reader of it never finds a generation older than
+    /// the one a decision made after it can see published.
+    generation: Arc<AtomicU64>,
 }
 
 /// What [`PrivacyState::observed`] copies.
@@ -292,6 +298,17 @@ impl PrivacyState {
         }
     }
 
+    /// Returns the generation in force, without waiting for a change of state.
+    ///
+    /// A change moves it before it writes the state it publishes, so a reader that compares it with
+    /// a generation it read earlier finds them differ from the moment the change begins to publish.
+    /// It is for a poll that hands bytes over, which may not wait; a decision about what may leave
+    /// this host uses [`Self::reading`] or [`Self::admit_send`].
+    #[must_use]
+    pub fn generation_now(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     /// Returns the state as it stands now.
     #[must_use]
     pub fn now(&self) -> Published {
@@ -384,6 +401,7 @@ impl PrivacyState {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner),
             queued,
+            generation: &self.generation,
         }
     }
 
@@ -397,6 +415,7 @@ impl PrivacyState {
 struct Change<'a> {
     held: std::sync::RwLockWriteGuard<'a, Published>,
     queued: Queued<'a>,
+    generation: &'a AtomicU64,
 }
 
 impl Change<'_> {
@@ -407,6 +426,11 @@ impl Change<'_> {
     /// under way. A change that a panic stopped part way earlier keeps its own count, and a report
     /// says that until the daemon starts again.
     fn publish(mut self, published: Published) {
+        // The one write of the generation's word, under the write side this change holds and
+        // before the state is written: a link that was made under an earlier generation finds the
+        // word moved no later than the moment the new state can be read.
+        self.generation
+            .store(published.generation.get(), Ordering::Release);
         self.queued.settle(published);
         *self.held = published;
     }
@@ -794,6 +818,12 @@ impl EnvironmentPrivacy {
     #[must_use]
     pub fn state(&self) -> PrivacyState {
         self.state.clone()
+    }
+
+    /// Returns the generation in force, as a word that is read without waiting for a change.
+    #[must_use]
+    pub fn generation_now(&self) -> u64 {
+        self.state.generation_now()
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {

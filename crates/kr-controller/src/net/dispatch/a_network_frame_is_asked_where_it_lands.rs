@@ -561,6 +561,7 @@ async fn written_with_the_bound_changed(
                     until: None,
                     lapses_at_ms: None,
                     under: under.clone(),
+                    privacy_generation: None,
                 },
                 redecide: &redecide,
             });

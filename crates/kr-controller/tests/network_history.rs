@@ -644,8 +644,10 @@ fn pan_up(attachment_id: kr_protocol::ids::AttachmentId) -> AttachmentViewportPa
 /// The session has written more lines than its screen holds, the first of them before the bound of
 /// the grant. The owner, attached the same way, is answered a window in the session's rows above
 /// the live screen: the rows are there. A device paired under a grant that begins after those lines
-/// is refused the same report, and so is one whose grant reaches every moment: the rows above the
-/// live screen are the owner's, and a grant is shown the screen that is showing.
+/// is refused the same report, and so is one whose grant has no bound: only a grant that reaches
+/// every moment is shown the rows above the live screen
+/// (`a_paired_device_whose_grant_reaches_every_moment_pans_above_the_live_screen`), and a grant is
+/// otherwise shown the screen that is showing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_before_its_grant() {
     let rig = Rig::start().await;
@@ -687,7 +689,7 @@ async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_befor
 
     for (what, from) in [
         ("a grant that begins after the lines", Some(bound)),
-        ("a grant that reaches every moment", Some(0)),
+        ("a grant that has no bound", None),
     ] {
         let mut grant = proposal(&[ActionRight::SessionView]);
         grant.history.lower_bound_ms = Nullable(from.map(TimestampMs::new));
@@ -718,6 +720,68 @@ async fn a_paired_device_cannot_pan_above_the_live_screen_into_output_from_befor
         assert_eq!(refusal.code, ErrorCode::UnsupportedCapability, "{what}");
         connection.close();
     }
+    rig.stop().await;
+}
+
+/// KR-REQ-13.15, KR-REQ-10.49: a paired device whose grant reaches every moment, as the owner's
+/// own phone's does, is answered a window in the rows above the live screen, as the owner is, and
+/// the way back to the live screen is open to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_device_whose_grant_reaches_every_moment_pans_above_the_live_screen() {
+    let rig = Rig::start().await;
+    rig.write(&lines("before", 60)).await;
+    until_the_clock_has_moved(Duration::from_millis(150)).await;
+    rig.write(&lines("after", 5)).await;
+
+    let mut grant = proposal(&[ActionRight::SessionView]);
+    grant.history.lower_bound_ms = Nullable(Some(TimestampMs::new(0)));
+    let (device, record) = rig.pair(grant).await;
+    let connection = RawDevice::connect(&rig.host, &device, &record).await;
+    let attached: SessionAttachResult = connection
+        .mutate(
+            Method::SessionAttach,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &attach_small(rig.session_id()),
+        )
+        .await
+        .expect("a grant that reaches every moment attaches")
+        .to_typed()
+        .expect("an attachment");
+    let attachment_id = attached.attachment.attachment_id;
+    let panned: kr_protocol::attachment::AttachmentViewportResult = connection
+        .mutate(
+            Method::AttachmentViewport,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &pan_up(attachment_id),
+        )
+        .await
+        .expect("a grant that reaches every moment may look above the live screen")
+        .to_typed()
+        .expect("a window");
+    assert!(
+        matches!(panned.position.0, Some(ViewportPosition::Row(_))),
+        "the window is in the session's rows above the live screen: {panned:?}"
+    );
+    let back: kr_protocol::attachment::AttachmentViewportResult = connection
+        .mutate(
+            Method::AttachmentViewport,
+            ActionId::new(kr_ipc::new_uuid()),
+            rig.target(),
+            &AttachmentViewportParams {
+                attachment_id,
+                dimensions: Dimensions::new(40, 12),
+                position: Nullable(None),
+                column: U64::ZERO,
+            },
+        )
+        .await
+        .expect("the live screen is open to it")
+        .to_typed()
+        .expect("a window");
+    assert!(back.position.0.is_none(), "{back:?}");
+    connection.close();
     rig.stop().await;
 }
 

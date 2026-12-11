@@ -208,6 +208,7 @@ fn decided_now(controller: &Controller) -> RelayGrant {
         until: None,
         lapses_at_ms: None,
         under: Vec::new(),
+        privacy_generation: None,
     }
 }
 
@@ -366,6 +367,179 @@ async fn a_batch_waiting_for_the_peer_is_abandoned_once_the_policy_moves() {
     }
 }
 
+/// The decision a batch was written under for a link that relays the rows above the live screen:
+/// the one of [`decided_now`], and the privacy generation in force when the link was made.
+fn decided_for_rows_above(controller: &Controller) -> RelayGrant {
+    RelayGrant {
+        privacy_generation: Some(controller.privacy.generation_now()),
+        ..decided_now(controller)
+    }
+}
+
+/// Moves privacy mode to the next generation, on or off, as a change of it publishes.
+fn privacy_changes(controller: &Controller, private: bool) {
+    controller.privacy.state().set(crate::privacy::Published {
+        generation: kr_worker::privacy::PrivacyGeneration::new(
+            controller.privacy.generation_now() + 1,
+        ),
+        private,
+        ..crate::privacy::Published::default()
+    });
+}
+
+/// A batch read before privacy mode went on, and held at the writer while it did, is not written
+/// when the writer comes free, for a link that relays the rows above the live screen. Nothing of
+/// it went, so the stream is whole and the batch is decided again, which ends the link. The same
+/// when privacy mode goes off, which is the other direction of the one rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_held_at_the_writer_is_not_written_once_privacy_mode_changes_for_rows_above() {
+    for (goes_on, label) in [(true, "on"), (false, "off")] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let controller = super::super::tests::daemon(&temp).await;
+        if !goes_on {
+            privacy_changes(&controller, true);
+        }
+        let stream = HeldStream::new(false);
+        let output = output(&controller, &stream);
+        let frame = batch();
+        let redecide = || true;
+        let relaying = Relaying {
+            grant: decided_for_rows_above(&controller),
+            redecide: &redecide,
+        };
+        let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
+            stream.waited(1).await;
+            privacy_changes(&controller, goes_on);
+            stream.writer.add_permits(1);
+        });
+        assert_eq!(written, Written::Undecided, "privacy mode goes {label}");
+        assert!(
+            stream.reached().is_empty(),
+            "privacy mode goes {label}: nothing reached the peer"
+        );
+        assert!(!stream.closed(), "the stream was whole: {label}");
+        grant_left_alone(&output);
+        drop(controller);
+    }
+}
+
+/// The same with the writer never coming free: the watch finds the generation moved, and the link
+/// is not left waiting for a peer with a frame that was read before the change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_waiting_for_the_writer_is_decided_again_when_privacy_mode_goes_on_for_rows_above()
+{
+    let temp = kr_ipc::testing::TempHost::create();
+    let controller = super::super::tests::daemon(&temp).await;
+    let stream = HeldStream::new(false);
+    let output = output(&controller, &stream);
+    let frame = batch();
+    let redecide = || true;
+    let relaying = Relaying {
+        grant: decided_for_rows_above(&controller),
+        redecide: &redecide,
+    };
+    let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
+        stream.waited(1).await;
+        privacy_changes(&controller, true);
+    });
+    assert_eq!(written, Written::Undecided);
+    assert!(stream.reached().is_empty(), "nothing reached the peer");
+    grant_left_alone(&output);
+    drop(controller);
+}
+
+/// A frame that is half written when privacy mode goes on is abandoned and the connection is
+/// closed, which is what stops the rest of it, whether the peer makes room again or never does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_half_written_when_privacy_mode_goes_on_is_cut_for_rows_above() {
+    for peer_makes_room in [true, false] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let controller = super::super::tests::daemon(&temp).await;
+        let stream = HeldStream::new(true);
+        let output = output(&controller, &stream);
+        let frame = batch();
+        stream.writer.add_permits(1);
+        let redecide = || true;
+        let relaying = Relaying {
+            grant: decided_for_rows_above(&controller),
+            redecide: &redecide,
+        };
+        let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
+            // Once for the writer, and once for the peer.
+            stream.waited(2).await;
+            privacy_changes(&controller, true);
+            if peer_makes_room {
+                stream.room.as_ref().expect("a slow peer").add_permits(1);
+            }
+        });
+        assert_eq!(
+            written,
+            Written::Withdrawn,
+            "peer makes room: {peer_makes_room}"
+        );
+        assert_eq!(stream.reached(), vec![Reached::Part], "the rest never went");
+        assert!(stream.closed(), "the connection is closed");
+        grant_left_alone(&output);
+        drop(controller);
+    }
+}
+
+/// A link that relays no rows above the live screen is not ended by a change of privacy mode, in
+/// either direction: its batch is written, whole, once the writer comes free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_for_a_link_without_rows_above_is_written_after_privacy_mode_changes() {
+    for goes_on in [true, false] {
+        let temp = kr_ipc::testing::TempHost::create();
+        let controller = super::super::tests::daemon(&temp).await;
+        if !goes_on {
+            privacy_changes(&controller, true);
+        }
+        let stream = HeldStream::new(false);
+        let output = output(&controller, &stream);
+        let frame = batch();
+        let redecide = || true;
+        let relaying = Relaying {
+            grant: decided_now(&controller),
+            redecide: &redecide,
+        };
+        let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
+            stream.waited(1).await;
+            privacy_changes(&controller, goes_on);
+            stream.writer.add_permits(1);
+        });
+        assert_eq!(written, Written::Sent, "privacy mode goes on: {goes_on}");
+        assert_eq!(stream.reached(), vec![Reached::Whole]);
+        assert!(!stream.closed());
+        grant_left_alone(&output);
+        drop(controller);
+    }
+}
+
+/// A grant that lapses while a batch of rows above the live screen waits for the writer stops the
+/// batch as it stops any other: what ends a device's access ends its rows above, whatever the
+/// privacy generation says.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_of_rows_above_held_at_the_writer_is_not_written_once_the_grant_lapses() {
+    let temp = kr_ipc::testing::TempHost::create();
+    let controller = super::super::tests::daemon(&temp).await;
+    let stream = HeldStream::new(false);
+    let output = output(&controller, &stream);
+    let frame = batch();
+    let redecide = || true;
+    let relaying = Relaying {
+        grant: decided_for_rows_above(&controller),
+        redecide: &redecide,
+    };
+    let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
+        stream.waited(1).await;
+        lapse_the_offline_bound(&controller);
+    });
+    assert_eq!(written, Written::Undecided);
+    assert!(stream.reached().is_empty(), "nothing reached the peer");
+    grant_left_alone(&output);
+    drop(controller);
+}
+
 /// A decision bounded in time stops holding when its bound passes while the batch waits. On
 /// clocks the test moves by hand, so the bound passes only once the batch is waiting.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -387,6 +561,7 @@ async fn a_batch_held_past_its_decisions_bound_is_not_written() {
                 .checked_add(Duration::from_millis(30)),
             lapses_at_ms: None,
             under: Vec::new(),
+            privacy_generation: None,
         },
         redecide: &redecide,
     };
@@ -454,6 +629,7 @@ async fn a_batch_is_not_written_once_the_floor_passes_its_decision() {
                 until: None,
                 lapses_at_ms: Some(lapses_at_ms),
                 under: Vec::new(),
+                privacy_generation: None,
             },
             redecide: &redecide,
         };
@@ -575,6 +751,7 @@ async fn a_batch_is_not_written_once_a_floor_raised_under_the_lock_passes_its_de
                 until: None,
                 lapses_at_ms: Some(lapses_at_ms),
                 under: Vec::new(),
+                privacy_generation: None,
             },
             redecide: &redecide,
         };
@@ -672,6 +849,7 @@ async fn a_moment_the_boundary_reads_holds_for_every_later_decision() {
             until: None,
             lapses_at_ms: Some(lapses_at_ms),
             under: Vec::new(),
+            privacy_generation: None,
         },
         redecide: &redecide,
     };
@@ -772,6 +950,7 @@ async fn a_bound_the_boundary_finds_run_out_is_written_down_outside_the_poll() {
                 .and_then(crate::grants::policy::HeldBound::continuous_deadline),
             lapses_at_ms: None,
             under: Vec::new(),
+            privacy_generation: None,
         },
         redecide: &redecide,
     };
@@ -1105,6 +1284,7 @@ async fn a_relayed_batch_is_decided_again_once_its_lease_publishes_anew() {
                 until: None,
                 lapses_at_ms: None,
                 under: asked.decision.bounds(),
+                privacy_generation: None,
             },
             redecide: &redecide,
         };
