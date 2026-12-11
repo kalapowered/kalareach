@@ -79,7 +79,9 @@ fn battery_present() -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        pmset_batt().is_some_and(|text| text.contains("InternalBattery"))
+        // A probe that failed counts as a battery: the opening's line then says 'mains power only',
+        // which is true on every computer.
+        pmset_batt().is_none_or(|text| text.contains("InternalBattery"))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -118,7 +120,8 @@ fn pmset_batt() -> Option<String> {
             Ok(None) | Err(_) => {
                 // This process's own child, not collected yet. It is ended and then looked at for
                 // a short time more, never waited for without an end: a probe that does not end is
-                // left, and the computer is taken to have no battery.
+                // left, and the computer is taken to have a battery (QB17: the short look after the
+                // bound is a grace that the bound does not count).
                 let _ = child.kill();
                 let ended = Instant::now() + Duration::from_secs(1);
                 while child.try_wait().is_ok_and(|status| status.is_none())

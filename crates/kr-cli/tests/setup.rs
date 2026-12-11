@@ -20,9 +20,7 @@ use kr_cli::error::CliError;
 use kr_cli::report::Completion;
 use kr_cli::setup::course::{Course, Go};
 use kr_cli::setup::path::{self, Added, Choice, Profile, Syntax};
-use kr_cli::setup::plan::{
-    Loaded, Outcome, Plan, Record, Step, Wrote, account_later, acted, pair_later,
-};
+use kr_cli::setup::plan::{Loaded, Outcome, Plan, Record, Step, Wrote, acted, next_commands};
 use kr_cli::setup::start::{Machine, battery_in, desktop_named};
 use kr_cli::setup::steps::{Agent, Call, Environment, Host, Ran, Surface};
 use kr_cli::setup::{first_run, run_course, run_steps};
@@ -2395,7 +2393,7 @@ fn the_login_item_is_made_on_a_desktop_and_a_mac_and_left_alone_where_it_stands(
     let (outcome, pauses, calls, said) = ask(true, true, &[]);
     assert_eq!((outcome.as_str(), pauses), ("Done", 0));
     assert!(calls.contains(&Call::LoginItemInstall));
-    assert_eq!(said, ["It starts each time you sign in."]);
+    assert_eq!(said, ["Login item installed."]);
     let (outcome, pauses, calls, _) = ask(true, true, &["login"]);
     assert_eq!((outcome.as_str(), pauses), ("AlreadyDone", 0));
     assert!(!calls.contains(&Call::LoginItemInstall));
@@ -2763,12 +2761,9 @@ fn no_pairing_starts_under_yes_under_json_or_inside_a_session() {
     assert_eq!(stand.asks(), 1, "only the opening asks");
 }
 
-/// The sentence that closes a run where the account step did not sign this computer in.
-const FROM_ANOTHER_NETWORK: &str =
-    "To use your phone from another network, run `kr account sign-in`.";
-
-/// The sentence that closes a run where the first read of the sign-in could not be read.
-const SIGN_IN_NOT_KNOWN: &str = "Where the sign-in stands is not known: run `kr account show` to see why, then `kr account sign-in`.";
+/// The command that the closing's list gives for a run where the account step did not sign this
+/// computer in and the sign-in can work next.
+const SIGN_IN_COMMAND: &str = "kr account sign-in";
 
 #[test]
 fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
@@ -3114,7 +3109,10 @@ fn a_host_whose_relay_is_another_service_needs_no_account_and_its_step_is_alread
             "first read: {first}: {:?}",
             stand.said()
         );
-        assert!(account_later(&results).is_none(), "first read: {first}");
+        assert!(
+            !next_commands(&results).contains(&SIGN_IN_COMMAND),
+            "first read: {first}"
+        );
         assert!(
             matches!(outcome(&results, Step::Account), Outcome::AlreadyDone),
             "first read: {first}: {:?}",
@@ -3582,9 +3580,10 @@ fn account_runs() -> Vec<AccountRun> {
         ..Ran::default()
     };
     vec![
+        // A step that the person skipped has no entry in the list.
         (
             "skipped",
-            Closes::SignInSentence,
+            Closes::Nothing,
             skipping(&["account"]),
             Stand::new(),
             as_it_is,
@@ -3912,46 +3911,51 @@ fn closing_words_of_each_run() -> BTreeMap<String, Vec<String>> {
 }
 
 #[test]
-fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_words() {
-    // The rule that picks the sentence, from the outcomes of a run of the steps: the sentence that
-    // names the sign-in only where it can work next, the step's own first fix where it cannot.
+fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
+    // The rule that picks the command, from the outcomes of a run of the steps: the sign-in only
+    // where it can work next, `kr account show` where its state is not known, the host's restart
+    // where the host is not running and the step's own first fix where it cannot; a step that the
+    // person skipped adds none. The step's own words stay on its own line.
     let world = World::new();
     let mut own_words: BTreeMap<&str, String> = BTreeMap::new();
-    // The runs whose pairing is blocked by the same first fix: the pairing names it on a line of
-    // its own, so the closing words hold the sentence twice.
-    let mut said_by_the_pairing_too: BTreeSet<&str> = BTreeSet::new();
     for (name, closes, plan, stand, edit) in account_runs() {
         let host = world.with_everything();
         edit(&stand);
         let results = execute(&host, &plan, &stand, &mut Record::default());
-        let sentence = account_later(&results).map(|line| line.to_string());
+        let next = next_commands(&results);
+        let once = |command: &str| next.iter().filter(|one| **one == command).count();
         match closes {
             Closes::SignInSentence => {
-                assert_eq!(sentence.as_deref(), Some(FROM_ANOTHER_NETWORK), "{name}")
+                assert_eq!(once(SIGN_IN_COMMAND), 1, "{name}: {next:?}");
             }
             Closes::NotKnown => {
-                assert_eq!(sentence.as_deref(), Some(SIGN_IN_NOT_KNOWN), "{name}");
+                assert_eq!(once("kr account show"), 1, "{name}: {next:?}");
+                assert_eq!(once(SIGN_IN_COMMAND), 0, "{name}: {next:?}");
                 let unread = outcome(&results, Step::Account);
                 assert!(
                     matches!(unread, Outcome::CouldNotRead(_)),
                     "{name}: {unread:?}"
                 );
             }
-            Closes::Nothing => assert_eq!(sentence, None, "{name}"),
+            Closes::Nothing => {
+                assert_eq!(once(SIGN_IN_COMMAND), 0, "{name}: {next:?}");
+                assert_eq!(once("kr account show"), 0, "{name}: {next:?}");
+            }
             Closes::FirstFix => {
                 let blocked = outcome(&results, Step::Account);
                 assert!(
                     matches!(blocked, Outcome::Blocked(_)),
                     "{name}: {blocked:?}"
                 );
-                let words = blocked.detail().expect("words").to_string();
-                assert_eq!(sentence.as_deref(), Some(words.as_str()), "{name}");
-                assert_ne!(sentence.as_deref(), Some(FROM_ANOTHER_NETWORK), "{name}");
-                let by_pairing = pair_later(&results).map(|line| line.to_string());
-                if by_pairing.as_deref() == Some(words.as_str()) {
-                    said_by_the_pairing_too.insert(name);
-                }
-                own_words.insert(name, words);
+                assert_eq!(once(SIGN_IN_COMMAND), 0, "{name}: {next:?}");
+                // The host that does not run shares one entry with every step that waits for it;
+                // any other first fix names the status of the account.
+                let waits_for_the_host = once("kr host restart") == 1 && once("kr setup") == 1;
+                assert!(
+                    waits_for_the_host || once("kr account show") == 1,
+                    "{name}: {next:?}"
+                );
+                own_words.insert(name, blocked.detail().expect("words").to_string());
             }
         }
     }
@@ -3961,50 +3965,52 @@ fn a_skipped_declined_or_pending_account_step_adds_the_sentence_to_the_closing_w
         let words = printed
             .get(name)
             .unwrap_or_else(|| panic!("the observer ran {name}: {printed:?}"));
-        let ending = words
-            .iter()
-            .position(|line| line.contains("is ready") || line.contains("step(s)"))
-            .unwrap_or_else(|| panic!("the run {name} ended with closing words: {words:?}"));
-        // The lines after what the run came to, that say something of the account step.
-        let after = &words[ending + 1..];
-        let said_after = |text: &str| after.iter().filter(|line| *line == text).count();
+        // The closing's list stands after its heading, one command to a line.
+        let heading = words.iter().position(|line| line == "Not done yet. Run:");
+        let listed = |text: &str| {
+            heading.map_or(0, |at| {
+                words[at + 1..].iter().filter(|line| *line == text).count()
+            })
+        };
+        // The step's own words stand on its own line, once, and never in the closing.
+        let on_its_own_line = |text: &str| {
+            words
+                .iter()
+                .filter(|line| line.ends_with(text) && line.starts_with(Step::Account.title()))
+                .count()
+        };
         match closes {
             Closes::SignInSentence => {
                 assert_eq!(
-                    said_after(FROM_ANOTHER_NETWORK),
+                    listed(SIGN_IN_COMMAND),
                     1,
-                    "{name} says it once: {words:?}"
+                    "{name} lists it once: {words:?}"
                 );
             }
             Closes::NotKnown => {
                 assert_eq!(
-                    said_after(SIGN_IN_NOT_KNOWN),
+                    listed("kr account show"),
                     1,
-                    "{name} says that it is not known, once: {words:?}"
+                    "{name} lists that it is not known, once: {words:?}"
                 );
-                assert!(
-                    !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
-                    "the run {name} names the status first: {words:?}"
-                );
+                assert_eq!(listed(SIGN_IN_COMMAND), 0, "{name}: {words:?}");
             }
             Closes::Nothing => {
-                assert!(
-                    !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
-                    "the run {name} says it not: {words:?}"
-                );
+                assert_eq!(listed(SIGN_IN_COMMAND), 0, "{name}: {words:?}");
             }
             Closes::FirstFix => {
                 let own = &own_words[name];
-                let times = 1 + usize::from(said_by_the_pairing_too.contains(name));
                 assert_eq!(
-                    said_after(own),
-                    times,
-                    "{name} says its own words, and the pairing's line is its own: {words:?}"
+                    on_its_own_line(own),
+                    1,
+                    "{name} says its own words on its own line: {words:?}"
                 );
-                assert!(
-                    !words.iter().any(|line| line == FROM_ANOTHER_NETWORK),
-                    "the run {name} sends to the sign-in first: {words:?}"
+                assert_eq!(
+                    words.iter().filter(|line| *line == own).count(),
+                    0,
+                    "{name} does not repeat them in the closing: {words:?}"
                 );
+                assert_eq!(listed(SIGN_IN_COMMAND), 0, "{name}: {words:?}");
             }
         }
     }
@@ -5067,15 +5073,21 @@ fn each_step_that_changes_something_says_one_short_line() {
     let stand = Stand::new().holding("keys-directory");
     let mut record = Record::default();
     execute(&host, &skipping(&["pair"]), &stand, &mut record);
+    let said = stand.said();
+    // The search path says each file that it wrote, with the file's own name.
+    assert!(
+        said[0].starts_with("kr is on your search path in ")
+            && said[0].ends_with(". Open a new terminal to use it."),
+        "{said:?}"
+    );
     assert_eq!(
-        stand.said(),
+        said[1..],
         [
-            "kr is on your search path. Open a new terminal to use it.",
             "Your shell has the KalaReach entry.",
             "KalaReach is running.",
-            "It starts each time you sign in.",
+            "Login item installed.",
             "It starts each time this computer starts.",
-            "This computer stays awake while an agent works, on mains power only.",
+            "Set to stay awake while an agent works (mains power only).",
             "Claude Code is connected.",
             "Codex is connected. Open Codex once and trust its hooks.",
             "Sign in on the browser page that opened. Setup goes on when you are signed in.",
@@ -5464,10 +5476,12 @@ fn a_sign_in_that_stays_open_is_waited_for_ten_minutes_and_then_the_run_goes_on(
     );
     assert_eq!(stand.waited(), Duration::from_secs(600));
     assert!(stand.attached().contains(&Call::Pair), "the run goes on");
-    let closing = account_later(&results)
-        .expect("the closing line")
+    let words = outcome(&results, Step::Account)
+        .detail()
+        .expect("the step's own words")
         .to_string();
-    assert!(closing.contains("still waits for the browser"), "{closing}");
+    assert!(words.contains("still waits for the browser"), "{words}");
+    assert!(next_commands(&results).contains(&"kr account show"));
 }
 
 /// What a case of the wait's bound looks for in the run: where the wait did not end exactly at its
@@ -5522,10 +5536,12 @@ fn a_slow_read_never_runs_the_wait_past_its_bound() {
         matches!(account, Outcome::Blocked(_)) && !account.fails(),
         "{account:?}"
     );
-    let closing = account_later(&results)
-        .expect("the closing line")
+    let words = outcome(&results, Step::Account)
+        .detail()
+        .expect("the step's own words")
         .to_string();
-    assert!(closing.contains("still waits for the browser"), "{closing}");
+    assert!(words.contains("still waits for the browser"), "{words}");
+    assert!(next_commands(&results).contains(&"kr account show"));
 }
 
 #[test]
@@ -5575,10 +5591,11 @@ fn a_sign_in_that_ended_without_a_sign_in_ends_the_wait_and_the_run_goes_on() {
     ));
     assert_eq!(stand.waited(), Duration::from_secs(2));
     assert!(stand.attached().contains(&Call::Pair));
-    let lines = account_later(&results)
-        .expect("the closing line")
-        .to_string();
-    assert!(lines.contains("kr account sign-in"), "{lines}");
+    assert!(
+        next_commands(&results).contains(&SIGN_IN_COMMAND),
+        "{:?}",
+        next_commands(&results)
+    );
 }
 
 /// What setup says where a sign-in is open and it has no address for it.
@@ -6065,14 +6082,18 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
         &stand,
         &mut Record::default(),
     );
-    for step in [Step::Startup, Step::Agents] {
-        assert!(
-            matches!(outcome(&results, step), Outcome::CouldNotRead(_)),
-            "{}: {:?}",
-            step.id(),
-            outcome(&results, step)
-        );
-    }
+    // The start choice could not read the identity; the step that needs the host says that it needs
+    // one, where the host's state is not known.
+    assert!(
+        matches!(outcome(&results, Step::Startup), Outcome::CouldNotRead(_)),
+        "{:?}",
+        outcome(&results, Step::Startup)
+    );
+    assert!(
+        matches!(outcome(&results, Step::Agents), Outcome::Blocked(_)),
+        "{:?}",
+        outcome(&results, Step::Agents)
+    );
     assert!(
         !stand
             .actions()
@@ -6722,7 +6743,7 @@ fn a_left_off_step_prints_its_line_and_makes_nothing_again() {
     let said = stand.said();
     assert!(
         said.contains(
-            &"Start the host when you sign in: left off: an earlier setup made it, and it is off now. Run `kr host login-item install` to make it again"
+            &"Start the host when you sign in: left off: it was set up before and is off now. Run `kr host login-item install` to set it up again"
                 .to_owned()
         ),
         "{said:?}"
@@ -6769,32 +6790,67 @@ fn the_login_item_follows_the_words_of_its_writer_state_by_state() {
                 words.to_string().contains("kr host login-item status"),
                 "{state}: {words}"
             );
+            // The writer makes no promise about the remedy of `elsewhere`: the line names the
+            // status command alone.
+            if state == "elsewhere" {
+                assert_eq!(
+                    words.to_string(),
+                    "the recorded login item is elsewhere. Run `kr host login-item status`"
+                );
+            }
         }
     }
 }
 
 #[test]
-fn the_agents_step_with_no_host_says_that_the_host_has_not_started_and_runs_no_status() {
+fn a_step_that_needs_the_host_says_one_short_line_and_runs_no_status_where_none_runs() {
     let world = World::new();
     let host = world.with_everything();
-    let stand = Stand::new().with_identity(Environment::Absent);
+    // The same line after a skipped start with no identity, where the identity cannot be read,
+    // and after a start that failed (it is not known whether a daemon runs): the closing gives the
+    // command once, and no line names an action command.
+    let runs = [
+        (
+            "a skipped start with no identity",
+            Stand::new().with_identity(Environment::Absent),
+        ),
+        (
+            "an identity that cannot be read",
+            Stand::new().with_identity(Environment::Unreadable(Shown::said("no access"))),
+        ),
+    ];
+    for (what, stand) in runs {
+        for step in [Step::Agents, Step::Pair] {
+            let results = execute(&host, &only(&[step], false), &stand, &mut Record::default());
+            let Outcome::Blocked(words) = outcome(&results, step) else {
+                panic!("{what}: {:?}", outcome(&results, step));
+            };
+            assert_eq!(words.to_string(), "it needs a running host", "{what}");
+            assert!(
+                stand.calls().is_empty() && stand.attached().is_empty(),
+                "{what}: no device list is read, no pairing starts and no status runs: {:?}",
+                typed(&stand.calls())
+            );
+        }
+    }
+    // After a failed start both steps say the same line, and neither says that the host has not
+    // started.
+    let stand = Stand::new().failing("kr host restart");
     let results = execute(
         &host,
-        &only(&[Step::Agents], false),
+        &only(&[Step::Start, Step::Agents, Step::Pair], false),
         &stand,
         &mut Record::default(),
     );
-    let Outcome::Blocked(words) = outcome(&results, Step::Agents) else {
-        panic!("{:?}", outcome(&results, Step::Agents));
-    };
-    let words = words.to_string();
-    assert!(words.contains("the host has not started"), "{words}");
-    assert!(words.contains("kr host restart"), "{words}");
-    assert!(
-        stand.calls().is_empty(),
-        "no command runs where no host has started: {:?}",
-        typed(&stand.calls())
-    );
+    assert_eq!(outcome(&results, Step::Start).word(), "failed");
+    for step in [Step::Agents, Step::Pair] {
+        let Outcome::Blocked(words) = outcome(&results, step) else {
+            panic!("{:?}", outcome(&results, step));
+        };
+        assert_eq!(words.to_string(), "it needs a running host");
+    }
+    assert!(!stand.calls().contains(&Call::DeviceList));
+    assert!(stand.attached().is_empty());
 }
 
 #[test]
@@ -7118,6 +7174,121 @@ fn a_manager_that_was_asked_and_gave_no_answer_is_unread_and_the_key_record_that
         );
         assert!(!stand.calls().contains(&Call::StartupBoot), "{definition}");
     }
+}
+
+#[test]
+fn a_path_of_two_files_where_the_second_cannot_be_written_keeps_the_first_in_the_record() {
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    // The second file can be read and not written: each file has its own result.
+    let locked = world.home().join(".bash_profile");
+    fs::write(&locked, "").expect("a file");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).expect("a mode");
+    let mut record = Record::default();
+    let stand = Stand::new();
+    let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Failed(_)),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    let bashrc = world.home().join(".bashrc");
+    let text = fs::read_to_string(&bashrc).expect("the first file was written");
+    assert_eq!(count(&text, path::BEGIN), 1, "{text}");
+    assert!(
+        record.path_files.contains(&bashrc),
+        "the record names the file that was written: {:?}",
+        record.path_files
+    );
+    assert!(
+        !record.path_files.contains(&locked),
+        "the record names no file that was not written: {:?}",
+        record.path_files
+    );
+    let said = stand.said();
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("kr is on your search path in ")),
+        "the line says what was written: {said:?}"
+    );
+}
+
+#[test]
+fn the_record_keeps_the_files_of_other_shells_and_a_file_that_stays_off_is_said_beside_the_written()
+{
+    let world = World::new();
+    let mut host = world.with_everything();
+    host.shell = Some("bash".to_owned());
+    let bashrc = world.home().join(".bashrc");
+    let zshrc = world.zshrc();
+    // An earlier setup wrote the zsh file too, and the person took the block out of the bash file
+    // where it was made; the run is in bash with the bash profile new.
+    let mut record = record_of(&["path"]);
+    record.path_files = vec![bashrc.clone(), zshrc.clone()];
+    let stand = Stand::new();
+    let results = execute(&host, &only(&[Step::Path], false), &stand, &mut record);
+    assert!(
+        matches!(outcome(&results, Step::Path), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Path)
+    );
+    assert!(
+        record.path_files.contains(&zshrc),
+        "the file of another shell stays in the record: {:?}",
+        record.path_files
+    );
+    let text = fs::read_to_string(&bashrc).unwrap_or_default();
+    assert_eq!(
+        count(&text, path::BEGIN),
+        0,
+        "a file that stays off is not written: {text}"
+    );
+    let said = stand.said();
+    assert!(
+        said.iter()
+            .any(|line| line.contains("it was set up before and is off now")),
+        "the file that stays off is said: {said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("kr is on your search path in ")),
+        "the file that was written is said: {said:?}"
+    );
+}
+
+#[test]
+fn two_agents_with_one_done_and_one_unread_give_each_agent_its_line_and_count_as_an_act() {
+    let world = World::new();
+    let host = world.with_everything();
+    let stand = Stand::new().holding("daemon").unreadable_saying(
+        "kr skill install --agent codex --scope user",
+        "no answer from the skill status",
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Agents], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let outcome = outcome(&results, Step::Agents);
+    assert_eq!(outcome.word(), "partly done", "{outcome:?}");
+    assert!(acted(&results), "the part that was done counts as an act");
+    let said = stand.said();
+    assert!(
+        said.contains(&"Claude Code is connected.".to_owned()),
+        "{said:?}"
+    );
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("Codex: could not read. Run `kr skill status")),
+        "{said:?}"
+    );
+    assert!(
+        next_commands(&results).contains(&"kr skill status --agent codex --scope user"),
+        "{:?}",
+        next_commands(&results)
+    );
 }
 
 #[test]

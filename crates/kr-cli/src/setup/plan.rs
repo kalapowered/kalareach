@@ -8,6 +8,8 @@ use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::{Deserialize, Serialize};
 
+use super::steps::NEEDS_A_HOST;
+
 /// One step of the guided run. The steps run in the order they are listed in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -134,6 +136,10 @@ pub enum Outcome {
     LeftOff(Shown),
     /// The state could not be read, so nothing was changed. The words say what to run.
     CouldNotRead(Shown),
+    /// A part of the step was done, and another part could not be read (one agent was connected and
+    /// the other's status could not be read): the run took the step, so the record and the notice
+    /// follow it, and 'ready' does not stand. The words say what to run for the other part.
+    PartlyDone(Shown),
     /// The step could not finish yet, and says what to run later. The run still succeeds.
     Pending(Shown),
     /// The step could not finish, and something else must be put right first: the words name that
@@ -159,6 +165,7 @@ impl Outcome {
             Self::Kept => "kept",
             Self::LeftOff(_) => "left off",
             Self::CouldNotRead(_) => "could not read",
+            Self::PartlyDone(_) => "partly done",
             Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
             Self::Refused(_) => "refused",
@@ -171,6 +178,7 @@ impl Outcome {
         match self {
             Self::LeftOff(detail)
             | Self::CouldNotRead(detail)
+            | Self::PartlyDone(detail)
             | Self::Pending(detail)
             | Self::Blocked(detail)
             | Self::Failed(detail)
@@ -192,45 +200,77 @@ impl Outcome {
     }
 }
 
-/// The sentence that ends a run in which the account step did not sign this computer in. Where the
-/// sign-in can work as the next act (the step was skipped, or a sign-in did not finish) it names the sign-in. Where something else comes first (no host answers, the
-/// configuration lets the host sign in nowhere, the relay's right is missing) it is the step's own
-/// words, which name that first step.
-#[must_use]
-pub fn account_later(results: &[(Step, Outcome)]) -> Option<Shown> {
-    results.iter().find_map(|(step, outcome)| {
-        if *step != Step::Account {
-            return None;
-        }
-        match outcome {
-            Outcome::Skipped | Outcome::Pending(_) => Some(Shown::said(
-                "To use your phone from another network, run `kr account sign-in`.",
-            )),
-            Outcome::CouldNotRead(_) => Some(Shown::said(
-                "Where the sign-in stands is not known: run `kr account show` to see why, then `kr account sign-in`.",
-            )),
-            Outcome::Blocked(words) => Some(words.clone()),
-            _ => None,
-        }
-    })
+/// The commands that show what a step's read says: the ones that a step names where it could not
+/// read its state.
+const STATUS_COMMANDS: [&str; 10] = [
+    "kr shell status",
+    "kr host startup",
+    "kr host network",
+    "kr skill status --agent claude-code --scope user",
+    "kr skill status --agent codex --scope user",
+    "kr device list",
+    "kr account show",
+    "kr host power",
+    "kr host login-item status",
+    "kr host linger",
+];
+
+/// The status command that a step names after its words "Run `", where its read could not be made:
+/// every such line is made by one function of the steps (`unread`), so the words have one form.
+fn status_command_of(words: &Shown) -> Option<&'static str> {
+    let text = words.as_str();
+    let rest = text.get(text.find("Run `")? + "Run `".len()..)?;
+    let named = rest.get(..rest.find('`')?)?;
+    STATUS_COMMANDS
+        .into_iter()
+        .find(|command| *command == named)
 }
 
-/// The sentence that ends a run in which the pairing step did not pair a phone: it names the next
-/// command. Where something else comes first (the host has not started) it is the step's own words.
-#[must_use]
-pub fn pair_later(results: &[(Step, Outcome)]) -> Option<Shown> {
-    results.iter().find_map(|(step, outcome)| {
-        if *step != Step::Pair {
-            return None;
+/// What a step that is not finished leaves the person to run, in the order that it should be run: the
+/// commands of ONE entry of the closing's list. A step that the person skipped, or that found
+/// nothing to do, leaves none; a step that waits for the host leaves the host's restart and then
+/// the setup again; a step whose words say how to put it right by hand leaves none.
+fn next_of(step: Step, outcome: &Outcome) -> Vec<&'static str> {
+    let said = |commands: &[&'static str]| commands.to_vec();
+    match outcome {
+        Outcome::Blocked(words) if words.as_str() == NEEDS_A_HOST => {
+            said(&["kr host restart", "kr setup"])
         }
-        match outcome {
-            Outcome::Pending(_) | Outcome::CouldNotRead(_) => {
-                Some(Shown::said("To pair your phone, run `kr pair`."))
+        Outcome::CouldNotRead(words) | Outcome::PartlyDone(words) => {
+            let mut commands: Vec<&'static str> = status_command_of(words).into_iter().collect();
+            if step == Step::Pair {
+                commands.push("kr pair");
             }
-            Outcome::Blocked(words) => Some(words.clone()),
-            _ => None,
+            commands
         }
-    })
+        Outcome::Failed(_) if step == Step::Pair => said(&["kr pair"]),
+        Outcome::Pending(_) | Outcome::Blocked(_) => match (step, outcome) {
+            (Step::Network, _) => said(&["kr host network --join"]),
+            (Step::Login, _) => said(&["kr host login-item status"]),
+            (Step::Boot, _) => said(&["kr host startup"]),
+            (Step::Linger, _) => said(&["kr setup"]),
+            (Step::Account, Outcome::Pending(_)) => said(&["kr account sign-in"]),
+            (Step::Account, _) => said(&["kr account show"]),
+            (Step::Pair, _) => said(&["kr pair"]),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The closing's list of what to run: each unfinished step's next command, in the steps' order, a
+/// command that several steps share once.
+#[must_use]
+pub fn next_commands(results: &[(Step, Outcome)]) -> Vec<&'static str> {
+    let mut list: Vec<&'static str> = Vec::new();
+    for (step, outcome) in results {
+        for command in next_of(*step, outcome) {
+            if !list.contains(&command) {
+                list.push(command);
+            }
+        }
+    }
+    list
 }
 
 /// Whether a step of this run changed something: only then does the run keep a record. The check
@@ -238,9 +278,9 @@ pub fn pair_later(results: &[(Step, Outcome)]) -> Option<Shown> {
 /// or left pending, ran nothing.
 #[must_use]
 pub fn acted(results: &[(Step, Outcome)]) -> bool {
-    results
-        .iter()
-        .any(|(step, outcome)| *step != Step::Check && matches!(outcome, Outcome::Done))
+    results.iter().any(|(step, outcome)| {
+        *step != Step::Check && matches!(outcome, Outcome::Done | Outcome::PartlyDone(_))
+    })
 }
 
 /// Whether the run took a step: a step other than the check changed something, or failed. A step
@@ -249,7 +289,11 @@ pub fn acted(results: &[(Step, Outcome)]) -> bool {
 #[must_use]
 pub fn took_a_step(results: &[(Step, Outcome)]) -> bool {
     results.iter().any(|(step, outcome)| {
-        *step != Step::Check && matches!(outcome, Outcome::Done | Outcome::Failed(_))
+        *step != Step::Check
+            && matches!(
+                outcome,
+                Outcome::Done | Outcome::PartlyDone(_) | Outcome::Failed(_)
+            )
     })
 }
 

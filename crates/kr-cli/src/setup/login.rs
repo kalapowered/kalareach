@@ -304,9 +304,12 @@ pub(super) fn login_item(at: &Setting<'_>, go: Go) -> Outcome {
         LoginState::Outdated => words(
             "the login item is as kr wrote it, but this kr writes it differently now: `kr host login-item remove` takes it out, then `kr host login-item install` writes this one",
         ),
-        LoginState::Elsewhere => words(
-            "the login item the record names is not where this command puts it: `kr host login-item remove` takes out the recorded file, then `kr host login-item install` writes the new one",
-        ),
+        // The writer makes no promise about the remedy of this state; setup names the status
+        // command alone.
+        LoginState::Elsewhere => Outcome::Pending(shown!(
+            "the recorded login item is elsewhere. Run `{}`",
+            status
+        )),
     }
 }
 

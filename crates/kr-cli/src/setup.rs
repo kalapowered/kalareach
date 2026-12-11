@@ -370,8 +370,8 @@ fn closing_lines(results: &[(Step, Outcome)], recorded: &Recorded) {
 
 /// The lines a run ends with, in the order they are said. A run that is ready ends with the one
 /// thing to do next: type `kr` in a terminal. The sign-in and the pairing are the person's own acts
-/// and may come later, so a run that waits for only those is ready too, and says what to run for
-/// the sign-in. The last line names where the choices can be changed.
+/// and may come later, so a run that waits for only those is ready too. After the steps' lines the
+/// closing lists each unfinished step's next command once.
 fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown> {
     let refused = results
         .iter()
@@ -391,7 +391,10 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
             !matches!(step, Step::Account | Step::Pair)
                 && matches!(
                     outcome,
-                    Outcome::Pending(_) | Outcome::Blocked(_) | Outcome::CouldNotRead(_)
+                    Outcome::Pending(_)
+                        | Outcome::Blocked(_)
+                        | Outcome::CouldNotRead(_)
+                        | Outcome::PartlyDone(_)
                 )
         })
         .count();
@@ -412,21 +415,20 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
             "{} step(s) failed. Run `kr setup` again after you fix what each one says.",
             failed
         ));
-    } else if pending > 0 {
-        words.push(shown!(
-            "{} step(s) are not done yet. Each one says what to run when you can.",
-            pending
-        ));
     } else if ready {
         words.push(Shown::said(
             "KalaReach is ready. Type kr to start a session.",
         ));
     }
-    words.extend(plan::account_later(results));
-    words.extend(plan::pair_later(results));
-    words.push(Shown::said(
-        "To change a choice later, see kr setup --help.",
-    ));
+    // Each unfinished step's next command, once, in the steps' order. The sign-in and the pairing
+    // are listed here too, and do not take 'ready' away.
+    let next = plan::next_commands(results);
+    if !next.is_empty() {
+        words.push(Shown::said("Not done yet. Run:"));
+        words.extend(next.into_iter().map(Shown::said));
+    } else if pending > 0 {
+        words.push(Shown::said("Not done yet."));
+    }
     words
 }
 
@@ -1069,27 +1071,23 @@ mod closing {
             .collect()
     }
 
-    /// A run that is ready ends with the one thing to do next, then the line that says where the
-    /// choices can be changed, and says nothing of a phone, a new terminal or a finished setup.
+    /// A run that is ready ends with the one thing to do next, and says nothing of a phone, a new
+    /// terminal, a finished setup or where the choices can be changed.
     #[test]
     fn a_run_that_is_ready_ends_by_telling_the_person_to_type_kr() {
         for pair in [Outcome::Skipped, Outcome::Done] {
             let results = vec![(Step::Path, Outcome::Done), (Step::Pair, pair)];
             assert_eq!(
                 said(&results),
-                [
-                    "",
-                    "KalaReach is ready. Type kr to start a session.",
-                    "To change a choice later, see kr setup --help."
-                ]
+                ["", "KalaReach is ready. Type kr to start a session."]
             );
         }
     }
 
     /// A run whose sign-in or pairing is left for later is ready: those are the person's own acts.
-    /// The sign-in's own sentence follows the ready line.
+    /// The closing lists each next command once, after the ready line.
     #[test]
-    fn a_sign_in_that_did_not_finish_leaves_the_run_ready_and_names_the_sign_in() {
+    fn a_sign_in_that_did_not_finish_leaves_the_run_ready_and_lists_the_sign_in() {
         let results = vec![
             (Step::Check, Outcome::Done),
             (Step::Account, Outcome::Pending(Shown::said("later"))),
@@ -1100,10 +1098,32 @@ mod closing {
             [
                 "",
                 "KalaReach is ready. Type kr to start a session.",
-                "To use your phone from another network, run `kr account sign-in`.",
-                "To pair your phone, run `kr pair`.",
-                "To change a choice later, see kr setup --help."
+                "Not done yet. Run:",
+                "kr account sign-in",
+                "kr pair"
             ]
+        );
+    }
+
+    /// Steps that wait for the host share ONE entry, the host's restart and then the setup again,
+    /// and a command that several steps share stands once. A skipped step has no entry.
+    #[test]
+    fn the_steps_that_wait_for_the_host_share_one_entry_and_a_skipped_step_has_none() {
+        let waits = || Outcome::Blocked(Shown::said(super::steps::NEEDS_A_HOST));
+        let results = vec![
+            (Step::Power, waits()),
+            (Step::Agents, waits()),
+            (Step::Account, waits()),
+            (Step::Pair, Outcome::Skipped),
+        ];
+        let said = said(&results);
+        assert_eq!(
+            said[said.len() - 3..],
+            ["Not done yet. Run:", "kr host restart", "kr setup"]
+        );
+        assert!(
+            said.iter().all(|line| !line.contains("is ready")),
+            "{said:?}"
         );
     }
 
@@ -1149,9 +1169,9 @@ mod closing {
                 said.iter().all(|line| !line.contains("is ready")),
                 "{said:?}"
             );
-            assert_eq!(
-                said.last().map(String::as_str),
-                Some("To change a choice later, see kr setup --help.")
+            assert!(
+                said.iter().all(|line| !line.contains("kr setup --help")),
+                "{said:?}"
             );
         }
     }

@@ -512,24 +512,28 @@ pub(super) fn unread_further(call: &Call, why: &Unread, surface: &dyn Surface) -
 /// The one short line of a step that changed something. A step that found its work done, or had
 /// none, says nothing. The boot start, with lingering that it needs, is one line: it is said where
 /// the lingering step ends, and not before.
-fn done_line(step: Step, outcome: &Outcome, results: &[(Step, Outcome)]) -> Option<&'static str> {
+fn done_line(
+    step: Step,
+    outcome: &Outcome,
+    results: &[(Step, Outcome)],
+    battery: bool,
+) -> Option<&'static str> {
     let boot_made = results
         .iter()
         .any(|(one, came)| *one == Step::Boot && matches!(came, Outcome::Done));
     match (step, outcome) {
-        (Step::Path, Outcome::Done) => {
-            Some("kr is on your search path. Open a new terminal to use it.")
-        }
         (Step::Shell, Outcome::Done) => Some("Your shell has the KalaReach entry."),
         (Step::Start, Outcome::Done) => Some("KalaReach is running."),
-        (Step::Login, Outcome::Done) => Some("It starts each time you sign in."),
+        (Step::Login, Outcome::Done) => Some("Login item installed."),
         (Step::Linger, Outcome::Done) => Some("It starts each time this computer starts."),
         (Step::Linger, Outcome::AlreadyDone) if boot_made => {
             Some("It starts each time this computer starts.")
         }
-        (Step::Power, Outcome::Done) => {
-            Some("This computer stays awake while an agent works, on mains power only.")
+        // The opening's own two forms: a success line says what setup did.
+        (Step::Power, Outcome::Done) if battery => {
+            Some("Set to stay awake while an agent works (mains power only).")
         }
+        (Step::Power, Outcome::Done) => Some("Set to stay awake while an agent works."),
         (Step::Account, Outcome::Done) => Some("This computer is signed in."),
         _ => None,
     }
@@ -543,16 +547,13 @@ fn say_the_end_of(
     step: Step,
     outcome: &Outcome,
     results: &[(Step, Outcome)],
+    battery: bool,
 ) {
-    // A sign-in that did not finish is said once, by the line that ends the run.
-    if step == Step::Account && matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_)) {
-        return;
-    }
     // The boot start and lingering are one decision: where it left them off, the boot step said so.
     if step == Step::Linger && matches!(outcome, Outcome::LeftOff(_)) {
         return;
     }
-    if let Some(line) = done_line(step, outcome, results) {
+    if let Some(line) = done_line(step, outcome, results, battery) {
         surface.say(&Shown::said(line));
     } else if let Some(detail) = outcome.detail() {
         surface.say(&shown!(
@@ -658,7 +659,7 @@ pub fn execute(
             };
             run_step(step, &at, course.go(step), record)
         };
-        say_the_end_of(surface, step, &outcome, &results);
+        say_the_end_of(surface, step, &outcome, &results, host.machine.battery);
         record.note(step, &outcome);
         results.push((step, outcome));
     }
@@ -723,7 +724,7 @@ enum Hosting {
     /// No start in this run left the host running.
     NotStarted,
     /// The record of the host's identity could not be read.
-    Unknown(Shown),
+    Unknown,
 }
 
 fn hosting(surface: &dyn Surface, results: &[(Step, Outcome)]) -> Hosting {
@@ -736,34 +737,32 @@ fn hosting(surface: &dyn Surface, results: &[(Step, Outcome)]) -> Hosting {
         Some(Outcome::Skipped | Outcome::Declined) | None => match &surface.identity() {
             Environment::Recorded => Hosting::Runs,
             Environment::Absent => Hosting::NotStarted,
-            Environment::Unreadable(reason) => Hosting::Unknown(reason.clone()),
+            Environment::Unreadable(_) => Hosting::Unknown,
         },
         Some(_) => Hosting::NotStarted,
     }
 }
 
+/// The one short line of a step that needs the running host and has none. It is the same after a
+/// failed start (it is not known whether a daemon runs), after a skipped start with no identity, and
+/// where the host's state is not known: the closing gives the command once.
+pub(super) const NEEDS_A_HOST: &str = "it needs a running host";
+
 /// What a step that needs the running host ends as where the host does not run: it changes nothing
-/// and names the start. None where the host runs.
+/// and says so in one short line. None where the host runs.
 pub(super) fn without_the_host(at: &Setting<'_>) -> Option<Outcome> {
     match hosting(at.surface, at.results) {
         Hosting::Runs => None,
-        Hosting::NotStarted => Some(Outcome::Blocked(shown!(
-            "the host has not started. Run `{}`, then `kr setup` again",
-            Call::Restart.retry()
-        ))),
-        Hosting::Unknown(reason) => Some(Outcome::CouldNotRead(shown!(
-            "whether the host has started is not known ({}), so nothing was changed. Run `{}`, then `kr setup` again",
-            reason,
-            Call::Restart.retry()
-        ))),
+        Hosting::NotStarted | Hosting::Unknown => Some(Outcome::Blocked(Shown::said(NEEDS_A_HOST))),
     }
 }
 
-/// The words of a step that finds work that an earlier setup did, absent now: it leaves it off, and
-/// names the command that makes it again.
+/// The words of a step that finds work that the record shows as set up before, absent now: it leaves
+/// it off, and names the command that sets it up again. No sentence says who made the work or who
+/// turned it off.
 pub(super) fn left_off(command: &'static str) -> Outcome {
     Outcome::LeftOff(shown!(
-        "an earlier setup made it, and it is off now. Run `{}` to make it again",
+        "it was set up before and is off now. Run `{}` to set it up again",
         command
     ))
 }
@@ -833,10 +832,25 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
         }
     }
     let here: Vec<PathBuf> = files.iter().map(|profile| profile.file.clone()).collect();
+    // The record keeps the files of other shells: a block that the person removed there is not made
+    // again by a run that is in this shell.
+    let others: Vec<PathBuf> = at
+        .before
+        .path_files
+        .iter()
+        .filter(|file| !here.contains(file))
+        .cloned()
+        .collect();
     if missing.is_empty() {
-        record.path_files = here;
+        record.path_files = others.into_iter().chain(here).collect();
         return Outcome::AlreadyDone;
     }
+    // The files of this shell that hold the block now.
+    let holding: Vec<PathBuf> = here
+        .iter()
+        .filter(|file| !missing.iter().any(|profile| profile.file == **file))
+        .cloned()
+        .collect();
     // A file that the record names and that holds no block now was made by an earlier setup and
     // taken out since: it stays off. A file that the record does not name (the file of a shell that
     // the person changed to) is new work.
@@ -845,15 +859,36 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
     });
     if missing.is_empty() {
         return Outcome::LeftOff(shown!(
-            "an earlier setup made it, and it is off now. Put {} first on your search path yourself to make it again",
+            "it was set up before and is off now. Put {} first on your search path yourself to set it up again",
             Shown::root(&host.kr_directory)
         ));
     }
     let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
+    // Each file has its own result, and the record is brought up to date after each write: the files
+    // of other shells, the files that hold the block, the files written so far, and the files that
+    // the record names and that stay off (so that the next run leaves them off too).
+    let mut written: Vec<PathBuf> = Vec::new();
+    let keep = |record: &mut Record, written: &[PathBuf]| {
+        record.path_files = others
+            .iter()
+            .chain(&holding)
+            .chain(written)
+            .chain(&left)
+            .cloned()
+            .collect();
+    };
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory, go) {
-            Ok(path::Added::Written | path::Added::Already) => {}
+            Ok(path::Added::Written | path::Added::Already) => {
+                written.push(profile.file.clone());
+                keep(record, &written);
+                surface.say(&shown!(
+                    "kr is on your search path in {}. Open a new terminal to use it.",
+                    Shown::root(&profile.file)
+                ));
+            }
             Err(reason) => {
+                keep(record, &written);
                 surface.say(&shown!(
                     "to do it yourself, put {} on your search path",
                     Shown::root(&host.kr_directory)
@@ -862,9 +897,13 @@ fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
             }
         }
     }
-    // The files that the record names and that stay off stay named, so that the next run leaves
-    // them off too.
-    record.path_files = here.into_iter().chain(left).collect();
+    for profile in named {
+        surface.say(&shown!(
+            "{}: it was set up before and is off now. Put {} first on your search path yourself to set it up again",
+            Shown::root(&profile.file),
+            Shown::root(&host.kr_directory)
+        ));
+    }
     Outcome::Done
 }
 
@@ -1010,10 +1049,14 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         match agent_status(surface, agent) {
             Connected::Yes => continue,
             Connected::Unread(why) => {
-                // The first read that failed shows what it wrote on its errors.
-                if unread_call.is_none() {
-                    why.show(surface);
-                }
+                // Each agent has its own result: a read that failed shows what it wrote on its
+                // errors and says its own line.
+                why.show(surface);
+                surface.say(&shown!(
+                    "{}: could not read. Run `{}` to see why",
+                    agent.label(),
+                    Call::SkillStatus(agent).shows()
+                ));
                 unread_call.get_or_insert(Call::SkillStatus(agent));
                 continue;
             }
@@ -1036,8 +1079,9 @@ fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
         Outcome::Failed(reason)
     } else if let Some(call) = unread_call {
         if connected > 0 {
-            // An agent was connected above: the words never say that nothing was changed.
-            Outcome::CouldNotRead(shown!(
+            // An agent was connected above: that part counts as an act (the record and the notice
+            // follow it), and the words never say that nothing was changed.
+            Outcome::PartlyDone(shown!(
                 "what is already done is not known for every agent, so nothing further was changed. Run `{}` to see why",
                 call.shows()
             ))
