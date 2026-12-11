@@ -192,8 +192,13 @@ fn the_first_start_wrote_its_file(data: &Path) {
     .expect("the file of the first start is written");
 }
 
-/// A phone whose records stand in the folder `data`, started over them.
-fn phone_on(data: tempfile::TempDir, host: &Host) -> Phone {
+/// A phone whose records stand in the folder `data`, started over them, once the decision that its
+/// own start wakes has ended. The start's sources task tells the page where a code can be read from,
+/// and that change wakes a decision at no moment the application promises: left alone, it reads the
+/// records at whatever moment a case has reached. A case that writes the records directly (no
+/// write of the store's own calls the decision) would have them taken by it, or would number an ask
+/// against it.
+async fn phone_on(data: tempfile::TempDir, host: &Host) -> Phone {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let room: Arc<dyn CandidateRoom> = Arc::new(host.room.clone());
     let paste = StubIntake::holding("", false);
@@ -203,6 +208,7 @@ fn phone_on(data: tempfile::TempDir, host: &Host) -> Phone {
         Arc::new(NoOwner),
         Arc::clone(&paste) as Arc<dyn companion_tauri::pairing::IntakePlatform>,
     );
+    until_no_choice_is_under_way(&companion).await;
     Phone {
         companion,
         paste,
@@ -257,7 +263,7 @@ async fn a_pairing_is_taken_up_once_the_list_of_hosts_can_be_read() {
     // take the pairing up.
     let file = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&file);
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -294,7 +300,7 @@ async fn a_pairing_that_a_process_end_left_without_a_choice_is_taken_up_at_the_n
     the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &host, "Studio");
 
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     companion_tauri::hosts::take_up_now(phone.companion.app.handle()).await;
     assert_eq!(
         until_in_use(&phone.companion, TAKEN_WITHIN).await,
@@ -314,7 +320,7 @@ async fn of_two_pairings_that_were_never_taken_up_only_the_newer_is_and_the_olde
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
 
-    let phone = phone_on(data, &older);
+    let phone = phone_on(data, &older).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     // The start's own decision owes nothing, and has ended: the pairings arrive after it, so the
@@ -474,7 +480,7 @@ async fn a_use_file_that_cannot_be_understood_is_not_replaced_by_a_pairing() {
     let data = tempfile::tempdir().expect("a directory");
     let file = data.path().join("command-host");
     std::fs::write(&file, "not a host").expect("the file is written");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
@@ -584,7 +590,7 @@ async fn a_bare_host_identity_from_an_earlier_build_is_migrated_to_that_host_in_
     )
     .expect("the file of the earlier build is written");
 
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let in_use_now = companion
         .device()
@@ -619,7 +625,7 @@ async fn a_bare_host_identity_that_no_pairing_declares_is_migrated_to_none_in_us
     )
     .expect("the file of the earlier build is written");
 
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     assert_eq!(in_use(companion), None);
     assert_eq!(
@@ -644,7 +650,7 @@ async fn an_absent_file_where_hosts_are_listed_sees_every_pairing_and_takes_none
     list_without_an_application(data.path(), &older, "Older");
     list_without_an_application(data.path(), &newer, "Newer");
 
-    let phone = phone_on(data, &older);
+    let phone = phone_on(data, &older).await;
     let companion = &phone.companion;
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     until_no_choice_is_under_way(companion).await;
@@ -702,7 +708,7 @@ async fn a_file_in_the_new_shape_is_left_as_it_is() {
     let file = data.path().join("command-host");
     std::fs::write(&file, state.to_bytes()).expect("the file is written");
 
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     until_no_choice_is_under_way(&phone.companion).await;
     assert_eq!(
         std::fs::read(&file).expect("the file stands"),
@@ -725,7 +731,7 @@ async fn a_device_that_could_not_save_its_settings_refuses_a_pairing_until_it_ca
     let data = tempfile::tempdir().expect("a directory");
     let blocked = data.path().join("command-host.new");
     std::fs::create_dir(&blocked).expect("the staged file's place is taken");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     assert_eq!(companion.device().use_read(), UseRead::Absent);
 
@@ -780,7 +786,7 @@ async fn a_file_that_cannot_be_read_is_not_migrated_and_a_pairing_is_still_allow
     let data = tempfile::tempdir().expect("a directory");
     let file = data.path().join("command-host");
     std::fs::create_dir(&file).expect("a directory stands where the file is read");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     assert!(matches!(
         phone.companion.device().use_read(),
         UseRead::Unreadable(_)
@@ -809,7 +815,7 @@ async fn a_file_that_could_not_be_read_at_the_start_and_is_of_the_earlier_form_l
     list_without_an_application(data.path(), &host, "Studio");
     let file = data.path().join("command-host");
     std::fs::create_dir(&file).expect("a directory stands where the file is read");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     assert!(
         matches!(companion.device().use_read(), UseRead::Unreadable(_)),
@@ -842,7 +848,7 @@ async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_aske
     list_without_an_application(data.path(), &host, "Studio");
     let file = data.path().join("command-host");
     std::fs::create_dir(&file).expect("a directory stands where the file is kept");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     // The test application does not run the open that wakes the decision, so the open's own
@@ -1044,7 +1050,7 @@ async fn a_host_forgotten_and_paired_with_again_is_taken_up_once() {
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     let first = list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
@@ -1100,7 +1106,7 @@ async fn a_forgotten_pairing_that_comes_back_with_the_same_identities_is_owed_ag
         seen: marks_of(std::slice::from_ref(&record_a)),
     };
     std::fs::write(data.path().join("command-host"), seen_a.to_bytes()).expect("the file is made");
-    let phone = phone_on(data, &a);
+    let phone = phone_on(data, &a).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
 
@@ -1169,7 +1175,7 @@ async fn a_seen_pairing_that_the_store_removed_is_cut_by_the_next_decision_and_o
         seen: marks_of(std::slice::from_ref(&record)),
     };
     std::fs::write(data.path().join("command-host"), seen.to_bytes()).expect("the file is made");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion
@@ -1274,7 +1280,7 @@ async fn the_blocking_part_of_a_decision_outlives_the_task_that_waits_for_it_and
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     until_no_choice_is_under_way(companion).await;
@@ -1319,7 +1325,7 @@ async fn a_forget_ends_the_attempt_that_waits_for_the_host() {
         seen: marks_of(&[record_kept, record_waited_for.clone()]),
     };
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
-    let phone = phone_on(data, &kept);
+    let phone = phone_on(data, &kept).await;
     let companion = &phone.companion;
     assert_eq!(
         until_in_use(companion, TAKEN_WITHIN).await,
@@ -1425,6 +1431,8 @@ async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing
     let control = LinkControl::new();
     let phone = unpaired_phone_controlled(&waited_for, &control);
     let companion = &phone.companion;
+    // The start's own decision ends before the host is listed by a direct write.
+    until_no_choice_is_under_way(companion).await;
     companion
         .device()
         .pairing()
@@ -1493,6 +1501,8 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
     let other = Host::start(&owner).await;
     let phone = unpaired_phone(&other);
     let companion = &phone.companion;
+    // The start's own decision ends before the host is listed by a direct write.
+    until_no_choice_is_under_way(companion).await;
     companion
         .device()
         .pairing()
@@ -1604,6 +1614,8 @@ async fn a_forget_that_the_attempt_keeps_waiting_fails_and_changes_nothing() {
     let waited_for = Host::start(&owner).await;
     let phone = unpaired_phone(&waited_for);
     let companion = &phone.companion;
+    // The start's own decision ends before the host is listed by a direct write.
+    until_no_choice_is_under_way(companion).await;
     companion
         .device()
         .pairing()
@@ -1749,7 +1761,7 @@ async fn a_pairing_whose_attempt_still_stands_is_taken_once_its_file_is_cleared(
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -1808,7 +1820,7 @@ async fn a_stop_after_the_first_write_takes_nothing_in_any_decision_or_start() {
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -1847,7 +1859,7 @@ async fn a_stop_whose_write_fails_keeps_the_stopped_file_and_is_refused() {
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -1903,7 +1915,7 @@ async fn a_stop_whose_mark_is_refused_sees_the_pairing_before_it_clears_the_file
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -1940,7 +1952,7 @@ async fn a_stop_whose_mark_and_seen_write_fail_is_refused_and_goes_through_once_
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -2001,7 +2013,7 @@ async fn a_stop_over_an_attempt_that_cannot_be_read_sees_every_listed_pairing() 
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -2042,7 +2054,7 @@ async fn a_stop_whose_first_mark_is_refused_marks_the_file_again_before_its_seen
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -2088,7 +2100,7 @@ async fn a_retried_stop_flushes_the_folder_of_the_choice_file_before_it_clears_t
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -2139,7 +2151,7 @@ async fn a_decision_after_the_stop_mark_and_the_attempts_clear_takes_nothing() {
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let device = companion.device();
     let records = &device.pairing().hosts;
@@ -2192,7 +2204,7 @@ async fn before_a_stop(owner: &DeviceKeys) -> BeforeAStop {
         seen: marks_of(&[record_kept, record_other]),
     };
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
-    let phone = phone_on(data, &kept);
+    let phone = phone_on(data, &kept).await;
     assert_eq!(
         until_in_use(&phone.companion, TAKEN_WITHIN).await,
         Some(declared_by(&kept)),
@@ -2347,7 +2359,7 @@ async fn a_list_that_cannot_be_read_is_told_and_the_words_go_once_the_pairing_is
     list_without_an_application(data.path(), &host, "Studio");
     let file = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&file);
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2385,7 +2397,7 @@ async fn a_damaged_choice_file_is_told_with_the_next_step_and_a_choice_by_hand_t
     let data = tempfile::tempdir().expect("a directory");
     list_without_an_application(data.path(), &host, "Studio");
     std::fs::write(data.path().join("command-host"), "not a host").expect("the file is written");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2418,7 +2430,7 @@ async fn an_unreadable_choice_file_is_told_and_the_words_go_when_nothing_is_owed
     list_without_an_application(data.path(), &host, "Studio");
     let file = data.path().join("command-host");
     std::fs::create_dir(&file).expect("a directory stands where the file is kept");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2452,7 +2464,7 @@ async fn a_pairing_whose_choice_could_not_be_saved_is_told_by_its_host_name() {
     list_without_an_application(data.path(), &host, "Studio");
     let blocked = data.path().join("command-host.new");
     std::fs::create_dir(&blocked).expect("the staged file's place is taken");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2487,7 +2499,7 @@ async fn settings_that_could_not_be_saved_are_told_and_the_words_go_once_they_ar
     let data = tempfile::tempdir().expect("a directory");
     let blocked = data.path().join("command-host.new");
     std::fs::create_dir(&blocked).expect("the staged file's place is taken");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2516,7 +2528,7 @@ async fn a_migration_that_cannot_read_the_list_says_so_and_the_words_go_once_it_
     list_without_an_application(data.path(), &host, "Studio");
     let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&list);
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     assert_eq!(
         companion.device().use_read(),
@@ -2561,7 +2573,7 @@ async fn a_last_pairing_that_cannot_be_read_is_told_and_the_words_go_once_it_can
     list_without_an_application(data.path(), &host, "Studio");
     let attempt = data.path().join(HOSTS_DIRECTORY).join("attempt.json");
     std::fs::write(&attempt, "not an attempt").expect("the file is written");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2638,7 +2650,7 @@ async fn a_list_that_cannot_be_read_gives_no_host_to_a_command_and_the_host_retu
     };
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
     dead.stop().await;
-    let phone = phone_on(data, &live);
+    let phone = phone_on(data, &live).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     assert!(
@@ -2686,7 +2698,7 @@ async fn a_choice_that_could_not_be_read_at_the_start_is_unknown_and_no_route_is
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
     let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
     let aside = spoil_the_list(&list);
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
 
@@ -2737,7 +2749,7 @@ async fn a_damaged_choice_file_leaves_the_host_unknown_until_a_choice_by_hand() 
     let data = tempfile::tempdir().expect("a directory");
     list_without_an_application(data.path(), &host, "Studio");
     std::fs::write(data.path().join("command-host"), "not a host").expect("the file is damaged");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
 
@@ -2781,7 +2793,7 @@ async fn the_words_of_a_failed_decision_never_stand_over_a_keeper_that_tries() {
     };
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
     dead.stop().await;
-    let phone = phone_on(data, &live);
+    let phone = phone_on(data, &live).await;
     let companion = &phone.companion;
 
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
@@ -2815,7 +2827,7 @@ async fn two_decisions_asked_for_at_once_start_one_keeper() {
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     let before = state.contact_owner().stand().choice;
@@ -2856,7 +2868,7 @@ async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     let first = list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
@@ -2911,7 +2923,7 @@ async fn a_host_paired_with_again_stays_in_use_while_another_hosts_pairing_is_ow
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     let first = list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
@@ -2974,7 +2986,7 @@ async fn a_decision_that_runs_after_a_keeper_recorded_its_end_starts_the_keeper_
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     let record = list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
@@ -3019,7 +3031,7 @@ async fn a_keeper_that_is_ended_records_its_end_before_the_wake_and_a_new_keeper
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
     let record = list_without_an_application(data.path(), &host, "Studio");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     companion_tauri::hosts::take_up_now(companion.app.handle()).await;
     assert_eq!(
@@ -3183,7 +3195,7 @@ async fn a_computer_that_reaches_its_own_host_sees_a_pairing_that_arrives_and_ta
     let host = Host::start(&owner).await;
     let data = tempfile::tempdir().expect("a directory");
     the_first_start_wrote_its_file(data.path());
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     drop(state.contact_owner().choose(
@@ -3223,7 +3235,7 @@ async fn a_computer_that_reaches_its_own_host_starts_no_keeper_for_a_stored_host
         seen: marks_of(std::slice::from_ref(&record)),
     };
     std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
-    let phone = phone_on(data, &host);
+    let phone = phone_on(data, &host).await;
     let companion = &phone.companion;
     let state = companion.app.state::<companion_tauri::AppState>();
     drop(state.contact_owner().choose(
