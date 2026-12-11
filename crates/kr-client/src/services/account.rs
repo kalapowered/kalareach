@@ -3173,8 +3173,11 @@ impl SignedInAccount {
     /// # Errors
     ///
     /// Returns an error when no account is signed in, or the usage could not be read. A read
-    /// changes nothing, so a read that the transport could not tell the outcome of is the class of
-    /// a service that is not available now, never of an unknown outcome.
+    /// changes nothing, so a read of the usage that the transport could not tell the outcome of is
+    /// the class of a service that is not available now, never of an unknown outcome. The one
+    /// exception is the refresh that the read may need first: a refresh changes the grant, so a
+    /// refresh whose outcome could not be told ends the read in an unknown outcome, which is that
+    /// refresh's own error and not the usage request's.
     pub async fn usage(&self) -> Result<Option<GrantUsage>> {
         match self.read_grant()? {
             None => Err(signed_out()),
@@ -3212,7 +3215,12 @@ impl SignedInAccount {
     ///
     /// Returns an error when no account is signed in, when the read of the service's metadata
     /// failed (the error is that read's: a failure to try again, which is not an answer that the
-    /// service lists no computers), or when the list could not be read or was refused whole.
+    /// service lists no computers), or when the list could not be read or was refused whole. The
+    /// list request itself is never an unknown outcome: a read changes nothing, so one that could
+    /// not be read is the class of a service that is not available now. The one exception is the
+    /// refresh that the read may need first: a refresh changes the grant, so a refresh whose
+    /// outcome could not be told ends the read in an unknown outcome, which is that refresh's own
+    /// error and not the list request's.
     pub async fn machines(
         &self,
         service: &dyn MachineService,
