@@ -261,7 +261,13 @@ describe('what is sent to the program from a window above the live screen', () =
       void view.result.current.toProgram(TEXT)
     })
     expect(order).toEqual(['text'])
-    expect(view.result.current.backToLive()).toBeNull()
+    // An act the session's composer makes goes at once too, with no move of its own.
+    let ran = false
+    void view.result.current.atLive(() => {
+      ran = true
+      return Promise.resolve()
+    })
+    expect(ran).toBe(true)
     expect(held).toHaveLength(1)
     expect(controls.terminalViews[0]?.inputs.filter((each) => each.kind === 'text')).toHaveLength(1)
   })
