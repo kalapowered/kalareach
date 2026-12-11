@@ -2351,6 +2351,9 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     open(companion, own.session_id, None, "tour-own").expect("opens");
     open(companion, spare.session_id, None, "tour-spare").expect("opens");
     let session = shared.session_id.to_string();
+    // A question asked after the share was issued, so that the share's grant reaches it when it is
+    // named. It is no item.
+    let asked_after_the_share = shared.ask("after-the-share");
 
     // The commands the tour has called, to be held against the list of those that reach a session.
     let toured = std::cell::RefCell::new(BTreeSet::<&str>::new());
@@ -2591,15 +2594,20 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     )
     .expect_err("no answer is kept");
     assert_eq!(code(&none_kept), "INVALID_ARGUMENT", "{none_kept}");
-    // The three commands of a quiet item are reached on the share's link. The item named here does
-    // not exist: a view and a dismissal read it on the session's worker, which refuses an identifier
-    // it does not hold, and an open has no kept value for it.
+    // The three commands of a quiet item are reached on the share's link. A view and a dismissal
+    // name a real question of the shared session that is no item: only a read that reached the
+    // session's worker on the share's own link finds it, and says it is not an item. A read on any
+    // other route is refused before it finds the question and says `unreachable`, as a read of a
+    // question that is not there does, so that kind would show a wrong route. An open answers
+    // `changed` from the desk before it reads anything, so its row names no item that the tour
+    // kept and shows the command's classification only, not the route.
     let item = ActionId::new(kr_ipc::new_uuid()).to_string();
+    let plain = asked_after_the_share.question_id.to_string();
     for (command, body, kind) in [
         (
             "link_item_view",
-            json!({ "session_id": session, "question_id": item, "expected_revision": "1" }),
-            "unreachable",
+            json!({ "session_id": session, "question_id": plain, "expected_revision": "1" }),
+            "not_an_item",
         ),
         (
             "link_item_open",
@@ -2613,8 +2621,8 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
         ),
         (
             "link_item_dismiss",
-            json!({ "session_id": session, "question_id": item, "expected_revision": "1" }),
-            "unreachable",
+            json!({ "session_id": session, "question_id": plain, "expected_revision": "1" }),
+            "not_an_item",
         ),
     ] {
         let answer = about(command, body).expect("the command answers");
