@@ -28,7 +28,7 @@ use kr_protocol::attachment::{
     AttachMode, AttachmentCapability, AttachmentViewportParams, SessionAttachParams,
     SessionAttachResult, ViewportPosition,
 };
-use kr_protocol::envelope::ActionTarget;
+use kr_protocol::envelope::{ActionTarget, ControlEvent, ControlFrame};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::grant::SessionSelector;
 use kr_protocol::ids::{ActionId, SessionId};
@@ -832,7 +832,7 @@ async fn attached_and_subscribed(rig: &Rig, device: &RawDevice) {
 enum First {
     /// The link of the device was ended.
     Closed,
-    /// A frame was written to it and its link stood.
+    /// A frame of the session was written to it and its link stood.
     Frame,
     /// Neither, within [`PATIENCE`].
     Neither,
@@ -853,8 +853,19 @@ async fn drained(device: &RawDevice) {
     panic!("frames kept coming to the device");
 }
 
+/// Whether `frame` is the link's own upkeep: the keepalive and the renewed action window that the
+/// host writes to every link on a timer of its own, outside what the daemon relays. One that came
+/// before the link was ended says nothing of what the daemon relayed to it.
+fn is_upkeep(frame: &ControlFrame) -> bool {
+    matches!(
+        frame,
+        ControlFrame::Event(ControlEvent::Keepalive | ControlEvent::ActionWindowRenewed(_))
+    )
+}
+
 /// Waits, within [`PATIENCE`], for the first of two things to come to `device`: the end of its
-/// link, or a frame written to it. The caller asserts which came.
+/// link, or a frame of the session written to it, which the link's upkeep is not. The caller
+/// asserts which came.
 async fn closed_or_a_frame(device: &RawDevice) -> First {
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
@@ -865,11 +876,10 @@ async fn closed_or_a_frame(device: &RawDevice) -> First {
         if remaining.is_zero() {
             return First::Neither;
         }
-        if device
+        let heard = device
             .next_frame(remaining.min(Duration::from_millis(50)))
-            .await
-            .is_some()
-        {
+            .await;
+        if heard.is_some_and(|frame| !is_upkeep(&frame)) {
             return if device.close_reason().is_some() {
                 First::Closed
             } else {
