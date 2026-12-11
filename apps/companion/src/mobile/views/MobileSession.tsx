@@ -149,7 +149,7 @@ import { keepEnd } from '../session/keep-end'
 import { useTellTerminalGrid, useTerminalGrid } from '../session/useTerminalGrid'
 import { useServed } from '../session/use-served'
 import { useSessionView, type View } from '../session/view'
-import { focusViewTab, ViewSwitch } from '../session/ViewSwitch'
+import { focusViewTab, ViewSwitch, viewTab } from '../session/ViewSwitch'
 import '../session/session.css'
 import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch, type PressOrigin } from '../model/accessory'
@@ -290,8 +290,10 @@ export function MobileSession({
     { token: gate.token, running: gate.running, over },
     `${session.agent.instance ?? ''}|${session.agent.binding?.binding_revision ?? ''}`
   )
-  // Both reads of the visit must have answered (or waited out their bound): a conversation that was served
-  // earlier on this screen does not settle the visit before the agent's read of it has.
+  // What the opening has answered, or waited out the bound for, settles the screen: the host's answer about the
+  // conversation, and the agent's first read under this opening (or the failure of either). Both are the opening's,
+  // not each visit of the conversation's: a later visit finds them as the last read left them, and only the
+  // palette's own read of that visit (see `paletteRead`) is asked again.
   const settled = over || (served.settled && (agentRead || served.waited))
   const {
     view,
@@ -763,7 +765,8 @@ export function MobileSession({
     launch,
     inputs,
     stamp,
-    note
+    note,
+    closed: terminalClosed
   } = useTerminalView(
     port,
     sessionId,
@@ -831,7 +834,7 @@ export function MobileSession({
     latched,
     dropLeftComposition: true
   })
-  // A pane that changes by anything other than those handlers (an armed start's show, the route) is a way out too.
+  // A pane that changes by anything other than those handlers (the route) is a way out too.
   useEffect(() => {
     drop()
   }, [pane, drop])
@@ -1042,13 +1045,13 @@ export function MobileSession({
     showTerminal()
     focusViewTab(switchRef.current, 'terminal')
   }
-  // After the armed start's launch the focus goes where the person turns to the program next, as the row's
-  // press leaves it: the terminal's own keyboard.
+  // After the armed start's launch the focus goes where the person turns to the program next: the terminal's own
+  // keyboard. It moves only where it still stands on the Terminal tab (where the start's show put it) or on nothing,
+  // so a person who put it elsewhere while the start waited keeps it there; and, as the row does, it moves after the
+  // row has left, since the launch takes the row away.
+  const programFocusOwed = useRef(false)
   const focusProgram = () => {
-    switchRef.current
-      ?.closest<HTMLElement>('.m-session')
-      ?.querySelector<HTMLElement>('[data-program-keyboard]')
-      ?.focus()
+    programFocusOwed.current = true
   }
 
   // The row of agent starts in the terminal's foot, read on the terminal view's own link.
@@ -1063,22 +1066,40 @@ export function MobileSession({
     terminal: pane === 'terminal' && !viewEnded && !over,
     connected: connected === true
   })
+  useEffect(() => {
+    if (!programFocusOwed.current || chips.drawing.kind === 'row') return
+    programFocusOwed.current = false
+    const standing = document.activeElement
+    if (standing !== null && standing !== document.body && standing !== viewTab(switchRef.current, 'terminal')) return
+    switchRef.current
+      ?.closest<HTMLElement>('.m-session')
+      ?.querySelector<HTMLElement>('[data-program-keyboard]')
+      ?.focus()
+  })
   // The conversation's palette of agent starts, read on the session's own link while it is wanted. A start
   // pressed there is made by the terminal: one owner arms it, shows the terminal, takes control only where
   // the terminal view's own read says that nobody holds the input, and makes the launch on the view's link.
   const paletteWanted = pane === 'semantic' && settled && !over && !bound && liveScreen !== false
-  // Each visit of the conversation where the palette is wanted is a new one, counted while drawing so that no
-  // drawing of a visit holds the answer of an older one.
-  const [visit, setVisit] = useState({ wanted: false, number: 0 })
-  if (visit.wanted !== paletteWanted) {
-    setVisit({ wanted: paletteWanted, number: visit.number + (paletteWanted ? 1 : 0) })
+  // Each visit of the conversation where the palette is wanted is a new one, and so is each return of contact within
+  // it, counted while drawing so that no drawing of a visit holds the answer of an older one.
+  const inContact = connected === true
+  const [visit, setVisit] = useState({ wanted: false, contact: false, number: 0 })
+  if (visit.wanted !== paletteWanted || visit.contact !== inContact) {
+    const fresh = paletteWanted && (!visit.wanted || (inContact && !visit.contact))
+    setVisit({ wanted: paletteWanted, contact: inContact, number: visit.number + (fresh ? 1 : 0) })
   }
-  // What a read answers belongs to the function that made it: a new function for each visit means that no
-  // start is lit before that visit's own answer has arrived.
-  const paletteRead = useMemo(() => {
-    const read = (): ReturnType<typeof port.launchSurface> => port.launchSurface({ session_id: sessionId })
-    return Object.assign(read, { visit: visit.number })
-  }, [port, sessionId, visit.number])
+  // What a read answers belongs to the function that made it: `visit.number` makes a new function for each visit and
+  // each return of contact, so no start is lit before that read's own answer has arrived. The read first waits for the
+  // close of the terminal view, whose link may still hold the input, so no holder is read that is this device's own.
+  const paletteRead = useMemo(
+    () => async () => {
+      await terminalClosed()
+      return port.launchSurface({ session_id: sessionId })
+    },
+    // The number is not read in the function: it only makes the function new.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [port, sessionId, terminalClosed, visit.number]
+  )
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
   const start = useAgentStart({
     pane,

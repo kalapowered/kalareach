@@ -30,6 +30,11 @@ export function ViewSwitch({
  * that held it goes with the view that it was in.
  */
 export function focusViewTab(row: HTMLElement | null, view: View): void {
+  viewTab(row, view)?.focus({ preventScroll: true })
+}
+
+/** The tab of `view` in the switch's slot `row`, or null where the slot is not drawn. */
+export function viewTab(row: HTMLElement | null, view: View): HTMLElement | null {
   const tabs = row?.querySelectorAll<HTMLElement>('[role="tab"]')
-  tabs?.[OPTIONS.findIndex((option) => option.value === view)]?.focus({ preventScroll: true })
+  return tabs?.[OPTIONS.findIndex((option) => option.value === view)] ?? null
 }

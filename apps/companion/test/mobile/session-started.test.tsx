@@ -19,6 +19,8 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
+import { SURFACE_WORDS } from '../../src/model/launch'
+import { READING_WORDS } from '../../src/mobile/session/palette-rules'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
@@ -34,17 +36,50 @@ afterEach(() => {
 })
 
 /** The session screen on its own, opened as the phone's shell opens a session that names no view. */
-function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
+function OnSession({
+  sessionId,
+  connected = true
+}: {
+  readonly sessionId: string
+  readonly connected?: boolean
+}): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
       sessionId={sessionId}
       surface="ios"
       lifecycle={lifecycle}
-      connected={true}
+      connected={connected}
       onBack={() => undefined}
     />
   )
+}
+
+/**
+ * The port with its terminal views' close held until `release` is called, which ends it, or fails it where `fails`,
+ * and with the reads of the launch surface that the session's own link makes counted.
+ */
+function withHeldClose(port: HostPort, fails = false) {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const palette = { reads: 0 }
+  const held: HostPort = {
+    ...port,
+    launchSurface: (params) => {
+      palette.reads += 1
+      return port.launchSurface(params)
+    },
+    openTerminalView: async (...args) => {
+      const view = await port.openTerminalView(...args)
+      return {
+        ...view,
+        close: () => gate.then(() => (fails ? Promise.reject(new Error('The close failed.')) : view.close()))
+      }
+    }
+  }
+  return { held, palette, release: () => release() }
 }
 
 /**
@@ -98,12 +133,16 @@ async function litPalette(): Promise<HTMLElement> {
   return group
 }
 
-/** Presses the first start of the palette, as a finger does. */
-async function pressFirstStart(person: ReturnType<typeof userEvent.setup>): Promise<void> {
-  const group = await litPalette()
+/** The first start of the palette; the case fails where there is none. */
+function firstStart(group: HTMLElement): HTMLElement {
   const first = within(group).getAllByRole('button')[0]
   if (first === undefined) throw new Error('The palette has no start.')
-  await person.click(first)
+  return first
+}
+
+/** Presses the first start of the palette, as a finger does. */
+async function pressFirstStart(person: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await person.click(firstStart(await litPalette()))
 }
 
 describe('the conversation of a session with no agent', () => {
@@ -186,11 +225,11 @@ describe('the conversation of a session with no agent', () => {
     openShellSession(port, controls)
     const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
     await screen.findByText(HOLDER, {}, WAIT)
-    const first = within(group).getAllByRole('button')[0]
+    const first = firstStart(group)
     expect(first).toBeDisabled()
     await quiet(SETTLE_MS + 100)
     // A press on a dimmed start arms nothing: no take of the input and no launch were asked, and no terminal view opened.
-    if (first !== undefined) await person.click(first)
+    await person.click(first)
     await quiet()
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
@@ -215,23 +254,22 @@ describe('the conversation of a session with no agent', () => {
     const { port, controls } = fakeHost()
     openShellSession(port, controls)
     // The palette lights from a read that said that nobody held the input.
-    const group = await litPalette()
-    const first = within(group).getAllByRole('button')[0]
-    if (first === undefined) throw new Error('The palette has no start.')
-    // The computer takes the input after that read and before the press. The palette reads again only on its own
-    // visits, so the start that the old read lit is still lit: the case waits for that state and then presses it.
+    const first = firstStart(await litPalette())
+    // Every read of the surface from here on is held on its way, so the stand-in's answers come in the order that
+    // the case gives them: the computer takes the input after the palette's read and before the press, and the start
+    // that the old read lit is still lit, with no wait for it.
+    const reads = controls.hold('launchSurface')
     controls.computerHoldsInput(true)
-    await quiet()
     expect(first).toBeEnabled()
     await person.click(first)
-    // The press showed the terminal, whose own read says who holds the input: the start ended with no take and no
-    // launch, and the holder's words stand on the screen in the shell's passing card.
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     }, WAIT)
+    // The press showed the terminal; its own read is released and says who holds the input: the start ended with no
+    // take and no launch, and the holder's words stand on the screen in the shell's passing card.
+    reads.release()
     const words = await screen.findByText(HOLDER, {}, WAIT)
     expect(words.closest('.toast')).not.toBeNull()
-    await quiet(300)
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
   })
@@ -296,6 +334,141 @@ describe('the conversation of a session with no agent', () => {
     for (const start of within(group).getAllByRole('button')) expect(start).toBeDisabled()
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
+  })
+
+  it('draws_no_palette_and_no_reading_words_at_a_later_visit_until_that_visits_own_read_arrives', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    // The conversation and the agent were read at the first visit and are not asked again for the later one: only the
+    // palette's read is. It is held, and the screen draws neither the palette nor words about reading the conversation.
+    const reads = controls.hold('launchSurface')
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    expect(paneShown()).toBe('semantic')
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    expect(screen.queryByTestId('palette')).toBeNull()
+    expect(screen.queryByText(READING_WORDS)).toBeNull()
+    reads.release()
+    await litPalette()
+  })
+
+  it('lights_no_start_after_contact_returns_before_a_new_read_arrives_and_then_follows_it', async () => {
+    const { port, controls } = fakeHost()
+    const sessionId = controls.addWorkingSession()
+    const tree = (connected: boolean) => (
+      <AppProvider port={port}>
+        <OnSession sessionId={sessionId} connected={connected} />
+      </AppProvider>
+    )
+    const view = render(tree(true))
+    await litPalette()
+    view.rerender(tree(false))
+    await waitFor(() => {
+      expect(screen.getByTestId('palette-reason').textContent).toBe(SURFACE_WORDS.notInContact)
+    }, WAIT)
+    // Contact returns while the next read is held: the old reading, which said that nobody holds the input, is not
+    // drawn lit again before a read of the return has arrived.
+    const reads = controls.hold('launchSurface')
+    view.rerender(tree(true))
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    const lit = screen
+      .queryAllByRole('button', { name: /^Start / })
+      .filter((start) => !start.hasAttribute('disabled'))
+    expect(lit).toHaveLength(0)
+    reads.release()
+    await litPalette()
+  })
+
+  it('leaves_the_focus_where_the_person_put_it_while_the_start_waited_for_control', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(takes(controls)).toBe(1)
+    }, WAIT)
+    // The person moves the focus off the Terminal tab while the take is not answered; the launch does not take it back.
+    const chat = screen.getByRole('tab', { name: 'Chat' })
+    act(() => {
+      chat.focus()
+    })
+    act(() => {
+      controls.terminalViews[0]?.grantControl()
+    })
+    await waitFor(() => {
+      expect(controls.launches).toHaveLength(1)
+    }, WAIT)
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    expect(document.activeElement).toBe(chat)
+  })
+
+  it('opens_no_read_of_the_palette_while_the_terminal_views_close_is_held_and_draws_no_holder', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const { held, palette, release } = withHeldClose(port)
+    openShellSession(held, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    const before = palette.reads
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    // The view's link may still hold the input: no read of the new visit starts, and no holder is drawn.
+    await quiet(300)
+    expect(palette.reads).toBe(before)
+    expect(screen.queryByText(HOLDER)).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Start an agent' })).toBeNull()
+    release()
+    await litPalette()
+    expect(palette.reads).toBeGreaterThan(before)
+    expect(screen.queryByText(HOLDER)).toBeNull()
+  })
+
+  it('reads_the_palette_once_a_close_that_failed_has_settled', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const { held, palette, release } = withHeldClose(port, true)
+    openShellSession(held, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(controls.terminalViews).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    const before = palette.reads
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+    }, WAIT)
+    // The close fails: the failure does not hold the read back, and the screen says nothing of it.
+    release()
+    await litPalette()
+    expect(palette.reads).toBeGreaterThan(before)
+  })
+
+  it('reads_the_palette_at_once_where_no_view_stood_before_the_visit', async () => {
+    const { port, controls } = fakeHost()
+    const { held, palette } = withHeldClose(port)
+    openShellSession(held, controls)
+    await litPalette()
+    expect(controls.terminalViews).toHaveLength(0)
+    expect(palette.reads).toBeGreaterThan(0)
   })
 
   it('makes_no_launch_where_the_take_is_refused', async () => {

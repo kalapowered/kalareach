@@ -145,6 +145,12 @@ export interface TerminalViewing {
   readonly inputs: { readonly now: () => InputCounts; readonly rendered: InputCounts }
   /** How many states this opening has published, which grows with each: a screen, a move, a control change. */
   readonly stamp: number
+  /**
+   * The promise of the newest close of a view of this hook, which settles when that close ends or fails, and a
+   * settled one where no view was closed. The view's link may hold the session's input until its close ends, so a
+   * read of the launch surface on another link waits for it to know who holds the input.
+   */
+  readonly closed: () => Promise<void>
 }
 
 /** Before the person has made an input. */
@@ -288,6 +294,9 @@ export function useTerminalView(
     [typedRendered]
   )
   const opening = useRef<Opening | null>(null)
+  // The newest close of a view of this hook, kept as a promise that settles whether the close ends or fails.
+  const lastClose = useRef<Promise<void>>(Promise.resolve())
+  const closed = useCallback(() => lastClose.current, [])
   const measuring = useRef(measure)
   useEffect(() => {
     measuring.current = measure
@@ -404,7 +413,7 @@ export function useTerminalView(
       .then(
         (view) => {
           if (!current) {
-            void view.close()
+            lastClose.current = settledClose(view)
             return
           }
           open.view = view
@@ -429,7 +438,7 @@ export function useTerminalView(
       current = false
       if (opening.current === open) opening.current = null
       // A view still opening is closed when its open answers, above.
-      if (open.view !== null) void open.view.close()
+      if (open.view !== null) lastClose.current = settledClose(open.view)
       // What is kept for the next opening of this session: the place the window was last said to be
       // at, or, when the person asked for the live screen and native code has not settled it, the
       // live place. Through the opening this effect began, never through a render's: a pane
@@ -718,6 +727,15 @@ export function useTerminalView(
     unsent,
     launch,
     inputs,
-    stamp
+    stamp,
+    closed
   }
+}
+
+/** The close of `view` as a promise that settles when the close ends or fails: nothing waits on a failure. */
+function settledClose(view: TerminalView): Promise<void> {
+  return view.close().then(
+    () => undefined,
+    () => undefined
+  )
 }
