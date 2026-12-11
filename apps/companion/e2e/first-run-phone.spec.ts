@@ -8,9 +8,13 @@ import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { brokenAddress, brokenWords, overrunning } from './layout'
+import type { AccountView, ListedComputer, MachinesView } from '../src/model/account'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
+
+/** The narrowest phone: the account's computers are read there with nothing to spare. */
+const NARROWEST = { width: 320, height: 568 } as const
 
 /** What a finger needs to hit, in points on iOS and density-independent pixels on Android. */
 const TARGET = { ios: 44, android: 48 } as const
@@ -24,6 +28,91 @@ const STUDIO = {
   authority: 'answer questions',
   grant_expires_at_ms: null,
   in_contact: true
+}
+
+/** An account that is signed in and may read the list of its computers. */
+const SIGNED_IN: AccountView = {
+  state: 'signed_in',
+  email: 'sam@example.com',
+  name: null,
+  usage_readable: false,
+  machines_readable: true,
+  generation: 'grant-1',
+  mark: 'an-account-mark',
+  outcome: null
+}
+
+function listedComputer(number: number, platform: string): ListedComputer {
+  return {
+    reference: `listed-reference-${String(number)}`,
+    platform,
+    mark: `90c${String(number)}-77aa-02ee-5d13`,
+    here: false,
+    listed_at_ms: Date.UTC(2026, 11, 3, 12)
+  }
+}
+
+/** What the scripted host answers before the screen of the account's computers opens. */
+interface Scene {
+  readonly account: AccountView
+  readonly machines: MachinesView
+}
+
+/** The screens that the account's computers draw once the account is signed in, each with what it shows. */
+const ACCOUNT_STATES: readonly {
+  readonly name: string
+  readonly slug: string
+  readonly scene: Scene
+  readonly heading: string
+  readonly buttons: readonly string[]
+  readonly shows: readonly string[]
+}[] = [
+  {
+    name: 'a sign-in that cannot read the list',
+    slug: 'no-scope',
+    scene: { account: { ...SIGNED_IN, machines_readable: false }, machines: { state: 'signed_out' } },
+    heading: "Sign in again to see your account's computers.",
+    buttons: ['Sign in', 'Back', 'Sign out'],
+    shows: ['account-who']
+  },
+  {
+    name: 'a list that could not be read',
+    slug: 'could-not-read',
+    scene: { account: SIGNED_IN, machines: { state: 'could_not_read' } },
+    heading: "Could not read your account's computers.",
+    buttons: ['Try again', 'Back', 'Sign out'],
+    shows: ['account-who']
+  },
+  {
+    name: 'a service that lists no computers',
+    slug: 'not-offered',
+    scene: { account: SIGNED_IN, machines: { state: 'not_offered' } },
+    heading: 'This service does not list computers.',
+    buttons: ['Back', 'Sign out'],
+    shows: ['account-who']
+  },
+  {
+    name: 'a list with no computer in it',
+    slug: 'none-listed',
+    scene: { account: SIGNED_IN, machines: { state: 'listed', generation: 'grant-1', rows: [] } },
+    heading: 'No computers are listed yet.',
+    buttons: ['Back', 'Sign out'],
+    shows: ['none-listed-line', 'account-who']
+  }
+]
+
+/** The scripted host's answers, set before the screen of the account's computers opens. */
+async function arrange(page: Page, scene: Scene): Promise<void> {
+  await page.evaluate((arranged) => {
+    window.krTestHost?.account.setMachines(arranged.machines)
+    window.krTestHost?.account.set(arranged.account)
+  }, scene)
+}
+
+/** A control is whole on the screen and was scrolled to, as a finger reaches it. */
+async function reached(control: Locator, name: string): Promise<void> {
+  await control.scrollIntoViewIfNeeded()
+  await expect(control, `${name} is whole on the screen`).toBeInViewport({ ratio: 1 })
 }
 
 /** The ratio the system gives the page, set before it loads, as a phone that already had it opens it. */
@@ -254,6 +343,132 @@ for (const surface of ['ios', 'android'] as const) {
         await page.mouse.up()
         await expect(page.getByRole('heading', { name: 'Tell me when an agent needs me' })).toBeVisible()
         await expect(page.locator('.m-shell')).toHaveCount(0)
+      })
+
+      test.describe('at 320 by 568', () => {
+        test.beforeEach(async ({ page }) => {
+          await page.setViewportSize(NARROWEST)
+          await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
+        })
+
+        test('keeps the first screen whole with the quiet way to the account, and Back returns to it', async ({
+          page
+        }) => {
+          const see = page.getByRole('button', { name: "See your account's computers", exact: true })
+          for (const name of ['Scan code', 'Enter code']) {
+            await reached(page.getByRole('button', { name, exact: true }), name)
+          }
+          await reached(see, "See your account's computers")
+          await expectFingerTall(see, surface, "See your account's computers")
+          expect(await overrunning(page, '.first-run-page')).toEqual([])
+          await picture(page, `pair-narrow-${label}`)
+
+          await see.click()
+          const title = page.getByRole('heading', { name: "Sign in to see your account's computers." })
+          await expect(title).toBeVisible()
+          await expect(title, 'the heading takes the focus when the screen opens').toBeFocused()
+          await expect(page.locator('.m-shell')).toHaveCount(0)
+          for (const name of ['Sign in', 'Back']) {
+            const control = page.getByRole('button', { name, exact: true })
+            await reached(control, name)
+            await expectFingerTall(control, surface, name)
+          }
+          expect(await overrunning(page, '.first-run-page')).toEqual([])
+          await picture(page, `account-signed-out-${label}`)
+
+          await page.getByRole('button', { name: 'Back', exact: true }).click()
+          await expect(page.getByRole('heading', { name: 'Pair your computer' })).toBeVisible()
+          await expect(see, 'Back returns the focus to the button that opened the screen').toBeFocused()
+        })
+
+        for (const state of ACCOUNT_STATES) {
+          test(`shows ${state.name} with every line and control whole`, async ({ page }) => {
+            await arrange(page, state.scene)
+            await page.getByRole('button', { name: "See your account's computers", exact: true }).click()
+            const title = page.getByRole('heading', { name: state.heading })
+            await expect(title).toBeVisible()
+            await expect(title, 'the heading takes the focus when the screen opens').toBeFocused()
+            await expect(page.locator('.m-shell')).toHaveCount(0)
+            for (const name of state.buttons) {
+              const control = page.getByRole('button', { name, exact: true })
+              await reached(control, name)
+              await expectFingerTall(control, surface, name)
+            }
+            for (const id of state.shows) await reached(page.getByTestId(id), id)
+            expect(await overrunning(page, '.first-run-page')).toEqual([])
+            await picture(page, `account-${state.slug}-${label}`)
+          })
+        }
+
+        test('shows the listed computers, their details and the question before a removal, whole', async ({
+          page
+        }) => {
+          await arrange(page, {
+            account: SIGNED_IN,
+            machines: {
+              state: 'listed',
+              generation: 'grant-1',
+              rows: [listedComputer(1, 'macOS'), listedComputer(2, 'Windows')]
+            }
+          })
+          await page.getByRole('button', { name: "See your account's computers", exact: true }).click()
+          const title = page.getByRole('heading', { name: 'Listed in your account' })
+          await expect(title).toBeVisible()
+          await expect(title, 'the heading takes the focus when the screen opens').toBeFocused()
+          await expect(page.getByTestId('listed-card')).toHaveCount(2)
+          for (const name of ['Details of macOS', 'Details of Windows', 'Back', 'Sign out']) {
+            const control = page.getByRole('button', { name, exact: true })
+            await reached(control, name)
+            await expectFingerTall(control, surface, name)
+          }
+          await reached(page.getByTestId('listed-pair-line'), 'On that computer, run kr pair.')
+          expect(await overrunning(page, '.first-run-page')).toEqual([])
+          await picture(page, `account-listed-${label}`)
+
+          await page.getByRole('button', { name: 'Details of macOS', exact: true }).click()
+          await reached(page.getByTestId('listed-day'), 'the day it was listed')
+          const remove = page.getByTestId('remove-listed')
+          await reached(remove, 'Remove')
+          await expectFingerTall(remove, surface, 'Remove')
+          expect(await overrunning(page, '.first-run-page')).toEqual([])
+          await picture(page, `account-details-${label}`)
+
+          await remove.click()
+          for (const id of ['keep-listed', 'remove-listed-confirm']) {
+            const control = page.getByTestId(id)
+            await reached(control, id)
+            await expectFingerTall(control, surface, id)
+          }
+          expect(await overrunning(page, '.first-run-page')).toEqual([])
+          await picture(page, `account-remove-${label}`)
+          await page.getByTestId('keep-listed').click()
+          await expect(page.getByTestId('listed-card')).toHaveCount(2)
+        })
+
+        test('gives the screen to an invitation that arrives while the account shows', async ({ page }) => {
+          await arrange(page, {
+            account: SIGNED_IN,
+            machines: { state: 'listed', generation: 'grant-1', rows: [listedComputer(1, 'macOS')] }
+          })
+          await page.getByRole('button', { name: "See your account's computers", exact: true }).click()
+          await expect(page.getByRole('heading', { name: 'Listed in your account' })).toBeVisible()
+          await page.evaluate(() => {
+            window.krTestHost?.setPairing({
+              state: {
+                state: 'awaiting_approval',
+                value: 'f3c1 46fd',
+                expires_at_ms: Date.now() + 5 * 60_000,
+                rights: ['view'],
+                authority: 'answer questions',
+                grant_expires_at_ms: null
+              }
+            })
+          })
+          await expect(page.getByRole('heading', { name: 'Type this value on your computer' })).toBeVisible()
+          await expect(page.getByRole('heading', { name: 'Listed in your account' })).toHaveCount(0)
+          await expect(page.getByTestId('verification-value')).toBeVisible()
+          expect(await overrunning(page, '.first-run-page'), 'the value runs past no edge').toEqual([])
+        })
       })
     })
   }
