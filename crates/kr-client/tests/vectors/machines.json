@@ -219,6 +219,8 @@
       { "name": "an ok that is a number", "status": 200, "frame": "{\"ok\":1,\"data\":%DATA%}" },
       { "name": "an ok that is null", "status": 200, "frame": "{\"ok\":null,\"data\":%DATA%}" },
       { "name": "a success with no data", "status": 200, "frame": "{\"ok\":true}" },
+      { "name": "a success with its data member renamed", "status": 200, "frame": "{\"ok\":true,\"dat\":%DATA%}" },
+      { "name": "a refusal with its error member renamed", "status": 403, "frame": "{\"ok\":false,\"err\":{\"code\":\"FORBIDDEN\",\"message\":\"HOSTILE message\"}}" },
       { "name": "a success under another success status", "status": 201, "frame": "{\"ok\":true,\"data\":%DATA%}" },
       { "name": "a success under a redirect status", "status": 301, "frame": "{\"ok\":true,\"data\":%DATA%}" },
       { "name": "a success under a status for a missing route", "status": 404, "frame": "{\"ok\":true,\"data\":%DATA%}" },
