@@ -1213,16 +1213,29 @@
 }
 
 /*
+ * Today's declarations come first and the capped ones after them, in a rule that an engine without the container unit
+ * skips (a declaration with a variable in it is judged only when it is used, so it would not fall back to the one before
+ * it), so that such an engine draws the control as it is drawn today.
+ */
+.m-terminal .m-terminal-live > .btn {
+  font-size: 0.75rem;
+  padding-block: 8px;
+  min-block-size: var(--target);
+}
+
+/*
  * The numbers are those of `.btn`: a border of 1 px, a padding of 8 px over and under, and a line that is 1.4 times
  * a text of 0.75rem. The three steps are `min` of what the button has and what the room allows, so nothing changes
  * while the room is as tall as the button.
  */
-.m-terminal .m-terminal-live > .btn {
-  --live-text: max(0px, min(0.75rem, calc((var(--live-room) - 2px) / 1.4)));
-  font-size: var(--live-text);
-  padding-block: min(8px, max(0px, calc((var(--live-room) - 2px - 1.4 * var(--live-text)) / 2)));
-  min-block-size: min(var(--target), var(--live-room));
-  max-block-size: var(--live-room);
+@supports (height: 1cqh) {
+  .m-terminal .m-terminal-live > .btn {
+    --live-text: max(0px, min(0.75rem, calc((var(--live-room) - 2px) / 1.4)));
+    font-size: var(--live-text);
+    padding-block: min(8px, max(0px, calc((var(--live-room) - 2px - 1.4 * var(--live-text)) / 2)));
+    min-block-size: min(var(--target), var(--live-room));
+    max-block-size: var(--live-room);
+  }
 }
 
 /*
