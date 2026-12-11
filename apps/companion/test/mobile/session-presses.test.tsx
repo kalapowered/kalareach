@@ -468,6 +468,37 @@ interface Log {
 
 const logged = (): Log => ({ sent: [], stopped: [], pressed: [], dropped: [] })
 
+/** What a click can name of the pointer that made it: no pointer, the mouse, a finger, another finger, a pen. */
+const CLICK_NAMES = [
+  { label: 'no pointer', type: '', id: 0 },
+  { label: 'the mouse', type: 'mouse', id: 1 },
+  { label: 'a finger', type: 'touch', id: 2 },
+  { label: 'another finger', type: 'touch', id: 3 },
+  { label: 'a pen', type: 'pen', id: 1 }
+] as const
+
+/** The names that the press of FINGER (touch, id 1) meets: no pointer, the mouse, and the finger's own. */
+const NAMES_AT_A_RELEASE = [
+  { label: 'no pointer', type: '', id: 0 },
+  { label: 'the mouse', type: 'mouse', id: 1 },
+  { label: 'the finger itself', type: 'touch', id: 1 }
+] as const
+
+/** The two controls of the place: Send while the field holds text, Stop while it is empty. */
+const PLACES = [
+  { name: 'Send', empty: false },
+  { name: 'Stop', empty: true }
+] as const
+
+/** A click of a plain event, with detail one, that names no pointer at all. */
+const PLAIN_CLICK = (): MouseEvent => new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+
+/** What the control of the place has committed so far. */
+const committed = (log: Log, name: 'Send' | 'Stop'): string[] => (name === 'Send' ? log.sent : log.stopped)
+
+/** The presses that the screen has said were dropped, in order: a clearing of the line is no saying. */
+const said = (log: Log): Role[] => log.dropped.filter((each): each is Role => each !== null)
+
 function actionOf(id: string, run: () => void, disabled = false): SendAction {
   return { id, testId: id, disabled, run }
 }
@@ -585,6 +616,46 @@ describe("the phone's record of a press on Send or Stop", () => {
     const { log, stop } = pressedOnSendThenStop()
     fireEvent.pointerUp(stop, FINGER)
     fireEvent(stop, clickBy('', -1, 0))
+    expect(log.stopped).toEqual(['stop'])
+  })
+
+  // The click of a press is known by the order of events, never by the pointer that it names: an engine or a library
+  // may name its click in any way. The press began on Send and the place is Stop's at its release: the record says so.
+  it.each(NAMES_AT_A_RELEASE)(
+    'refuses the click of a press that began on Send and ended on Stop, whatever pointer the click names: $label',
+    ({ type, id }) => {
+      const { log, stop } = pressedOnSendThenStop()
+      fireEvent.pointerUp(stop, FINGER)
+      fireEvent(stop, clickBy(type, id))
+      expect(log.stopped).toEqual([])
+      expect(log.sent).toEqual([])
+      expect(log.dropped.at(-1)).toBe('send')
+    }
+  )
+
+  it('finds no press for a click that comes after another pointer has begun anywhere, and commits nothing', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent.pointerDown(document.body, SECOND)
+    fireEvent.click(stop, { detail: 1 })
+    expect(log.stopped).toEqual([])
+  })
+
+  it('finds no press for a click that comes after a key has begun anywhere, and commits nothing', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent.keyDown(document.body, { key: 'a' })
+    fireEvent.click(stop, { detail: 1 })
+    expect(log.stopped).toEqual([])
+  })
+
+  it('reads no pointer record for a click with detail zero: it acts by the control that stands there, and uses the record up', () => {
+    const { log, stop } = pressedOnSendThenStop()
+    fireEvent.pointerUp(stop, FINGER)
+    fireEvent.click(stop, { detail: 0 })
+    expect(log.stopped).toEqual(['stop'])
+    // The click of the same press that follows has no record left: it commits nothing.
+    fireEvent.click(stop, { detail: 1 })
     expect(log.stopped).toEqual(['stop'])
   })
 
@@ -779,18 +850,18 @@ describe("the phone's record of a press on Send or Stop", () => {
 const WEBKIT_FINGER = { ...ON, pointerId: 2 } as const
 const MOUSE_CLICK = (): MouseEvent => clickBy('mouse', 1)
 
-describe("the phone's click that an engine makes in the name of the mouse for a finger's tap", () => {
-  /** Send (field filled) or Stop (field empty) as a control that has stood past its settle time on its own clock. */
-  function stood(empty: boolean, off = false): { log: Log; view: ReturnType<typeof render> } {
-    vi.useFakeTimers({ toFake: ['performance'] })
-    const log = logged()
-    const view = render(<Bare empty={empty} log={log} sendOff={!empty && off} stopOff={empty && off} />)
-    act(() => {
-      vi.advanceTimersByTime(2000)
-    })
-    return { log, view }
-  }
+/** Send (field filled) or Stop (field empty) as a control that has stood past its settle time on its own clock. */
+function stood(empty: boolean, off = false): { log: Log; view: ReturnType<typeof render> } {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  const log = logged()
+  const view = render(<Bare empty={empty} log={log} sendOff={!empty && off} stopOff={empty && off} />)
+  act(() => {
+    vi.advanceTimersByTime(2000)
+  })
+  return { log, view }
+}
 
+describe("the phone's click that an engine makes in the name of the mouse for a finger's tap", () => {
   it('is the click of the touch press that ended on Send: it sends once, and the record goes with that click', () => {
     const { log } = stood(false)
     const send = screen.getByRole('button', { name: 'Send' })
@@ -900,6 +971,189 @@ describe("the phone's click that an engine makes in the name of the mouse for a 
     fireEvent.pointerDown(send, mouse)
     fireEvent.pointerUp(send, mouse)
     fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+  })
+})
+
+// The click of a press is known by the order of events: it is the click of the press whose end the control holds,
+// whatever pointer it names, and it uses that press up. A pointer's click with no press of its own to end commits
+// nothing, and says nothing.
+describe("the phone's click of a press, known by the order of events", () => {
+  it.each(PLACES)(
+    'is the click of the press that ended on $name, whatever pointer the click names',
+    ({ name, empty }) => {
+      const { log } = stood(empty)
+      const control = screen.getByRole('button', { name })
+      CLICK_NAMES.forEach(({ type, id }, turn) => {
+        fireEvent.pointerDown(control, WEBKIT_FINGER)
+        fireEvent.pointerUp(control, WEBKIT_FINGER)
+        fireEvent(control, clickBy(type, id))
+        expect(committed(log, name)).toHaveLength(turn + 1)
+      })
+    }
+  )
+
+  it.each(PLACES)('gives one press one click: a second click with no press between commits nothing, on $name', ({ name, empty }) => {
+    for (const { type, id } of [CLICK_NAMES[0], CLICK_NAMES[1]]) {
+      cleanup()
+      vi.useRealTimers()
+      const { log } = stood(empty)
+      const control = screen.getByRole('button', { name })
+      fireEvent.pointerDown(control, WEBKIT_FINGER)
+      fireEvent.pointerUp(control, WEBKIT_FINGER)
+      fireEvent(control, clickBy(type, id))
+      expect(committed(log, name)).toHaveLength(1)
+      fireEvent(control, clickBy(type, id))
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  })
+
+  // A press that began while the control was off writes no record, and says nothing: its click commits nothing and says
+  // nothing either, however it is named. An activation with no pointer (detail zero) is the person's own, and acts.
+  it.each(PLACES)('commits nothing, and says nothing, for a press that began while $name was off', ({ name, empty }) => {
+    for (const click of [PLAIN_CLICK, MOUSE_CLICK, () => clickBy('', 0)]) {
+      cleanup()
+      vi.useRealTimers()
+      const { log, view } = stood(empty, true)
+      fireEvent.pointerDown(screen.getByRole('button', { name }), FINGER)
+      view.rerender(<Bare empty={empty} log={log} />)
+      act(() => {
+        vi.advanceTimersByTime(SETTLE_MS + 100)
+      })
+      const control = screen.getByRole('button', { name })
+      fireEvent.pointerUp(control, FINGER)
+      fireEvent(control, click())
+      expect(committed(log, name)).toEqual([])
+      expect(said(log)).toEqual([])
+      fireEvent.click(control, { detail: 0 })
+      expect(committed(log, name)).toHaveLength(1)
+    }
+  })
+
+  it('says nothing for a press that began while Send was off and lifted with no click', () => {
+    const { log } = stood(false, true)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.pointerUp(send, FINGER)
+    expect(said(log)).toEqual([])
+  })
+
+  it('says nothing for a press that began while Stop was off and lifted on the Send that took its place', () => {
+    const { log, view } = stood(true, true)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Stop' }), FINGER)
+    // The turn ends: nothing stands behind Send, and it takes the place under the finger.
+    view.rerender(<Bare empty={false} log={log} choices={false} />)
+    fireEvent.pointerUp(screen.getByRole('button', { name: 'Send' }), FINGER)
+    expect(said(log)).toEqual([])
+  })
+
+  it('commits nothing for a press that began beside Send, though its release and its click land on Send', () => {
+    const { log } = stood(false)
+    fireEvent.pointerDown(screen.getByRole('button', MORE), FINGER)
+    fireEvent.pointerUp(screen.getByRole('button', MORE), FINGER)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 1 })
+    expect(log.sent).toEqual([])
+    expect(screen.queryByRole('dialog', MORE)).toBeNull()
+  })
+
+  it('finds no press for a click that comes after another pointer has begun, on a Send that did not change', () => {
+    const { log } = stood(false)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.pointerDown(document.body, SECOND)
+    fireEvent.click(send, { detail: 1 })
+    expect(log.sent).toEqual([])
+  })
+
+  it('finds no press for a click that comes after the click wait, though the press has ended on Stop', () => {
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+    const log = logged()
+    // Nothing stands behind Send, so the time that passes is no long press and no click is owned by one.
+    const view = render(<Bare empty={false} log={log} choices={false} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+    view.rerender(<Bare empty log={log} choices={false} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const stop = screen.getByRole('button', { name: 'Stop' })
+    fireEvent.pointerUp(stop, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(CLICK_WAIT_MS + 1)
+    })
+    fireEvent.click(stop, { detail: 1 })
+    expect(log.stopped).toEqual([])
+  })
+
+  it('commits nothing for a press that began one millisecond inside the settle time and lifted after it', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS - 1)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    expect(log.sent).toEqual([])
+    expect(log.dropped.at(-1)).toBe('send')
+  })
+
+  it('commits once for a press that began at the settle time', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    expect(log.sent).toEqual(['send'])
+  })
+
+  it('commits nothing from a press that began on Send while the place changed to Stop and back before it lifted', () => {
+    vi.useFakeTimers({ toFake: ['performance'] })
+    const log = logged()
+    const view = render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Send' }), FINGER)
+    view.rerender(<Bare empty log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    view.rerender(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(SETTLE_MS + 100)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    expect(log.sent).toEqual([])
+    expect(log.stopped).toEqual([])
+    expect(log.dropped.at(-1)).toBe('send')
+  })
+
+  it('keeps the record of the first finger whole while a second pointer lifts or is cancelled', () => {
+    const { log } = stood(false)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.pointerDown(send, SECOND)
+    fireEvent.pointerUp(send, SECOND)
+    fireEvent.pointerCancel(send, SECOND)
+    fireEvent.pointerUp(document.body, SECOND)
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
     expect(log.sent).toEqual(['send'])
   })
 })
@@ -1141,6 +1395,45 @@ describe("the phone's long press on Send", () => {
     expect(log.sent).toEqual([])
   })
 
+  it.each(NAMES_AT_A_RELEASE)(
+    'takes the first click with detail above zero after its release, whatever pointer the click names: $label',
+    ({ type, id }) => {
+      fakeClocks()
+      const log = logged()
+      render(<Bare empty={false} log={log} />)
+      act(() => {
+        vi.advanceTimersByTime(2000)
+      })
+      const send = screen.getByRole('button', { name: 'Send' })
+      holdLong(send)
+      fireEvent.pointerUp(send, ON)
+      expect(screen.getByRole('dialog', MORE)).toBeInTheDocument()
+      fireEvent(send, clickBy(type, id))
+      expect(log.sent).toEqual([])
+    }
+  )
+
+  it('lets a click with detail zero act before the click of the press, and keeps the mark for that click', () => {
+    fakeClocks()
+    const log = logged()
+    render(<Bare empty={false} log={log} />)
+    act(() => {
+      vi.advanceTimersByTime(2000)
+    })
+    const send = screen.getByRole('button', { name: 'Send' })
+    holdLong(send)
+    fireEvent.pointerUp(send, ON)
+    // A screen reader's or a switch's activation is no click of this press: it acts, and the press keeps its mark.
+    fireEvent.click(send, { detail: 0 })
+    expect(log.sent).toEqual(['send'])
+    // The press's own click comes after it, whatever it names, and is taken.
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+    // The mark is used up, and no press stands: a click with detail above zero commits nothing.
+    fireEvent(send, MOUSE_CLICK())
+    expect(log.sent).toEqual(['send'])
+  })
+
   it('ends the mark of a click that never came at the next pointer start, and a click with no press then acts', () => {
     fakeClocks()
     const log = logged()
@@ -1232,6 +1525,73 @@ describe("the phone's long press on Send", () => {
     holdLong(send)
     fireEvent.pointerUp(send, ON)
     expect(order).toEqual(['left after 2 snapshots'])
+  })
+})
+
+// The test library's mouse: a press with its own pointer (id 1, type mouse) whose click names no pointer. These cases run
+// in real time, as the library waits on timers of its own.
+describe("the phone's Send and Stop under the test library's mouse", () => {
+  it('sends once for a click on a settled Send, and interrupts once for a click on a settled Stop', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(seen.submitted).toEqual(['ls'])
+    })
+    const stop = await screen.findByTestId('composer-interrupt')
+    await settled()
+    await person.click(stop)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+  })
+
+  it('drops a click on Stop at once after Stop took the place, says so, and interrupts once after the settle time', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    await person.click(screen.getByRole('button', { name: 'Send' }))
+    const stop = await screen.findByTestId('composer-interrupt')
+    await person.click(stop)
+    await quiet()
+    expect(seen.interrupted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe(DROPPED)
+
+    await settled()
+    await person.click(stop)
+    await waitFor(() => {
+      expect(seen.interrupted).toHaveLength(1)
+    })
+  })
+
+  it('opens the sheet at the release of a long press, and sends nothing', async () => {
+    const { seen, person } = await open()
+    await person.type(screen.getByLabelText('Message this session'), 'ls')
+    const send = screen.getByRole('button', { name: 'Send' })
+    await person.pointer({ keys: '[MouseLeft>]', target: send })
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, LONG_PRESS_MS + 50))
+    })
+    await person.pointer({ keys: '[/MouseLeft]', target: send })
+    expect(await screen.findByRole('dialog', MORE)).toBeInTheDocument()
+    await quiet()
+    expect(seen.submitted).toEqual([])
+  })
+
+  it('commits nothing, and says nothing, for a press that began while Send was off and was released after Send came on', async () => {
+    const { seen, person } = await open(undefined, SESSION_BUILD)
+    const field = screen.getByLabelText('Message this session')
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send).toBeDisabled()
+    await person.pointer({ keys: '[MouseLeft>]', target: send })
+    fireEvent.change(field, { target: { value: 'ls' } })
+    await waitFor(() => {
+      expect(send).toBeEnabled()
+    })
+    await settled()
+    await person.pointer({ keys: '[/MouseLeft]', target: send })
+    await quiet()
+    expect(seen.submitted).toEqual([])
+    expect(screen.getByTestId('press-dropped').textContent).toBe('')
   })
 })
 
