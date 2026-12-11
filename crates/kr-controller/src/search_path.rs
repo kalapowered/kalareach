@@ -114,29 +114,33 @@ impl SearchPath {
     /// dropped from both.
     #[must_use]
     pub fn directories(&self) -> Vec<PathBuf> {
-        if let Some(record) = self
+        self.view_at(Instant::now()).0
+    }
+
+    /// The directories to look for programs in, as [`SearchPath::directories`] gives them, and what
+    /// the record says of itself at `now`, or `None` where none stands, both taken under one lock:
+    /// a report that arrives meanwhile cannot give the directories of one record and the facts of
+    /// another. The record's facts hold no directory.
+    #[must_use]
+    pub fn view_at(&self, now: Instant) -> (Vec<PathBuf>, Option<SearchPathRecord>) {
+        match self
             .record
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
         {
-            return record.directories.clone();
+            Some(record) => (
+                record.directories.clone(),
+                Some(SearchPathRecord {
+                    source: record.source,
+                    age_seconds: U64::new(now.saturating_duration_since(record.received).as_secs()),
+                }),
+            ),
+            None => (
+                absolute_directories(std::env::var_os("PATH").as_deref()),
+                None,
+            ),
         }
-        absolute_directories(std::env::var_os("PATH").as_deref())
-    }
-
-    /// What the record says of itself at `now`, or `None` where none stands. It holds no
-    /// directory.
-    #[must_use]
-    pub fn record_at(&self, now: Instant) -> Option<SearchPathRecord> {
-        self.record
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|record| SearchPathRecord {
-                source: record.source,
-                age_seconds: U64::new(now.saturating_duration_since(record.received).as_secs()),
-            })
     }
 
     /// Whether a record stands.
@@ -244,12 +248,39 @@ mod tests {
         let path = SearchPath::new();
         let now = Instant::now();
         assert!(!path.has_record());
-        assert_eq!(path.record_at(now), None);
+        assert_eq!(path.view_at(now).1, None);
         path.report_at(&text(&["/opt/one"]), now).expect("kept");
         let later = now + Duration::from_secs(90);
-        let record = path.record_at(later).expect("a record stands");
+        let (directories, record) = path.view_at(later);
+        let record = record.expect("a record stands");
         assert_eq!(record.age_seconds, U64::new(90));
         assert_eq!(record.source, SearchPathSource::KrCommand);
+        assert_eq!(directories, vec![PathBuf::from("/opt/one")]);
+    }
+
+    /// One view is the directories and the facts of ONE report: a second report replaces both, and
+    /// where none stands the view is the daemon's own directories and no record.
+    #[test]
+    fn a_view_holds_the_directories_and_the_facts_of_one_report() {
+        let path = SearchPath::new();
+        let now = Instant::now();
+        let (own, none) = path.view_at(now);
+        assert_eq!(none, None);
+        assert_eq!(own, path.directories());
+        path.report_at(&text(&["/opt/one"]), now).expect("kept");
+        let later = now + Duration::from_secs(10);
+        path.report_at(&text(&["/opt/two", "/opt/three"]), later)
+            .expect("kept");
+        let (directories, record) = path.view_at(later + Duration::from_secs(5));
+        assert_eq!(
+            directories,
+            vec![PathBuf::from("/opt/two"), PathBuf::from("/opt/three")]
+        );
+        assert_eq!(
+            record.expect("a record stands").age_seconds,
+            U64::new(5),
+            "the facts are those of the second report"
+        );
     }
 
     /// The daemon's own `PATH`, where no record stands, is held to the rule the record is held to:

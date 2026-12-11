@@ -243,8 +243,9 @@ pub fn offered_command(manifest: &PluginManifest) -> Option<String> {
 /// whose manifest names no program is not an agent package and is left out.
 #[must_use]
 pub fn assemble(inputs: &Inputs<'_>) -> HostAgentProgramsListResult {
-    let directories = inputs.search_path.directories();
-    let record = inputs.search_path.record_at(inputs.now);
+    // The directories and the record's facts of ONE record: a report that arrives meanwhile cannot
+    // give a look on one record the facts of another.
+    let (directories, record) = inputs.search_path.view_at(inputs.now);
     let looked = |manifest: Option<&PluginManifest>| match manifest
         .map(|manifest| look(manifest, &directories, inputs.walk))
     {
