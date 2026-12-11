@@ -998,7 +998,7 @@ test.describe('the foot under a thumb', () => {
     }
   })
 
-  test('keeps each start of the row whole inside the row after a scroll to its edge, at 320 by 568 at the largest text', async ({
+  test('keeps a start as wide as the row whole inside the row, at rest and after a scroll to its edge, at 320 by 568 at the largest text', async ({
     page
   }) => {
     await withSystemTextScale(page, LARGEST)
@@ -1006,6 +1006,36 @@ test.describe('the foot under a thumb', () => {
     const starts = page.getByTestId('launch-chips').getByRole('button')
     const count = await starts.count()
     expect(count, 'the foot draws its starts').toBeGreaterThan(0)
+    // Where a start's words wrap to the row's width the start is as wide as the row and has no room to spare. The row's
+    // peek (a least width for the start nearest its edge) once made such a start wider than the row, so the case holds
+    // that one stands here before it measures: without one it would pass for any row.
+    const asWide = await starts.evaluateAll((nodes) =>
+      nodes.filter((node) => node.getBoundingClientRect().width >= (node.parentElement?.clientWidth ?? Number.POSITIVE_INFINITY) - 0.5).length
+    )
+    expect(asWide, 'the starts that are as wide as the row').toBeGreaterThan(0)
+    // How far a start's box reaches outside the row's padding box on each side, how far its words reach outside the
+    // start's own box, and how far its content is wider than its box.
+    const reachOf = (node: Element) => {
+      const row = node.parentElement
+      const words = node.querySelector('span')
+      if (row === null || words === null) return null
+      const frame = row.getBoundingClientRect()
+      const box = node.getBoundingClientRect()
+      const text = words.getBoundingClientRect()
+      const left = frame.left + row.clientLeft
+      return {
+        before: left - box.left,
+        past: box.right - (left + row.clientWidth),
+        wordsOutside: Math.max(box.left - text.left, text.right - box.right),
+        spill: node.scrollWidth - node.clientWidth
+      }
+    }
+    const atRest = await starts.first().evaluate(reachOf)
+    expect(atRest, 'the first start has a row and words').not.toBeNull()
+    expect(atRest?.before ?? Number.NaN, 'how far the first start reaches before the row at rest').toBeLessThanOrEqual(0.5)
+    expect(atRest?.past ?? Number.NaN, 'how far the first start reaches past the row at rest').toBeLessThanOrEqual(0.5)
+    expect(atRest?.wordsOutside ?? Number.NaN, 'how far the first start’s words reach outside its box at rest').toBeLessThanOrEqual(0.5)
+    expect(atRest?.spill ?? Number.NaN, 'how far the first start’s content is wider than its box at rest').toBeLessThanOrEqual(1)
     for (let each = 0; each < count; each += 1) {
       const start = starts.nth(each)
       // One scroll, as a snap leaves the row: the start's edge at the row's edge. A start as wide as the row has no room
@@ -1030,17 +1060,12 @@ test.describe('the foot under a thumb', () => {
         return false
       }, 120)
       expect(stood, `the place of start ${String(each)} stood still within 120 frames of its scroll`).toBe(true)
-      const seen = await start.evaluate((node) => {
-        const row = node.parentElement
-        if (row === null) return null
-        const frame = row.getBoundingClientRect()
-        const box = node.getBoundingClientRect()
-        const left = frame.left + row.clientLeft
-        return { before: left - box.left, past: box.right - (left + row.clientWidth) }
-      })
-      expect(seen, `start ${String(each)} has a row`).not.toBeNull()
+      const seen = await start.evaluate(reachOf)
+      expect(seen, `start ${String(each)} has a row and words`).not.toBeNull()
       expect(seen?.before ?? Number.NaN, `how far start ${String(each)} reaches before the row's left edge`).toBeLessThanOrEqual(0.5)
       expect(seen?.past ?? Number.NaN, `how far start ${String(each)} reaches past the row's right edge`).toBeLessThanOrEqual(0.5)
+      expect(seen?.wordsOutside ?? Number.NaN, `how far the words of start ${String(each)} reach outside its box`).toBeLessThanOrEqual(0.5)
+      expect(seen?.spill ?? Number.NaN, `how far the content of start ${String(each)} is wider than its box`).toBeLessThanOrEqual(1)
     }
   })
 

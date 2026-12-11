@@ -60,7 +60,9 @@ const PEEK = 16
  * Where the controls are wider than the row, makes the row's edge cut one of them part way, so that
  * what is in sight says more follow. An edge that falls in the gap between two controls, or within
  * `PEEK` of a control's end, reads as the end of the row: the control it falls at is given room to
- * reach `PEEK` past the edge, added after its words so that the words stay where they were.
+ * reach `PEEK` past the edge, added after its words so that the words stay where they were. A control that
+ * the peek would make wider than the row's own box is given none: it fills the row, and a least width
+ * beats the cap that keeps a control inside the row.
  */
 function showThatMoreFollow(row: HTMLElement): void {
   const controls = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement)
@@ -78,6 +80,7 @@ function showThatMoreFollow(row: HTMLElement): void {
     // The edge already cuts this control part way.
     if (room <= end - PEEK) return
     const more = room + PEEK - end
+    if (control.offsetWidth + more > room) return
     control.style.minInlineSize = `${String(control.offsetWidth + more)}px`
     control.style.paddingInlineEnd = `${String(parseFloat(getComputedStyle(control).paddingInlineEnd) + more)}px`
     return
