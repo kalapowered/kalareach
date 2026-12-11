@@ -1,0 +1,128 @@
+/**
+ * The computers the account lists, on the desktop's pairing screen. The section draws with no
+ * pairing at all, says in the words for a computer that a row is not paired here, and removes a row
+ * from the account's list by its reference and nothing else. A listed row is information for the
+ * person: it hands the pairing flow nothing.
+ */
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { App } from '../src/App'
+import { AppProvider } from '../src/app/state'
+import { fakeHost, type FakeHostControls } from '../src/host/fake'
+import type { HostPort } from '../src/host/port'
+import type { AccountView, ListedComputer, MachinesView } from '../src/model/account'
+
+afterEach(() => {
+  cleanup()
+})
+
+const SIGNED_IN: AccountView = {
+  state: 'signed_in',
+  email: 'sam@example.com',
+  name: null,
+  usage_readable: true,
+  generation: 'grant-1',
+  mark: 'an-account-mark',
+  outcome: null
+}
+
+const OTHER: ListedComputer = {
+  reference: 'listed-reference-1',
+  platform: 'Linux',
+  mark: '90c1-77aa-02ee-5d13',
+  here: false,
+  listed_at_ms: new Date(new Date().getFullYear(), 11, 3, 12).getTime()
+}
+
+function listing(rows: readonly ListedComputer[]): MachinesView {
+  return { state: 'listed', generation: 'grant-1', rows }
+}
+
+function start(controls: FakeHostControls, port: HostPort): void {
+  controls.account.set(SIGNED_IN)
+  render(
+    <AppProvider port={port} initialPlace={{ view: 'pairing' }}>
+      <App />
+    </AppProvider>
+  )
+}
+
+describe('the computers the account lists, on a computer', () => {
+  it('draws a listed computer with no pairing at all, in the words for a computer', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setMachines(listing([OTHER]))
+    start(controls, port)
+    const section = await screen.findByTestId('listed-section')
+    expect(within(section).getByTestId('listed-host')).toHaveTextContent('Linux · Not paired on this computer')
+    expect(within(section).getByTestId('listed-day').textContent).toMatch(/^Listed on /)
+    expect(within(section).getByTestId('listed-pair-line').textContent).toBe('On that computer, run kr pair.')
+    // Nothing here pairs, connects or approves: the one control is Remove.
+    expect(within(section).getAllByRole('button')).toHaveLength(1)
+    expect(screen.queryByTestId('paired-hosts')).toBeNull()
+  })
+
+  it('says in one quiet line that the list could not be read', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setMachines(listing([OTHER]))
+    controls.account.failMachines()
+    start(controls, port)
+    const line = await screen.findByTestId('listed-read-failed')
+    expect(line.textContent).toBe("Could not read your account's computers.")
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+  })
+
+  it('draws nothing while no account is signed in, and reads nothing', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setMachines(listing([OTHER]))
+    render(
+      <AppProvider port={port} initialPlace={{ view: 'pairing' }}>
+        <App />
+      </AppProvider>
+    )
+    await screen.findByRole('heading', { name: 'Pair another computer' })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(controls.account.machineReads).toBe(0)
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+  })
+
+  it('asks once, then removes by the row’s reference and draws the row no more', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setMachines(listing([OTHER]))
+    const spies = (['pairingStartCode', 'pairingPaste', 'hostsUse', 'hostsForget'] as const).map((name) =>
+      vi.spyOn(port, name)
+    )
+    start(controls, port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('remove-listed'))
+    expect(await screen.findByTestId('remove-listed-ask')).toHaveTextContent(
+      "Remove from your account's list? It stays off the list until that computer signs in again. Pairings and sessions go on."
+    )
+    await user.click(screen.getByTestId('keep-listed'))
+    expect(controls.account.machineRemovals).toEqual([])
+    await user.click(screen.getByTestId('remove-listed'))
+    controls.account.setMachines(listing([]))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    expect(controls.account.machineRemovals).toEqual([OTHER.reference])
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('keeps the row and says why in one line when the remove fails', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.setMachines(listing([OTHER]))
+    controls.account.setRemoval({ state: 'failed' })
+    start(controls, port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    expect((await screen.findByTestId('remove-listed-failure')).textContent).toBe('Could not remove it.')
+    expect(screen.getByTestId('listed-host')).toBeInTheDocument()
+  })
+})

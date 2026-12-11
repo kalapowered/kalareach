@@ -431,6 +431,36 @@
   font-weight: 600;
 }
 
+/* ---- The computers the account lists ------------------------------------------------------- */
+
+/* The section arrives with a fade and no travel, which reduced motion needs no second version of;
+   a list that is still being read draws nothing, so it takes no room and leaves no gap. */
+.pl-listed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-3);
+  transition: opacity var(--state) var(--ease-out);
+}
+
+@starting-style {
+  .pl-listed {
+    opacity: 0;
+  }
+}
+
+.pl-listed:empty {
+  display: none;
+}
+
+/* A row whose remove is out dims where it stands, and stays until the answer. */
+.pl-card {
+  transition: opacity var(--state) var(--ease-out);
+}
+
+.pl-card[data-removing='true'] {
+  opacity: 0.55;
+}
+
 /* ---- A quiet row: the voice entry and the kept drafts ------------------------------------- */
 
 .pl-link {

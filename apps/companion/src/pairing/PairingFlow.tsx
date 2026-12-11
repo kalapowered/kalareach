@@ -45,6 +45,7 @@ import {
   type PairingView
 } from '../host/port'
 import type { Notifications } from '../mobile/model/push'
+import { ListedComputers } from './ListedComputers'
 import { SetupGuideAddress } from './SetupGuideAddress'
 import { usePairingStopBack } from './stopBack'
 import { VerificationValue } from './VerificationValue'
@@ -942,6 +943,13 @@ export function PairingFlow({
                   heading.current?.focus()
                 }
           }
+        />
+      ) : null}
+
+      {screen === 'entry' && device !== 'phone' ? (
+        <ListedComputers
+          pairings={view.hosts.map((host) => host.reference).join(',')}
+          onGone={() => heading.current?.focus()}
         />
       ) : null}
 

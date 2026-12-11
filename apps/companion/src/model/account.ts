@@ -123,6 +123,39 @@ export type RemovalView =
   | { readonly state: 'failed' }
   | { readonly state: 'signed_out' }
 
+/** What a row that is listed and not paired here says of the computer, for the device that reads it. */
+export function listedRowWords(platform: string, device: AccountDevice): string {
+  return `${platform} · Not paired on ${device === 'phone' ? 'this phone' : 'this computer'}`
+}
+
+/**
+ * The day a computer was listed, in the device's own calendar. The year is said only when it is not
+ * this one, so that a day is never read as a day of another year.
+ */
+export function listedOn(listedAtMs: number, nowMs: number): string {
+  const listed = new Date(listedAtMs)
+  const thisYear = listed.getFullYear() === new Date(nowMs).getFullYear()
+  const day = new Intl.DateTimeFormat(undefined, {
+    day: 'numeric',
+    month: 'long',
+    ...(thisYear ? {} : { year: 'numeric' })
+  }).format(listed)
+  return `Listed on ${day}`
+}
+
+/** The quiet row of a paired computer that the account also lists, and the section's own name. */
+export const LISTED_IN_ACCOUNT = 'Listed in your account'
+
+/** The one line for a read of the account's computers that could not be done. */
+export const LISTED_READ_FAILED = "Could not read your account's computers."
+
+/** What Remove asks before it removes a listed computer from the account's list. */
+export const LISTED_REMOVE_QUESTION =
+  "Remove from your account's list? It stays off the list until that computer signs in again. Pairings and sessions go on."
+
+/** The one line for a remove that did not go through. */
+export const LISTED_REMOVE_FAILED = 'Could not remove it.'
+
 /**
  * One managed service this application can hold a client of, and what a person can do instead of
  * it when it holds none. It explains availability and nothing else: no control waits on it.

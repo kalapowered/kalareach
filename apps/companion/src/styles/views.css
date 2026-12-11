@@ -1835,6 +1835,20 @@
   gap: var(--gap-2);
 }
 
+/* The computers the account lists: a list that is still being read takes no room, and a row whose
+   remove is out dims where it stands until the answer. */
+.pairing-listed:empty {
+  display: none;
+}
+
+.paired-hosts .divided-row {
+  transition: opacity var(--state) var(--ease-out);
+}
+
+.paired-hosts .divided-row[data-removing='true'] {
+  opacity: 0.55;
+}
+
 /* ---- The owner's confirmations -------------------------------------------------------------- */
 
 .confirmations {

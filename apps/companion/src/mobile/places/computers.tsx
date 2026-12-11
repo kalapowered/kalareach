@@ -4,8 +4,10 @@
  * A card says the computer's name, its system, its sessions and how it stands, in plain words. A tap
  * makes it the computer in use, and says that it is reaching it until that is done. What else is
  * known of it, and the way to forget it, stands one tap away behind the card's details, and
- * forgetting is asked once before anything is removed. The way to pair another computer opens the
- * pairing flow as it is.
+ * forgetting is asked once before anything is removed. The computers the account lists that this
+ * phone is not paired with stand under the cards, with no control that reaches them: a listed row
+ * is information, never a way to a computer. The way to pair another computer opens the pairing
+ * flow as it is.
  *
  * A card draws what the connection holds only where the connection is to that very computer: the
  * pairing list can name a computer in use a moment before the connection does, and for that moment
@@ -21,12 +23,16 @@ import { failureMessage, type HostRow } from '../../host/port'
 import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { Banner, Button } from '../../components/ui'
 import { HostMark } from '../../components/HostMark'
+import { RemoveListed } from '../../components/RemoveListed'
+import { useListedComputers } from '../../components/useListedComputers'
+import { LISTED_IN_ACCOUNT, listedOn } from '../../model/account'
 import { PairingFlow } from '../../pairing/PairingFlow'
 import { accountName } from '../../views/account-name'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useNotifications } from '../model/push'
 import { minimumTarget, type Surface } from '../platform'
 import { useNow, usePairedComputers } from './data'
+import { ListedSection, listedRowOf } from './listed'
 import {
   accessWords,
   computerState,
@@ -56,6 +62,14 @@ export function MobileHosts({
 }): ReactNode {
   const { port, say } = useApp()
   const computers = usePairedComputers()
+  // The account's list says which rows are paired here as it is read, so it is read again when the
+  // computers this phone is paired with change.
+  const inAccount = useListedComputers(
+    port,
+    computers === null || computers === 'unavailable'
+      ? ''
+      : computers.map((each) => each.reference).join(',')
+  )
   const notifications = useNotifications()
   const others = useOtherHosts()
   const now = useNow()
@@ -255,6 +269,7 @@ export function MobileHosts({
     const opened = open === host.reference
     const details = `computer-details-${host.reference}`
     const forget = forgets.get(host.reference)
+    const listing = listedRowOf(inAccount, host, paired)
     const body = (
       <>
         <span className="pl-tile" aria-hidden="true">
@@ -391,7 +406,24 @@ export function MobileHosts({
                   </dd>
                 </div>
               )}
+              {listing === null ? null : (
+                <div className="pl-facts-row" data-testid="host-listed">
+                  <dt>{LISTED_IN_ACCOUNT}</dt>
+                  <dd>{listedOn(listing.listed_at_ms, now)}</dd>
+                </div>
+              )}
             </dl>
+            {listing === null ? null : (
+              <RemoveListed
+                computer={listing}
+                listed={inAccount}
+                device="phone"
+                target={target}
+                onGone={() => {
+                  if (document.activeElement === document.body) place.current?.focus()
+                }}
+              />
+            )}
             {host.refusal === undefined ? null : (
               <p className="pl-fact" data-testid="host-refusal">
                 {host.refusal}
@@ -495,6 +527,13 @@ export function MobileHosts({
       <ul className="pl-cards" data-testid="computer-cards">
         {paired.map(card)}
       </ul>
+      <ListedSection
+        listed={inAccount}
+        target={target}
+        onGone={() => {
+          if (document.activeElement === document.body) place.current?.focus()
+        }}
+      />
       {useFailure === null ? null : (
         <p role="alert" className="pl-fact" data-testid="use-host-failure">
           {useFailure}

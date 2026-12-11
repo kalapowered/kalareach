@@ -1,0 +1,268 @@
+/**
+ * The computers the account lists, in the phone's computers place. A listed row is information for
+ * the person and never a way to a computer: it draws as one plain row, carries no control that
+ * pairs, connects or approves, and is removed from the account's list by its reference and nothing
+ * else. A list that was not read, or that the person may not read, draws nothing but one quiet line
+ * for a read that failed.
+ */
+
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost, type FakeHostControls } from '../../src/host/fake'
+import type { HostPort, HostRow } from '../../src/host/port'
+import type { AccountView, ListedComputer, MachinesView } from '../../src/model/account'
+import { MobileHosts } from './with-reader'
+
+afterEach(() => {
+  cleanup()
+})
+
+const STUDIO: HostRow = {
+  reference: 'studio-reference',
+  in_use: true,
+  name: 'studio',
+  mark: '3fa9-1c07-b2e4-77ab',
+  owner: true,
+  authority: 'view sessions',
+  grant_expires_at_ms: null,
+  in_contact: true
+}
+
+const SIGNED_IN: AccountView = {
+  state: 'signed_in',
+  email: 'sam@example.com',
+  name: null,
+  usage_readable: true,
+  generation: 'grant-1',
+  mark: 'an-account-mark',
+  outcome: null
+}
+
+/** The third of December of this year at noon, in this device's own calendar. */
+const THIRD_OF_DECEMBER = new Date(new Date().getFullYear(), 11, 3, 12).getTime()
+
+const OTHER: ListedComputer = {
+  reference: 'listed-reference-1',
+  platform: 'macOS',
+  mark: '90c1-77aa-02ee-5d13',
+  here: false,
+  listed_at_ms: THIRD_OF_DECEMBER
+}
+
+const OF_STUDIO: ListedComputer = {
+  reference: 'listed-reference-2',
+  platform: 'macOS',
+  mark: STUDIO.mark,
+  here: true,
+  listed_at_ms: THIRD_OF_DECEMBER
+}
+
+function listing(rows: readonly ListedComputer[], generation = 'grant-1'): MachinesView {
+  return { state: 'listed', generation, rows }
+}
+
+/** A phone signed in whose account lists `answer`, paired with the studio. */
+function signedInWith(controls: FakeHostControls, answer: MachinesView): void {
+  controls.setPairing({ hosts: [STUDIO] })
+  controls.account.set(SIGNED_IN)
+  controls.account.setMachines(answer)
+}
+
+function show(port: HostPort): void {
+  render(
+    <AppProvider port={port}>
+      <MobileHosts surface="ios" connected environmentId={null} />
+    </AppProvider>
+  )
+}
+
+describe('the computers the account lists, on a phone', () => {
+  it('draws a listed computer this phone is not paired with as one row, and no control of its own', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    show(port)
+    const section = await screen.findByTestId('listed-section')
+    const card = within(section).getByTestId('listed-card')
+    expect(card).toHaveTextContent('macOS · Not paired on this phone')
+    // The day is in the details, never in the row.
+    expect(card).not.toHaveTextContent('Listed on')
+    expect(within(section).getByTestId('listed-pair-line').textContent).toBe('On that computer, run kr pair.')
+    // The one control is the details toggle: nothing here pairs, connects or approves.
+    expect(within(section).getAllByRole('button')).toHaveLength(1)
+    expect(within(section).queryByRole('link')).toBeNull()
+    expect(section).not.toHaveTextContent('online')
+  })
+
+  it('draws no section for a row that is paired here, and gives the paired card one quiet row with Remove', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OF_STUDIO]))
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('computer-details-toggle'))
+    const row = await screen.findByTestId('host-listed')
+    expect(row).toHaveTextContent('Listed in your account')
+    expect(row).toHaveTextContent('Listed on')
+    expect(screen.getByTestId('remove-listed')).toBeInTheDocument()
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+  })
+
+  it('says the day beside Remove in the details, in this device’s own calendar', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    const day = within(await screen.findByTestId('listed-details')).getByTestId('listed-day')
+    const expected = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long' }).format(
+      THIRD_OF_DECEMBER
+    )
+    expect(day.textContent).toBe(`Listed on ${expected}`)
+    expect(screen.getByTestId('remove-listed')).toBeInTheDocument()
+  })
+
+  it('says in one quiet line that the list could not be read, and draws no row', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    controls.account.failMachines()
+    show(port)
+    const line = await screen.findByTestId('listed-read-failed')
+    expect(line.textContent).toBe("Could not read your account's computers.")
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it.each([
+    ['a sign-in that may not read the list', { state: 'no_scope' }],
+    ['a service that lists no computers', { state: 'not_offered' }],
+    ['an account that lists none', { state: 'listed', generation: 'grant-1', rows: [] }],
+    ['a list read for another sign-in', { state: 'listed', generation: 'grant-0', rows: [{ ...OTHER }] }]
+  ] as const)('draws nothing for %s', async (_name, answer) => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, answer)
+    show(port)
+    await screen.findByTestId('computer-cards')
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBeGreaterThan(0)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+    expect(screen.queryByTestId('listed-read-failed')).toBeNull()
+  })
+
+  it('reads nothing while no account is signed in', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO] })
+    show(port)
+    await screen.findByTestId('computer-cards')
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(controls.account.machineReads).toBe(0)
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+    expect(screen.queryByTestId('listed-read-failed')).toBeNull()
+  })
+})
+
+describe('removing a listed computer from the account’s list', () => {
+  /** The details of the one listed row, open. */
+  async function opened(port: HostPort): Promise<ReturnType<typeof userEvent.setup>> {
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    return user
+  }
+
+  it('asks once, and sends nothing when the person keeps it', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    const user = await opened(port)
+    await user.click(await screen.findByTestId('remove-listed'))
+    const ask = await screen.findByTestId('remove-listed-ask')
+    expect(ask).toHaveTextContent(
+      "Remove from your account's list? It stays off the list until that computer signs in again. Pairings and sessions go on."
+    )
+    await user.click(screen.getByTestId('keep-listed'))
+    expect(screen.queryByTestId('remove-listed-ask')).toBeNull()
+    expect(controls.account.machineRemovals).toEqual([])
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByTestId('remove-listed'))
+    })
+  })
+
+  it('removes by the row’s reference, dims the row until the answer, and then draws it no more', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    controls.account.holdRemoval()
+    const user = await opened(port)
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    expect(controls.account.machineRemovals).toEqual([OTHER.reference])
+    expect(screen.getByTestId('listed-card').getAttribute('data-removing')).toBe('true')
+    // The service no longer lists it by the time the answer comes.
+    controls.account.setMachines(listing([]))
+    act(() => {
+      controls.account.answerRemoval(0, { state: 'removed' })
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+  })
+
+  it('keeps the row and says why in one line when the remove fails', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    controls.account.setRemoval({ state: 'failed' })
+    const user = await opened(port)
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    const line = await screen.findByTestId('remove-listed-failure')
+    expect(line.textContent).toBe('Could not remove it.')
+    const card = screen.getByTestId('listed-card')
+    expect(card.getAttribute('data-removing')).toBeNull()
+    expect(card).toHaveTextContent('macOS · Not paired on this phone')
+  })
+
+  it('keeps the row when the call is rejected', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER]))
+    controls.account.failRemoval()
+    const user = await opened(port)
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    expect((await screen.findByTestId('remove-listed-failure')).textContent).toBe('Could not remove it.')
+    expect(screen.getByTestId('listed-card')).toBeInTheDocument()
+  })
+})
+
+describe('no listed row reaches pairing, a grant, a connection or an owner action', () => {
+  it('hands the pairing flow and the pairing members of the port nothing from a row', async () => {
+    const { port, controls } = fakeHost()
+    signedInWith(controls, listing([OTHER, OF_STUDIO]))
+    const touched: readonly (keyof HostPort)[] = [
+      'pairingStartCode',
+      'pairingPaste',
+      'pairingScan',
+      'pairingScanPhoto',
+      'pairingSetOrigin',
+      'hostsUse',
+      'hostsForget',
+      'ownerConfirmationReview',
+      'revocationRevoke'
+    ]
+    const spies = touched.map((name) => vi.spyOn(port, name as never))
+    show(port)
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('keep-listed'))
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled()
+    // The pairing flow is not open, and no attempt began.
+    expect(screen.queryByTestId('pairing-back')).toBeNull()
+    expect(controls.account.machineRemovals).toEqual([])
+  })
+})
