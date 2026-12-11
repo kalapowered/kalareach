@@ -770,10 +770,11 @@
  * of the session. The row takes what the foot and the body's least height leave, so the layout gives the stack its
  * share and what does not fit scrolls inside it. The gap under the stack is the end of its own content (session.css),
  * so the session's row gap is off while it stands and the foot carries the gap above it: a stack that gets no height
- * leaves no gap.
+ * leaves no gap. The conversation's rule for these rows is below; the output and the waiting words keep their own
+ * row for the body (`minmax(0, 1fr)`, so that the output scrolls inside it), and the stack's row stands over it.
  */
-.m-session:has(> .ms-notices > .ms-banners:not([data-count='0'])) {
-  grid-template-rows: fit-content(50%) 1fr auto;
+.m-session:is([data-pane='output'], [data-pane='waiting']):has(> .ms-notices > .ms-banners:not([data-count='0'])) {
+  grid-template-rows: fit-content(50%) minmax(0, 1fr);
 }
 
 .m-session:not([data-pane='terminal']):has(> .ms-notices > .ms-banners:not([data-count='0'])) {

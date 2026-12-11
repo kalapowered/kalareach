@@ -1131,6 +1131,49 @@ test('at the largest text on 390 by 844 Less closes the notice that stands alone
   expect((await stackOf(page)).role, 'the notice is the region again').toBe('region')
 })
 
+// A notice stands over the output pane, which holds more lines than fit: the pane keeps its row under the stack and
+// scrolls inside it, and the body does not grow past the session.
+test('a notice over the output pane leaves the pane its room, and the output scrolls inside it', async ({ page }) => {
+  await openWithNotices(page, LARGE, '100%')
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await page.getByRole('button', { name: 'More keys and options' }).click()
+  await page.getByTestId('tray-output').click()
+  const output = page.getByTestId('output-scroll')
+  await expect(output).toBeVisible()
+  // The host's own lines may be few, so the case puts lines of its own into the box that scrolls.
+  await output.evaluate((node) => {
+    for (let line = 1; line <= 200; line += 1) {
+      const row = document.createElement('p')
+      row.textContent = `Line ${String(line)} of the output.`
+      node.append(row)
+    }
+  })
+  const read = await page.evaluate(() => {
+    const session = document.querySelector<HTMLElement>('.m-session')
+    if (session === null) return null
+    const body = session.querySelector<HTMLElement>(':scope > .ms-body')
+    const stack = session.querySelector<HTMLElement>(':scope > .ms-notices > .ms-banners')
+    const scroller = document.querySelector<HTMLElement>('[data-testid="output-scroll"]')
+    if (body === null || stack === null || scroller === null) return null
+    scroller.scrollTop = scroller.scrollHeight
+    return {
+      pane: session.getAttribute('data-pane'),
+      stack: stack.getBoundingClientRect().height,
+      bodyOver: body.getBoundingClientRect().bottom - session.getBoundingClientRect().bottom,
+      scrollerOver: scroller.getBoundingClientRect().bottom - session.getBoundingClientRect().bottom,
+      lines: scroller.scrollHeight - scroller.clientHeight,
+      scrolled: scroller.scrollTop
+    }
+  })
+  expect(read, 'the session, its notices stack, its body and the output are in the page').not.toBeNull()
+  expect(read?.pane, 'the pane that the session shows').toBe('output')
+  expect(read?.stack ?? 0, 'the notice stands over the pane').toBeGreaterThan(0)
+  expect(read?.bodyOver ?? Number.POSITIVE_INFINITY, "how far the body's foot lies under the session's").toBeLessThanOrEqual(1)
+  expect(read?.scrollerOver ?? Number.POSITIVE_INFINITY, "how far the output's foot lies under the session's").toBeLessThanOrEqual(1)
+  expect(read?.lines ?? 0, 'how far the output runs past its box').toBeGreaterThan(0)
+  expect(read?.scrolled ?? 0, 'how far the output scrolled to its end').toBeGreaterThan(0)
+})
+
 /**
  * Keeps a picture of the page in the evidence folder. Where `KR_BANNER_PICTURES` is 1 it prints the
  * picture into the run's output too, as a `PNG-BEGIN` line, the picture in base64 text, and a `PNG-END`
