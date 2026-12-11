@@ -2,8 +2,10 @@
  * A finger's tap on Send and on Stop in a session's composer, and on a button that starts an agent, as a real touch
  * makes it (`page.touchscreen.tap`: a pointer of the touch kind goes down and lifts on the control, and the browser
  * sends the click). A pointer's click that no recorded press led to does nothing; a tap is a recorded press, so one
- * tap on Send sends once, one tap on Stop stops once and one tap on a start button starts one agent. Chromium and
- * WebKit, which name different pointers in the click of one tap (Chromium the finger's, WebKit the mouse's).
+ * tap on Send sends once, one tap on Stop stops once and one tap on a start button starts one agent. A second tap
+ * that lands on Stop where Send stood, inside the settle time, does nothing and says so. Chromium and WebKit, which
+ * name different pointers in the click of one tap (Chromium the finger's, WebKit the mouse's): the click is the click
+ * of its press by the order of events, whatever it names.
  */
 
 import type { Locator } from '@playwright/test'
@@ -13,6 +15,9 @@ import { expect, test, type Page } from './page-errors'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** What the screen says of a press that landed on a control that had just taken the place. */
+const DROPPED = 'That press did nothing: the button had just changed.'
 
 /** A common phone of each platform. */
 const PHONES = [
@@ -90,6 +95,30 @@ for (const phone of PHONES) {
     expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(1)
     // Send, which took Stop's place after it, was not pressed.
     expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(0)
+  })
+
+  test(`a double tap across the change of Send to Stop sends once and stops nothing, on ${phone.label}`, async ({ page }) => {
+    await openSession(page, phone)
+    const field = page.getByLabel('Message this session')
+    await field.fill('then run the linter')
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(send).toBeEnabled()
+    await tap(page, send)
+    // The host takes the text while the turn runs, the field empties, and Stop takes Send's place under the finger.
+    const stop = page.getByTestId('composer-interrupt')
+    await expect(stop).toBeVisible()
+    // The second tap of the double tap lands on Stop, which has stood there for less than the settle time.
+    await tap(page, stop)
+    await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.submissions ?? -1)).toBe(1)
+    expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(0)
+    // A tap after the settle time is a tap on Stop: the turn is stopped once, and no more stops come after it.
+    await page.waitForTimeout(SETTLE_MS + 150)
+    await tap(page, stop)
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.interrupts ?? -1)).toBe(1)
+    await page.waitForTimeout(SETTLE_MS)
+    expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(1)
+    expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(1)
   })
 
   test(`one tap of a finger on a start button starts one agent, on ${phone.label}`, async ({ page }) => {
