@@ -11,12 +11,13 @@
  * lists no computers draw nothing here.
  */
 
-import { useId, useState, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 
 import { useApp } from '../app/state'
 import { HostMark } from '../components/HostMark'
 import { listedNote, RemoveListed } from '../components/RemoveListed'
 import { useListedComputers } from '../components/useListedComputers'
+import { useNow } from '../mobile/places/data'
 import {
   LISTED_IN_ACCOUNT,
   LISTED_READ_FAILED,
@@ -38,8 +39,9 @@ export function ListedComputers({
 }): ReactNode {
   const { port } = useApp()
   const listed = useListedComputers(port, pairings)
-  // The day is a day: a screen that stays open past midnight need not move it.
-  const [now] = useState(() => Date.now())
+  // The day is drawn against the clock as it moves on, so a day of another year says its year the
+  // moment the year turns.
+  const now = useNow()
   const heading = useId()
   if (listed.loading) return <div className="pairing-listed" aria-busy="true" />
   if (listed.read?.state === 'could_not_read') {

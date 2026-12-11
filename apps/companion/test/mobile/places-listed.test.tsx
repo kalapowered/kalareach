@@ -153,6 +153,30 @@ describe('the computers the account lists, on a phone', () => {
     expect(screen.getByTestId('remove-listed')).toBeInTheDocument()
   })
 
+  it('says the year of a day of another year, and reads the year when the day is drawn', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    try {
+      const year = new Date().getFullYear()
+      // A little before the year turns: the day was this year's, so it is said without its year.
+      vi.setSystemTime(new Date(year, 11, 31, 23, 59, 50))
+      const { port, controls } = fakeHost()
+      signedInWith(controls, listing([OTHER]))
+      show(port)
+      const user = userEvent.setup()
+      await user.click(await screen.findByTestId('listed-details-toggle'))
+      const day = (options: Intl.DateTimeFormatOptions): string =>
+        `Listed on ${new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', ...options }).format(THIRD_OF_DECEMBER)}`
+      expect((await screen.findByTestId('listed-day')).textContent).toBe(day({}))
+      // The year turns while the details are open: the same day now belongs to another year.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000)
+      })
+      expect(screen.getByTestId('listed-day').textContent).toBe(day({ year: 'numeric' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('draws a listed row whose time no date can hold with no day, and the place stays', async () => {
     const { port, controls } = fakeHost()
     signedInWith(controls, listing([{ ...OTHER, listed_at_ms: ABOVE_THE_LATEST_DATE }]))
@@ -250,23 +274,44 @@ describe('removing a listed computer from the account’s list', () => {
     })
   })
 
-  it('removes by the row’s reference, dims the row until the answer, and then draws it no more', async () => {
+  it('removes by the row’s reference, dims the row until the answer, and draws it no more before the list is read again', async () => {
     const { port, controls } = fakeHost()
     signedInWith(controls, listing([OTHER]))
+    controls.account.holdMachines()
     controls.account.holdRemoval()
-    const user = await opened(port)
+    show(port)
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBeGreaterThan(0)
+    })
+    const first = controls.account.machineReads
+    act(() => {
+      for (let read = 0; read < first; read += 1) controls.account.answerMachines(read, listing([OTHER]))
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByTestId('listed-details-toggle'))
     await user.click(await screen.findByTestId('remove-listed'))
     await user.click(await screen.findByTestId('remove-listed-confirm'))
     expect(controls.account.machineRemovals).toEqual([OTHER.reference])
     expect(screen.getByTestId('listed-card').getAttribute('data-removing')).toBe('true')
-    // The service no longer lists it by the time the answer comes.
-    controls.account.setMachines(listing([]))
     act(() => {
       controls.account.answerRemoval(0, { state: 'removed' })
+    })
+    // The list is read again, and that read is held: the row is gone before it answers.
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBeGreaterThan(first)
     })
     await waitFor(() => {
       expect(screen.queryByTestId('listed-section')).toBeNull()
     })
+    act(() => {
+      for (let read = first; read < controls.account.machineReads; read += 1) {
+        controls.account.answerMachines(read, listing([]))
+      }
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('listed-section')).toBeNull()
   })
 
   it('keeps the row and says why in one line when the remove fails', async () => {
@@ -355,9 +400,21 @@ describe('no listed row reaches pairing, a grant, a connection or an owner actio
     await user.click(await screen.findByTestId('listed-details-toggle'))
     await user.click(await screen.findByTestId('remove-listed'))
     await user.click(await screen.findByTestId('keep-listed'))
+    expect(controls.account.machineRemovals).toEqual([])
+    // The confirmed Remove of an unpaired row, then a paired card's Remove, confirmed.
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('listed-section')).toBeNull()
+    })
+    await user.click(await screen.findByTestId('computer-details-toggle'))
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    await waitFor(() => {
+      expect(controls.account.machineRemovals).toEqual([OTHER.reference, OF_STUDIO.reference])
+    })
     for (const spy of spies) expect(spy).not.toHaveBeenCalled()
     // The pairing flow is not open, and no attempt began.
     expect(screen.queryByTestId('pairing-back')).toBeNull()
-    expect(controls.account.machineRemovals).toEqual([])
   })
 })

@@ -25,6 +25,7 @@ import {
   listedRowWords,
   type ListedComputer
 } from '../../model/account'
+import { useNow } from './data'
 import { ComputerGlyph } from './parts'
 
 /** The rows of the latest read, whether or not this phone is paired with them. */
@@ -130,8 +131,9 @@ function ListedCard({
   readonly onGone: () => void
 }): ReactNode {
   const [open, setOpen] = useState(false)
-  // The day is a day: a card that stays open past midnight need not move it.
-  const [now] = useState(() => Date.now())
+  // The day is drawn against the clock as it moves on, so a day of another year says its year the
+  // moment the year turns.
+  const now = useNow()
   const details = useId()
   const removal = listed.removals.get(row.reference)
   const day = listedOn(row.listed_at_ms, now)

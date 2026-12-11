@@ -58,6 +58,31 @@ describe('the day a computer was listed', () => {
   })
 })
 
+describe('the year a computer was listed in', () => {
+  it('says the year of a day of another year, and reads the year when the day is drawn', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    try {
+      const year = new Date().getFullYear()
+      // A little before the year turns: the day was this year's, so it is said without its year.
+      vi.setSystemTime(new Date(year, 11, 31, 23, 59, 50))
+      const { port, controls } = fakeHost()
+      const listedOnThird = new Date(year, 11, 3, 12)
+      controls.account.setMachines(listing([{ ...OTHER, listed_at_ms: listedOnThird.getTime() }]))
+      start(controls, port)
+      const day = (options: Intl.DateTimeFormatOptions): string =>
+        `Listed on ${new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'long', ...options }).format(listedOnThird)}`
+      expect((await screen.findByTestId('listed-day')).textContent).toBe(day({}))
+      // The year turns while the screen is open: the same day now belongs to another year.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40_000)
+      })
+      expect(screen.getByTestId('listed-day').textContent).toBe(day({ year: 'numeric' }))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 function start(controls: FakeHostControls, port: HostPort): void {
   controls.account.set(SIGNED_IN)
   render(
@@ -66,6 +91,59 @@ function start(controls: FakeHostControls, port: HostPort): void {
     </AppProvider>
   )
 }
+
+describe('a read of the account’s computers that is out when the account signs out', () => {
+  it('draws nothing of its late answer, for the account that signed out or for another that signed in', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.holdMachines()
+    start(controls, port)
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(1)
+    })
+    act(() => {
+      controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
+    })
+    act(() => {
+      controls.account.answerMachines(0, listing([OTHER]))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+  })
+
+  it('draws nothing of its late answer for another sign-in that began after it', async () => {
+    const { port, controls } = fakeHost()
+    controls.account.holdMachines()
+    start(controls, port)
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(1)
+    })
+    act(() => {
+      controls.account.set({ state: 'signed_out', outcome: 'signed_out' })
+    })
+    act(() => {
+      controls.account.set({ ...SIGNED_IN, generation: 'grant-2' })
+    })
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(2)
+    })
+    // The first sign-in's read answers while the second's is out: its rows are not shown for it.
+    act(() => {
+      controls.account.answerMachines(0, listing([OTHER]))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('listed-section')).toBeNull()
+    const later: ListedComputer = { ...OTHER, reference: 'listed-reference-2', platform: 'Windows' }
+    act(() => {
+      controls.account.answerMachines(1, { state: 'listed', generation: 'grant-2', rows: [later] })
+    })
+    expect(await screen.findByTestId('listed-host')).toHaveTextContent('Windows · Not paired on this computer')
+    expect(screen.getAllByTestId('listed-host')).toHaveLength(1)
+  })
+})
 
 describe('two reads of the account’s computers that overlap', () => {
   it('keeps the rows of the read that started last when the older read answers after it', async () => {
@@ -208,13 +286,12 @@ describe('the computers the account lists, on a computer', () => {
     expect(screen.queryByTestId('listed-section')).toBeNull()
   })
 
-  it('asks once, then removes by the row’s reference and draws the row no more', async () => {
+  it('asks once, then removes by the row’s reference and draws the row no more before the list is read again', async () => {
     const { port, controls } = fakeHost()
-    controls.account.setMachines(listing([OTHER]))
     const spies = (['pairingStartCode', 'pairingPaste', 'hostsUse', 'hostsForget'] as const).map((name) =>
       vi.spyOn(port, name)
     )
-    start(controls, port)
+    await startHeld(controls, port, [OTHER])
     const user = userEvent.setup()
     await user.click(await screen.findByTestId('remove-listed'))
     expect(await screen.findByTestId('remove-listed-ask')).toHaveTextContent(
@@ -223,12 +300,22 @@ describe('the computers the account lists, on a computer', () => {
     await user.click(screen.getByTestId('keep-listed'))
     expect(controls.account.machineRemovals).toEqual([])
     await user.click(screen.getByTestId('remove-listed'))
-    controls.account.setMachines(listing([]))
     await user.click(await screen.findByTestId('remove-listed-confirm'))
     expect(controls.account.machineRemovals).toEqual([OTHER.reference])
+    // The list is read again, and that read is held: the row is gone before it answers.
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(2)
+    })
     await waitFor(() => {
       expect(screen.queryByTestId('listed-section')).toBeNull()
     })
+    act(() => {
+      controls.account.answerMachines(1, listing([]))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('listed-section')).toBeNull()
     for (const spy of spies) expect(spy).not.toHaveBeenCalled()
   })
 

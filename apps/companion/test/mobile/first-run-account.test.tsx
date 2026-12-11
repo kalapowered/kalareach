@@ -359,6 +359,28 @@ describe('an invitation or a native state that arrives while the list shows', ()
     await heading('Pair your computer')
     expect(screen.queryByTestId('listed-cards')).toBeNull()
   })
+
+  it('takes the screen for an invitation that arrives, and the list does not stay under it', async () => {
+    const { controls } = start(SIGNED_IN, listing([ROW]))
+    await open()
+    await heading('Listed in your account')
+    act(() => {
+      controls.setPairing({
+        invitation: {
+          mode: 'code',
+          origin_host: 'reach.kala.to',
+          names_another_origin: false,
+          rights: null,
+          authority: null,
+          grant_expires_at_ms: null,
+          expires_at_ms: null
+        }
+      })
+    })
+    await heading('Pair with this code?')
+    expect(screen.queryByTestId('listed-cards')).toBeNull()
+    expect(screen.queryByTestId('account-who')).toBeNull()
+  })
 })
 
 describe('no control of the screen reaches pairing or changes a pairing', () => {
@@ -390,13 +412,22 @@ describe('no control of the screen reaches pairing or changes a pairing', () => 
     await user.click(await screen.findByTestId('listed-details-toggle'))
     await user.click(await screen.findByTestId('remove-listed'))
     await user.click(await screen.findByTestId('keep-listed'))
+    expect(controls.account.machineRemovals).toEqual([])
+    // The confirmed Remove takes the row off the account's list, and the list is read again and fails:
+    // Try again reads it once more.
+    controls.account.failMachines()
+    await user.click(await screen.findByTestId('remove-listed'))
+    await user.click(await screen.findByTestId('remove-listed-confirm'))
+    await heading("Could not read your account's computers.")
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    await heading("Could not read your account's computers.")
     await user.click(screen.getByRole('button', { name: 'Back' }))
     await user.click(await screen.findByTestId('see-computers'))
     await user.click(await screen.findByRole('button', { name: 'Sign out' }))
     await user.click(await screen.findByRole('button', { name: 'Sign in' }))
     await user.click(await screen.findByRole('button', { name: 'Cancel' }))
     for (const spy of spies) expect(spy).not.toHaveBeenCalled()
-    expect(controls.account.machineRemovals).toEqual([])
+    expect(controls.account.machineRemovals).toEqual([ROW.reference])
     expect(screen.queryByTestId('the-application')).toBeNull()
   })
 })
