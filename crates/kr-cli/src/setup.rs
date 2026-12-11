@@ -37,9 +37,15 @@ use crate::terminal::ControllingTerminal;
 
 use self::course::{Course, Go};
 use self::opening::Opened;
-pub use self::opening::{PROMPT as OPENING_PROMPT, STOPPED as OPENING_STOPPED};
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
+
+/// What the opening asks of the person, which the test programs read as the product says it.
+pub const OPENING_PROMPT: &str = opening::PROMPT;
+
+/// What the opening says where the person stops, which the test programs read as the product says
+/// it.
+pub const OPENING_STOPPED: &str = opening::STOPPED;
 
 /// How long one command of this program may run before setup ends it.
 const COMMAND_BOUND: Duration = Duration::from_secs(120);
@@ -1032,7 +1038,7 @@ mod reading {
 mod closing {
     use kr_client::shown::Shown;
 
-    use super::plan::{Words, named};
+    use super::plan::Words;
     use super::{Outcome, Recorded, Step, closing_words, report};
 
     /// The words of a run that kept its record, one string for each line.
@@ -1064,11 +1070,17 @@ mod closing {
             (Step::Check, Outcome::Done),
             (
                 Step::Account,
-                Outcome::Pending(named!("run `{}` later", "kr account sign-in")),
+                Outcome::Pending(Words::naming(
+                    kr_client::shown!("run `{}` later", "kr account sign-in"),
+                    ["kr account sign-in"],
+                )),
             ),
             (
                 Step::Pair,
-                Outcome::Pending(named!("run `{}` later", "kr pair")),
+                Outcome::Pending(Words::naming(
+                    kr_client::shown!("run `{}` later", "kr pair"),
+                    ["kr pair"],
+                )),
             ),
         ];
         assert_eq!(

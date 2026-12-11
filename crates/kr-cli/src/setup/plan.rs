@@ -117,8 +117,8 @@ impl Step {
 
 /// What an outcome says, and the commands that go with it. The closing's list is made from the
 /// commands alone: an outcome whose words name commands carries those commands, in the order that
-/// the words name them. The one way to make words that name commands is the `named!` macro, which
-/// makes the text and the list from the same expressions.
+/// the words name them. The one way to make words that name commands is [`Words::naming`], which
+/// takes the sentence and the commands that it names as acts still to do.
 #[derive(Clone, Debug)]
 pub struct Words {
     /// What the step line says after the outcome's word, where it says anything: a step whose own
@@ -155,11 +155,17 @@ impl Words {
         Self::of(Some(text), Vec::new())
     }
 
-    /// The words that [`named!`] made, with the commands that they name.
-    #[doc(hidden)]
+    /// The words of an outcome that names commands: the sentence, and the commands that it names
+    /// as acts still to do, in the order that it names them. A command that the sentence names as
+    /// an act already done is not among them. A command is a `&'static str` or a [`Shown`], so
+    /// that one that holds a number made for this run is as much a command as a fixed one.
     #[must_use]
-    pub const fn made(text: Shown, next: Vec<Shown>) -> Self {
-        Self::of(Some(text), next)
+    pub fn naming<I>(text: Shown, next: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<Shown>,
+    {
+        Self::of(Some(text), next.into_iter().map(Into::into).collect())
     }
 
     /// The outcome of a step whose lines each said their own words and commands: the step line adds
@@ -219,6 +225,15 @@ impl Words {
         self.text.as_ref()
     }
 
+    /// What the step line says after the outcome's word, as text; nothing where it says nothing.
+    #[must_use]
+    pub fn said(&self) -> String {
+        self.text
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default()
+    }
+
     /// What to run next, in the order of the words.
     #[must_use]
     pub fn next(&self) -> &[Shown] {
@@ -231,36 +246,6 @@ impl Words {
         self.changed
     }
 }
-
-impl std::fmt::Display for Words {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.text {
-            Some(text) => std::fmt::Display::fmt(text, formatter),
-            None => Ok(()),
-        }
-    }
-}
-
-/// Makes the words of an outcome that names commands: the text, by [`kr_client::shown!`], and the
-/// list of what to run next, from the same expressions, in the order that the text names them. With
-/// a `;` the values before it fill the first holes of the template and are not commands: a command
-/// that the words name as an act already done goes there. A command is a `&'static str` or a
-/// [`Shown`].
-macro_rules! named {
-    ($template:literal, $($value:expr),+ ; $($command:expr),+ $(,)?) => {
-        $crate::setup::plan::Words::made(
-            ::kr_client::shown!($template, $($value,)+ $($command),+),
-            vec![$(::kr_client::shown::Shown::from($command)),+],
-        )
-    };
-    ($template:literal $(, $command:expr)+ $(,)?) => {
-        $crate::setup::plan::Words::made(
-            ::kr_client::shown!($template $(, $command)+),
-            vec![$(::kr_client::shown::Shown::from($command)),+],
-        )
-    };
-}
-pub(crate) use named;
 
 /// What one step came to.
 #[derive(Clone, Debug)]

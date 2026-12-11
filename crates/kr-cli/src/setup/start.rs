@@ -10,7 +10,7 @@ use std::path::Path;
 use kr_client::shown::Shown;
 
 use super::course::Go;
-use super::plan::{Outcome, named};
+use super::plan::{Outcome, Words};
 use super::steps::{Call, Environment, Host, Surface, run_action};
 
 /// What setup reads of the machine and the way the person is connected to it.
@@ -171,10 +171,14 @@ pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcom
     if run_action(surface, &Call::Restart, go).ok {
         Outcome::Done
     } else {
-        Outcome::Failed(named!(
-            "`{}` did not finish. Setup cannot tell whether KalaReach runs. Run `{}` to see why.",
-            Call::Restart.retry();
-            Call::Restart.retry()
+        // The first command is the restart that ran: only the second is an act still to do.
+        Outcome::Failed(Words::naming(
+            kr_client::shown!(
+                "`{}` did not finish. Setup cannot tell whether KalaReach runs. Run `{}` to see why.",
+                Call::Restart.retry(),
+                Call::Restart.retry()
+            ),
+            [Call::Restart.retry()],
         ))
     }
 }

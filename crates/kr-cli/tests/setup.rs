@@ -1162,7 +1162,7 @@ fn a_block_for_another_folder_is_not_this_installations_block() {
     let Outcome::Pending(words) = outcome(&results, Step::Path) else {
         panic!("{:?}", outcome(&results, Step::Path));
     };
-    let words = words.to_string();
+    let words = words.said();
     let said = stand.said().join("\n");
     for text in [&words, &said] {
         assert!(!text.contains("already hold"), "{text}");
@@ -1201,7 +1201,7 @@ fn a_block_whose_line_ends_were_changed_is_said_so_and_left_alone() {
     let Outcome::Pending(words) = outcome(&results, Step::Path) else {
         panic!("{:?}", outcome(&results, Step::Path));
     };
-    let words = words.to_string();
+    let words = words.said();
     assert!(words.contains("line ends"), "{words}");
     let directory = host.kr_directory.display().to_string();
     assert_eq!(
@@ -4653,7 +4653,7 @@ fn by_hand_words(shell: Option<&str>) -> (String, PathBuf) {
     let Outcome::ByHand(words) = path_step else {
         panic!("{path_step:?}");
     };
-    (words.to_string(), host.kr_directory)
+    (words.said(), host.kr_directory)
 }
 
 #[test]
@@ -6194,7 +6194,7 @@ fn the_power_step_leaves_a_setting_that_it_could_not_read_as_it_is_and_says_so()
     let Outcome::CouldNotRead(words) = outcome(&results, Step::Power) else {
         panic!("{:?}", outcome(&results, Step::Power));
     };
-    let words = words.to_string();
+    let words = words.said();
     assert!(words.contains("nothing was changed"), "{words}");
     assert!(words.contains("kr host power"), "{words}");
     assert!(
@@ -7231,14 +7231,14 @@ fn the_login_item_follows_the_words_of_its_writer_state_by_state() {
                 panic!("{state}: {:?}", outcome(&results, Step::Login));
             };
             assert!(
-                words.to_string().contains("kr host login-item status"),
-                "{state}: {words}"
+                words.said().contains("kr host login-item status"),
+                "{state}: {words:?}"
             );
             // The writer makes no promise about the remedy of `elsewhere`: the line names the
             // status command alone.
             if state == "elsewhere" {
                 assert_eq!(
-                    words.to_string(),
+                    words.said(),
                     "the recorded login item is elsewhere. Run `kr host login-item status`"
                 );
             }
@@ -7269,7 +7269,7 @@ fn a_step_that_needs_the_host_says_one_short_line_and_runs_no_status_where_none_
             let Outcome::Blocked(words) = outcome(&results, step) else {
                 panic!("{what}: {:?}", outcome(&results, step));
             };
-            assert_eq!(words.to_string(), "it needs a running host", "{what}");
+            assert_eq!(words.said(), "it needs a running host", "{what}");
             assert!(
                 stand.calls().is_empty() && stand.attached().is_empty(),
                 "{what}: no device list is read, no pairing starts and no status runs: {:?}",
@@ -7291,7 +7291,7 @@ fn a_step_that_needs_the_host_says_one_short_line_and_runs_no_status_where_none_
         let Outcome::Blocked(words) = outcome(&results, step) else {
             panic!("{:?}", outcome(&results, step));
         };
-        assert_eq!(words.to_string(), "it needs a running host");
+        assert_eq!(words.said(), "it needs a running host");
     }
     assert!(!stand.calls().contains(&Call::DeviceList));
     assert!(stand.attached().is_empty());
@@ -7314,7 +7314,7 @@ fn a_paired_phone_whose_access_has_ended_is_not_paired_and_starts_no_pairing() {
     let Outcome::Pending(words) = outcome(&results, Step::Pair) else {
         panic!("{:?}", outcome(&results, Step::Pair));
     };
-    let words = words.to_string();
+    let words = words.said();
     assert!(
         words.contains("a paired phone's access has ended") && words.contains("kr pair"),
         "{words}"
@@ -8011,7 +8011,7 @@ fn a_failed_read_of_lingering_after_the_boot_start_was_made_says_nothing_further
     let Outcome::CouldNotRead(words) = outcome(&results, Step::Linger) else {
         panic!("{:?}", outcome(&results, Step::Linger));
     };
-    let words = words.to_string();
+    let words = words.said();
     assert!(words.contains("nothing further was changed"), "{words}");
     assert!(!words.contains("nothing was changed"), "{words}");
     assert!(!stand.calls().contains(&Call::LingerEnable));
@@ -8061,7 +8061,7 @@ fn a_pair_that_is_off_in_both_halves_names_each_half_s_command_in_order() {
     let Outcome::LeftOff(words) = outcome(&results, Step::Boot) else {
         panic!("{:?}", outcome(&results, Step::Boot));
     };
-    let words = words.to_string();
+    let words = words.said();
     let boot = words
         .find("kr host startup --set service --boot")
         .unwrap_or_else(|| panic!("{words}"));
@@ -8152,7 +8152,7 @@ fn the_boot_start_reader_does_what_the_writers_remedy_says_for_each_of_its_seven
             let Outcome::Pending(words) = outcome(&results, Step::Boot) else {
                 panic!("{state}: {:?}", outcome(&results, Step::Boot));
             };
-            assert!(words.to_string().contains("`kr host startup`"), "{words}");
+            assert!(words.said().contains("`kr host startup`"), "{words:?}");
         }
     }
     // A word that setup does not know is a read that could not be made.

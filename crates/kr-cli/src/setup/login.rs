@@ -7,10 +7,11 @@
 //! read is acted on or said, and one that could not be read is said as such and changes nothing.
 
 use kr_client::shown;
+use kr_client::shown::Shown;
 use serde::Deserialize;
 
 use super::course::Go;
-use super::plan::{Outcome, Record, Step, Words, named};
+use super::plan::{Outcome, Record, Step, Words};
 use super::steps::{
     Call, Environment, Ran, Setting, Surface, Unread, act, left_off, left_off_both, run_action,
     unread, unread_because, unread_further, without_the_host,
@@ -148,37 +149,56 @@ fn by_hand(state: State, chosen: bool, directory: bool) -> Option<Words> {
     } else {
         "the service definition"
     };
+    let (install, show) = (Call::StartupBoot.retry(), Call::StartupShow.shows());
     match (state, directory) {
-        (State::Changed, true) => Some(named!(
-            "{} was changed after kr wrote it; restore it or remove it, then run `{}`; `{}` says more",
-            subject;
-            Call::StartupBoot.retry(),
-            Call::StartupShow.shows()
+        (State::Changed, true) => Some(Words::naming(
+            shown!(
+                "{} was changed after kr wrote it; restore it or remove it, then run `{}`; `{}` says more",
+                subject,
+                install,
+                show
+            ),
+            [install, show],
         )),
-        (State::Changed, false) => Some(named!(
-            "{} was changed after kr wrote it; restore it or remove it; `{}` says what to run then",
-            subject;
-            Call::StartupShow.shows()
+        (State::Changed, false) => Some(Words::naming(
+            shown!(
+                "{} was changed after kr wrote it; restore it or remove it; `{}` says what to run then",
+                subject,
+                show
+            ),
+            [show],
         )),
-        (State::Foreign, true) => Some(named!(
-            "a file that kr did not write stands where the service definition belongs; remove it, then run `{}`; `{}` says more",
-            Call::StartupBoot.retry(),
-            Call::StartupShow.shows()
+        (State::Foreign, true) => Some(Words::naming(
+            shown!(
+                "a file that kr did not write stands where the service definition belongs; remove it, then run `{}`; `{}` says more",
+                install,
+                show
+            ),
+            [install, show],
         )),
-        (State::Foreign, false) => Some(named!(
-            "a file that kr did not write stands where the service definition belongs; remove it; `{}` says what to run then",
-            Call::StartupShow.shows()
+        (State::Foreign, false) => Some(Words::naming(
+            shown!(
+                "a file that kr did not write stands where the service definition belongs; remove it; `{}` says what to run then",
+                show
+            ),
+            [show],
         )),
-        (State::Unrecorded, true) => Some(named!(
-            "{} is what kr writes, and kr has no record of writing it; remove it, then run `{}`; `{}` says more",
-            subject;
-            Call::StartupBoot.retry(),
-            Call::StartupShow.shows()
+        (State::Unrecorded, true) => Some(Words::naming(
+            shown!(
+                "{} is what kr writes, and kr has no record of writing it; remove it, then run `{}`; `{}` says more",
+                subject,
+                install,
+                show
+            ),
+            [install, show],
         )),
-        (State::Unrecorded, false) => Some(named!(
-            "{} is what kr writes, and kr has no record of writing it; remove it; `{}` says what to run then",
-            subject;
-            Call::StartupShow.shows()
+        (State::Unrecorded, false) => Some(Words::naming(
+            shown!(
+                "{} is what kr writes, and kr has no record of writing it; remove it; `{}` says what to run then",
+                subject,
+                show
+            ),
+            [show],
         )),
         _ => None,
     }
@@ -369,25 +389,37 @@ pub(super) fn login_item(at: &Setting<'_>, go: Go) -> Outcome {
         LoginState::None | LoginState::Gone | LoginState::Unrecorded => {
             act(surface, &Call::LoginItemInstall, go)
         }
-        LoginState::Changed => Outcome::Pending(named!(
-            "the login item's file was changed after kr wrote it, so it is no longer kr's to replace or remove; `{}` says more",
-            status
+        LoginState::Changed => Outcome::Pending(Words::naming(
+            shown!(
+                "the login item's file was changed after kr wrote it, so it is no longer kr's to replace or remove; `{}` says more",
+                status
+            ),
+            [status],
         )),
-        LoginState::Foreign => Outcome::Pending(named!(
-            "a login item file that kr did not write stands there, and kr leaves it as it is; `{}` says more",
-            status
+        LoginState::Foreign => Outcome::Pending(Words::naming(
+            shown!(
+                "a login item file that kr did not write stands there, and kr leaves it as it is; `{}` says more",
+                status
+            ),
+            [status],
         )),
-        LoginState::Outdated => Outcome::Pending(named!(
-            "the login item is as kr wrote it, but this kr writes it differently now: `{}` takes it out, then `{}` writes this one; `{}` says more",
-            "kr host login-item remove",
-            Call::LoginItemInstall.retry(),
-            status
-        )),
+        LoginState::Outdated => {
+            let (remove, install) = ("kr host login-item remove", Call::LoginItemInstall.retry());
+            Outcome::Pending(Words::naming(
+                shown!(
+                    "the login item is as kr wrote it, but this kr writes it differently now: `{}` takes it out, then `{}` writes this one; `{}` says more",
+                    remove,
+                    install,
+                    status
+                ),
+                [remove, install, status],
+            ))
+        }
         // The writer makes no promise about the remedy of this state; setup names the status
         // command alone.
-        LoginState::Elsewhere => Outcome::Pending(named!(
-            "the recorded login item is elsewhere. Run `{}`",
-            status
+        LoginState::Elsewhere => Outcome::Pending(Words::naming(
+            shown!("the recorded login item is elsewhere. Run `{}`", status),
+            [status],
         )),
     }
 }
@@ -473,9 +505,12 @@ impl Early {
         match self {
             Self::NoManager => Outcome::NotNeeded,
             Self::KeysNotChosen => Outcome::Blocked(Words::host_waiting()),
-            Self::KeysMoved => Outcome::Pending(named!(
-                "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
-                "kr host startup --set service"
+            Self::KeysMoved => Outcome::Pending(Words::naming(
+                shown!(
+                    "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
+                    "kr host startup --set service"
+                ),
+                ["kr host startup --set service"],
             )),
         }
     }
@@ -643,38 +678,53 @@ fn turn_lingering_on(at: &Setting<'_>, go: Go) -> Outcome {
         // of the list as a fixed one.
         Some(End::RefusedBySystem) => {
             let administrator = shown!("sudo loginctl enable-linger {}", uid);
-            Outcome::Pending(named!(
-                "the system refused: ask an administrator to run `{}`, then run `{}` again",
-                administrator,
-                "kr setup"
+            Outcome::Pending(Words::naming(
+                shown!(
+                    "the system refused: ask an administrator to run `{}`, then run `{}` again",
+                    administrator,
+                    "kr setup"
+                ),
+                [administrator, Shown::said("kr setup")],
             ))
         }
-        Some(End::TakenBackRecord) => Outcome::Failed(named!(
-            "lingering was turned on and then off again, because kr host linger could not write \
-             the record that it turned it on; `{}` shows why",
-            Call::LingerEnable.retry()
+        Some(End::TakenBackRecord) => Outcome::Failed(Words::naming(
+            shown!(
+                "lingering was turned on and then off again, because kr host linger could not write \
+                 the record that it turned it on; `{}` shows why",
+                Call::LingerEnable.retry()
+            ),
+            [Call::LingerEnable.retry()],
         )),
-        Some(End::TakenBackUnreadable) => Outcome::Failed(named!(
-            "lingering was turned on and then off again, because the system did not say whether \
-             it is on; `{}` shows the setting",
-            Call::LingerStatus.shows()
+        Some(End::TakenBackUnreadable) => Outcome::Failed(Words::naming(
+            shown!(
+                "lingering was turned on and then off again, because the system did not say whether \
+                 it is on; `{}` shows the setting",
+                Call::LingerStatus.shows()
+            ),
+            [Call::LingerStatus.shows()],
         )),
         Some(End::TakingBackFailed) => {
             let look = shown!("loginctl show-user {} --property=Linger", uid);
             let turn_off = shown!("loginctl disable-linger {}", uid);
-            Outcome::Failed(named!(
-                "lingering may be on with no record that kr host linger turned it on; to see it, \
-                 run `{}`, and to turn it off, run `{}`",
-                look,
-                turn_off
+            Outcome::Failed(Words::naming(
+                shown!(
+                    "lingering may be on with no record that kr host linger turned it on; to see it, \
+                     run `{}`, and to turn it off, run `{}`",
+                    look,
+                    turn_off
+                ),
+                [look, turn_off],
             ))
         }
         // The first command is what ran: it stays out of the list, which holds the status command.
-        None => Outcome::Failed(named!(
-            "setup could not read what `{}` did, so it does not know whether lingering changed; \
-             `{}` shows the setting",
-            Call::LingerEnable.retry();
-            Call::LingerStatus.shows()
+        None => Outcome::Failed(Words::naming(
+            shown!(
+                "setup could not read what `{}` did, so it does not know whether lingering changed; \
+                 `{}` shows the setting",
+                Call::LingerEnable.retry(),
+                Call::LingerStatus.shows()
+            ),
+            [Call::LingerStatus.shows()],
         )),
     }
 }
