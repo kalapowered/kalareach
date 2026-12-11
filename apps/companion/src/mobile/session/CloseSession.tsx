@@ -309,7 +309,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         aria-haspopup="dialog"
         data-testid="session-actions"
         onClick={() => {
-          setAsking(false)
+          // A sheet opened again while a close is out shows the form that sent it, held as that one is:
+          // the question, with its controls dead and its busy word, until the host answers.
+          setAsking(closing)
           setRefusal(null)
           setOpen(true)
         }}
@@ -338,7 +340,7 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
                 data-testid="close-session-confirm"
                 onClick={close}
               >
-                Close session
+                {closing ? 'Closing…' : 'Close session'}
               </Button>
               <Button
                 disabled={closing}
