@@ -138,3 +138,35 @@ for (const phone of PHONES) {
     expect(await launches(), 'the agents the host started').toEqual([{ arguments: ['claude'] }])
   })
 }
+
+// A finger that stays down while the control under it changes. Chromium's protocol holds a touch down while the page
+// draws; WebKit's `tap` has no held touch, so this case is Chromium's alone.
+test('a finger that stays down on Stop while Send takes its place commits nothing, and the page says so', async ({
+  page,
+  browserName
+}) => {
+  test.skip(browserName !== 'chromium', 'a held touch needs the protocol of Chromium')
+  await openSession(page, PHONES[0])
+  const field = page.getByLabel('Message this session')
+  const stop = page.getByTestId('composer-interrupt')
+  await expect(stop).toBeVisible()
+  // The control has stood where it is for longer than the settle time: a press that begins now is taken.
+  await page.waitForTimeout(SETTLE_MS + 150)
+  const box = await stop.boundingBox()
+  expect(box, 'Stop has a box').not.toBeNull()
+  if (box === null) return
+  const client = await page.context().newCDPSession(page)
+  await client.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 }]
+  })
+  // The finger stays down while the field fills and Send takes Stop's place under it, and it lifts after the settle time.
+  await field.fill('then run the linter')
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeVisible()
+  await page.waitForTimeout(SETTLE_MS + 150)
+  await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await expect(page.getByTestId('press-dropped')).toHaveText(DROPPED)
+  await page.waitForTimeout(SETTLE_MS)
+  expect(await page.evaluate(() => window.krTestHost?.interrupts ?? -1), 'the stops the host received').toBe(0)
+  expect(await page.evaluate(() => window.krTestHost?.submissions ?? -1), 'the sends the host received').toBe(0)
+})
