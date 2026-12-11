@@ -31,6 +31,8 @@ const SWITCH = { name: 'Take control' }
 const HOLDER = "Another connection holds this terminal's input."
 /** A refusal that the host gives a take: the program reads keys in a form the view does not send. */
 const REFUSAL = 'the program reads keys in a form the view does not send.'
+/** What the view says of a take that the host refused because the lease moved after the view read it. */
+const MOVED_ON = 'This view cannot take control: the input lease has moved on'
 /** A share under which the session is opened again: the same session, a new opening, with the live screen and the input. */
 const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
 const SHARE_STANDING: SessionStanding = {
@@ -634,6 +636,43 @@ describe('the conversation of a session with no agent', () => {
     expect(takes(controls)).toBe(1)
     expect(controls.launches).toHaveLength(0)
     expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+  })
+
+  it('sends_a_take_that_carries_its_condition_and_ends_the_start_where_another_device_takes_the_input_before_the_grant', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(person)
+    await waitFor(() => {
+      expect(takes(controls)).toBe(1)
+    }, WAIT)
+    const view = controls.terminalViews[0]
+    if (view === undefined) throw new Error('No terminal view opened.')
+    // The take that the start made says that it goes only where the lease was read free, and is not answered yet.
+    expect(view.inputs).toEqual([expect.objectContaining({ kind: 'take', only_if_free: true })])
+    // Another device takes the input before the grant: the host refuses the epoch that the take quoted.
+    act(() => {
+      view.anotherHolds(true)
+      view.grantControl()
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('terminal-status')).toHaveTextContent(MOVED_ON)
+    }, WAIT)
+    await quiet(300)
+    expect(controls.launches).toHaveLength(0)
+    expect(takes(controls)).toBe(1)
+    // The start is spent: the person's own take afterwards makes no launch.
+    act(() => {
+      view.anotherHolds(false)
+    })
+    await person.click(screen.getByRole('switch', { ...SWITCH, checked: false }))
+    act(() => {
+      view.grantControl()
+    })
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    await quiet(300)
+    expect(controls.launches).toHaveLength(0)
   })
 
   it('makes_no_launch_where_the_person_goes_back_to_the_conversation_before_control_is_taken', async () => {
