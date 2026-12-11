@@ -815,6 +815,58 @@ async fn attached_and_subscribed(rig: &Rig, device: &RawDevice) {
         .expect("the device subscribes");
 }
 
+/// What came to a device first once privacy mode had changed.
+#[derive(Debug, PartialEq, Eq)]
+enum First {
+    /// The link of the device was ended.
+    Closed,
+    /// A frame was written to it and its link stood.
+    Frame,
+    /// Neither, within [`PATIENCE`].
+    Neither,
+}
+
+/// Takes off `device` the frames that are already on their way to it, so that a frame it reads
+/// after this was written after this. A device is sent a bounded run of frames at its attach.
+async fn drained(device: &RawDevice) {
+    for _ in 0..1_000 {
+        if device
+            .next_frame(Duration::from_millis(200))
+            .await
+            .is_none()
+        {
+            return;
+        }
+    }
+    panic!("frames kept coming to the device");
+}
+
+/// Waits, within [`PATIENCE`], for the first of two things to come to `device`: the end of its
+/// link, or a frame written to it. The caller asserts which came.
+async fn closed_or_a_frame(device: &RawDevice) -> First {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        if device.close_reason().is_some() {
+            return First::Closed;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return First::Neither;
+        }
+        if device
+            .next_frame(remaining.min(Duration::from_millis(50)))
+            .await
+            .is_some()
+        {
+            return if device.close_reason().is_some() {
+                First::Closed
+            } else {
+                First::Frame
+            };
+        }
+    }
+}
+
 /// KR-REQ-13.15, KR-REQ-10.49: the daemon ends the link of a paired device that is drawn the rows
 /// above the live screen when privacy mode changes, and the link of no other device.
 ///
@@ -884,6 +936,11 @@ async fn a_link_that_relays_the_rows_above_is_ended_when_privacy_mode_changes_an
         "every link stands before privacy mode changes"
     );
 
+    // What was on its way to each device before the change is taken off it, so that a frame read
+    // after the change was written after it.
+    for device in [&every_moment, &from_later, &shared] {
+        drained(device).await;
+    }
     // Nothing is retained while the mode is on, so the file is added to without waiting for the
     // owner to read it back.
     rig.privacy(true).await;
@@ -892,19 +949,29 @@ async fn a_link_that_relays_the_rows_above_is_ended_when_privacy_mode_changes_an
         .open(&rig.output)
         .and_then(|mut file| file.write_all(&lines("during", 5)))
         .expect("the output is added to");
-    until(
-        "the link of the device drawn the rows above being ended",
-        || async { every_moment.close_reason().is_some() },
-    )
-    .await;
-    until_the_clock_has_moved(Duration::from_millis(500)).await;
+    assert_eq!(
+        closed_or_a_frame(&every_moment).await,
+        First::Closed,
+        "the link of the device drawn the rows above is ended, and no frame is written to it first"
+    );
+    // The other two links are each written a frame after the change, and stand.
+    assert_eq!(
+        closed_or_a_frame(&from_later).await,
+        First::Frame,
+        "the link of a pairing that begins later stands and is written to"
+    );
     assert!(
         from_later.close_reason().is_none(),
-        "the link of a pairing that begins later stands"
+        "the link of a pairing that begins later still stands"
+    );
+    assert_eq!(
+        closed_or_a_frame(&shared).await,
+        First::Frame,
+        "the link of a share stands and is written to"
     );
     assert!(
         shared.close_reason().is_none(),
-        "the link of a share stands"
+        "the link of a share still stands"
     );
     rig.stop().await;
 }

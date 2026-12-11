@@ -3444,15 +3444,21 @@ async fn a_device_is_drawn_the_rows_above_only_by_a_pairing_that_reaches_every_m
             let answered =
                 device_window_at(&host, &mut device, attachment_id, basis, Some(position)).await;
             if allowed {
-                let landed = answered.unwrap_or_else(|refusal| {
-                    panic!("{what}: {position:?} is refused: {refusal:?}")
-                });
+                assert!(
+                    answered.is_ok(),
+                    "{what}: {position:?} is refused: {answered:?}"
+                );
+                let landed = answered.expect("the window landed");
                 assert!(
                     matches!(landed.position.0, Some(ViewportPosition::Row(_))),
                     "{what}: the window is in the rows above the screen: {landed:?}"
                 );
             } else {
-                let refusal = answered.expect_err(&format!("{what}: {position:?} is refused"));
+                assert!(
+                    answered.is_err(),
+                    "{what}: {position:?} is refused: {answered:?}"
+                );
+                let refusal = answered.expect_err("the window was refused");
                 assert_eq!(
                     refusal.code,
                     kr_protocol::error::ErrorCode::UnsupportedCapability,

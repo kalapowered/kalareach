@@ -438,11 +438,18 @@ async fn a_batch_waiting_for_the_writer_is_decided_again_when_privacy_mode_goes_
         grant: decided_for_rows_above(&controller),
         redecide: &redecide,
     };
-    let (written, ()) = tokio::join!(ends(output.write(&frame, &[], Some(relaying))), async {
-        stream.waited(1).await;
-        privacy_changes(&controller, true);
-    });
-    assert_eq!(written, Written::Undecided);
+    let (written, ()) = tokio::join!(
+        tokio::time::timeout(WAIT_BOUND, output.write(&frame, &[], Some(relaying))),
+        async {
+            stream.waited(1).await;
+            privacy_changes(&controller, true);
+        }
+    );
+    assert!(
+        written.is_ok(),
+        "the write ended within {WAIT_BOUND:?}: with the writer never coming free, only the watch can end it"
+    );
+    assert_eq!(written.ok(), Some(Written::Undecided));
     assert!(stream.reached().is_empty(), "nothing reached the peer");
     grant_left_alone(&output);
     drop(controller);
