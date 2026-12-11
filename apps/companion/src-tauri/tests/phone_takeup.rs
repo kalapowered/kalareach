@@ -845,6 +845,13 @@ async fn a_choice_that_is_unknown_at_the_open_is_decided_once_without_being_aske
     let phone = phone_on(data, &host);
     let companion = &phone.companion;
 
+    // The test application does not run the open that wakes the decision, so the open's own
+    // question is asked here: where the choice cannot be read, a decision is wanted at the open.
+    let state = companion.app.state::<companion_tauri::AppState>();
+    assert!(
+        companion_tauri::decides_at_the_open(&state),
+        "a choice that the open could not read is decided once at the open"
+    );
     let told = until_told(
         companion,
         "could not read which computer it uses",
@@ -1490,6 +1497,30 @@ async fn a_start_is_refused_while_a_forget_is_under_way_and_allowed_when_it_is_d
         .record(paired_with(&listed, "Desk"))
         .expect("the host is listed");
     let _offered = pasted_invitation_of(&phone, &other, &owner).await;
+
+    // The order that a forget takes, held here: no attempt runs, so it is given at once. A start is
+    // refused while it stands, and a request that the device admits is no longer refused for the
+    // forget once it is let go. Neither takes the invitation that is held.
+    let order = companion
+        .device()
+        .order_forget()
+        .await
+        .expect("no attempt runs, so the order is given");
+    let refused = companion.call("pairing_start_read", json!({}));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|refusal| refusal.to_string().contains("is being forgotten")),
+        "a start is refused while the order of a forget stands: {refused:?}"
+    );
+    drop(order);
+    let admitted = companion.call("pairing_set_origin", json!({ "origin": "no scheme here" }));
+    assert!(
+        admitted
+            .as_ref()
+            .is_err_and(|refusal| !refusal.to_string().contains("is being forgotten")),
+        "a request is not refused for the forget once its order is let go: {admitted:?}"
+    );
 
     // The choice gate is held, so the forget stops at it after it has taken its place.
     let (gate_taken, taken) = tokio::sync::oneshot::channel::<()>();
@@ -2198,9 +2229,11 @@ async fn a_stop_over_a_use_file_of_the_earlier_form_keeps_the_choice_and_owes_no
     )
     .expect("the file of the earlier build is written");
 
-    companion
-        .call("pairing_stop", json!({}))
-        .expect("the stop ends the attempt");
+    let stop = companion.call("pairing_stop", json!({}));
+    assert!(
+        stop.is_ok(),
+        "a stop over a file of the earlier form ends the attempt: {stop:?}"
+    );
     let listed = listed_by(companion);
     let kept = listed
         .iter()
@@ -2862,6 +2895,70 @@ async fn a_host_paired_with_again_while_its_keeper_runs_gets_a_keeper_of_the_new
         "one choice made the change"
     );
     host.stop().await;
+}
+
+/// A host in use that is paired with again stays in use when another host's pairing is owed in the
+/// same decision: the saved choice names a pairing that is no longer listed, the host's newest
+/// pairing takes the choice's place, and the other host's pairing is seen and not taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_paired_with_again_stays_in_use_while_another_hosts_pairing_is_owed() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let other = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    the_first_start_wrote_its_file(data.path());
+    let first = list_without_an_application(data.path(), &host, "Studio");
+    let phone = phone_on(data, &host);
+    let companion = &phone.companion;
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the first pairing is taken up"
+    );
+    until_no_choice_is_under_way(companion).await;
+
+    let mut again = first.clone();
+    again.device_id = DeviceId::new(kr_ipc::new_uuid());
+    let new = PairingId::of(&again);
+    let owed = paired_with(&other, "Desk");
+    let owed_mark = Mark::of(&PairingId::of(&owed));
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(again)
+        .expect("the host is paired with again");
+    companion
+        .device()
+        .pairing()
+        .hosts
+        .record(owed)
+        .expect("the other host is paired with");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    until_no_choice_is_under_way(companion).await;
+
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&host)),
+        "the host in use stays in use and the other host's pairing is not taken"
+    );
+    match companion.device().use_read() {
+        UseRead::State(state) => {
+            assert_eq!(
+                state.in_use,
+                Some(Mark::of(&new)),
+                "the saved choice names the new pairing of the host in use"
+            );
+            assert!(
+                state.seen.contains(&Mark::of(&new)) && state.seen.contains(&owed_mark),
+                "both pairings are seen"
+            );
+        }
+        _ => panic!("the file holds a state"),
+    }
+    host.stop().await;
+    other.stop().await;
 }
 
 /// A keeper that has recorded its end is not a keeper that runs, though its task does not read as
