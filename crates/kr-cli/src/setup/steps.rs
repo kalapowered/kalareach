@@ -2,7 +2,7 @@
 //!
 //! A step reads what is already done and does what is left through the [`Surface`]: the one place
 //! that talks to the person and runs this program's own commands. The run asks once, before the
-//! first step ([`opening`]); no step asks. A later part adds a step by adding a [`Step`], a [`Call`]
+//! first step (`opening`); no step asks. A later part adds a step by adding a [`Step`], a [`Call`]
 //! for each command it runs and an arm of `run_step`; nothing here changes shape.
 
 use std::fmt;
@@ -228,7 +228,7 @@ pub trait Surface {
     /// Runs one command of this program that changes something, and waits for it, within a bound.
     /// In a run at a terminal what the command prints is held back and given in `output` (what it
     /// wrote on its standard output) and `errors` (what it wrote on its standard error), apart;
-    /// [`run_action`] shows both only where the command did not end with success. A run under
+    /// `run_action` shows both only where the command did not end with success. A run under
     /// `--yes` lets the command write its own summary lines to the terminal as it goes, and gives
     /// none back.
     fn act(&self, call: &Call) -> Ran;
