@@ -874,7 +874,6 @@ fn stored(client: Client) -> StoredGrant {
             subject: "account-1".to_owned(),
             client,
         },
-        client,
         "the-sign-in-nonce",
         NOW * 1000,
     )
@@ -4549,8 +4548,7 @@ async fn an_id_token_is_accepted_for_its_own_origins_issuer_and_for_no_other() {
         let http = Scripted::answering(vec![(200, refresh_answer(Some(refresh_claims)))]);
         let kept = StoredGrant::new(
             &issuer_of(origin),
-            issued_for("account-1", "a-refresh-token", &["openid", "voice"]),
-            client,
+            issued_as(client, "account-1", "a-refresh-token", &["openid", "voice"]),
             "the-sign-in-nonce",
             NOW * 1000,
         )
@@ -4598,8 +4596,7 @@ async fn a_code_is_not_exchanged_and_a_grant_is_not_refreshed_at_another_service
     let grant_of = |origin: &str| {
         StoredGrant::new(
             &issuer_of(origin),
-            issued_for("account-1", "a-refresh-token", &["openid", "voice"]),
-            client,
+            issued_as(client, "account-1", "a-refresh-token", &["openid", "voice"]),
             "the-sign-in-nonce",
             NOW * 1000,
         )

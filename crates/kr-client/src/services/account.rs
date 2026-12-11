@@ -1824,23 +1824,18 @@ impl StoredGrant {
     }
 
     /// A new grant from an exchange's tokens, with an identifier of its own, for the service that
-    /// issues as `issuer`.
+    /// issues as `issuer`. The grant is the client's that the tokens were issued to
+    /// ([`IssuedGrant::client`]): it has no other source.
     ///
     /// # Errors
     ///
     /// Returns an error when this device could not produce random bytes.
-    pub fn new(
-        issuer: &str,
-        issued: IssuedGrant,
-        client: Client,
-        nonce: &str,
-        now_ms: u64,
-    ) -> Result<Self> {
+    pub fn new(issuer: &str, issued: IssuedGrant, nonce: &str, now_ms: u64) -> Result<Self> {
         Ok(Self {
             grant_id: fresh_secret()?,
             revision: 0,
             issuer: issuer.to_owned(),
-            client,
+            client: issued.client,
             subject: issued.subject,
             email: None,
             name: None,
@@ -2692,8 +2687,7 @@ impl SignedInAccount {
             if stands().is_none() {
                 return Ok(Commit::Withheld);
             }
-            let client = issued.client;
-            let grant = StoredGrant::new(&self.issuer, issued, client, nonce, (self.clock_ms)())?;
+            let grant = StoredGrant::new(&self.issuer, issued, nonce, (self.clock_ms)())?;
             let replaced = self.read_grant()?;
             // The queue as it is, to be put back whole if the new grant is not written: the old
             // grant is the one still kept then, and its revocation is not owed.
@@ -3475,8 +3469,10 @@ mod tests {
 
         let mut stored = StoredGrant::new(
             ISSUER,
-            issued(NEVER_RENDERED),
-            Client::Mobile,
+            IssuedGrant {
+                client: Client::Mobile,
+                ..issued(NEVER_RENDERED)
+            },
             NEVER_RENDERED,
             0,
         )
@@ -3501,24 +3497,36 @@ mod tests {
 
     #[test]
     fn a_stored_grant_reads_back_as_it_was_written() {
-        let mut grant = StoredGrant::new(
-            ISSUER,
-            issued("a-refresh"),
-            Client::Desktop,
-            "a-nonce",
-            1_000,
-        )
-        .expect("a grant");
+        let mut grant =
+            StoredGrant::new(ISSUER, issued("a-refresh"), "a-nonce", 1_000).expect("a grant");
         grant.email = Some("sam@example.com".to_owned());
         let read = StoredGrant::read(&grant.write().expect("bytes"), ISSUER).expect("read back");
         assert_eq!(read, grant);
         assert_eq!(read.access_expires_at_ms, 601_000);
     }
 
+    /// A stored grant is the client of the tokens it is made from, whichever client that is: the
+    /// constructor has no other source.
+    #[test]
+    fn a_stored_grant_is_the_client_of_its_issue() {
+        for client in [Client::Desktop, Client::Mobile, Client::Host] {
+            let grant = StoredGrant::new(
+                ISSUER,
+                IssuedGrant {
+                    client,
+                    ..issued("a-refresh")
+                },
+                "a-nonce",
+                0,
+            )
+            .expect("a grant");
+            assert_eq!(grant.client(), client);
+        }
+    }
+
     #[test]
     fn a_stored_grant_for_another_issuer_is_not_read() {
-        let grant = StoredGrant::new(ISSUER, issued("a-refresh"), Client::Desktop, "a-nonce", 0)
-            .expect("a grant");
+        let grant = StoredGrant::new(ISSUER, issued("a-refresh"), "a-nonce", 0).expect("a grant");
         let mut document: serde_json::Value =
             serde_json::from_slice(&grant.write().expect("bytes")).expect("json");
         document["issuer"] = serde_json::json!("https://evil.example/auth");
@@ -3774,8 +3782,7 @@ mod tests {
         );
         assert_unmarked("stored scopes", &[summary]);
         let mut grant =
-            StoredGrant::new(ISSUER, issued("a-refresh"), Client::Desktop, "a-nonce", 0)
-                .expect("a grant");
+            StoredGrant::new(ISSUER, issued("a-refresh"), "a-nonce", 0).expect("a grant");
         grant.scopes = stored;
         assert_unmarked("a stored grant", &debug_renderings(&grant));
 
@@ -4016,8 +4023,7 @@ mod tests {
     async fn kr_req_23_57_a_gateway_that_lost_an_exchange_or_a_refresh_leaves_its_outcome_unknown()
     {
         let grant = granted();
-        let stored = StoredGrant::new(ISSUER, issued("a-refresh"), Client::Desktop, "a-nonce", 0)
-            .expect("a grant");
+        let stored = StoredGrant::new(ISSUER, issued("a-refresh"), "a-nonce", 0).expect("a grant");
         let page: &'static [u8] = b"<html><body>Bad Gateway</body></html>";
         for status in [502, 504] {
             let service = behind(status, page);
