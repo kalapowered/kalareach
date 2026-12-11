@@ -4043,11 +4043,13 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
     // stands in the list once, and the step's own words stay on its own line.
     let world = World::new();
     let mut own_words: BTreeMap<&str, String> = BTreeMap::new();
+    let mut step_lines: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     let mut lists: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (name, closes, plan, stand, edit) in account_runs() {
         let host = world.with_everything();
         edit(&stand);
         let results = execute(&host, &plan, &stand, &mut Record::default());
+        step_lines.insert(name, stand.said());
         let next = next_commands(&results);
         let once = |command: &str| next.iter().filter(|one| **one == command).count();
         let account = outcome(&results, Step::Account);
@@ -4103,7 +4105,7 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
         };
         // The step's own words stand on its own line, once, and never in the closing.
         let on_its_own_line = |text: &str| {
-            words
+            step_lines[name]
                 .iter()
                 .filter(|line| line.ends_with(text) && line.starts_with(Step::Account.title()))
                 .count()
