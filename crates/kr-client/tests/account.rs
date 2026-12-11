@@ -4721,6 +4721,52 @@ async fn the_queue_counts_each_ending_the_service_takes() {
     assert_eq!(*settled.borrow(), 1, "nothing is taken twice");
 }
 
+/// The count rises after the removal of an ending that the service took was tried, whatever the
+/// store said of that removal, and the error still returns.
+#[tokio::test]
+async fn the_queue_counts_an_ending_whose_removal_lands_and_reports_a_failure() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::new());
+    let store = Arc::new(FaultyStore::new());
+    let signed_in = account_on(&stub, &store);
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-a", &["openid"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("a sign-in");
+    let settled = signed_in.settled();
+    stub.revoke_works.store(false, Ordering::SeqCst);
+    let out = signed_in
+        .sign_out(|| Ok::<(), ()>(()))
+        .await
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert!(!out.service_told);
+    assert_eq!(*settled.borrow(), 0, "an ending the service has not taken");
+
+    // The service takes the ending, and the removal of its entry lands and reports a failure.
+    stub.revoke_works.store(true, Ordering::SeqCst);
+    store.queue_removal_lands_then_fails();
+    signed_in
+        .send_pending()
+        .await
+        .expect_err("the removal reported a failure");
+    assert_eq!(
+        queue_text(&store),
+        None,
+        "the removal landed: the queue holds nothing"
+    );
+    assert_eq!(
+        *settled.borrow(),
+        1,
+        "the service took the ending, and a failure of the removal's report hid it"
+    );
+}
+
 /// The scoped source: a grant without a scope is never presented for it.
 #[tokio::test]
 async fn a_token_for_a_scope_the_grant_lacks_is_refused() {
