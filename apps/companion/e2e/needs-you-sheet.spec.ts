@@ -297,7 +297,7 @@ const within = (box: { top: number; bottom: number }, frame: { top: number; bott
  * The last two run only when the page draws a frame, and a runner that has just taken a screenshot can go a
  * few hundred milliseconds without one. A scroll that a case makes before then is undone by them, as the
  * caret's line is brought back into view. Two frames at rest mean that both have run. Gives up after
- * `PRESENTATION_DEADLINE`, and then says it saw none that stood still.
+ * `PRESENTATION_DEADLINE`, and then says that the scroll did not stand still for two frames in a row.
  */
 const sheetScrollStill = (page: Page) =>
   page.evaluate(
@@ -316,6 +316,7 @@ const sheetScrollStill = (page: Page) =>
         const look = (): void => {
           frames += 1
           const now = sheet.scrollTop
+          // The sheet moves its own scroll by whole pixels, so half a pixel hides none of its moves.
           steady = Math.abs(now - last) <= 0.5 ? steady + 1 : 0
           last = now
           if (steady >= 2) {
