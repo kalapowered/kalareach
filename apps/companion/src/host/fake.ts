@@ -685,6 +685,12 @@ export interface FakeHostControls {
    */
   computerHoldsInput(on: boolean, verified?: boolean): void
   /**
+   * Has the session's own link read the input as held elsewhere while a view of the phone holds it and has not closed,
+   * as the host does: the lease stands until the view's close ends, and a close that fails leaves it. False, the
+   * default, has that link read the view's lease as free.
+   */
+  namesViewAsHolder(on: boolean): void
+  /**
    * Has a view that holds the input read no verified prompt (the recorded answer for no fence, with the input held
    * here) until it is set false. Without it, the first reading after each take says so and the readings after it are
    * verified, as the reader answers for a moment after a take.
@@ -2797,7 +2803,11 @@ export function fakeHost(
         if (!listed().some((session) => session.session_id === sessionId)) {
           refuse('UNKNOWN_SESSION', 'This session is not running on this computer.')
         }
-        return launching.read(sessionId, false, stockShellOf(sessionId))
+        // A view of the session that holds the input and has not closed still holds it for this link.
+        const viewHolds = terminalViews.some(
+          (view) => view.sessionId === sessionId && !view.closed && !view.ended && view.control.state === 'controlling'
+        )
+        return launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
       }),
 
     // The host's own list, read on the connection for the host alone.
@@ -4555,6 +4565,9 @@ export function fakeHost(
     computerHoldsInput(on, verified = true) {
       launching.computerHolds = on
       launching.computerUnverified = on && !verified
+    },
+    namesViewAsHolder(on) {
+      launching.namesViewAsHolder = on
     },
     holdFence(on) {
       launching.fenceHeld = on

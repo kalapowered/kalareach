@@ -15,7 +15,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-/** The close of a view that still holds the input: held until the case ends it, or fails it with the lease left. */
+/** The close of a terminal view: held until the case ends it or fails it. */
 function heldClose() {
   let end: () => void = () => undefined
   let fail: (why: Error) => void = () => undefined
@@ -64,7 +64,7 @@ describe('the wait for the close of a terminal view that holds the input', () =>
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('opens_the_read_at_once_where_the_close_fails_and_leaves_the_lease_and_does_not_wait_again', async () => {
+  it('opens_the_read_at_once_where_the_close_fails_and_does_not_wait_again', async () => {
     const wait = closeWaiter()
     const view = heldClose()
     const first = waiting(wait, view.closing)

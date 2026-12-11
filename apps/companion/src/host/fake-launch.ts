@@ -71,6 +71,12 @@ export class ScriptedLaunching {
   /** Whether the computer's prompt is not verified while it holds the input: the reader has proved no fence for it. */
   computerUnverified = false
   /**
+   * Whether the session's own link reads the input as held elsewhere while a view of the phone holds it and has not
+   * closed, as the host does: the view's lease stands until its close ends. Off by default, so that a read on the
+   * session's link answers as it did before a case asks for it.
+   */
+  namesViewAsHolder = false
+  /**
    * Whether a view that holds the input keeps no verified prompt until a test lets it go: the reader has proved no
    * fence for it. Without it, only the first reading after a take says so.
    */
@@ -107,7 +113,9 @@ export class ScriptedLaunching {
    * What a link reads of `sessionId`'s launch surface. `controls` is whether the link is a view
    * that holds the session's input, which only such a link reads as held here. `stockShell` is the
    * shell a stock shell session runs, or null for a managed session. `link` is the view's own link;
-   * a read with none is made by no view.
+   * a read with none is made by no view. `viewHolds` is whether a view of the phone holds the session's input and has
+   * not closed: the read of a link that does not control the program then reads it as held elsewhere, where
+   * `namesViewAsHolder` is on.
    *
    * The host answers in the order of native code. At every take (`took`) the first reading of the view that
    * took the input says it holds the input and has no verified prompt (the reader proves the fence a moment
@@ -118,7 +126,8 @@ export class ScriptedLaunching {
     sessionId: string,
     controls: boolean,
     stockShell: LaunchShell | null,
-    link?: LinkState
+    link?: LinkState,
+    viewHolds = false
   ): LaunchSurfaceReading {
     if (this.scenario === 'not_served') return { state: 'not_served' }
     const unproved = controls && (this.fenceHeld || link?.unproved === true)
@@ -135,7 +144,7 @@ export class ScriptedLaunching {
               ? unproved
                 ? 'free_no_fence'
                 : 'verified_held_here'
-              : this.computerHolds && !this.computerUnverified
+              : (this.computerHolds && !this.computerUnverified) || (this.namesViewAsHolder && viewHolds)
                 ? 'verified_held_elsewhere'
                 : 'free_no_fence'
     const surface = structuredClone(recorded[state]) as unknown as ShellLaunchSurfaceResult

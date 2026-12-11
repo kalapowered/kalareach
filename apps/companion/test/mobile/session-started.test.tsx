@@ -10,7 +10,7 @@
  * not happen would end the control that another holder has.
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -148,6 +148,21 @@ async function litPalette(): Promise<HTMLElement> {
   }, WAIT)
   await quiet(SETTLE_MS + 100)
   return group
+}
+
+/** The person takes control through the switch and the session grants it: the terminal view holds the input. */
+async function holdInput(person: ReturnType<typeof userEvent.setup>, controls: FakeHostControls): Promise<void> {
+  await waitFor(() => {
+    expect(screen.getByRole('switch', { ...SWITCH, checked: false })).toBeEnabled()
+  }, WAIT)
+  await person.click(screen.getByRole('switch', { ...SWITCH, checked: false }))
+  await waitFor(() => {
+    expect(takes(controls)).toBe(1)
+  }, WAIT)
+  act(() => {
+    controls.terminalViews[0]?.grantControl()
+  })
+  await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
 }
 
 /** The first start of the palette; the case fails where there is none. */
@@ -533,9 +548,11 @@ describe('the conversation of a session with no agent', () => {
     expect(document.activeElement).toBe(chat)
   })
 
-  it('opens_no_read_of_the_palette_within_one_cadence_while_the_terminal_views_close_is_held_and_draws_no_holder', async () => {
+  it('opens_no_read_of_the_palette_in_its_first_300_ms_while_the_terminal_views_close_is_held_and_draws_no_holder', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    controls.namesViewAsHolder(true)
     const { held, palette, release } = withHeldClose(port)
     openShellSession(held, controls)
     await litPalette()
@@ -543,6 +560,8 @@ describe('the conversation of a session with no agent', () => {
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
     }, WAIT)
+    // The view holds the input when the person returns to the conversation, so a read made now would name it as the holder.
+    await holdInput(person, controls)
     await quiet()
     const before = palette.reads
     await person.click(screen.getByRole('tab', { name: 'Chat' }))
@@ -688,5 +707,92 @@ describe('the conversation of a session with no agent', () => {
     await quiet(300)
     expect(controls.launches).toHaveLength(0)
     expect(paneShown()).toBe('semantic')
+  })
+})
+
+/** Lets `ms` of the page's time pass, and what it started run. */
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms)
+  })
+}
+
+/** Moves the page's time on in steps of 50 ms until `done`, and fails with `what` where `limit` ms have passed first. */
+async function passUntil(what: string, done: () => boolean, limit = 10_000): Promise<void> {
+  for (let spent = 0; !done(); spent += 50) {
+    if (spent >= limit) throw new Error(`Not within ${String(limit)} ms of the page's time: ${what}`)
+    await pass(50)
+  }
+}
+
+describe('the palette read of a session whose terminal view holds the input, on a clock that the case moves', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('opens_no_read_before_one_cadence_names_the_holder_from_it_on_and_waits_no_second_time_for_a_close_that_then_fails', async () => {
+    const person = userEvent.setup({ delay: null })
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    controls.namesViewAsHolder(true)
+    const { held, palette, release } = withHeldClose(port, true)
+    openShellSession(held, controls)
+    const group = () => screen.queryByRole('group', { name: 'Start an agent' })
+    const switchOf = (checked: boolean) => screen.queryByRole('switch', { ...SWITCH, checked })
+    await passUntil('the palette stands with its starts lit', () => {
+      const first = within(group() ?? document.body).queryAllByRole('button')[0]
+      return group() !== null && first !== undefined && !first.hasAttribute('disabled')
+    })
+    await pass(SETTLE_MS + 100)
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await passUntil('the terminal view is open', () => controls.terminalViews.length === 1)
+    await passUntil('the switch can be pressed', () => switchOf(false)?.hasAttribute('disabled') === false)
+    // The view takes control before the person returns to the conversation.
+    await person.click(screen.getByRole('switch', { ...SWITCH, checked: false }))
+    await passUntil('the view is asked to take control', () => takes(controls) === 1)
+    act(() => {
+      controls.terminalViews[0]?.grantControl()
+    })
+    await passUntil('the view holds the input', () => switchOf(true) !== null)
+    await pass(300)
+    const before = palette.reads
+    // The close of that view is held, and its link still holds the input: a read of the session's link names the holder.
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await pass(0)
+    expect(paneShown(), 'the conversation is shown').toBe('semantic')
+
+    // Before the bound, one cadence from the return: no read has started, and no holder or start is drawn.
+    await pass(LAUNCH_SURFACE_CADENCE_MS - 1)
+    expect(palette.reads, 'reads started before the bound').toBe(before)
+    expect(screen.queryByText(HOLDER), 'the holder before the bound').toBeNull()
+    expect(group(), 'the starts before the bound').toBeNull()
+
+    // At the bound: the wait ends with the close still held, the read starts, and the holder is named, with every start dimmed.
+    await pass(1)
+    expect(palette.reads, 'reads started at the bound').toBeGreaterThan(before)
+    expect(screen.queryByText(HOLDER), 'the holder at the bound').not.toBeNull()
+    for (const start of within(group() ?? document.body).getAllByRole('button')) expect(start).toBeDisabled()
+
+    // The next read comes a cadence after that answer and does not wait for the same close again.
+    const atBound = palette.reads
+    await pass(LAUNCH_SURFACE_CADENCE_MS)
+    expect(palette.reads, 'reads started by the next read').toBeGreaterThan(atBound)
+    expect(screen.queryByText(HOLDER), 'the holder at the next read').not.toBeNull()
+
+    // The close fails and leaves the view holding the input: the next read names the holder still.
+    release()
+    await pass(0)
+    const atNext = palette.reads
+    await pass(LAUNCH_SURFACE_CADENCE_MS)
+    expect(palette.reads, 'reads started after the close failed').toBeGreaterThan(atNext)
+    expect(controls.terminalViews[0]?.closed, 'the view that holds the input stays open').toBe(false)
+    expect(screen.queryByText(HOLDER), 'the holder after the close failed').not.toBeNull()
+    for (const start of within(group() ?? document.body).getAllByRole('button')) expect(start).toBeDisabled()
+    expect(takes(controls)).toBe(1)
+    expect(controls.launches).toHaveLength(0)
   })
 })
