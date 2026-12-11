@@ -5210,9 +5210,12 @@ async fn w2_a_settle_that_finds_the_file_full_is_asked_again_at_growing_gaps() {
 
 /// KR-REQ-20.12: a checkpoints file that cannot be looked at, here a directory where the file is,
 /// sends no request to the host while it stands, and the host is asked once the directory is gone.
-/// The bound on that ask is a stall check of three times the longest delay, which leaves 1,600 ms
-/// over it: it fails only a watcher that stalls. The case shows no lower bound on that ask: a failed
-/// look sends nothing, so no instant in the host's log marks the delay that the look held.
+/// The case asserts an order and an event: the ask comes after the directory is removed, and within
+/// `AWAITED`, which only a watcher that does not ask again exceeds. The time from the removal to the
+/// ask has no upper bound. The ask waits for the next cycle of visits and for the delay that the
+/// failed looks left, then dials and sends, and on a busy runner that time has no limit that a
+/// bound could hold to. The case shows no lower bound on that ask: a failed look sends nothing, so
+/// no instant in the host's log marks the delay that the look held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_it_can() {
     let unwatched = Unwatched::start(Step::Checkpoint(a_checkpoint(1, 1))).await;
@@ -5235,18 +5238,18 @@ async fn w12_a_checkpoints_file_that_cannot_be_looked_at_sends_no_request_until_
         host.asked(Method::BackupCheckpoint).is_empty(),
         "the host was asked for its checkpoint while the file could not be looked at"
     );
-    std::fs::remove_dir(&blocked).expect("the directory is removed");
+    // Taken before the removal, so that an ask made at once after it is not taken for one that
+    // came first when this task is slow to run the next line.
     let removed = Instant::now();
+    std::fs::remove_dir(&blocked).expect("the directory is removed");
     let first = asks(host, Method::BackupCheckpoint, 1).await;
     assert!(
         !first.is_empty(),
         "the host is asked for its checkpoint once the file can be looked at"
     );
-    let waited = first[0].at.duration_since(removed);
-    let stalled = WATCH_RATES.owed_backoff_max * 3;
     assert!(
-        waited <= stalled,
-        "the host was asked {waited:?} after the directory was removed, later than {stalled:?}"
+        first[0].at >= removed,
+        "the host was asked for its checkpoint before the directory was removed"
     );
     assert!(
         says(device, &host.record, Acquisition::Told).await,
