@@ -3,7 +3,7 @@
  * under what lies over it and over what lies under it. The platform's Back closes it, and a sheet that
  * its own control closes leaves the stack, so that the next Back goes on to what lies under it.
  *
- * The table names the eight sheets that the phone draws, once each. A ninth sheet in the phone's
+ * The table names the nine sheets that the phone draws, once each. A tenth sheet in the phone's
  * sources fails the first case until it is named here, and each named sheet is driven through its own
  * component in the second.
  */
@@ -15,7 +15,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event'
 import { useLayoutEffect, type ReactNode } from 'react'
 import ts from 'typescript'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider, useApp } from '../../src/app/state'
 import { BACK_LAYER, BackStackProvider, useBackItem } from '../../src/components/back-stack'
@@ -25,12 +25,20 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
 import { CloseSession } from '../../src/mobile/session/CloseSession'
 import { createPressRecord, SendControl } from '../../src/mobile/session/SendControl'
+import { useLifecycle } from '../../src/mobile/useLifecycle'
+import { MobileSession } from '../../src/mobile/views/MobileSession'
+
+/** Puts back what `cutRows` replaced. */
+let restoreRows: () => void = () => undefined
 
 afterEach(() => {
   cleanup()
+  restoreRows()
+  restoreRows = () => undefined
 })
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const MESSAGE = 'The words that the sheet of a message holds.'
 const QUESTION_CARD = /Review\. .*A question is waiting for an answer\./
 const INVITATION = /Studio shared session 3 with you\./
 
@@ -85,7 +93,36 @@ function Opened({ port, token }: { readonly port: HostPort; readonly token: stri
   return null
 }
 
-/** The eight sheets of the phone. */
+/** The session screen, which draws the conversation and the sheet that holds all the words of one entry. */
+function SessionScreen(): ReactNode {
+  const lifecycle = useLifecycle(null)
+  return (
+    <MobileSession
+      sessionId={SESSION}
+      grantId={null}
+      surface="ios"
+      lifecycle={lifecycle}
+      connected={true}
+      onBack={noop}
+    />
+  )
+}
+
+/** Makes every row that is cut at twelve lines read as cut, as a long message is: jsdom measures no layout. */
+function cutRows(): () => void {
+  const inner = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.parentElement?.classList.contains('m-clip') === true ? 1000 : 0
+  })
+  const room = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+    return this.classList.contains('m-clip') ? 100 : 0
+  })
+  return () => {
+    inner.mockRestore()
+    room.mockRestore()
+  }
+}
+
+/** The nine sheets of the phone. */
 const SHEETS: readonly PhoneSheet[] = [
   {
     name: 'the sheet that starts a session',
@@ -238,6 +275,23 @@ const SHEETS: readonly PhoneSheet[] = [
       )
       await userEvent.click(screen.getByRole('button', { name: 'More ways to send' }))
     }
+  },
+  {
+    name: 'the sheet that holds all the words of a message',
+    file: 'session/Stream.tsx',
+    layer: BACK_LAYER.sheet,
+    cross: 'Close this message',
+    async show({ controls, frame }) {
+      controls.records.appendEntry(SESSION, 'message', MESSAGE)
+      restoreRows()
+      restoreRows = cutRows()
+      render(frame(<SessionScreen />))
+      const row = (await screen.findByText(MESSAGE)).closest<HTMLElement>('.m-node')
+      expect(row, 'the row that says the message').not.toBeNull()
+      if (row === null) return
+      await userEvent.click(within(row).getByRole('button', { name: 'Show more of the agent’s message' }))
+      await userEvent.click(within(row).getByRole('button', { name: 'Show all' }))
+    }
   }
 ]
 
@@ -291,7 +345,7 @@ function phoneSources(): { readonly file: string; readonly text: string }[] {
 }
 
 describe('the sheets that the phone draws', () => {
-  it('are the eight named here, drawn once each, and none of them asks to stand in the stack itself', () => {
+  it('are the nine named here, drawn once each, and none of them asks to stand in the stack itself', () => {
     const drawn = phoneSources().flatMap(({ file, text }) => sheetsIn(text).map((layer) => ({ file, layer })))
     expect(drawn.map(({ file }) => file).sort()).toEqual(SHEETS.map(({ file }) => file).sort())
     for (const sheet of SHEETS) {
