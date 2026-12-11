@@ -20,8 +20,11 @@
 # the three strings of the stand-in service manager's seam (the variable `KR_MANAGER_STAND_IN`, the
 # sentence of its refusal and the marker's file name `kr-manager-stand-in.installation`), which
 # proves that a search which finds nothing is not a search that cannot find, and no program of
-# either release build may hold any of them. The profile is the release one throughout: it is what
-# a person installs.
+# either release build may hold any of them. It builds the control daemon with the tester set as a
+# fourth held build (`-p kr-controller --features kr-plugin-catalogue/tester-trust`): that program
+# has to hold the key identifier that the generated trust file of the tester set names, and no
+# program of either release build may hold it. The profile is the release one throughout: it is
+# what a person installs.
 #
 # The three release builds do not stand on the disk together. The case is compiled first, so the
 # last step compiles nothing. Each build's programs are copied into a folder of their own, and the
@@ -134,6 +137,16 @@ disk "after the held build is removed"
 held="$programs/held/kr-controller-held
 $programs/held/kr"
 
+# The control daemon with the tester set compiled in, in a target directory of its own: it holds
+# the tester root's key identifier, which proves that a search for the identifier can find one.
+CARGO_TARGET_DIR="$target/held-tester" cargo build --locked --release \
+  -p kr-controller --features kr-plugin-catalogue/tester-trust --bin kr-controller
+disk "after the tester program is built"
+keep_program "$target/held-tester/$profile/kr-controller" "$programs/held-tester/kr-controller"
+drop_build held-tester
+disk "after the tester build is removed"
+tester_held="$programs/held-tester/kr-controller"
+
 # The whole workspace in the release profile, unless a finished build of it is named.
 if [ -n "${KR_SHIPPED_WORKSPACE_TARGET:-}" ]; then
   workspace="$KR_SHIPPED_WORKSPACE_TARGET"
@@ -169,5 +182,5 @@ done <<< "$list"
 drop_build shipped
 disk "after the shipped builds are removed"
 
-KR_SHIPPED_HELD="$held" KR_SHIPPED_PROGRAMS="$shipped" \
+KR_SHIPPED_HELD="$held" KR_SHIPPED_TESTER_HELD="$tester_held" KR_SHIPPED_PROGRAMS="$shipped" \
   cargo test --locked -p kr-ipc --test account_launchd -- --ignored --exact a_shipped_program_holds_none_of_the_launchd_refusal --nocapture
