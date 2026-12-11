@@ -669,8 +669,9 @@ fn changed(before: &Reading, now: &Reading) -> bool {
 /// - The standing is read before the look's read and once more after it. A change during the look
 ///   gives a try under the later standing and one more look at once, with no second try for the
 ///   one change; a replacement after the second read can still give one more try after the gap.
-/// - Neither a look nor a try has a time limit of its own: a look waits for the account's lock and
-///   for the start's recovery, and a try for its token and its request.
+/// - Neither a look nor a try's wait for its token has a time limit of its own: a look waits for
+///   the account's lock and for the start's recovery, and a try waits for its token. A try's
+///   request goes through the relay's deadlines, which give the whole exchange 30 seconds.
 /// - Dropping the keeper ends the wait, and the keeper then returns without a look. A look or a
 ///   try that is under way ends first.
 async fn drive(shared: Arc<Shared>, endpoint: EndpointKey) {
