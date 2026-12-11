@@ -201,8 +201,9 @@ pub enum LinkItemView {
         /// What the page draws.
         facts: LinkFacts,
     },
-    /// The platform took an open of this item on this phone, and its end was not confirmed. While the
-    /// application runs, the item does not open again from here. The answer is this outcome alone: it
+    /// The platform took an open of this item on this phone, and its end was not confirmed. The item
+    /// does not open again from here until the desk lets the taken entry go, a day after its
+    /// hand-off began, or until the application starts again. The answer is this outcome alone: it
     /// holds no facts and so no address, and the page draws the item with Dismiss alone, also in a
     /// sheet that is mounted anew.
     Consumed,
@@ -220,7 +221,8 @@ pub enum LinkItemOpened {
     /// The platform took the address.
     Opened {
         /// Whether the item was then ended on the computer. False means the end was not confirmed:
-        /// the card stays with Dismiss, and nothing opens again.
+        /// the card stays with Dismiss, and the item does not open again until the desk lets the
+        /// taken entry go, a day after its hand-off began, or until the application starts again.
         ended: bool,
     },
     /// Nothing was opened.
@@ -269,8 +271,9 @@ enum Taken {
     Idle,
     /// An open runs.
     Running,
-    /// The platform took the address. While the application runs, the item does not open again from
-    /// this device, whatever became of its end.
+    /// The platform took the address. The item does not open again from this device until the desk
+    /// lets the taken entry go, a day after its hand-off began, or until the application starts
+    /// again, whatever became of its end.
     Consumed,
 }
 
@@ -340,8 +343,9 @@ impl LinkDesk {
     }
 
     /// Keeps the parsed value of an item the person is shown, in place of an earlier one for the
-    /// same question. Where an open of it has run, that stands: while the application runs, a lost
-    /// end does not open it again.
+    /// same question. Where an open of it has run, that stands: a lost end does not open it again
+    /// until the desk lets the taken entry go, a day after its hand-off began, or until the
+    /// application starts again.
     ///
     /// First the desk lets go of what has aged. An idle entry goes a day after the end that the
     /// computer gave its item. An entry whose open was taken goes a day after its hand-off began, by
@@ -397,7 +401,10 @@ impl LinkDesk {
         Ok(taken)
     }
 
-    /// Takes the one open of an item, for the line the person was shown.
+    /// Takes the one open of an item, for the line the person was shown. The start is the present,
+    /// read before the desk's lock is taken: a claim that waits for the lock carries a start that
+    /// is earlier by that wait, and the sweep's span from a start to its present cannot go below
+    /// zero.
     fn claim(&self, params: &LinkItemOpenParams) -> Result<Kept, LinkRefusalKind> {
         self.claim_at(params, Instant::now())
     }
