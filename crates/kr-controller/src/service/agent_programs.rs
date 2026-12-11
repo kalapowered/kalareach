@@ -7,10 +7,12 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use kr_plugin_sdk::digest::PayloadDigest;
 use kr_protocol::agent_programs::{
     AgentAdmission, HostAgentProgramsListResult, HostSearchPathReportParams,
     HostSearchPathReportResult,
 };
+use kr_protocol::catalogue::PluginAdmission;
 use kr_protocol::envelope::{MutationRequest, ParamsValue};
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::PluginId;
@@ -28,22 +30,20 @@ use crate::error::{ControllerError, Result};
 /// answer is given up. The thread that does it goes on to its end.
 const READS: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Whether the admissions in force let new bindings use `plugin_id`, and why not where they do not;
-/// none for a package they do not name.
-fn admission_of(snapshot: &Snapshot, plugin_id: &PluginId) -> Option<AgentAdmission> {
-    if snapshot
-        .packages
-        .iter()
-        .any(|package| package.plugin_id.as_str() == plugin_id.as_str())
-    {
-        return Some(AgentAdmission::Admitted);
-    }
+/// Whether the admissions in force let new bindings use the installation of `plugin_id` at
+/// `package_digest`, and why not where they do not; none for one they do not name. The join is the
+/// snapshot's own, by the identifier and the hash together: an admission of another release of the
+/// package, which an upgrade between the two reads can leave, is joined to nothing.
+fn admission_of(
+    snapshot: &Snapshot,
+    plugin_id: &PluginId,
+    package_digest: PayloadDigest,
+) -> Option<AgentAdmission> {
     snapshot
-        .left_out
-        .iter()
-        .find(|left| left.plugin_id == *plugin_id)
-        .map(|left| AgentAdmission::LeftOut {
-            reason: left.reason,
+        .admission_of(plugin_id, package_digest)
+        .map(|admission| match admission {
+            PluginAdmission::Admitted => AgentAdmission::Admitted,
+            PluginAdmission::LeftOut { reason, .. } => AgentAdmission::LeftOut { reason },
         })
 }
 
@@ -154,9 +154,9 @@ impl Controller {
                             &enabled,
                             &standing.plugin_id,
                         ),
-                        admission: snapshot
-                            .as_ref()
-                            .and_then(|snapshot| admission_of(snapshot, &standing.plugin_id)),
+                        admission: snapshot.as_ref().and_then(|snapshot| {
+                            admission_of(snapshot, &standing.plugin_id, standing.package_digest)
+                        }),
                         plugin_id: standing.plugin_id,
                         manifest,
                         enabled: standing.enabled,
@@ -185,5 +185,46 @@ impl Controller {
             }
         };
         encode(&answer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_protocol::scalars::Digest256;
+    use kr_worker::broker::catalogue::testing::admitted;
+    use kr_worker::broker::connectors::fixture;
+
+    use super::*;
+
+    /// An admission of one release is joined to the installation of that release and to no other:
+    /// after an upgrade between the two reads, the admission of the old hash names nothing of the
+    /// new installation.
+    #[test]
+    fn an_admission_of_another_hash_is_not_joined_to_the_installation() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let source = fixture::package(
+            directory.path(),
+            &directory.path().join("kr-hook"),
+            &fixture::Shape::gemini_cli(&[]),
+        )
+        .expect("the package is written");
+        let mut package = admitted(&source);
+        let held = PayloadDigest::of(b"the release the admissions name");
+        let upgraded = PayloadDigest::of(b"the release installed since");
+        package.package_digest = Digest256::from_bytes(*held.as_bytes());
+        let plugin_id = package.plugin_id.clone();
+        let mut snapshot = Snapshot::nothing(1);
+        snapshot.packages = vec![package];
+
+        assert_eq!(
+            admission_of(&snapshot, &plugin_id, held),
+            Some(AgentAdmission::Admitted),
+            "the release the admissions name is admitted"
+        );
+        assert_eq!(
+            admission_of(&snapshot, &plugin_id, upgraded),
+            None,
+            "an admission of another release was joined to the installation"
+        );
     }
 }

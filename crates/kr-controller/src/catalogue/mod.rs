@@ -1232,6 +1232,7 @@ impl CatalogueModule {
                     grant_held: installation
                         .grant
                         .holds(PluginCapability::CommandIntegrationLaunch),
+                    package_digest: installation.package_digest,
                     plugin_id: installation.plugin_id,
                     enabled: installation.enabled,
                 })

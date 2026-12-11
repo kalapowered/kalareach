@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use kr_plugin_sdk::digest::PayloadDigest;
 use kr_plugin_sdk::plugin::PluginManifest;
 use kr_protocol::agent_programs::{
     AgentAdmission, AgentProgram, HostAgentProgramsListResult, ProgramLookup,
@@ -150,6 +151,10 @@ fn recognised(manifest: &PluginManifest, command: &str, hit: &std::path::Path) -
 pub struct Standing {
     /// The package.
     pub plugin_id: PluginId,
+    /// The exact package hash installed: the digest of its manifest. The admissions are joined to
+    /// the installation by this hash and the identifier together, so that an upgrade between two
+    /// reads joins no old admission to a new installation.
+    pub package_digest: PayloadDigest,
     /// Whether the installation is enabled.
     pub enabled: bool,
     /// Whether the installation holds the grant the package's command integration needs.
