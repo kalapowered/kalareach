@@ -189,6 +189,27 @@ describe('the first run’s pages that a person can cancel', () => {
     expect(controls.appLeft.count).toBe(0)
   })
 
+  it('stands one item for the page, so that the third Back while its stop is out leaves, once', async () => {
+    const controls = await startFirstRun()
+    attempt(controls, { state: AWAITING })
+    const stopControl = await screen.findByTestId('stop-waiting')
+    controls.holdStop()
+
+    // The stop is out. The first Back asks it. The second finds the page's item marked: it asks for
+    // nothing and leaves nothing. A page that stood two items would spend the third Back as well.
+    pressBack(controls)
+    expect(controls.stops.count).toBe(1)
+    expect(stopControl).toHaveAttribute('aria-disabled', 'true')
+    pressBack(controls)
+    expect(controls.stops.count).toBe(1)
+    expect(controls.appLeft.count).toBe(0)
+
+    // The third finds no item, and does what a Back does at a page with none.
+    pressBack(controls)
+    expect(controls.stops.count).toBe(1)
+    expect(controls.appLeft.count).toBe(1)
+  })
+
   it.each(PAGES)(
     'asks for %s’s stop anew on a Back once the computer has refused it, and never leaves',
     async (_page, change, title, stopTestId) => {

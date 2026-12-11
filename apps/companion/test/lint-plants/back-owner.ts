@@ -37,12 +37,22 @@ export function plants(): void {
   location.hash = '#open'
   // eslint-disable-next-line no-restricted-syntax -- a write of the location's hash by bracket
   window.location['hash'] = '#open'
+  // eslint-disable-next-line no-restricted-syntax -- a write of the hash of the window's location by a bracket
+  window['location'].hash = '#open'
   // eslint-disable-next-line no-restricted-syntax -- the location's assign call
   location.assign('#open')
+  // eslint-disable-next-line no-restricted-syntax -- the location's assign call with the callee's name by a bracket
+  location['assign']('#open')
+  // eslint-disable-next-line no-restricted-syntax -- the assign call on the window's location
+  window.location.assign('#open')
+  // eslint-disable-next-line no-restricted-syntax -- the assign call on the window's location by a bracket
+  window['location'].assign('#open')
   // eslint-disable-next-line no-restricted-syntax -- a call of the navigation interface
   navigation.navigate('#open')
   // eslint-disable-next-line no-restricted-syntax -- another call of the navigation interface
   windowLike.navigation.back()
+  // eslint-disable-next-line no-restricted-syntax -- the navigation's navigate call by a bracket of the window
+  windowLike['navigation'].navigate('#open')
   // eslint-disable-next-line no-restricted-syntax -- a listener of the browser's moves
   window.addEventListener('popstate', handler)
   // eslint-disable-next-line no-restricted-syntax -- the bare global listener call
