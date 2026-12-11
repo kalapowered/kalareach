@@ -149,6 +149,15 @@
 }
 
 /*
+ * One whole notice (the open form, a count of one) has the line to itself: the control that ends it stands under the
+ * list, which takes the whole width, so that the control's own width cannot wrap the notice and keep the overflow that
+ * shows the control. Several notices keep the control beside the list.
+ */
+.ms-banners[data-open][data-count='1'] .ms-banners-list {
+  flex-basis: 100%;
+}
+
+/*
  * The closed row: the first notice and the control in one line that does not wrap, the notice taking the room
  * that the control leaves. The closed row never scrolls. A notice behind the control is out of sight, and where
  * the notice of lost contact is the first the list is out of the row altogether.

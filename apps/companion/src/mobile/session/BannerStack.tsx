@@ -91,7 +91,8 @@ export function BannerStack({
   // A person's opening of several notices, and a person's closing of the one notice that stands.
   const [open, setOpen] = useState(false)
   const [shut, setShut] = useState(false)
-  // Whether the notices alone are taller than the box, read without the stack's control: a notice that stands alone then ends with `Less`.
+  // Whether the notices alone are taller than the box, read with the control's height left out: a notice that stands alone then
+  // ends with `Less`. The control stands under that notice (session.css), so its width does not change what is read.
   const [overflows, setOverflows] = useState(false)
   // Where the status of a standing notice is drawn: outside the box that the closed row hides.
   const [place, setPlace] = useState<HTMLElement | null>(null)
@@ -121,8 +122,9 @@ export function BannerStack({
     const holds = (each: Element) => each.isConnected && drawn(each) && (each !== outer || outer.hasAttribute('tabindex'))
     // The gap under the notices is the end of the box that draws them.
     const gapUnder = () => parseFloat(getComputedStyle(inner).paddingBlockEnd) || 0
-    // What the notices need, without the stack's control: the foot of the lowest of the notice of lost contact and the
-    // list, with the gap under them. The control would add its own height to the overflow that keeps it.
+    // What the notices need, leaving out the height of the stack's control: the foot of the lowest of the notice of lost
+    // contact and the list, with the gap under them. The control would add its own height to the overflow that keeps it.
+    // For one whole notice the control stands under the list (session.css), so its width does not wrap the notice.
     const needs = () => {
       const origin = outer.getBoundingClientRect().top - outer.scrollTop
       const foot = [outer.querySelector('.ms-banners-lead'), element].map((each) =>
