@@ -645,10 +645,38 @@ impl UseWrite {
     }
 }
 
-/// What a forget that tried no change to the file that keeps the host in use is refused with when
-/// the folder of that file could not be flushed: nothing was written.
-pub const NOTHING_WRITTEN: &str =
-    "this computer wrote nothing: the file that keeps its choice of host could not be flushed";
+/// How a forget that did not remove the host failed, as the act itself tells it. Whether the act
+/// wrote nothing is said by the variant, and no caller reads it from the text of an error.
+#[derive(Debug)]
+pub enum ForgetFailure {
+    /// The forget tried no change to the file that keeps the host in use: the file held the state
+    /// already, and the flush of its folder failed. No write ran.
+    NothingWritten(CommandError),
+    /// Any other failure or refusal of the forget, one of its unproved removal among them.
+    Failed(CommandError),
+}
+
+impl ForgetFailure {
+    /// The error that the act answered, for the log.
+    #[must_use]
+    pub const fn error(&self) -> &CommandError {
+        match self {
+            Self::NothingWritten(error) | Self::Failed(error) => error,
+        }
+    }
+
+    /// Whether no write ran in the act.
+    #[must_use]
+    pub const fn wrote_nothing(&self) -> bool {
+        matches!(self, Self::NothingWritten(_))
+    }
+}
+
+impl From<CommandError> for ForgetFailure {
+    fn from(error: CommandError) -> Self {
+        Self::Failed(error)
+    }
+}
 
 /// Runs the work it is given once, under a lock that the application holds.
 type Gate = Box<dyn Fn(&mut dyn FnMut()) + Send + Sync>;
@@ -1519,13 +1547,16 @@ impl Device {
     ///
     /// # Errors
     ///
-    /// Returns a local failure when the file could not be read or written or the records could not
-    /// be changed. Then no clean-up ran. The failure does not say whether the host is listed, and
-    /// the first write is not taken back: where it was made, the file stands as it left it, with no
-    /// host in use where the host was. Where the file held the state already and only the flush of
-    /// its folder failed, no change was tried and the failure says that nothing was written
-    /// ([`NOTHING_WRITTEN`]). The settle step that ends the act reads the list.
-    pub fn forget_host(&self, host: DeviceId) -> Result<Option<CommandError>> {
+    /// Returns [`ForgetFailure::Failed`] when the file could not be read or written or the records
+    /// could not be changed. Then no clean-up ran. The failure does not say whether the host is
+    /// listed, and the first write is not taken back: where it was made, the file stands as it left
+    /// it, with no host in use where the host was. Where the file held the state already and only
+    /// the flush of its folder failed, no change was tried: the failure is
+    /// [`ForgetFailure::NothingWritten`]. The settle step that ends the act reads the list.
+    pub fn forget_host(
+        &self,
+        host: DeviceId,
+    ) -> std::result::Result<Option<CommandError>, ForgetFailure> {
         let listed = self
             .pairing
             .hosts
@@ -1549,7 +1580,8 @@ impl Device {
             UseRead::Unreadable(words) => {
                 return Err(CommandError::local_failure(format!(
                     "this computer could not read its saved choice of host: {words}"
-                )));
+                ))
+                .into());
             }
         };
         let cached = self.pairing_in_use(&before, &listed);
@@ -1569,7 +1601,9 @@ impl Device {
             // change relies on the file, as the stop's step does.
             if let Err(error) = usefile::flush_folder(&self.use_file) {
                 tracing::warn!(%error, "the folder of the file that keeps the host in use could not be flushed");
-                refusal = Some(CommandError::local_failure(NOTHING_WRITTEN));
+                refusal = Some(ForgetFailure::NothingWritten(CommandError::local_failure(
+                    "the file that keeps the host in use held its state already, and its folder could not be flushed",
+                )));
             }
         } else {
             match self.write_use_if(&listed, &first, UseWrite::Forget) {
@@ -1577,9 +1611,10 @@ impl Device {
                 Ok(false) => {
                     return Err(CommandError::refused(
                         "the list of computers changed while this one was forgotten: try again",
-                    ));
+                    )
+                    .into());
                 }
-                Err(failure) => refusal = Some(failure),
+                Err(failure) => refusal = Some(failure.into()),
             }
         }
         // What the records could not prove of a forget that removed the host: the new file stands,
@@ -1596,9 +1631,12 @@ impl Device {
                     });
                     None
                 }
-                Ok(ForgetOutcome::Changed) => Some(CommandError::refused(
-                    "this computer's pairing with that host changed: try again",
-                )),
+                Ok(ForgetOutcome::Changed) => Some(
+                    CommandError::refused(
+                        "this computer's pairing with that host changed: try again",
+                    )
+                    .into(),
+                ),
                 Ok(ForgetOutcome::Unproved { error, .. }) => {
                     unproved = Some(failed(&error));
                     None
@@ -1606,7 +1644,7 @@ impl Device {
                 Ok(
                     ForgetOutcome::Kept { error, .. } | ForgetOutcome::Unprotected { error, .. },
                 )
-                | Err(error) => Some(failed(&error)),
+                | Err(error) => Some(failed(&error).into()),
             };
         }
         if let Some(refusal) = refusal {

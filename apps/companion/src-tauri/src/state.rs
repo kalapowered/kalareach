@@ -13,7 +13,7 @@ use kr_protocol::ids::EnvironmentId;
 
 use crate::connection::{Connection, Standing};
 use crate::contact::{ContactOwner, Publication, Target};
-use crate::device::{Device, Settle};
+use crate::device::{Device, ForgetFailure, Settle};
 use crate::error::{CommandError, Result};
 use crate::owner::Owner;
 use crate::pairing::IntakePlatform;
@@ -90,9 +90,9 @@ pub struct Started {
 /// that ended it read. The two stay apart: the act's own answer, and what the step read after it,
 /// the choice and the list of pairings in one view. A sentence for the person says the act's
 /// result and, of what stands, only what the step read.
-pub struct Settled<T> {
+pub struct Settled<T, E = CommandError> {
     /// What the act answered, whether it failed or not.
-    pub act: Result<T>,
+    pub act: std::result::Result<T, E>,
     /// What the step read after the act, as the file that keeps the choice and the records say
     /// together; none where no device is open.
     pub read: Option<Settle>,
@@ -308,7 +308,7 @@ impl AppState {
 
     /// Ends an act: the settle step runs whatever the act answered, and what it read stays apart
     /// from what the act answered.
-    fn settled<T>(&self, act: Result<T>) -> Settled<T> {
+    fn settled<T, E>(&self, act: std::result::Result<T, E>) -> Settled<T, E> {
         Settled {
             act,
             read: self.settle_under_the_gate(),
@@ -363,8 +363,8 @@ impl AppState {
         &self,
         host: kr_protocol::ids::DeviceId,
         reason: &str,
-        forget: impl FnOnce() -> Result<Option<CommandError>>,
-    ) -> Settled<Option<CommandError>> {
+        forget: impl FnOnce() -> std::result::Result<Option<CommandError>, ForgetFailure>,
+    ) -> Settled<Option<CommandError>, ForgetFailure> {
         let _gate = self.lock_choice_gate();
         let act = forget().inspect(|_| {
             let forgotten = self.contact.forget(host, reason);

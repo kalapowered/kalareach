@@ -19,7 +19,7 @@ use tauri::{AppHandle, Manager as _, Runtime};
 use crate::connection::{self, Attempt, Connection};
 use crate::contact::{Publication, Target};
 use crate::device::hosts::{UNNAMED_HOST, reference_of};
-use crate::device::{NOTHING_WRITTEN, Settle};
+use crate::device::{ForgetFailure, Settle};
 use crate::error::{CommandError, Result};
 use crate::state::{AppState, Settled, Started};
 
@@ -175,7 +175,7 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
         || Ok(state.connection_state()),
         |error| {
             Err(forget_failed(
-                &error,
+                &ForgetFailure::Failed(error),
                 read.as_ref(),
                 host.host_device_id,
                 true,
@@ -196,19 +196,19 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
 /// branch that tried no change to the file says that nothing was written. What the store said goes
 /// to the log.
 fn forget_failed(
-    error: &CommandError,
+    failure: &ForgetFailure,
     read: Option<&Settle>,
     host: kr_protocol::ids::DeviceId,
     cleaned: bool,
 ) -> CommandError {
-    tracing::warn!(error = %error.message, "the forget of a host did not come to proof");
+    tracing::warn!(error = %failure.error().message, "the forget of a host did not come to proof");
     let mut words = match read.and_then(|read| read.lists(host)) {
         Some(true) => "this computer did not finish forgetting the host: try again.",
         Some(false) => "this computer forgot the host.",
         None => "this computer could not read whether the host is forgotten.",
     }
     .to_owned();
-    if error.message == NOTHING_WRITTEN {
+    if failure.wrote_nothing() {
         words.push_str(" Nothing was written.");
     }
     if cleaned {
