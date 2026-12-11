@@ -3526,7 +3526,23 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
         "the window is above the screen: {placed:?}"
     );
 
-    let elsewhere = AttachmentId::new(kr_ipc::new_uuid());
+    // An attachment of a second session, which the first does not hold.
+    let second = host_with_rows_above().await;
+    let mut second_device = device_connection(&second).await;
+    let elsewhere = device_attach_under(
+        &second,
+        &mut second_device,
+        history_from(Some(0), true),
+        basis,
+    )
+    .await
+    .expect("the second session's pairing attaches")
+    .attachment
+    .attachment_id;
+    assert_ne!(
+        elsewhere, attachment_id,
+        "the two sessions made two attachments"
+    );
     let refusal = device_window_at(
         &host,
         &mut device,
@@ -3536,10 +3552,10 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
     )
     .await
     .expect_err("an attachment this session does not hold is refused");
-    assert_ne!(
+    assert_eq!(
         refusal.code,
-        kr_protocol::error::ErrorCode::UnsupportedCapability,
-        "the refusal is about whose attachment it is: {refusal:?}"
+        kr_protocol::error::ErrorCode::AmbiguousAttachment,
+        "the refusal is the one an attachment that is not held is given: {refusal:?}"
     );
     assert_eq!(
         host.runtime.session().history_window(attachment_id),
@@ -3616,10 +3632,10 @@ async fn a_report_from_another_actor_for_an_attachment_it_does_not_hold_moves_no
     .await
     .expect_err("an attachment that does not exist is refused");
     assert_eq!(refusal.code, nothing.code, "{refusal:?} {nothing:?}");
-    assert_ne!(
+    assert_eq!(
         refusal.code,
-        kr_protocol::error::ErrorCode::UnsupportedCapability,
-        "the refusal is about whose attachment it is: {refusal:?}"
+        kr_protocol::error::ErrorCode::AmbiguousAttachment,
+        "the refusal is the one an attachment that is not held is given: {refusal:?}"
     );
 }
 
@@ -3894,6 +3910,12 @@ async fn a_window_above_the_live_screen_is_installed_again_when_a_resize_lays_th
     let oldest = header.oldest_retained_row.get();
     let top = header.viewport.top_row.get();
     let live = header.viewport.screen_top_row.get();
+    // First, that the row the window held is above the new live top, so that the case has bite on
+    // the high side: a layout that left it at or below the live screen would clamp nothing.
+    assert!(
+        held < live,
+        "the row the window held is above the new live top: held {held}, live {live}"
+    );
     assert!(
         oldest <= top && top <= live,
         "the window is among the rows that there are now: {oldest} {top} {live}"
