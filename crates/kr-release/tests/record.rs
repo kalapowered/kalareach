@@ -453,11 +453,12 @@ fn index_with_build(subject: &str) -> Value {
     index
 }
 
-/// KR-REQ-12.33, KR-REQ-01.26: a cut reads the bundle of its own kind and no other: a tester
-/// checkout reads the tester bundle's index and a production checkout the production one, though the
-/// other bundle's index and metadata cannot be read at all.
+/// KR-REQ-12.33, KR-REQ-01.26: a cut reads the index and the targets metadata of the bundle of its
+/// own kind: a tester checkout reads the tester bundle's index and a production checkout the
+/// production one, though the other bundle's index and targets metadata cannot be read at all. The
+/// other bundle's lock stays readable, which a checkout holds one plugins commit by.
 #[test]
-fn a_cut_reads_the_bundle_of_its_own_kind_and_no_other() {
+fn a_cut_reads_the_index_and_targets_metadata_of_its_own_bundle_only() {
     let production_index = index_with_build("claude 2.1.278");
     let tester_index = index_with_build("claude 2.1.279");
     for (channel, other, subject) in [

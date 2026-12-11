@@ -1,7 +1,9 @@
 //! The kind of a release cut, tester or production, is read from what the checkout carries, and the
 //! bundled catalogue a release reads follows that kind.
 //!
-//! The checkouts here are made in a temporary folder with the few files the cases read.
+//! The checkouts here are made in a temporary folder with the few files the cases read. The cases
+//! that run `check` and `sign` over a Windows tree build it with the repository's own
+//! `scripts/build-release.sh`.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -316,12 +318,14 @@ fn a_tester_root_that_cannot_be_read_as_identifiers_stops_the_check_of_either_ki
         .expect("the control: an identifier in lower case is read");
 }
 
-/// A tree sealed under the root committed for the other kind's channel is refused, and one sealed
-/// under the root of its own channel, or under a root that no channel commits (a run's own), is not.
-/// On a checkout that carries the tester channel, a Windows tree is a production tree, and the
-/// tester channel's root is refused for it.
+/// A tree sealed under a root that the checkout commits for a channel other than the cut's own is
+/// refused, and one sealed under the root of its own channel, or under a root that the checkout does
+/// not commit (a run's own), is not. The two channel folders stand together in the first checkout,
+/// which a non-Windows cut refuses, so the cut is given. On a checkout that carries the tester
+/// channel only, a Windows tree is a production tree, and the tester channel's root is refused for
+/// it.
 #[test]
-fn a_tree_sealed_under_the_other_kinds_root_is_refused() {
+fn a_tree_sealed_under_a_root_the_checkout_commits_for_another_channel_is_refused() {
     let tester_root = made_up('c');
     let production_root = made_up('d');
     let own_root = made_up('e');
@@ -398,8 +402,8 @@ fn path_text(path: &Path) -> &str {
 }
 
 /// The commands print what the checkout makes: `cut` its kind and `plugins-commit` the commit of the
-/// lock of that kind, which has to be there; `channel` refuses a tree sealed under the root committed
-/// for the other kind's channel.
+/// lock of that kind, which has to be there; `channel` refuses a tree sealed under a root that the
+/// checkout commits for a channel other than the cut's own.
 #[test]
 fn the_commands_print_what_the_checkout_makes_and_refuse_what_it_does_not() {
     const COMMIT: &str = "4254aa6e62e585478ff8dcff5518f23c7263f4ce";
