@@ -964,3 +964,372 @@ esac
     );
     assert!(!root.join(".bundled-plugins.retiring").exists(), "{stderr}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// The tester flavour of the script
+// ---------------------------------------------------------------------------------------------
+
+/// The identifiers of the two agents, which a tester bundle carries and no others.
+#[cfg(unix)]
+const TESTER_IDS: [&str; 2] = ["kalareach/claude-code", "kalareach/codex"];
+
+/// The identifier a fixture gives its root key: none of the development set's and none of the
+/// production set's, and the identifier of a key that signs nothing.
+#[cfg(unix)]
+fn fixture_key() -> String {
+    "ab".repeat(32)
+}
+
+/// Whether this machine has what the script needs to run.
+#[cfg(unix)]
+fn script_can_run() -> bool {
+    let present = |program: &str| {
+        std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .is_ok()
+    };
+    if present("bash") && present("python3") {
+        return true;
+    }
+    eprintln!("skipping: bash and python3 are needed to run the script");
+    false
+}
+
+/// A bundle for the script's tester flavour, in a directory of its own, with the paths of the four
+/// files it reads and writes.
+#[cfg(unix)]
+struct TesterBundle {
+    directory: tempfile::TempDir,
+    bundle_root: PathBuf,
+    lock: PathBuf,
+    trust_out: PathBuf,
+    files_out: PathBuf,
+}
+
+#[cfg(unix)]
+impl TesterBundle {
+    /// Runs the script in the tester flavour over this bundle, with `extra` arguments before the
+    /// four paths.
+    fn run(&self, extra: &[&str]) -> std::process::Output {
+        std::process::Command::new("bash")
+            .arg(repository().join("scripts/sync-bundled-plugins.sh"))
+            .args(["--flavour", "tester"])
+            .args(extra)
+            .arg("--bundle-root")
+            .arg(&self.bundle_root)
+            .arg("--lock")
+            .arg(&self.lock)
+            .arg("--trust-out")
+            .arg(&self.trust_out)
+            .arg("--files-out")
+            .arg(&self.files_out)
+            .current_dir(repository())
+            .output()
+            .expect("the script runs")
+    }
+
+    /// A list of the tester roots with this text, and its path as text.
+    fn list(&self, name: &str, text: &str) -> String {
+        let path = self.directory.path().join(name);
+        std::fs::write(&path, text).expect("a list");
+        path.to_str().expect("a path of text").to_owned()
+    }
+}
+
+/// Puts `bytes` among the files at `path`, and the lock's account of that file, its digest and its
+/// length, beside them.
+#[cfg(unix)]
+fn replace_file(
+    lock: &mut serde_json::Value,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    path: &str,
+    bytes: Vec<u8>,
+) {
+    let digest = kr_plugin_sdk::digest::PayloadDigest::of(&bytes).to_string();
+    for entry in lock["metadata"].as_array_mut().expect("metadata") {
+        if entry["path"] == path {
+            entry["digest"] = serde_json::json!(digest);
+            entry["size_bytes"] = serde_json::json!(bytes.len().to_string());
+        }
+    }
+    files.insert(path.to_owned(), bytes);
+}
+
+/// A bundle as the tester flavour reads it, made of the committed one: the lock and the files cut
+/// to the two agents' packages, the index cut to their entries (and given an entry of another
+/// package when `third` is set), and, where `root_key` is given, the root naming that key in place
+/// of the development key. The lock stays consistent with the files, so that the script can refuse
+/// only what a case changes.
+#[cfg(unix)]
+fn tester_bundle(root_key: Option<&str>, third: bool) -> TesterBundle {
+    let directory = tempfile::tempdir().expect("a directory");
+    let bundle_root = directory.path().join("bundled-plugins-tester");
+    let lock_path = directory.path().join("bundled-plugins-tester.lock");
+    let trust_out = directory.path().join("seed_trust_tester.rs");
+    let files_out = directory.path().join("bundled_files_tester.rs");
+    let mut lock: serde_json::Value = serde_json::from_str(&lock_text()).expect("a readable lock");
+    let mut files = committed_files();
+
+    let packages = lock["packages"].as_array_mut().expect("packages");
+    packages.retain(|package| TESTER_IDS.iter().any(|id| package["plugin_id"] == *id));
+    let kept: Vec<String> = packages
+        .iter()
+        .map(|package| {
+            package["directory"]
+                .as_str()
+                .expect("a directory")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        kept.len(),
+        TESTER_IDS.len(),
+        "the committed lock names both agents"
+    );
+    files.retain(|path, _| {
+        path.starts_with("metadata/")
+            || path == "targets/index.json"
+            || kept
+                .iter()
+                .any(|package| path.starts_with(&format!("{package}/")))
+    });
+
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&files["targets/index.json"]).expect("an index");
+    let entries = index["entries"].as_array_mut().expect("entries");
+    entries.retain(|entry| TESTER_IDS.iter().any(|id| entry["plugin_id"] == *id));
+    if third {
+        let mut other = entries[0].clone();
+        other["plugin_id"] = serde_json::json!("kalareach/example-declarative");
+        entries.push(other);
+    }
+    let index_bytes = serde_json::to_vec(&index).expect("an index");
+    replace_file(&mut lock, &mut files, "targets/index.json", index_bytes);
+
+    if let Some(key) = root_key {
+        let mut root: serde_json::Value =
+            serde_json::from_slice(&files["metadata/1.root.json"]).expect("a root document");
+        root["signed"]["roles"]["root"]["keyids"] = serde_json::json!([key]);
+        let changed = serde_json::to_vec(&root).expect("a root");
+        let digest = kr_plugin_sdk::digest::PayloadDigest::of(&changed).to_string();
+        for path in ["metadata/1.root.json", "metadata/root.json"] {
+            replace_file(&mut lock, &mut files, path, changed.clone());
+        }
+        lock["trust_root"]["digest"] = serde_json::json!(digest);
+        lock["trust_root"]["key_ids"] = serde_json::json!([key]);
+    }
+    lock["source"]["generation_path"] = serde_json::json!("snapshots/tester");
+
+    for (path, bytes) in &files {
+        let target = bundle_root.join(path);
+        std::fs::create_dir_all(target.parent().expect("a parent")).expect("a directory");
+        std::fs::write(&target, bytes).expect("a file");
+    }
+    std::fs::write(&lock_path, lock.to_string()).expect("a lock");
+    TesterBundle {
+        directory,
+        bundle_root,
+        lock: lock_path,
+        trust_out,
+        files_out,
+    }
+}
+
+/// What the script said, as text.
+#[cfg(unix)]
+fn said(outcome: &std::process::Output) -> String {
+    String::from_utf8_lossy(&outcome.stderr).into_owned()
+}
+
+/// The default flavour is the flavour the script had: asked to generate the two files from the
+/// committed bundle, with no flavour and with `--flavour development`, it writes exactly the
+/// committed `seed_trust.rs` and `bundled_files.rs`.
+#[cfg(unix)]
+#[test]
+fn the_default_flavour_generates_the_committed_files_byte_for_byte() {
+    if !script_can_run() {
+        return;
+    }
+    let repository = repository();
+    for extra in [&[][..], &["--flavour", "development"][..]] {
+        let directory = tempfile::tempdir().expect("a directory");
+        let trust = directory.path().join("seed_trust.rs");
+        let files = directory.path().join("bundled_files.rs");
+        let outcome = std::process::Command::new("bash")
+            .arg(repository.join("scripts/sync-bundled-plugins.sh"))
+            .arg("--generate")
+            .args(extra)
+            .arg("--bundle-root")
+            .arg(repository.join("bundled-plugins"))
+            .arg("--lock")
+            .arg(repository.join(LOCK_FILE))
+            .arg("--trust-out")
+            .arg(&trust)
+            .arg("--files-out")
+            .arg(&files)
+            .current_dir(&repository)
+            .output()
+            .expect("the script runs");
+        assert!(outcome.status.success(), "{extra:?}: {}", said(&outcome));
+        for (made, committed) in [
+            (&trust, "crates/kr-plugin-catalogue/src/seed_trust.rs"),
+            (&files, "crates/kr-plugin-catalogue/src/bundled_files.rs"),
+        ] {
+            assert_eq!(
+                std::fs::read(made).expect("a generated file"),
+                std::fs::read(repository.join(committed)).expect("a committed file"),
+                "{extra:?}: {committed} is what the script generates"
+            );
+        }
+    }
+}
+
+/// The tester flavour writes the root role's key identifiers and the threshold of the highest root
+/// as the tester set, and the table of the files under the tester bundle's own names; and it
+/// verifies a bundle of the two agents' packages whose root is not the development key, with no
+/// list of the tester roots and with a list that holds the root key.
+#[cfg(unix)]
+#[test]
+fn the_tester_flavour_generates_its_files_and_verifies_a_tester_bundle() {
+    if !script_can_run() {
+        return;
+    }
+    let key = fixture_key();
+    let bundle = tester_bundle(Some(&key), false);
+
+    let generated = bundle.run(&["--generate"]);
+    assert!(generated.status.success(), "{}", said(&generated));
+    let root: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(bundle.bundle_root.join("metadata/root.json")).expect("a root"),
+    )
+    .expect("a root document");
+    let threshold = root["signed"]["roles"]["root"]["threshold"]
+        .as_u64()
+        .expect("a threshold");
+    let trust = std::fs::read_to_string(&bundle.trust_out).expect("the trust file");
+    assert!(
+        trust.contains(&format!(
+            "pub const TESTER_ROOT_KEYS: &[&str] = &[\n    \"{key}\",\n];"
+        )),
+        "the root role's key is the tester set: {trust}"
+    );
+    assert!(
+        trust.contains(&format!(
+            "pub const TESTER_ROOT_THRESHOLD: u64 = {threshold};"
+        )),
+        "the root's own threshold is the tester set's: {trust}"
+    );
+    let files = std::fs::read_to_string(&bundle.files_out).expect("the table of files");
+    assert!(
+        files.contains("/../../bundled-plugins-tester.lock\"")
+            && files.contains("/../../bundled-plugins-tester/metadata/root.json\""),
+        "the table names the tester bundle and its lock"
+    );
+    assert!(
+        !files.contains("/../../bundled-plugins/"),
+        "the table names nothing of the development bundle"
+    );
+
+    let verified = bundle.run(&["--verify"]);
+    assert!(verified.status.success(), "{}", said(&verified));
+    let list = bundle.list(
+        "tester-roots.txt",
+        &format!("# the tester roots\n\n{key}\n"),
+    );
+    let listed = bundle.run(&["--verify", "--tester-roots", &list]);
+    assert!(listed.status.success(), "{}", said(&listed));
+}
+
+/// The tester flavour refuses a bundle rooted in the development key, an index that lists a third
+/// package, `--release`, a root key that the list of the tester roots does not hold, and a list
+/// that names a development key or is not a list; the development flavour takes no such list. Each
+/// bundle has its files generated first, so that the one rule a case breaks is what refuses it.
+#[cfg(unix)]
+#[test]
+fn the_tester_flavour_refuses_what_a_tester_bundle_must_not_hold() {
+    if !script_can_run() {
+        return;
+    }
+    let key = fixture_key();
+    let refused = |bundle: &TesterBundle, extra: &[&str], fragments: &[&str], what: &str| {
+        // The generator's own check may refuse the bundle after it wrote the files; it is the
+        // files that this run needs.
+        let _ = bundle.run(&["--generate"]);
+        let outcome = bundle.run(extra);
+        assert!(
+            !outcome.status.success(),
+            "{what} is refused: {}",
+            said(&outcome)
+        );
+        for fragment in fragments {
+            assert!(
+                said(&outcome).contains(fragment),
+                "{what} is refused for the rule that names it: {}",
+                said(&outcome)
+            );
+        }
+    };
+
+    refused(
+        &tester_bundle(None, false),
+        &["--verify"],
+        &["names a key of the development set"],
+        "a bundle rooted in the development key",
+    );
+    refused(
+        &tester_bundle(Some(&key), true),
+        &["--verify"],
+        &["outside the two agents'"],
+        "an index that lists a third package",
+    );
+    let bundle = tester_bundle(Some(&key), false);
+    refused(
+        &bundle,
+        &["--verify", "--release"],
+        &["a release trusts no tester bundle"],
+        "a tester bundle under --release",
+    );
+    let other = bundle.list("other-roots.txt", &format!("{}\n", "cd".repeat(32)));
+    refused(
+        &bundle,
+        &["--verify", "--tester-roots", &other],
+        &["does not hold"],
+        "a root key that the list does not hold",
+    );
+    let lock: serde_json::Value = serde_json::from_str(&lock_text()).expect("a readable lock");
+    let development = lock["trust_root"]["key_ids"][0]
+        .as_str()
+        .expect("the committed root's key")
+        .to_owned();
+    let naming = bundle.list("development-roots.txt", &format!("{key}\n{development}\n"));
+    refused(
+        &bundle,
+        &["--verify", "--tester-roots", &naming],
+        &[
+            "the list of the tester roots",
+            "line 2 names a key of the development set",
+        ],
+        "a list that names a development key",
+    );
+    let broken = bundle.list("broken-roots.txt", &format!("{key}\nnot an identifier\n"));
+    refused(
+        &bundle,
+        &["--verify", "--tester-roots", &broken],
+        &["line 2 is neither blank, a comment nor one identifier"],
+        "a list that is not a list",
+    );
+
+    let development_flavour = std::process::Command::new("bash")
+        .arg(repository().join("scripts/sync-bundled-plugins.sh"))
+        .args(["--verify", "--tester-roots", &other])
+        .current_dir(repository())
+        .output()
+        .expect("the script runs");
+    assert!(
+        !development_flavour.status.success()
+            && said(&development_flavour).contains("belongs to the tester flavour"),
+        "{}",
+        said(&development_flavour)
+    );
+}
