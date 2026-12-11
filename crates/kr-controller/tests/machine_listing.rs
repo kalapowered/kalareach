@@ -428,10 +428,13 @@ fn refreshed_as(server: &AccountServer) -> Vec<String> {
         .collect()
 }
 
-/// Signs the managed host in at `managed` and returns what the sign-in asked for.
-async fn signed_in_at(host: &Host, managed: &AccountServer) -> (Vec<String>, String) {
+/// Signs the managed host in at `managed` and returns what the sign-in asked for and how many times
+/// the service had been asked what it offers when the sign-in showed where the browser goes: the
+/// sign-in's own reads, before the host is signed in and its listing keeper asks anything.
+async fn signed_in_at(host: &Host, managed: &AccountServer) -> (Vec<String>, String, usize) {
     let (authorise_url, redirect_address) =
         start_sign_in(host, Method::AccountSignIn, Method::AccountStatus).await;
+    let reads_by_the_sign_in = managed.metadata_reads();
     managed.expect_sign_in(&authorise_url);
     browser_answers(&redirect_address, &authorise_url).await;
     let after = settled(host, Method::AccountStatus).await;
@@ -440,7 +443,8 @@ async fn signed_in_at(host: &Host, managed: &AccountServer) -> (Vec<String>, Str
         "the sign-in is whole: {}",
         after.state.name()
     );
-    asked(&authorise_url)
+    let (scopes, client) = asked(&authorise_url);
+    (scopes, client, reads_by_the_sign_in)
 }
 
 /// A service that offers the publish scope has the host's client, so the host asks as that client
@@ -462,7 +466,7 @@ async fn a_service_that_offers_the_publish_scope_signs_the_host_in_as_the_hosts_
     )
     .await;
 
-    let (scopes, client) = signed_in_at(&host, &managed).await;
+    let (scopes, client, _) = signed_in_at(&host, &managed).await;
     assert_eq!(client, Client::Host.id());
     assert!(scopes.iter().any(|scope| scope == "machine.publish"));
     assert!(
@@ -502,7 +506,7 @@ async fn a_service_that_does_not_offer_the_publish_scope_signs_the_host_in_as_th
         )
         .await;
 
-        let (scopes, client) = signed_in_at(&host, &managed).await;
+        let (scopes, client, reads_by_the_sign_in) = signed_in_at(&host, &managed).await;
         assert_eq!(client, Client::Desktop.id());
         for scope in ["machine.publish", "machine.list"] {
             assert!(
@@ -516,7 +520,18 @@ async fn a_service_that_does_not_offer_the_publish_scope_signs_the_host_in_as_th
                 "what the host asked for before is still asked: {scopes:?}"
             );
         }
-        assert_eq!(managed.metadata_reads(), 1);
+        assert_eq!(
+            reads_by_the_sign_in, 1,
+            "the sign-in reads what the service offers once"
+        );
+        // The host's listing keeper, which finds the grant without the publish scope, reads what the
+        // service offers to learn whether the scope is one it could have been given: at most once
+        // more, whenever its first try comes.
+        assert!(
+            managed.metadata_reads() <= 2,
+            "the service was asked what it offers {} times",
+            managed.metadata_reads()
+        );
 
         host.controller()
             .host_account()
