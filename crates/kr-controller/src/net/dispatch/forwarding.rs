@@ -161,12 +161,21 @@ fn draws_the_rows_above(mutation: &MutationRequest, acting: &Acting) -> bool {
         && kr_worker::history_filter::reaches_rows_above(&acting.grant.history)
 }
 
-/// What a caller is told while privacy mode's state cannot be relied on yet: a transient refusal,
-/// the one the privacy reads give. The caller asks again.
+/// What a caller is told when privacy mode's state could not be read: a transient refusal, the one
+/// the privacy reads give. The caller asks again.
 fn privacy_state_unreadable() -> ProtocolError {
     ProtocolError::new(
         ErrorCode::ResourceUnavailable,
         "privacy mode's state could not be read",
+    )
+}
+
+/// What an attach is told while privacy mode is on and the session's worker has not taken it: the
+/// same transient refusal, with words that say what is waited for. The caller asks again.
+fn privacy_mode_not_yet_taken() -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::ResourceUnavailable,
+        "privacy mode has not finished turning on",
     )
 }
 
@@ -633,7 +642,7 @@ impl RemoteConnection {
             .await
             .map_err(|_| privacy_state_unreadable())?;
             if waits {
-                return Err(privacy_state_unreadable());
+                return Err(privacy_mode_not_yet_taken());
             }
         }
         if let Err(refusal) = self.claim_route(mutation, Some(session_id), validated, own_claim) {

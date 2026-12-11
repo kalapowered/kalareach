@@ -1887,14 +1887,14 @@ fn the_attach_waits_for_privacy_mode(answer: &kr_protocol::envelope::ControlFram
             outcome: kr_protocol::envelope::Outcome::Error(error),
             ..
         }) if error.code == kr_protocol::error::ErrorCode::ResourceUnavailable
-            && error.message == "privacy mode's state could not be read"
+            && error.message == "privacy mode has not finished turning on"
     )
 }
 
 /// While privacy mode is on and the session's worker has not taken it, the worker may still hold the
-/// rows that the mode removes, so an attach that is drawn the rows above the live screen is refused,
-/// with the transient refusal the privacy reads give. The daemon's record has no answer from the
-/// worker, as the worker's answer is held back here.
+/// rows that the mode removes, so an attach that is drawn the rows above the live screen is refused
+/// with a transient refusal that says privacy mode has not finished turning on. The daemon's record
+/// has no answer from the worker, as the worker's answer is held back here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_attach_with_rows_above_is_refused_while_its_worker_has_not_taken_privacy_mode() {
     use crate::service::a_close_a_worker_never_answers as fake;
