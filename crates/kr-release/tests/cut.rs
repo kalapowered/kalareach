@@ -209,7 +209,11 @@ fn a_production_tree_that_holds_a_tester_identifier_is_refused() {
         ("bin/kr-worker", plain()),
         ("share/notice.txt", plain()),
     ]);
-    held(clean.path()).expect("the control: a tree that holds no identifier");
+    assert_eq!(
+        held(clean.path()).expect("the control: a tree that holds no identifier"),
+        None,
+        "a production tree has no controller count"
+    );
 
     for (planted_in, planted, count) in [
         ("bin/kr-worker", &both[..1], 1),
@@ -248,8 +252,12 @@ fn a_tester_tree_needs_every_identifier_in_its_controller() {
         ("bin/kr-controller", holding(&both)),
         ("share/notice.txt", plain()),
     ]);
-    held(built.path(), Cut::Tester)
-        .expect("the control: a controller built with the tester catalogue root");
+    assert_eq!(
+        held(built.path(), Cut::Tester)
+            .expect("the control: a controller built with the tester catalogue root"),
+        Some(2),
+        "the count of identifiers the controller holds"
+    );
     let refused = refused!(held(built.path(), Cut::Production));
     assert!(refused.contains("bin/kr-controller"), "{refused}");
 

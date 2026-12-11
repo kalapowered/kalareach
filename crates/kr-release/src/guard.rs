@@ -41,9 +41,12 @@ const CONTROLLER: &str = "bin/kr-controller";
 /// each holds (its manifest is one of its files), or the count of identifiers a tester tree's
 /// controller lacks, and when the tester bundle's root file cannot be read as a root that names key
 /// identifiers.
-pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<()> {
+///
+/// A tester tree that is held returns how many identifiers its controller holds, which is all of
+/// them; a production tree returns nothing.
+pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<Option<usize>> {
     let needles = identifiers(checkout)?;
-    match cut {
+    let controller = match cut {
         Cut::Production => {
             // The lister leaves the manifest out, and the manifest is read as a file of its own: a
             // member that the manifest's own check does not look at could hold an identifier.
@@ -68,6 +71,7 @@ pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<()> 
                     holding.join(", ")
                 );
             }
+            None
         }
         Cut::Tester => {
             let program = read(&tree.join(CONTROLLER))
@@ -80,9 +84,10 @@ pub fn held(tree: &Path, checkout: &Path, cut: Cut, target: &str) -> Result<()> 
                     needles.len()
                 );
             }
+            Some(found)
         }
-    }
-    Ok(())
+    };
+    Ok(controller)
 }
 
 /// Holds the update root a tree carries to the cut that made it: a root that the checkout commits

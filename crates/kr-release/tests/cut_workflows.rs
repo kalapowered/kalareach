@@ -94,10 +94,17 @@ fn the_feature_is_set_in_the_controllers_build_step_of_a_tester_cut_alone() {
         "the reset of each turn"
     );
     assert_eq!(lines[at - 3].trim(), "for executable in $EXECUTABLES; do");
-    let build = lines[at + 2].trim();
+    // The turn prints its build line, with the list that the build is given, and then builds.
+    let shown = lines[at + 2].trim();
+    assert!(
+        shown.starts_with(r#"echo "build line: cargo build "#),
+        "{shown}"
+    );
+    assert!(shown.ends_with(r#" ${features[*]}""#), "{shown}");
+    let build = lines[at + 3].trim();
     assert!(build.starts_with("cargo build "), "{build}");
     assert!(build.ends_with(r#""${features[@]}""#), "{build}");
-    assert_eq!(lines[at + 3].trim(), "done");
+    assert_eq!(lines[at + 4].trim(), "done");
     let step = lines[..at]
         .iter()
         .rposition(|line| line.trim_start().starts_with("- name:"))
