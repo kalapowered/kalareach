@@ -18,9 +18,9 @@
  *
  * No view is kept open under the conversation, and no launch is made that needs no control. The offer is
  * armed for ten seconds; one that cannot be made in that time says the surface's reason, where it has
- * one, and makes no launch. Leaving the terminal, the end of the view or of the opening, a refused take
- * and the person's own input disarm it. While a launch of this screen is pending (the flight that the row
- * and the palette share), no press arms anything.
+ * one, and makes no launch. Leaving the terminal, a change of session or of opening, the end of the view
+ * or of the opening, a refused take and the person's own input disarm it, before any take or launch. While
+ * a launch of this screen is pending (the flight that the row and the palette share), no press arms anything.
  *
  * One hook owns the armed offer for the palette; the flight itself is the row's (`useLaunchChips`),
  * which this hook is given, since two instances would each have a guard of their own.
@@ -38,6 +38,10 @@ export const ARMED_LIFE_MS = 10_000
 
 /** What the controller is given by the session screen. */
 export interface AgentStartInput {
+  /** The session the screen shows. */
+  readonly session: string
+  /** The token of the opening the screen holds, or null where it holds none. */
+  readonly opening: string | null
   /** Which view the screen shows. */
   readonly pane: 'semantic' | 'terminal' | 'output'
   /** Whether the opening has ended or been refused. */
@@ -74,13 +78,17 @@ export interface AgentStart {
 
 interface Armed {
   readonly offer: LaunchOffer
+  /** The session and the opening under which it was pressed. */
+  readonly session: string
+  readonly opening: string | null
   /** The time after which it makes nothing, on the clock that goes on while the application is held. */
   readonly deadline: number
 }
 
 /** Owns the armed offer of one session screen. */
 export function useAgentStart(input: AgentStartInput): AgentStart {
-  const { pane, over, viewEnded, control, canControl, inputsSubmitted, chips, takeControl, say } = input
+  const { session, opening, pane, over, viewEnded, control, canControl, inputsSubmitted, chips, takeControl, say } =
+    input
 
   const [armed, setArmed] = useState<Armed | null>(null)
   // The same fact for a second press in the same event, before the state has been drawn.
@@ -102,7 +110,8 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
 
   const press = useCallback((offer: LaunchOffer): boolean => {
     if (armedNow.current !== null || latest.current.chips.flying) return false
-    const next: Armed = { offer, deadline: Date.now() + ARMED_LIFE_MS }
+    const { session: pressedIn, opening: pressedUnder } = latest.current
+    const next: Armed = { offer, session: pressedIn, opening: pressedUnder, deadline: Date.now() + ARMED_LIFE_MS }
     armedNow.current = next
     seen.current = false
     took.current = false
@@ -141,6 +150,8 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   useEffect(() => {
     if (armed === null) return
     const verdict = ((): 'wait' | 'spent' | 'unmade' => {
+      // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
+      if (armed.session !== session || armed.opening !== opening) return 'spent'
       if (pane === 'terminal') seen.current = true
       // Gone from the terminal, or the view or the opening ended: the person's own move, or no terminal to start in.
       if (seen.current && (pane !== 'terminal' || over || viewEnded)) return 'spent'

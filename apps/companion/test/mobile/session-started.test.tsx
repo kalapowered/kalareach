@@ -19,7 +19,7 @@ import { LAUNCH_SURFACE_CADENCE_MS } from '../../src/app/launch-surface'
 import { AppProvider, useApp } from '../../src/app/state'
 import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import type { HostPort } from '../../src/host/port'
+import type { HostPort, SessionStanding } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
 import { READING_WORDS } from '../../src/mobile/session/palette-rules'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
@@ -31,6 +31,17 @@ const SWITCH = { name: 'Take control' }
 const HOLDER = "Another connection holds this terminal's input."
 /** A refusal that the host gives a take: the program reads keys in a form the view does not send. */
 const REFUSAL = 'the program reads keys in a form the view does not send.'
+/** A share under which the session is opened again: the same session, a new opening, with the live screen and the input. */
+const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
+const SHARE_STANDING: SessionStanding = {
+  state: 'open',
+  via: 'share',
+  grant_id: SHARE,
+  actions: ['session.view', 'terminal.input'],
+  includes_live_screen: true,
+  history_from_ms: null,
+  ends_at_ms: null
+}
 
 afterEach(() => {
   cleanup()
@@ -39,15 +50,18 @@ afterEach(() => {
 /** The session screen on its own, opened as the phone's shell opens a session that names no view. */
 function OnSession({
   sessionId,
+  grantId = null,
   connected = true
 }: {
   readonly sessionId: string
+  readonly grantId?: string | null
   readonly connected?: boolean
 }): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
       sessionId={sessionId}
+      grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
       connected={connected}
@@ -271,6 +285,38 @@ describe('the conversation of a session with no agent', () => {
     reads.release()
     const words = await screen.findByText(HOLDER, {}, WAIT)
     expect(words.closest('.toast')).not.toBeNull()
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+  })
+
+  it('takes_nothing_and_launches_nothing_where_the_opening_is_replaced_while_the_terminals_read_is_held', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const sessionId = controls.addWorkingSession()
+    const under = (grantId: string | null) => (
+      <AppProvider port={port}>
+        <OnSession sessionId={sessionId} grantId={grantId} />
+      </AppProvider>
+    )
+    const view = render(under(null))
+    const first = firstStart(await litPalette())
+    controls.standings.answerOpens(sessionId, SHARE_STANDING)
+    // The press shows the terminal and its own read is held on its way.
+    const reads = controls.hold('launchSurface')
+    await person.click(first)
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    await waitFor(() => {
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    // The same session is opened again under a share: a new opening, and a new terminal view under it.
+    view.rerender(under(SHARE))
+    await waitFor(() => {
+      expect(controls.terminalViews.length).toBeGreaterThan(1)
+    }, WAIT)
+    reads.release()
+    await quiet(500)
     expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
   })

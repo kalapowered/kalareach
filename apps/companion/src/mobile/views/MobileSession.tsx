@@ -1103,6 +1103,8 @@ export function MobileSession({
   )
   const paletteReads = useLaunchSurface(port, paletteWanted ? paletteRead : null, 0)
   const start = useAgentStart({
+    session: sessionId,
+    opening: token ?? null,
     pane,
     over,
     viewEnded,

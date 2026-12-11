@@ -68,6 +68,8 @@ function screen(given: Partial<AgentStartInput> = {}) {
     start: vi.fn((): boolean => true)
   }
   let current: AgentStartInput = {
+    session: 'session-a',
+    opening: 'opening-a',
     pane: 'semantic',
     over: false,
     viewEnded: false,
@@ -369,6 +371,65 @@ describe('a start that cannot be made', () => {
     })
     expect(view.calls.start).not.toHaveBeenCalled()
     expect(view.calls.say).not.toHaveBeenCalled()
+  })
+})
+
+describe('a start never crosses a change of session or opening', () => {
+  /** A start pressed under the first session and opening, shown in the terminal, with the view's read still held. */
+  function heldRead() {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, null, OFFERS, false) })
+    expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    return view
+  }
+
+  /** The held read answers that nobody holds the input, and control is then held and the row lit. */
+  function readThenHeld(view: ReturnType<typeof screen>) {
+    view.row(false, reading('free_no_fence'))
+    view.set({ control: CONTROLLING })
+    view.row(true)
+  }
+
+  it('is_spent_with_no_take_and_no_launch_where_the_opening_is_replaced_while_the_terminals_read_is_held', () => {
+    const view = heldRead()
+    view.set({ opening: 'opening-b' })
+    expect(view.hook.result.current.armed).toBeNull()
+    readThenHeld(view)
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.say).not.toHaveBeenCalled()
+  })
+
+  it('is_spent_with_no_take_and_no_launch_where_the_session_is_replaced_while_the_terminals_read_is_held', () => {
+    const view = heldRead()
+    view.set({ session: 'session-b' })
+    expect(view.hook.result.current.armed).toBeNull()
+    readThenHeld(view)
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.say).not.toHaveBeenCalled()
+  })
+
+  it('is_spent_where_the_opening_is_replaced_at_the_drawing_in_which_the_read_answers_free', () => {
+    const view = heldRead()
+    view.set({ opening: null, chips: chipsOf(view.calls.start, false, reading('free_no_fence')) })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('is_spent_where_the_opening_is_replaced_after_the_take_and_makes_no_launch', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: WATCHING })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    view.set({ control: TAKING })
+    view.set({ opening: 'opening-b' })
+    expect(view.hook.result.current.armed).toBeNull()
+    view.set({ control: CONTROLLING })
+    view.row(true)
+    expect(view.calls.start).not.toHaveBeenCalled()
   })
 })
 
