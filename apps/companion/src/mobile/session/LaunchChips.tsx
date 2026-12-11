@@ -121,7 +121,7 @@ export function LaunchChips({
   const guard = useStartPress({
     stands,
     live: stands === 'row' && chips.lit,
-    controlState: input.controlState,
+    controlNumber: input.controlNumber,
     drawing,
     offers
   })

@@ -14,9 +14,11 @@
  *   settle time. A press at once after a take is refused where the place itself came less than that ago.
  * - The press's own values. A press commits only where the button stayed live for the whole press and, at
  *   the release, the command that the button shows, the prompt's generation and buffer revision that the
- *   launch quotes and the control (how many times it has changed hands) are those at the press's begin.
- *   A press that began live, passed a dimmed moment and met a new control, or that met another command
- *   under the same agent, commits nothing.
+ *   launch quotes and the control's own number (the number of the request that the program's input names)
+ *   are those at the press's begin. The control is compared by that number and not by its state word or a
+ *   count of the changes a render shows: another request that ends in the same word, and two requests that
+ *   one render combines, are other controls. A press that began live, passed a dimmed moment and met a new
+ *   control, or that met another command under the same agent, commits nothing.
  *
  * The shared commit button is not changed: the row hands it this guard.
  */
@@ -38,8 +40,8 @@ interface Kept {
   readonly command: string
   readonly generation: string
   readonly revision: string
-  /** How many times the control has changed hands. */
-  readonly control: number
+  /** The number of the control request that was shown, or null where there was none. */
+  readonly control: number | null
   /** How many times the buttons have gone from live to not live. */
   readonly run: number
 }
@@ -48,24 +50,25 @@ interface Kept {
 interface Shown {
   readonly drawing: ChipsDrawing
   readonly offers: LaunchOffers | null
+  readonly control: number | null
 }
 
 /**
  * The guard of the row's start buttons.
  *
  * `stands` is what stands in the row's place now, `live` whether its buttons can be pressed, and
- * `controlState` who holds the program's input.
+ * `controlNumber` the number of the control request that the screen shows (the one the program's input uses).
  */
 export function useStartPress({
   stands,
   live,
-  controlState,
+  controlNumber,
   drawing,
   offers
 }: {
   readonly stands: RowStands
   readonly live: boolean
-  readonly controlState: string | null
+  readonly controlNumber: number | null
   readonly drawing: ChipsDrawing
   readonly offers: LaunchOffers | null
 }): PressGuard {
@@ -87,24 +90,16 @@ export function useStartPress({
     wasLive.current = live
   }, [live])
 
-  // How many times the control has changed hands.
-  const control = useRef({ state: controlState, count: 0 })
+  const shown = useRef<Shown>({ drawing, offers, control: controlNumber })
   useLayoutEffect(() => {
-    if (control.current.state !== controlState) {
-      control.current = { state: controlState, count: control.current.count + 1 }
-    }
-  }, [controlState])
-
-  const shown = useRef<Shown>({ drawing, offers })
-  useLayoutEffect(() => {
-    shown.current = { drawing, offers }
+    shown.current = { drawing, offers, control: controlNumber }
   })
 
   return useMemo<PressGuard>(
     () => ({
       begin: (button, began) => {
         if (began < settleFrom.current + SETTLE_MS) return null
-        const { drawing: now, offers: offered } = shown.current
+        const { drawing: now, offers: offered, control } = shown.current
         if (now.kind !== 'row' || !wasLive.current) return null
         const plugin = button.dataset['offer']
         const offer = offered?.find((each) => each.plugin_id === plugin)
@@ -114,14 +109,14 @@ export function useStartPress({
           command: JSON.stringify(offer.command),
           generation: now.promptGeneration,
           revision: now.bufferRevision,
-          control: control.current.count,
+          control,
           run: run.current
         }
         return kept
       },
       end: (_button, kept) => {
         const was = kept as Kept
-        const { drawing: now, offers: offered } = shown.current
+        const { drawing: now, offers: offered, control } = shown.current
         if (now.kind !== 'row' || !wasLive.current || was.run !== run.current) return false
         const offer = offered?.find((each) => each.plugin_id === was.plugin)
         return (
@@ -129,7 +124,7 @@ export function useStartPress({
           JSON.stringify(offer.command) === was.command &&
           now.promptGeneration === was.generation &&
           now.bufferRevision === was.revision &&
-          control.current.count === was.control
+          control === was.control
         )
       }
     }),
