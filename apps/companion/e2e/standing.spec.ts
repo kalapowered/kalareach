@@ -379,10 +379,42 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
     return release
   }
 
+  function bannerStackStands(page: Page) {
+    return page.evaluate(() => {
+      const box = (selector: string) => {
+        const node = document.querySelector<HTMLElement>(selector)
+        if (node === null) return null
+        const at = node.getBoundingClientRect()
+        return { top: Math.round(at.top * 10) / 10, bottom: Math.round(at.bottom * 10) / 10, height: Math.round(at.height * 10) / 10 }
+      }
+      const toggle = document.querySelector<HTMLElement>('.ms-banners-toggle')
+      const at = toggle?.getBoundingClientRect()
+      const hit = toggle === null || at === undefined ? null : document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
+      return {
+        stack: box('.ms-banners'),
+        control: box('.ms-banners-toggle'),
+        switchRow: box('.ms-body > .ms-switch'),
+        bar: box('.m-topbar'),
+        main: box('.m-main'),
+        session: box('.m-session'),
+        foot: box('.m-session > .m-composer'),
+        mainScrolled: document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? 0,
+        inert: document.querySelector('.ms-banners-notices')?.hasAttribute('inert') ?? false,
+        hit:
+          toggle !== null && hit !== null && toggle.contains(hit)
+            ? 'the control'
+            : hit === null
+              ? 'nothing'
+              : `${hit.tagName.toLowerCase()}.${String(hit.className)}`
+      }
+    })
+  }
+
   // On the large phone the stack has room, so the person opens the closed row and presses the refusal's own control.
   // (On 320 by 720 the foot takes the screen and the stack gets no room: the case below holds that.)
   test('is listed inside the screen with the words that say where it was sent', async ({ page }) => {
-    const release = await refusedWithAHeldSend(page, LARGE_PHONE)
+    // A screen tall enough for the stack in every engine; the case below holds what a phone's screen leaves.
+    const release = await refusedWithAHeldSend(page, { width: 390, height: 1200 })
     // Two notices stand, so the stack is closed to its row until the person opens it: the control that opens it comes
     // first, then the refusal's own control, and the person opens the session again: a new opening.
     await page.getByRole('button', { name: '1 more, notices' }).click()
@@ -417,34 +449,7 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
   }) => {
     const release = await refusedWithAHeldSend(page, NARROW)
     await expect(page.getByRole('button', { name: '1 more, notices' })).toBeVisible()
-    const stands = await page.evaluate(() => {
-      const box = (selector: string) => {
-        const node = document.querySelector<HTMLElement>(selector)
-        if (node === null) return null
-        const at = node.getBoundingClientRect()
-        return { top: Math.round(at.top * 10) / 10, bottom: Math.round(at.bottom * 10) / 10, height: Math.round(at.height * 10) / 10 }
-      }
-      const toggle = document.querySelector<HTMLElement>('.ms-banners-toggle')
-      const at = toggle?.getBoundingClientRect()
-      const hit = toggle === null || at === undefined ? null : document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2)
-      return {
-        stack: box('.ms-banners'),
-        control: box('.ms-banners-toggle'),
-        switchRow: box('.ms-body > .ms-switch'),
-        bar: box('.m-topbar'),
-        main: box('.m-main'),
-        session: box('.m-session'),
-        foot: box('.m-session > .m-composer'),
-        mainScrolled: document.querySelector<HTMLElement>('.m-main')?.scrollTop ?? 0,
-        inert: document.querySelector('.ms-banners-notices')?.hasAttribute('inert') ?? false,
-        hit:
-          toggle !== null && hit !== null && toggle.contains(hit)
-            ? 'the control'
-            : hit === null
-              ? 'nothing'
-              : `${hit.tagName.toLowerCase()}.${String(hit.className)}`
-      }
-    })
+    const stands = await bannerStackStands(page)
     console.log(`BANNER-STACK-LIMIT 320 by 720 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(stands)}`)
     const said = `the boxes in px: ${JSON.stringify(stands)}`
     expect(stands.stack, `the stack is in the page; ${said}`).not.toBeNull()
@@ -459,5 +464,10 @@ test.describe('an earlier action sent under an earlier opening, at the largest t
       await release.evaluate((node) => node.closest('.m-composer, .m-session > .ms-above') !== null),
       `the control that releases the held send stands in the composer; ${said}`
     ).toBe(true)
+    await refusedWithAHeldSend(page, LARGE_PHONE)
+    await page.locator('.ms-banners-toggle').waitFor({ state: 'attached' })
+    console.log(
+      `BANNER-STACK-LIMIT 390 by 844 at the largest text, the closed row's control, sending held back and a refused opening: ${JSON.stringify(await bannerStackStands(page))}`
+    )
   })
 })
