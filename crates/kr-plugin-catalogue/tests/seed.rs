@@ -2221,6 +2221,123 @@ async fn a_tester_seed_grants_no_launch_and_no_approval() {
     }
 }
 
+/// The two agents' packages, which are all that a tester catalogue carries.
+const AGENT_IDS: [&str; 2] = ["kalareach/codex", "kalareach/claude-code"];
+
+/// What a seed under a tester root never grants to an agent's package: the launch of a command
+/// integration, the decoding and answering of approvals, and the native bridge.
+const WITHHELD: [PluginCapability; 4] = [
+    PluginCapability::CommandIntegrationLaunch,
+    PluginCapability::ApprovalDecode,
+    PluginCapability::ApprovalRespond,
+    PluginCapability::NativeBridgeInstall,
+];
+
+/// What a seed under a tester root does with a bundle of the two agents' packages, whatever bundle
+/// it is: each package is installed, enabled, with an empty grant, and none of `WITHHELD` is
+/// effective for it after the seed or after a restart; a later grant of the launch is refused,
+/// since adding it is the install's.
+async fn seeds_both_agents_with_no_grant(bundle: &SeedBundle, trust: &SeedTrust) {
+    let mut held: Vec<String> = bundle
+        .packages()
+        .iter()
+        .map(|package| package.plugin_id.to_string())
+        .collect();
+    held.sort();
+    let mut named: Vec<String> = AGENT_IDS.iter().map(|id| (*id).to_owned()).collect();
+    named.sort();
+    assert_eq!(
+        held, named,
+        "the bundle holds the two agents and no other package"
+    );
+
+    let agents: Vec<PluginId> = AGENT_IDS
+        .iter()
+        .map(|id| PluginId::new(*id).expect("a valid plugin identifier"))
+        .collect();
+    let none_is_granted = |catalogue: &Catalogue, when: &str| {
+        for agent in &agents {
+            let installation = catalogue
+                .installation(environment(), agent)
+                .expect("readable records")
+                .unwrap_or_else(|| panic!("{agent} is installed {when}"));
+            assert!(installation.enabled, "{agent} is enabled {when}");
+            assert!(
+                installation.grant.capabilities().is_empty(),
+                "the grant of {agent} is empty {when}"
+            );
+            let effective = catalogue
+                .effective_capabilities(environment(), agent)
+                .expect("effective capabilities");
+            for capability in WITHHELD {
+                assert!(
+                    !effective.contains(&capability),
+                    "{capability} is not effective for {agent} {when}"
+                );
+            }
+            assert!(
+                effective.contains(&PluginCapability::MetadataMatch),
+                "the control: what the default ceiling holds is effective for {agent} {when}"
+            );
+        }
+    };
+
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue.seed(bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(
+        catalogue
+            .is_tester_enrolment(&seeded_record(&catalogue).0)
+            .expect("records"),
+        "the seed went through the tester root"
+    );
+    none_is_granted(&catalogue, "after the seed");
+    drop(catalogue);
+
+    let mut restarted = offline(home.path());
+    restarted.trust_as(trust.clone());
+    let outcome = restarted.seed(bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    none_is_granted(&restarted, "after a restart");
+
+    // Adding the launch to what a seeded installation holds is the install's, with the owner's
+    // confirmation of the statement: a later grant is refused, whoever confirms it.
+    for agent in &agents {
+        let installation = restarted
+            .installation(environment(), agent)
+            .expect("readable records")
+            .expect("installed");
+        let error = restarted
+            .set_grant_with(
+                environment(),
+                agent,
+                installation.package_digest,
+                InstallationGrant::with([PluginCapability::CommandIntegrationLaunch]),
+                &mut Change::new(&Owner::confirming()),
+            )
+            .expect_err("a later grant of the launch is refused");
+        assert!(
+            matches!(error, CatalogueError::GrantRequired { .. }),
+            "{error}"
+        );
+    }
+    none_is_granted(&restarted, "after the refused grants");
+}
+
+/// The packages of both agents that the committed bundle holds, cut to a bundle of two, are seeded
+/// under a tester root named by the committed root's own keys: each holds no grant, and none of the
+/// launch, the approvals and the bridge is effective, after the seed and after a restart.
+#[tokio::test]
+async fn the_two_agents_seed_with_no_grant_named_trust() {
+    let (lock, files) = support::committed_bundle_cut_to(&AGENT_IDS);
+    let trust = support::tester_trust_of_files(&files, &AGENT_IDS);
+    let bundle = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+        .expect("the committed bundle, cut to the two agents, is whole");
+    seeds_both_agents_with_no_grant(&bundle, &trust).await;
+}
+
 /// A package that asks for what an agent's does of the approval and the terminal, and for no
 /// native bridge and no launch: the owner's confirmation is then asked for what it holds beyond its
 /// repository's ceiling and for nothing that every release has to confirm again.
