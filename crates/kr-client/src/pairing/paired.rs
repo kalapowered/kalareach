@@ -715,22 +715,14 @@ impl PairedHosts {
         self.write_hosts_with(file.hosts, Vec::new())
     }
 
-    /// With the writer lock held, once the attempt file is removed or found absent: the marks
-    /// guarded that file, so they end once the removal is durable. The folder is flushed, and then
-    /// the marks go in one write. A file with no mark costs no flush and no write. A failed flush
-    /// leaves the marks, and so does a write that fails before its rename; a write that fails after
-    /// it has ended them without proof; the removal says the failure either way.
+    /// With the writer lock held, once the attempt file is removed or found absent: the folder is
+    /// flushed whether or not a mark stands, so that a removal, one of a file that was already
+    /// absent too, is durable before the call says it is done. The marks guarded that file, so
+    /// they end once the removal is durable, in one write; a file with no mark costs no write. A
+    /// failed flush leaves the marks, and so does a write that fails before its rename; a write
+    /// that fails after it has ended them without proof; the removal says the failure either way.
     fn end_marks_after_removal(&self) -> Result<(), PairingFailure> {
-        if !matches!(self.marks(), Ok(marks) if !marks.is_empty()) {
-            return Ok(());
-        }
-        self.flush_folder().map_err(|error| {
-            store_failed(crate::shown!(
-                "{}: {}",
-                Shown::root(&self.directory),
-                Shown::io(&error)
-            ))
-        })?;
+        self.flush_folder_or_fail()?;
         self.drop_marks()
     }
 
@@ -783,7 +775,8 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
+    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed, and when the flush of the
+    /// folder after the removal fails: the file is then gone, and its removal is not proved durable.
     pub fn clear_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
         self.clear_of(key, false)
     }
@@ -793,7 +786,8 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
+    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed, and when the flush of the
+    /// folder after the removal fails: the file is then gone, and its removal is not proved durable.
     pub fn clear_stopped_attempt_of(&self, key: &AttemptKey) -> Result<(), PairingFailure> {
         self.clear_of(key, true)
     }
@@ -953,13 +947,16 @@ impl PairedHosts {
     ///
     /// # Errors
     ///
-    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed.
+    /// Returns [`FailureKind::StoreFailed`] when it cannot be removed, and when the flush of the
+    /// folder after the removal fails, also where no file stood: the file is then gone, and its
+    /// removal is not proved durable.
     pub fn clear_attempt(&self) -> Result<(), PairingFailure> {
         let _writing = self.lock();
         self.remove_attempt_file()
     }
 
-    /// The removal of the attempt file, whose name is fixed, with the lock held.
+    /// The removal of the attempt file, whose name is fixed, with the lock held. A file that was
+    /// already absent is a removal too: both end with the flush of the folder.
     fn remove_attempt_file(&self) -> Result<(), PairingFailure> {
         #[cfg(any(test, feature = "testing"))]
         if seams::is_on(&self.seams.attempt_removal_fault) {
@@ -1073,13 +1070,7 @@ impl PairedHosts {
             carried.clone()
         };
         if !listed && marks == carried {
-            let write_error = self.flush_folder().err().map(|error| {
-                store_failed(crate::shown!(
-                    "{}: {}",
-                    Shown::root(&self.directory),
-                    Shown::io(&error)
-                ))
-            });
+            let write_error = self.flush_folder_or_fail().err();
             return Ok(ForgetOutcome::Gone {
                 attempt_ended,
                 write_error,
@@ -1187,6 +1178,17 @@ impl PairedHosts {
             return Err(std::io::Error::other("a test made this flush fail"));
         }
         kr_flush::flush_directory(&self.directory, kr_flush::NameKind::File)
+    }
+
+    /// The flush of the records' folder, with its failure said as a store failure.
+    fn flush_folder_or_fail(&self) -> Result<(), PairingFailure> {
+        self.flush_folder().map_err(|error| {
+            store_failed(crate::shown!(
+                "{}: {}",
+                Shown::root(&self.directory),
+                Shown::io(&error)
+            ))
+        })
     }
 
     /// What the paired-host file holds, read while the caller holds the writer lock.
