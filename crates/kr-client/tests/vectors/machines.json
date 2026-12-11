@@ -122,6 +122,24 @@
     "about": "The two vectors of a publish as the service checks them: the domain text, the body's three members (json), the signing input (hexadecimal) over which the digest is taken, and its SHA-256 (hexadecimal). The signing input is the array of the domain text and the body as a map with the keys in canonical order (shorter first).",
     "method": "machine.publish",
     "path": "/api/machines/publish",
+    "rule": "What the reader refuses in a list, the service refuses at a publish, and never stores. This reader refuses a whole list for one row it does not read, and a remove names an identifier that only a readable list gives, so one stored row that the reader refuses makes the account's list unreadable in every application, and no application can remove that row. The os and the endpoint of a publish body are the two members a publisher writes, and each has to be a value that a list row of the same value carries: the refused bodies below are bodies the service answers with a refusal, and the accepted bodies are bodies it stores.",
+    "remedy": "Where a stored row still makes a list unreadable, end that sign-in on the account page: its row goes with it, and the list reads again.",
+    "accepted_bodies": [
+      { "name": "an os of one character", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "a" } },
+      { "name": "an os of 16 characters, one of each kind", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "a-z_0-9-abcdefgh" } }
+    ],
+    "refused_bodies": [
+      { "name": "an os that is empty", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "" } },
+      { "name": "an os with a capital letter", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "Linux" } },
+      { "name": "an os with a blank", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "mac os" } },
+      { "name": "an os of 17 characters", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "abcdefghijklmnopq" } },
+      { "name": "an os that is not text", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": 1 } },
+      { "name": "an endpoint of 42 characters", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg", "os": "linux" } },
+      { "name": "an endpoint of 44 characters", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIA", "os": "linux" } },
+      { "name": "an endpoint of 43 characters that ends in padding", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg=", "os": "linux" } },
+      { "name": "an endpoint that is not canonical", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgJ", "os": "linux" } },
+      { "name": "an endpoint in the standard alphabet", "json": { "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA+I", "os": "linux" } }
+    ],
     "cases": [
       {
         "id": "machine_publish_macos",

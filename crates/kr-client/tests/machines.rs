@@ -751,6 +751,74 @@ async fn a_renamed_member_a_misplaced_hyphen_and_padding_at_the_right_length_are
         .expect_err("a publish answer with a renamed member");
 }
 
+/// A list of one row, whose `os` and `endpoint_id` are the ones a publish body names.
+fn row_of_a_publish_body(body: &serde_json::Value) -> String {
+    let row = serde_json::json!({
+        "listing_id": "3f0c9f6e-4b1d-4c3a-9a57-0d2e8a6b7c11",
+        "host_key": to_base64url(&[1; 32]),
+        "endpoint_id": body["endpoint_id"],
+        "os": body["os"],
+        "listed_at_ms": 1,
+    });
+    serde_json::json!({ "machines": [row], "read_at_ms": 1 }).to_string()
+}
+
+/// What the reader refuses in a list, a publish body must be refused for as well, so that the
+/// service never stores a row that makes the list unreadable: each refused publish body of the
+/// vectors, put in a row of a list, is a list the reader refuses whole, and each accepted body is
+/// one it reads. The client makes no request of a refused `os` either.
+#[tokio::test]
+async fn each_publish_body_the_service_must_refuse_is_a_row_the_reader_refuses() {
+    let vectors = vectors();
+    let section = &vectors["publish_request"];
+    for (members, readable) in [("accepted_bodies", true), ("refused_bodies", false)] {
+        let bodies = section[members].as_array().expect("bodies");
+        assert!(bodies.len() >= 2, "{members}: the vectors");
+        for case in bodies {
+            let name = text_of(case, "name");
+            let body = &case["json"];
+            let standin = Standin::answering(&[(200, &envelope(&row_of_a_publish_body(body)))]);
+            let read = ask_the_list(&standin).await;
+            assert_eq!(
+                read.is_ok(),
+                readable,
+                "{members}, {name}: as a row of a list"
+            );
+            let built = body["os"].as_str().is_some_and(|os| {
+                PublishRequest::new(
+                    text_of(body, "account_id"),
+                    EndpointKey::from_bytes([2; 32]),
+                    os,
+                )
+                .is_ok()
+            });
+            let os_is_read = body["os"].as_str().is_some()
+                && ask_the_list(&Standin::answering(&[(
+                    200,
+                    &envelope(&row_of_a_publish_body(&serde_json::json!({
+                        "endpoint_id": to_base64url(&[2; 32]),
+                        "os": body["os"],
+                    }))),
+                )]))
+                .await
+                .is_ok();
+            assert_eq!(
+                built, os_is_read,
+                "{members}, {name}: the client and the reader agree on the os"
+            );
+        }
+    }
+    assert!(
+        text_of(section, "remedy").contains("end that sign-in on the account page"),
+        "the vectors name the remedy"
+    );
+    assert!(
+        text_of(section, "rule")
+            .starts_with("What the reader refuses in a list, the service refuses"),
+        "the vectors state the rule"
+    );
+}
+
 /* ---- The publish ----------------------------------------------------------------------------- */
 
 /// The request that one of the publish vectors holds the body of.
