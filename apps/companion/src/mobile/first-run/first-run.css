@@ -35,6 +35,11 @@
   animation-fill-mode: both;
 }
 
+/* A page that changes in place, as the account's computers do, arrives with a fade and no travel. */
+.first-run-page[data-quiet='true'] .first-run-body {
+  animation: first-run-fade 160ms var(--ease-out) both;
+}
+
 .first-run-page[data-center='true'] .first-run-body {
   margin-block: auto;
   align-items: center;
@@ -317,6 +322,10 @@
 @media (prefers-reduced-motion: reduce) {
   .first-run-body {
     animation: first-run-fade 160ms ease both;
+  }
+
+  .first-run-page[data-quiet='true'] .first-run-body {
+    animation: none;
   }
 
   .first-run-actions .btn,
