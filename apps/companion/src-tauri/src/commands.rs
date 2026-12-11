@@ -1430,16 +1430,18 @@ async fn send_draft_prompt(
     params: &kr_protocol::agent::AgentPromptParams,
     expected: &PromptPreconditions<'_>,
 ) -> Result<Settled> {
-    let session = state.session()?;
+    // Every step up to the prompt's own send reads or checks and sends nothing of the prompt.
+    let session = state.session().map_err(CommandError::not_sent)?;
     let session_id = params.target.subject.session_id;
     let read: kr_protocol::session::SessionReadResult = session
         .read(
             Method::SessionRead,
             &kr_protocol::session::SessionReadParams { session_id },
         )
-        .await?;
+        .await
+        .map_err(|error| CommandError::from(error).not_sent())?;
     let target = kr_protocol::envelope::ActionTarget {
-        environment_id: state.environment_id()?,
+        environment_id: state.environment_id().map_err(CommandError::not_sent)?,
         session_id: kr_protocol::scalars::Nullable::some(session_id),
         session_epoch: kr_protocol::scalars::Nullable::some(read.session.session_epoch),
         application_instance_id: kr_protocol::scalars::Nullable::some(
@@ -1451,7 +1453,7 @@ async fn send_draft_prompt(
     };
     target
         .validate()
-        .map_err(|error| CommandError::invalid(error.to_string()))?;
+        .map_err(|error| CommandError::invalid(error.to_string()).not_sent())?;
     submitted(
         session
             .mutate(method, target, None, expected, params, MUTATION_TTL)

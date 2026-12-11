@@ -53,7 +53,7 @@ use kr_protocol::scalars::{Digest256, DurationMs, Nullable, TimestampMs};
 use kr_protocol::session::{SessionReadParams, SessionReadResult, SessionState};
 use serde::{Deserialize, Serialize};
 
-use crate::error::ClientError;
+use crate::error::{ClientError, Evidence, Known};
 use crate::session::Session;
 use crate::shown::{IoFault, Said, Shown};
 
@@ -472,8 +472,15 @@ pub enum AnswerError {
         detail: Shown,
     },
     /// The host refused, or the connection failed in a way that is not a lost connection.
-    #[error("{0}")]
-    Host(#[from] ClientError),
+    #[error("{error}")]
+    Host {
+        /// What failed, boxed so that the failure stays small.
+        error: Box<ClientError>,
+        /// What is known of the request that failed, from the stage the caller holds: the value
+        /// the send's own evidence gives, [`Known::NotSent`] for a read before the send, and
+        /// [`Known::Unknown`] where the stage was lost ([`AnswerError::from`]).
+        known: Known,
+    },
     /// The leave to write a kept answer was given for another record.
     #[error("the leave to write was not for a kept answer")]
     NotPermitted,
@@ -512,9 +519,51 @@ impl AnswerError {
             Self::Store { .. } | Self::Unreadable { .. } | Self::Keeping(_) => {
                 ErrorCode::StorageUnavailable
             }
-            Self::Host(error) => error.code(),
+            Self::Host { error, .. } => error.code(),
             Self::NotPermitted => ErrorCode::InvalidArgument,
             Self::Changed => ErrorCode::DraftConflict,
+        }
+    }
+
+    /// A failure of a read that comes before the send of an answer: nothing was sent.
+    #[must_use]
+    pub fn before_the_send(error: ClientError) -> Self {
+        Self::Host {
+            error: Box::new(error),
+            known: Known::NotSent,
+        }
+    }
+
+    /// What is known of the request that failed, from the failure alone.
+    ///
+    /// The one sort of these failures by what is known. It names every variant and has no arm for
+    /// the rest, so a new variant does not compile until it has a value. A [`Self::Host`] holds
+    /// the value its stage gave. The failures raised only before the request is written are not
+    /// sent. The store's failures and a changed record can also follow a send, in the step that
+    /// settles it, so the failure alone does not place them: a caller that knows whether a send
+    /// went out says more.
+    #[must_use]
+    pub fn known(&self) -> Known {
+        match self {
+            Self::Host { known, .. } => *known,
+            Self::Form(_)
+            | Self::Retired(_)
+            | Self::Unlisted
+            | Self::Unsettled
+            | Self::Keeping(_)
+            | Self::Full
+            | Self::NotPermitted => Known::NotSent,
+            Self::Store { .. } | Self::Unreadable { .. } | Self::Changed => Known::Unknown,
+        }
+    }
+}
+
+impl From<ClientError> for AnswerError {
+    /// A failure whose stage this conversion has lost: nothing is known of the request.
+    fn from(error: ClientError) -> Self {
+        Self::Host {
+            error: Box::new(error),
+            known: Known::Unknown,
         }
     }
 }
@@ -572,17 +621,21 @@ impl AnswerFailure {
 }
 
 impl AnswerFailure {
-    /// What is known of the request this failure is of: not sent when nothing was written, the
-    /// computer's refusal when it gave a definite word, and otherwise what the error alone says
-    /// when the stage is lost.
+    /// What is known of the request this failure is of: not sent when nothing was written; for a
+    /// request that was written, the computer's own answer when the error is one (a refusal, or its
+    /// word that it cannot say), and otherwise what the error alone says when the stage is lost.
+    ///
+    /// Whether the computer refused is a different question from whether the record of the send is
+    /// final ([`Self::settled`]): a refusal for now is a refusal, and its send stays accounted for.
     #[must_use]
-    pub fn known(&self) -> crate::error::Known {
-        use crate::error::{Evidence, Known};
+    pub fn known(&self) -> Known {
         if !self.written {
             return Known::NotSent;
         }
         match &*self.error {
-            ClientError::Host(_) | ClientError::Refused { .. } if self.settled() => Known::Refused,
+            error @ (ClientError::Host(_) | ClientError::Refused { .. }) => {
+                error.known(Evidence::Submission)
+            }
             error => error.known(Evidence::Unplaced),
         }
     }
@@ -1762,7 +1815,10 @@ async fn answered<H: QuestionHost + Sync, K: Keeper + Sync>(
                     refused: action_id,
                 });
             }
-            Err(AnswerError::Host(*failure.error))
+            Err(AnswerError::Host {
+                known: failure.known(),
+                error: failure.error,
+            })
         }
     }
 }
@@ -1853,7 +1909,7 @@ pub async fn reconcile<H: QuestionHost>(
             // A session the host does not have any more lists no question. Whether it ended is
             // its record's to say, below.
             Err(ClientError::Host(refused)) if refused.code == ErrorCode::UnknownSession => {}
-            Err(error) => return Err(AnswerError::Host(error)),
+            Err(error) => return Err(AnswerError::from(error)),
         }
     }
     // The record of every session with a draft whose question it does not list, read once each
@@ -1871,7 +1927,7 @@ pub async fn reconcile<H: QuestionHost>(
             let record = host
                 .session_ended(draft.session_id)
                 .await
-                .map_err(AnswerError::Host)?;
+                .map_err(AnswerError::from)?;
             ended.push((draft.session_id, record));
         }
     }
@@ -1964,7 +2020,10 @@ async fn sent<H: QuestionHost + Sync, K: Keeper + Sync>(
     quoting: Quoting,
     earlier: &mut Earlier,
 ) -> Result<Answered> {
-    let questions = host.questions(draft.session_id).await?;
+    let questions = host
+        .questions(draft.session_id)
+        .await
+        .map_err(AnswerError::before_the_send)?;
     let current = questions
         .iter()
         .find(|question| question.question_id == draft.question_id);
@@ -1980,7 +2039,12 @@ async fn sent<H: QuestionHost + Sync, K: Keeper + Sync>(
         Ok(params) => params,
         // A question its session does not list is gone only when the host's record of the
         // session says the session ended.
-        Err(Retired::Gone) if !host.session_ended(draft.session_id).await? => {
+        Err(Retired::Gone)
+            if !host
+                .session_ended(draft.session_id)
+                .await
+                .map_err(AnswerError::before_the_send)? =>
+        {
             return Err(AnswerError::Unlisted);
         }
         Err(_) if earlier.failed() => return Err(AnswerError::Unsettled),
@@ -2034,7 +2098,10 @@ async fn sent<H: QuestionHost + Sync, K: Keeper + Sync>(
                     refused: action_id,
                 });
             }
-            Err(AnswerError::Host(*failure.error))
+            Err(AnswerError::Host {
+                known: failure.known(),
+                error: failure.error,
+            })
         }
     }
 }

@@ -214,6 +214,7 @@ async fn a_question_not_shown_or_shown_at_another_revision_is_not_answered() {
     .await
     .expect_err("it was never read");
     assert_eq!(code_of(&refused), "DRAFT_CONFLICT");
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
 
     let read = page.call("question_read", read_params(&worker));
     let mut link = worker.link().await;
@@ -231,6 +232,7 @@ async fn a_question_not_shown_or_shown_at_another_revision_is_not_answered() {
     .await
     .expect_err("the person was shown revision 2, the worker is at 3");
     assert_eq!(code_of(&refused), "DRAFT_CONFLICT");
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
     assert!(
         link.quiet_for(Duration::from_millis(300)).await,
         "nothing was sent to the worker"
@@ -317,6 +319,7 @@ async fn an_answer_that_does_not_fit_the_question_is_refused_and_not_kept() {
             .await
             .expect_err("that is not an answer to this question");
         assert_eq!(code_of(&refused), "INVALID_ARGUMENT", "{answer:?}");
+        assert_eq!(refused["outcome"], "not_sent", "{answer:?}");
     }
     assert!(link.quiet_for(Duration::from_millis(300)).await);
     let kept = answered(page.call("question_kept", json!({})))
@@ -353,6 +356,8 @@ async fn an_answer_the_worker_refuses_is_shown_and_not_kept() {
     .await;
     let refused = answered(asked).await.expect_err("the worker's refusal");
     assert_eq!(code_of(&refused), "QUESTION_RESOLVED");
+    // The worker answered the request and refused it, whatever its record of the send holds.
+    assert_eq!(refused["outcome"], "refused", "{refused}");
     let kept = answered(page.call("question_kept", json!({})))
         .await
         .expect("the kept answers");
@@ -459,6 +464,72 @@ async fn an_answer_the_worker_could_not_take_is_kept_and_only_the_person_sends_i
     );
 }
 
+/// The send of a kept answer that the worker refuses in its own word is a refusal, and a send that
+/// stops at a step before the request is written is not sent: what the person is told comes from
+/// the evidence of the send, and not from the code or from whether the record of the send is final.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_send_of_a_kept_answer_is_a_refusal_after_the_worker_refuses_it_and_not_sent_before() {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let read = page.call("question_read", read_params(&worker));
+    let mut link = worker.link().await;
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(
+        &call,
+        &reads(&worker, vec![question(&worker, 2, QuestionState::Pending)]),
+    )
+    .await;
+    answered(read).await.expect("the questions");
+
+    // The connection goes before the worker says anything: the answer is kept.
+    let asked = page.call(
+        "question_answer",
+        answer_params(&worker, 2, &choice("release")),
+    );
+    let call = link.expect(Method::QuestionAnswer).await;
+    let sent = call
+        .action_id
+        .expect("the answer goes out under an identifier");
+    drop(link);
+    let told = answered(asked).await.expect("the answer is kept");
+    assert_eq!(told["outcome"], "kept");
+    let drafted_at = told["draft"]["drafted_at_ms"].clone();
+
+    // A press that names a copy that is not the one kept stops before anything is read or sent.
+    let refused = answered(page.call(
+        "question_send_kept",
+        json!({ "params": { "questionId": question_id().to_string(), "draftedAtMs": "1" } }),
+    ))
+    .await
+    .expect_err("that is not the kept copy");
+    assert_eq!(code_of(&refused), "DRAFT_CONFLICT");
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
+
+    // The person sends the kept copy. The question is read again, and the worker refuses the answer.
+    let sending = page.call(
+        "question_send_kept",
+        json!({ "params": { "questionId": question_id().to_string(), "draftedAtMs": drafted_at } }),
+    );
+    let mut link = worker.link().await;
+    let call = link.expect(Method::QuestionRead).await;
+    link.answer(
+        &call,
+        &reads(&worker, vec![question(&worker, 2, QuestionState::Pending)]),
+    )
+    .await;
+    has_no_receipt(&mut link, sent).await;
+    let call = link.expect(Method::QuestionAnswer).await;
+    link.refuse_with(
+        &call,
+        ErrorCode::PermissionDenied,
+        "this device may not answer",
+    )
+    .await;
+    let refused = answered(sending).await.expect_err("the worker's refusal");
+    assert_eq!(code_of(&refused), "PERMISSION_DENIED");
+    assert_eq!(refused["outcome"], "refused", "{refused}");
+}
+
 /// KR-REQ-11.63: a question that ended or moved while the answer was kept is not answered, and the answer is not
 /// lost: it stays kept, with what became of the question, until the person dismisses it. A dismissal
 /// that names an older copy of the answer than the one kept removes nothing.
@@ -518,6 +589,8 @@ async fn an_answer_whose_question_ended_is_kept_until_it_is_dismissed() {
     has_no_receipt(&mut link, sent).await;
     let refused = answered(sending).await.expect_err("the question ended");
     assert_eq!(code_of(&refused), "QUESTION_RESOLVED");
+    // The answer was not sent: this device read the question and found it ended.
+    assert_eq!(refused["outcome"], "not_sent", "{refused}");
     assert!(link.quiet_for(Duration::from_millis(300)).await);
 
     // Still kept: the text is the person's until they dismiss it.

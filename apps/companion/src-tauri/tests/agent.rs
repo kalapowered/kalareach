@@ -588,6 +588,8 @@ async fn a_prompt_that_names_a_draft_never_goes_to_the_worker_directly() {
             .await
             .expect_err("there is no host to record the draft with");
         assert_eq!(code_of(&refused), "HOST_NOT_CONFIGURED", "{command}");
+        // A step before the prompt's own send: nothing of the prompt left this device.
+        assert_eq!(refused["outcome"], "not_sent", "{command}");
     }
     tokio::time::sleep(QUIET).await;
     assert!(!worker.connected(), "nothing reached the worker");

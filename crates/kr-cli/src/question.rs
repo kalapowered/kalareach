@@ -392,7 +392,9 @@ pub async fn drafts(paths: &HostPaths, build_id: BuildId) -> Result<Vec<Reconcil
 /// than reported as a connection that ended.
 fn unreconciled(workers: &Workers, error: AnswerError) -> CliError {
     match (error, workers.failure()) {
-        (AnswerError::Host(ClientError::ConnectionEnded), Some(failure)) => {
+        (AnswerError::Host { error, .. }, Some(failure))
+            if matches!(*error, ClientError::ConnectionEnded) =>
+        {
             CliError::HostUnavailable(shown!("{}; no kept answer was retired", failure.why))
         }
         (error, _) => answer_failure(error),
@@ -492,23 +494,30 @@ fn still_kept_failure(workers: &Workers, question_id: QuestionId, error: AnswerE
             shown!("{}; {}", Shown::protocol(refusal), standing),
         )
     };
-    match error {
-        AnswerError::Host(ClientError::Host(refusal)) => CliError::Refused(kept(&refusal)),
-        AnswerError::Host(ClientError::Refused {
-            error: refusal,
-            action,
-            ..
-        }) => CliError::ServiceRefused {
-            error: kept(&refusal),
-            action,
-        },
-        other => {
-            let why = failure.map_or_else(|| shown!("{}", other), |failure| failure.why);
-            CliError::AnswerKept {
-                code: other.code(),
-                message: kept_message(question_id, delivery, why, retention),
-            }
+    let unplaced = |other: AnswerError| {
+        let why = failure.map_or_else(|| shown!("{}", other), |failure| failure.why);
+        CliError::AnswerKept {
+            code: other.code(),
+            message: kept_message(question_id, delivery, why, retention.clone()),
         }
+    };
+    match error {
+        AnswerError::Host { error, known } => match *error {
+            ClientError::Host(refusal) => CliError::Refused(kept(&refusal)),
+            ClientError::Refused {
+                error: refusal,
+                action,
+                ..
+            } => CliError::ServiceRefused {
+                error: kept(&refusal),
+                action,
+            },
+            error => unplaced(AnswerError::Host {
+                error: Box::new(error),
+                known,
+            }),
+        },
+        other => unplaced(other),
     }
 }
 
@@ -795,19 +804,22 @@ fn answer_failure(error: AnswerError) -> CliError {
                 retired_because(reason)
             ),
         )),
-        AnswerError::Host(ClientError::Host(refusal)) => CliError::Refused(refusal),
-        AnswerError::Host(ClientError::Refused {
-            error: refusal,
-            action,
-            ..
-        }) => CliError::ServiceRefused {
-            error: refusal,
-            action,
+        AnswerError::Host { error, .. } => match *error {
+            ClientError::Host(refusal) => CliError::Refused(refusal),
+            ClientError::Refused {
+                error: refusal,
+                action,
+                ..
+            } => CliError::ServiceRefused {
+                error: refusal,
+                action,
+            },
+            ClientError::Ipc(failure) => CliError::Refused(kr_client::error::refusal(
+                failure.code(),
+                Shown::ipc(&failure),
+            )),
+            other => CliError::HostUnavailable(shown!("{}", other)),
         },
-        AnswerError::Host(ClientError::Ipc(failure)) => CliError::Refused(
-            kr_client::error::refusal(failure.code(), Shown::ipc(&failure)),
-        ),
-        AnswerError::Host(other) => CliError::HostUnavailable(shown!("{}", other)),
         AnswerError::Unlisted => CliError::Refused(kr_client::error::refusal(
             code,
             Shown::said(UNLISTED_BECAUSE),

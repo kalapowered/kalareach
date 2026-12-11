@@ -16,7 +16,8 @@ use kr_client::answers::{
     Dispatch, Earlier, Keeper, Leave, QuestionHost, Quoting, Reconciled, Retired, SendState,
     reconcile, send,
 };
-use kr_client::shown::Shown;
+use kr_client::error::Known;
+use kr_client::shown::{IoFault, Shown};
 use kr_protocol::envelope::ActionTarget;
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
@@ -717,12 +718,32 @@ async fn a_kept_answer_whose_question_is_not_listed_is_not_retired_while_its_ses
     let unread = reconcile(&host, &drafts)
         .await
         .expect_err("a record that cannot be read retires nothing");
-    assert!(matches!(unread, AnswerError::Host(_)), "{unread:?}");
+    // A read of no request of the person's: the stage is lost, so nothing is known.
+    assert!(
+        matches!(
+            unread,
+            AnswerError::Host {
+                known: Known::Unknown,
+                ..
+            }
+        ),
+        "{unread:?}"
+    );
     let unsent = send_via(&host, &drafts, kept.question_id)
         .await
         .outcome
         .expect_err("not sent");
-    assert!(matches!(unsent, AnswerError::Host(_)), "{unsent:?}");
+    // The read that failed came before the send: no request was written.
+    assert!(
+        matches!(
+            unsent,
+            AnswerError::Host {
+                known: Known::NotSent,
+                ..
+            }
+        ),
+        "{unsent:?}"
+    );
     assert_eq!(drafts.drafts().expect("reads"), vec![kept.clone()]);
     assert!(host.answers().is_empty(), "nothing was sent");
 
@@ -892,6 +913,7 @@ async fn an_answer_the_host_refuses_or_the_form_forbids_is_not_kept() {
         .outcome
         .expect_err("refused");
     assert_eq!(refused.code(), ErrorCode::QuestionResolved);
+    assert_eq!(refused.known(), Known::Refused, "the host's own word");
 
     // A refusal for this device is shown, not kept for later.
     let refusing = Host::with(vec![question(52)]);
@@ -901,6 +923,7 @@ async fn an_answer_the_host_refuses_or_the_form_forbids_is_not_kept() {
         .outcome
         .expect_err("refused");
     assert_eq!(denied.code(), ErrorCode::PermissionDenied);
+    assert_eq!(denied.known(), Known::Refused, "the host's own word");
     assert!(drafts.drafts().expect("reads").is_empty());
 
     let wrong_form = answer_via(
@@ -916,6 +939,11 @@ async fn an_answer_the_host_refuses_or_the_form_forbids_is_not_kept() {
     .outcome
     .expect_err("an answer the form does not take is refused");
     assert_eq!(wrong_form.code(), ErrorCode::InvalidArgument);
+    assert_eq!(
+        wrong_form.known(),
+        Known::NotSent,
+        "checked before any send"
+    );
     assert!(drafts.drafts().expect("reads").is_empty());
     assert_eq!(host.answers().len(), 2);
     assert_eq!(refusing.answers().len(), 1);
@@ -956,6 +984,120 @@ async fn an_answer_the_host_refuses_for_now_is_kept_and_a_definite_refusal_is_no
             assert_eq!(refused.code(), code);
             assert!(drafts.drafts().expect("reads").is_empty(), "{code:?}");
         }
+    }
+}
+
+/// What a failed send says of the request is the host's own word where the host answered, whether or
+/// not the record of the send is final: a refusal for now is a refusal, the host's word that it
+/// cannot say what became of the request is not, and a failure before the write is not sent.
+#[tokio::test]
+async fn a_failed_send_keeps_what_its_evidence_proves_of_the_request() {
+    for (byte, code, known) in [
+        (80, ErrorCode::PermissionDenied, Known::Refused),
+        // Refused for now: the send is still accounted for, and the refusal is the host's.
+        (81, ErrorCode::ResourceUnavailable, Known::Refused),
+        (82, ErrorCode::RateLimited, Known::Refused),
+        // The host's own word that it cannot say.
+        (83, ErrorCode::OutcomeUnknown, Known::Unknown),
+    ] {
+        let (_directory, drafts) = store();
+        let asked = question(byte);
+        let kept = answer_offline(&drafts, &asked).await;
+        let host = Host::with(vec![asked.clone()]);
+        host.line(Line::Refuses(code));
+        let failed = send_via(&host, &drafts, kept.question_id)
+            .await
+            .outcome
+            .expect_err("the host did not take it");
+        assert_eq!(failed.code(), code);
+        assert!(
+            matches!(failed, AnswerError::Host { known: found, .. } if found == known),
+            "{code:?}: {failed:?}"
+        );
+        assert_eq!(failed.known(), known, "{code:?}");
+        assert_eq!(host.answers().len(), 1, "{code:?}: the request reached it");
+    }
+
+    let refusal = |code| ClientError::Host(ProtocolError::new(code, "refused"));
+    let written = |code| AnswerFailure::from(refusal(code));
+    assert_eq!(
+        AnswerFailure::unwritten(refusal(ErrorCode::PermissionDenied)).known(),
+        Known::NotSent,
+        "nothing was written"
+    );
+    assert_eq!(
+        AnswerFailure::unwritten(ClientError::ConnectionEnded).known(),
+        Known::NotSent
+    );
+    let definite = written(ErrorCode::PermissionDenied);
+    assert_eq!(
+        (definite.settled(), definite.known()),
+        (true, Known::Refused)
+    );
+    let transient = written(ErrorCode::ResourceUnavailable);
+    assert_eq!(
+        (transient.settled(), transient.known()),
+        (false, Known::Refused),
+        "a refusal for now is a refusal though its record is not final"
+    );
+    assert_eq!(
+        written(ErrorCode::OutcomeUnknown).known(),
+        Known::Unknown,
+        "the host's word that it cannot say"
+    );
+    assert_eq!(
+        AnswerFailure::from(ClientError::ConnectionEnded).known(),
+        Known::Unknown,
+        "a written request whose connection ended"
+    );
+    assert_eq!(
+        AnswerFailure::from(ClientError::SubmissionUncertain {
+            action_id: action(1)
+        })
+        .known(),
+        Known::Unknown
+    );
+}
+
+/// Every failure of the answer path has a value of what is known of the request, by what the
+/// failure alone proves: the ones raised before a request is written are not sent, the store's and
+/// a changed record can follow a send, and a failure of the host holds the value its stage gave.
+#[test]
+fn every_failure_of_the_answer_path_says_what_is_known_of_the_request() {
+    let said = Shown::said("a reason");
+    let store = || AnswerError::Store {
+        path: Shown::said("the kept answers"),
+        fault: IoFault::from(std::io::Error::other("a fault")),
+    };
+    let unreadable = AnswerError::Unreadable {
+        path: Shown::said("the kept answers"),
+        detail: Shown::said("a detail"),
+    };
+    let refusal = || ClientError::Host(ProtocolError::new(ErrorCode::PermissionDenied, "no"));
+    for (error, known) in [
+        (AnswerError::Form(said.clone()), Known::NotSent),
+        (AnswerError::Retired(Retired::Gone), Known::NotSent),
+        (AnswerError::Unlisted, Known::NotSent),
+        (AnswerError::Unsettled, Known::NotSent),
+        (AnswerError::Keeping(said), Known::NotSent),
+        (AnswerError::Full, Known::NotSent),
+        (AnswerError::NotPermitted, Known::NotSent),
+        (store(), Known::Unknown),
+        (unreadable, Known::Unknown),
+        (AnswerError::Changed, Known::Unknown),
+        // A failure whose stage a conversion lost says nothing; a read before a send says that no
+        // request was written; a send says what its evidence gave.
+        (AnswerError::from(refusal()), Known::Unknown),
+        (AnswerError::before_the_send(refusal()), Known::NotSent),
+        (
+            AnswerError::Host {
+                error: Box::new(refusal()),
+                known: Known::Refused,
+            },
+            Known::Refused,
+        ),
+    ] {
+        assert_eq!(error.known(), known, "{error:?}");
     }
 }
 

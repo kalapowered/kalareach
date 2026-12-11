@@ -867,13 +867,16 @@ pub struct SettleParams {
     pub session_id: SessionId,
 }
 
-/// Maps the library's failure to the one the page reads.
+/// Maps the library's failure to the one the page reads, with what the library knows of the
+/// request that failed: the stage its evidence gave, never a value read back from the code.
 fn failure(error: AnswerError) -> CommandError {
-    match error {
+    let known = error.known();
+    let told = match error {
         AnswerError::Form(shown) => CommandError::invalid(shown.to_string()),
-        AnswerError::Host(error) => CommandError::from(error),
+        AnswerError::Host { error, .. } => CommandError::from(*error),
         other => CommandError::new(other.code(), other.to_string()),
-    }
+    };
+    told.with_outcome(known)
 }
 
 /// Reads a session's questions, on the route the connection gives, and remembers what was read with
@@ -936,12 +939,14 @@ pub async fn answer(
     acknowledged: Option<ActionId>,
 ) -> Result<Answer> {
     let desk = state.questions();
-    let _turn = desk.turn().await?;
+    // Every step up to the library's answer is before a send: nothing has left this device.
+    let _turn = desk.turn().await.map_err(CommandError::not_sent)?;
     let Some(shown) = desk.recall(params.question_id) else {
         return Err(CommandError::new(
             ErrorCode::DraftConflict,
             "that question has not been read here, so it cannot be answered: read it again",
-        ));
+        )
+        .not_sent());
     };
     if shown.question.session_id != params.session_id
         || shown.question.revision != params.expected_revision
@@ -949,11 +954,14 @@ pub async fn answer(
         return Err(CommandError::new(
             ErrorCode::DraftConflict,
             "that question changed since it was read: read it again",
-        ));
+        )
+        .not_sent());
     }
-    let store = desk.store(shown.target.environment_id).map_err(failure)?;
+    let store = desk
+        .store(shown.target.environment_id)
+        .map_err(|error| failure(error).not_sent())?;
     let host = Host::new(links, state, opening);
-    let keeper = Holding::new(desk.root()?);
+    let keeper = Holding::new(desk.root().map_err(CommandError::not_sent)?);
     // An answer is named by its question and the time it was kept at, and that name is what a send
     // or a dismissal is held to. So a new answer to a question that already has one kept is kept
     // later than that one, whatever the clock says, and an older name never names a newer answer.
@@ -1164,6 +1172,21 @@ pub async fn send(
     opening: Option<&str>,
     which: &KeptRef,
 ) -> Result<Answer> {
+    let mut written = false;
+    let outcome = send_kept(state, links, opening, which, &mut written).await;
+    // A failure before the request is written proves that nothing was sent. One after it says what
+    // the answer's own evidence gave.
+    outcome.map_err(|error| if written { error } else { error.not_sent() })
+}
+
+/// The steps of [`send`]; `written` is set just before the request goes to the host.
+async fn send_kept(
+    state: &AppState,
+    links: &WorkerLinks,
+    opening: Option<&str>,
+    which: &KeptRef,
+    written: &mut bool,
+) -> Result<Answer> {
     let desk = state.questions();
     let _turn = desk.turn().await?;
     let Some(draft) = desk.kept_for(which.question_id).map_err(failure)? else {
@@ -1267,6 +1290,7 @@ pub async fn send(
         .map_err(|error| {
             CommandError::new(error.code(), format!("nothing was sent: {error}")).not_sent()
         })?;
+    *written = true;
     let sent = host
         .answer(
             draft.target.clone(),
