@@ -631,20 +631,11 @@ fn service_over_failing(code: ErrorCode) -> ManagedMachineService {
     )))
 }
 
-/// The class of an answer to a publish or a remove that the reader refuses, by the status that
-/// carried it: an unknown outcome under a success status or a gateway's 502 or 504, a service that
-/// is not available now under another failure status, and a configuration fault for the rest.
-fn class_of_a_refused_change(status: u16) -> &'static str {
-    match status {
-        200..=299 | 502 | 504 => "OUTCOME_UNKNOWN",
-        408 | 429 | 500..=599 => "UPSTREAM_UNAVAILABLE",
-        _ => "HOST_NOT_CONFIGURED",
-    }
-}
-
 /// A list the reader refuses, an envelope it refuses on the list, and a metadata document it
 /// refuses are each the class of a service that is not available now: the read changed nothing, so
-/// nothing is unknown. An answer to a publish or a remove that it refuses stays an unknown outcome.
+/// nothing is unknown. An answer to a publish or a remove that it refuses is an unknown outcome,
+/// whatever status carried it: the service may have done the change and then answered with a status
+/// of its own choosing.
 #[tokio::test]
 async fn a_refused_read_is_a_service_not_available_now_and_a_refused_change_is_unknown() {
     let vectors = vectors();
@@ -668,7 +659,7 @@ async fn a_refused_read_is_a_service_not_available_now_and_a_refused_change_is_u
             let expected = if route == "list" {
                 unavailable
             } else {
-                class_of_a_refused_change(status)
+                ErrorCode::OutcomeUnknown.as_str()
             };
             assert_eq!(error.code().as_str(), expected, "{route}, {name}");
         }

@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 use super::{ListingId, Machine, MachineList, PublishRequest, PublishState};
 use crate::error::{ClientError, Result};
 use crate::services::alternatives::Alternatives;
-use crate::services::relay::{ServiceHttpAnswer, classify, unreadable};
+use crate::services::relay::{ServiceHttpAnswer, classify};
 use crate::services::signed::named_code;
 use crate::shown::Shown;
 use kr_protocol::error::ErrorCode;
@@ -80,19 +80,24 @@ pub(super) enum Kind {
     /// undone, and the service is, for now, not available.
     Read,
     /// A publish or a remove. The service may have done what was asked before it answered, so an
-    /// answer that cannot be read is an unknown outcome.
+    /// answer that cannot be read is an unknown outcome, whatever status carried it.
     Change,
 }
 
 /// An answer to a request of `kind`, refused: the rule it broke, from this file's own words.
+///
+/// The class turns on the kind of the request alone. A read leaves nothing undone, so the service
+/// is not available now. A change may have been carried out before the service answered, and a
+/// status the service chose does not say that it was not, so its outcome is unknown.
 pub(super) fn unread(kind: Kind, status: u16, rule: impl Into<Shown>) -> ClientError {
-    match kind {
-        Kind::Change => unreadable(status, rule),
-        Kind::Read => ClientError::refusal(
-            ErrorCode::UpstreamUnavailable,
-            crate::shown!("the service answered {} and {}", status, rule.into()),
-        ),
-    }
+    let code = match kind {
+        Kind::Change => ErrorCode::OutcomeUnknown,
+        Kind::Read => ErrorCode::UpstreamUnavailable,
+    };
+    ClientError::refusal(
+        code,
+        crate::shown!("the service answered {} and {}", status, rule.into()),
+    )
 }
 
 /// What a refused list or metadata document says: the rule it broke, in the class of a service
