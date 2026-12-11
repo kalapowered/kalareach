@@ -564,14 +564,17 @@ impl Keeper {
         // The service is not told of an ending when, at the last look, which was made while no
         // sign-in stood, the host still owed the service an ending. A look made while a sign-in
         // stood, a look that could not read what is held, and the time before the first look leave
-        // nothing owed, and the check says nothing of it.
+        // nothing owed, and the check says nothing of it. It also says nothing once no row of the
+        // record remains, since nothing then stays on the account's list. Between the service's
+        // answer and the look that the queue's count starts, it still says it.
         let ending_waits = present.is_none()
             && !self
                 .shared
                 .owed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .is_empty();
+                .is_empty()
+            && self.shared.record.first_sent_ms().ok().flatten().is_some();
         check::check(
             present,
             &self.shared.observed(),

@@ -29,10 +29,13 @@ const NO_SERVICE: &str = "This computer reaches no account service, so it does n
 /// A host that holds no sign-in.
 const NOT_SIGNED_IN: &str = "This computer is not signed in, so it does not list itself.";
 
-/// Said after [`NOT_SIGNED_IN`] while a row of the record remains: an ending of a sign-in waits to
-/// be told to the service.
-const ENDING_NOT_TOLD: &str = "The service is not told of the last sign-out yet. Until then this \
-                               computer can stay on your account's list.";
+/// Said after [`NOT_SIGNED_IN`] only while a row of the record remains and the keeper's last look,
+/// which was made while no sign-in stood, read an ending that the host still owes the service. It is
+/// worded as it is because the ending is settled, not only told: the service may have taken it
+/// where this computer could not record that. Between the service's answer and the next look it can
+/// still say this; the count that the queue raises starts that look.
+const ENDING_NOT_SETTLED: &str = "The last sign-out is not settled with the service yet. Until then \
+                                  this computer can stay on your account's list.";
 
 /// A service whose offered list does not name the scope that lists computers.
 const NOT_OFFERED: &str = "The account service does not offer a list of computers, so this \
@@ -57,9 +60,9 @@ const SIGN_IN_REFUSED: &str =
 const NO_SCOPE: &str = "Not listed: the sign-in does not list this computer. Sign in again.";
 
 /// The check for this computer's listing, from the sign-in the host holds now (none when it is
-/// signed out), what the keeper has seen in this run, the record's row of that sign-in, whether the
-/// host holds no sign-in and still owes the service an ending, as the keeper's last look read it,
-/// and the time.
+/// signed out), what the keeper has seen in this run, the record's row of that sign-in, whether
+/// the host owes the service an ending while a row of the record remains (true only for a look
+/// that was made while no sign-in stood and could read what is held), and the time.
 ///
 /// What the keeper saw counts only where it is of the sign-in held now. Otherwise the row of that
 /// sign-in speaks, which is how a restart is read. A row of another sign-in is never passed in.
@@ -80,7 +83,7 @@ pub fn check(
                 Sentence::new()
                     .stated(NOT_SIGNED_IN)
                     .stated(" ")
-                    .stated(ENDING_NOT_TOLD),
+                    .stated(ENDING_NOT_SETTLED),
                 None,
             )
         } else {
@@ -385,13 +388,14 @@ mod tests {
     }
 
     #[test]
-    fn a_host_with_no_sign_in_that_owes_an_ending_says_the_service_is_not_told_yet() {
+    fn a_host_with_no_sign_in_that_owes_an_ending_says_the_last_sign_out_is_not_settled() {
         let check = super::check(None, &seen("earlier", Answer::Listed), None, true, NOW);
         says(
             &check,
             DoctorStatus::NotApplicable,
-            "This computer is not signed in, so it does not list itself. The service is not told \
-             of the last sign-out yet. Until then this computer can stay on your account's list.",
+            "This computer is not signed in, so it does not list itself. The last sign-out is \
+             not settled with the service yet. Until then this computer can stay on your \
+             account's list.",
         );
     }
 
