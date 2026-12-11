@@ -27,7 +27,7 @@ use std::time::Duration;
 use companion_platform::notify::{Permission, PreviewKeys};
 use companion_platform::push::{PendingRegistration, PendingState};
 use companion_tauri::AppState;
-use companion_tauri::device::Device;
+use companion_tauri::device::{Device, HOSTS_DIRECTORY};
 use companion_tauri::push::{
     ConnectionRegistrar, GatewayFor, HostLine, LineFuture, LineStop, Native, PushDesk, PushFuture,
     PushState, PushView, Reach, Registrar, RegistrationRead, Wiring,
@@ -874,6 +874,64 @@ fn open_replacing(
         views,
         gate,
     }
+}
+
+/// A reference over a list of paired hosts that cannot be read is a failed read for each act of the
+/// desk that names a host, and never a host this phone is not paired with: nothing is registered,
+/// and the same reference works once the list is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reference_over_a_list_that_cannot_be_read_is_a_failed_read_for_each_act_of_the_desk() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = desk(&[&host], &owner, Receiver::new(FIRST_TOKEN)).await;
+    let reference = phone.references().remove(0);
+    let list = phone
+        ._phone
+        .data
+        .path()
+        .join(HOSTS_DIRECTORY)
+        .join("hosts.json");
+    let aside = list.with_file_name("hosts.aside");
+    std::fs::copy(&list, &aside).expect("the list is kept aside");
+    std::fs::write(&list, b"this is not a list").expect("the list is spoiled");
+
+    let unknown = companion_tauri::hosts::unknown_host();
+    let enabled = phone
+        .desk
+        .enable(&reference, None)
+        .expect_err("a list that cannot be read names no host");
+    let previews = phone
+        .desk
+        .set_previews(&reference, false)
+        .await
+        .expect_err("a list that cannot be read names no host");
+    for (act, refused) in [("enable", &enabled), ("set_previews", &previews)] {
+        assert_ne!(
+            refused, &unknown,
+            "{act}: an unread list is not a host this phone is not paired with"
+        );
+        assert_eq!(
+            serde_json::to_value(refused).expect("the refusal is a value")["code"],
+            "RESOURCE_UNAVAILABLE",
+            "{act}: an unread list is a failed read: {refused:?}"
+        );
+    }
+    assert!(
+        phone
+            .registered
+            .lock()
+            .expect("what was handed")
+            .credentials
+            .is_empty(),
+        "a refused reference registered nothing"
+    );
+
+    std::fs::rename(&aside, &list).expect("the list is back");
+    phone
+        .desk
+        .enable(&reference, None)
+        .expect("the same reference names the host once the list is read");
+    phone.until(|states| states == [PushState::On]).await;
 }
 
 /// KR-REQ-16.08: the host the person asked for ends up holding a credential the gateway issued for
