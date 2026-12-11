@@ -307,6 +307,19 @@ describe('every state of the screen has one line and one way on, and Back', () =
     expect(screen.getByTestId('listed-pair-line')).toHaveTextContent('On that computer, run kr pair.')
   })
 
+  it('(8) tells two rows of one platform apart, in what they say and in the names of their controls', async () => {
+    const second: ListedComputer = { ...ROW, reference: 'listed-reference-2', mark: '5e2d-14b0-9a31-c7f2' }
+    start(SIGNED_IN, listing([ROW, second]))
+    const user = await open()
+    await heading('Listed in your account')
+    const cards = screen.getAllByTestId('listed-card')
+    expect(cards).toHaveLength(2)
+    expect(new Set(cards.map((card) => card.textContent)).size).toBe(2)
+    expect(screen.getByRole('button', { name: 'Details of macOS 90c1' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Details of macOS 5e2d' }))
+    expect(screen.getByRole('button', { name: 'Remove macOS 5e2d' })).toBeInTheDocument()
+  })
+
   it.each([
     ['the list is read', null, null],
     ['no scope', { state: 'no_scope' }, "Sign in again to see your account's computers."],

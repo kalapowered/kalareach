@@ -15,7 +15,7 @@
 import { useId, useState, type ReactNode } from 'react'
 
 import { HostMark } from '../../components/HostMark'
-import { RemoveListed } from '../../components/RemoveListed'
+import { listedName, listedNote, RemoveListed } from '../../components/RemoveListed'
 import type { ListedHandle } from '../../components/useListedComputers'
 import type { HostRow } from '../../host/port'
 import {
@@ -95,7 +95,14 @@ export function ListedRows({
     <>
       <ul className="pl-cards" data-testid="listed-cards">
         {rows.map((row) => (
-          <ListedCard key={row.reference} row={row} listed={listed} target={target} onGone={onGone} />
+          <ListedCard
+            key={row.reference}
+            row={row}
+            note={listedNote(row, rows)}
+            listed={listed}
+            target={target}
+            onGone={onGone}
+          />
         ))}
       </ul>
       <p className="pl-fact" data-testid="listed-pair-line">
@@ -108,11 +115,14 @@ export function ListedRows({
 /** One listed computer this phone is not paired with. */
 function ListedCard({
   row,
+  note,
   listed,
   target,
   onGone
 }: {
   readonly row: ListedComputer
+  /** The first group of the row's mark, where another row lists the same platform. */
+  readonly note: string | null
   readonly listed: ListedHandle
   readonly target: number
   readonly onGone: () => void
@@ -137,6 +147,11 @@ function ListedCard({
           <span className="pl-body">
             <span className="pl-line">
               <span className="pl-title">{listedRowWords(row.platform, 'phone')}</span>
+              {note === null ? null : (
+                <span className="pl-mark" data-testid="listed-mark-note">
+                  {note}
+                </span>
+              )}
             </span>
           </span>
         </div>
@@ -147,7 +162,7 @@ function ListedCard({
           style={{ minBlockSize: target, minInlineSize: target }}
           aria-expanded={open}
           aria-controls={details}
-          aria-label={`Details of ${row.platform}`}
+          aria-label={`Details of ${listedName(row, note)}`}
           onClick={() => {
             setOpen(!open)
           }}
@@ -179,7 +194,14 @@ function ListedCard({
               {day}
             </p>
           )}
-          <RemoveListed computer={row} listed={listed} device="phone" target={target} onGone={onGone} />
+          <RemoveListed
+            computer={row}
+            note={note}
+            listed={listed}
+            device="phone"
+            target={target}
+            onGone={onGone}
+          />
         </div>
       ) : null}
     </li>

@@ -15,7 +15,7 @@ import { useId, useState, type ReactNode } from 'react'
 
 import { useApp } from '../app/state'
 import { HostMark } from '../components/HostMark'
-import { RemoveListed } from '../components/RemoveListed'
+import { listedNote, RemoveListed } from '../components/RemoveListed'
 import { useListedComputers } from '../components/useListedComputers'
 import {
   LISTED_IN_ACCOUNT,
@@ -82,7 +82,13 @@ export function ListedComputers({
                   </p>
                 )}
               </div>
-              <RemoveListed computer={row} listed={listed} device="computer" onGone={onGone} />
+              <RemoveListed
+                computer={row}
+                note={listedNote(row, rows)}
+                listed={listed}
+                device="computer"
+                onGone={onGone}
+              />
             </li>
           )
         })}

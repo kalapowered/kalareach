@@ -12,19 +12,41 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
+import { markNote } from '../mobile/places/model'
 import { LISTED_REMOVE_FAILED, LISTED_REMOVE_QUESTION, type ListedComputer } from '../model/account'
 import type { ListedHandle } from './useListedComputers'
 import { Button } from './ui'
 
+/**
+ * The first group of a listed computer's mark, where another of `rows` lists the same platform, so
+ * that two rows of one platform are told apart; null where the platform is its own. It is the rule
+ * a paired computer's card follows when another has its name.
+ */
+export function listedNote(row: ListedComputer, rows: readonly ListedComputer[]): string | null {
+  const named = (each: ListedComputer): { readonly name: string; readonly mark: string } => ({
+    name: each.platform,
+    mark: each.mark
+  })
+  return markNote(named(row), rows.map(named))
+}
+
+/** What a row is called to a screen reader: its platform, and its note where the platform is shared. */
+export function listedName(row: ListedComputer, note: string | null): string {
+  return note === null ? row.platform : `${row.platform} ${note}`
+}
+
 /** Remove, and the question it asks, for `computer`. */
 export function RemoveListed({
   computer,
+  note = null,
   listed,
   device,
   target,
   onGone
 }: {
   readonly computer: ListedComputer
+  /** The note that tells this row from another of its platform, where there is one. */
+  readonly note?: string | null
   readonly listed: ListedHandle
   readonly device: 'phone' | 'computer'
   /** The smallest a control may be on a touch screen, where there is one. */
@@ -98,7 +120,7 @@ export function RemoveListed({
         ref={remove}
         tone="quiet"
         data-testid="remove-listed"
-        aria-label={`Remove ${computer.platform}`}
+        aria-label={`Remove ${listedName(computer, note)}`}
         aria-disabled={removing}
         style={size}
         onClick={() => {

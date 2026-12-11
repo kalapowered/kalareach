@@ -160,6 +160,28 @@ describe('the computers the account lists, on a computer', () => {
     expect(screen.getByRole('heading', { name: 'Pair another computer' })).toBeInTheDocument()
   })
 
+  it('tells two rows of one platform apart, in what they say and in the name of Remove', async () => {
+    const { port, controls } = fakeHost()
+    const second: ListedComputer = { ...OTHER, reference: 'listed-reference-2', mark: '5e2d-14b0-9a31-c7f2' }
+    controls.account.setMachines(listing([OTHER, second]))
+    start(controls, port)
+    const rows = await screen.findAllByTestId('listed-host')
+    expect(rows).toHaveLength(2)
+    expect(new Set(rows.map((row) => row.textContent)).size).toBe(2)
+    expect(screen.getByRole('button', { name: 'Remove Linux 90c1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove Linux 5e2d' })).toBeInTheDocument()
+  })
+
+  it('names a row by its platform alone where no other row lists that platform', async () => {
+    const { port, controls } = fakeHost()
+    const windows: ListedComputer = { ...OTHER, reference: 'listed-reference-2', platform: 'Windows' }
+    controls.account.setMachines(listing([OTHER, windows]))
+    start(controls, port)
+    await screen.findAllByTestId('listed-host')
+    expect(screen.getByRole('button', { name: 'Remove Linux' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove Windows' })).toBeInTheDocument()
+  })
+
   it('says in one quiet line that the list could not be read', async () => {
     const { port, controls } = fakeHost()
     controls.account.setMachines(listing([OTHER]))

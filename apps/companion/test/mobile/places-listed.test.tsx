@@ -100,6 +100,32 @@ describe('the computers the account lists, on a phone', () => {
     expect(section).not.toHaveTextContent('online')
   })
 
+  it('tells two rows of one platform apart, in what they say and in the names of their controls', async () => {
+    const { port, controls } = fakeHost()
+    const second: ListedComputer = { ...OTHER, reference: 'listed-reference-3', mark: '5e2d-14b0-9a31-c7f2' }
+    signedInWith(controls, listing([OTHER, second]))
+    show(port)
+    const cards = await screen.findAllByTestId('listed-card')
+    expect(cards).toHaveLength(2)
+    expect(new Set(cards.map((card) => card.textContent)).size).toBe(2)
+    expect(screen.getByRole('button', { name: 'Details of macOS 90c1' })).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Details of macOS 5e2d' }))
+    expect(screen.getByRole('button', { name: 'Remove macOS 5e2d' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove macOS 90c1' })).toBeNull()
+  })
+
+  it('names a listed row by its platform alone where no other row lists that platform', async () => {
+    const { port, controls } = fakeHost()
+    const windows: ListedComputer = { ...OTHER, reference: 'listed-reference-3', platform: 'Windows' }
+    signedInWith(controls, listing([OTHER, windows]))
+    show(port)
+    await screen.findAllByTestId('listed-card')
+    expect(screen.getByRole('button', { name: 'Details of macOS' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Details of Windows' })).toBeInTheDocument()
+    expect(screen.queryByTestId('listed-mark-note')).toBeNull()
+  })
+
   it('draws no section for a row that is paired here, and gives the paired card one quiet row with Remove', async () => {
     const { port, controls } = fakeHost()
     signedInWith(controls, listing([OF_STUDIO]))
