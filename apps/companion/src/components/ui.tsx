@@ -28,7 +28,7 @@ import { Announcer, AnnouncementScope, useAnnounced, useAnnouncedIn, useAnnounce
 import { frameOfElement } from './resting'
 import { useSheetBackEntry } from './sheet-back'
 import { failureMessage, type HostPort } from '../host/port'
-import { SLOP } from '../markdown/link-target'
+import { CLICK_WITHIN, SLOP } from '../markdown/link-target'
 import { currentToastDock, offerToastDock, toastDwell, useToastDock } from './toast'
 import { applyMode, modeApplications, shownMode, type ColourMode } from '../theme-init'
 import {
@@ -521,24 +521,36 @@ export function Switch({
   )
 }
 
-/** A press that began on a choice: the pointer, where it began, and whether it has moved past the slop. */
-interface ChoicePress {
+/** The press of a set of choices: one record, with its owner, until the lift and then for the click that follows. */
+interface ChoicePress<T extends string> {
+  /** The primary pointer that pressed. The events of any other pointer change nothing. */
   readonly pointer: number
+  /** The choice where the press began: the press chooses this one, whatever lies under the lift. */
+  readonly choice: T
+  /** That choice's element: a lift inside its box is on the choice. */
+  readonly element: HTMLElement
+  /** Where the press began. */
   readonly x: number
   readonly y: number
-  moved: boolean
+  /** When the pointer was lifted, on `performance.now()`'s clock; null until then. */
+  liftedAt: number | null
 }
 
 /**
- * A set of mutually exclusive choices.
+ * A set of mutually exclusive choices: the session views of the phone, the desktop's view switch and the
+ * tabs of the Plugins page.
  *
- * A press that begins on a choice keeps the pointer (the choice takes its capture), and lifted within
- * the slop of where it began it chooses that choice once, whatever lies under the finger by then: a
- * row that moves between the press and its lift (the keyboard going down, a scroll that rests) sends
- * the lift and its click to the frame that is under the finger, and a choice that waited for a click
- * on itself heard nothing. The click that follows a press chooses nothing more, and a press that moved
- * past the slop or was cancelled (the platform took the gesture for a scroll) chooses nothing. A click
- * with no press before it (the keyboard's Enter or Space, an assistive tool) chooses as it did.
+ * A press begins on a choice with the primary pointer's main button and is one record with its owner:
+ * the pointer and the choice where it began (the choice takes the pointer's capture). The events of
+ * another pointer change nothing, and a cancel of that pointer (the platform took the gesture for a
+ * scroll) or the loss of its capture ends the press, which chooses nothing then. The lift of that
+ * pointer chooses the choice where the press began, never the one under the lift, where the lift is
+ * within the slop of the press's point or inside that choice's own box: a row that moves between the
+ * press and its lift (the keyboard going down, a scroll that rests) sends the lift and its click to
+ * whatever is under the finger, and a mouse that moved and is released on its choice chooses it as a
+ * click always did. The click that belongs to the press chooses nothing more, on whichever choice of
+ * the row the engine sends it to, but only within `CLICK_WITHIN` of the lift: after that a click is its
+ * own act. A click with `detail` 0 (the keyboard's Enter or Space, an assistive tool) always chooses.
  */
 export function Segmented<T extends string>({
   value,
@@ -551,9 +563,13 @@ export function Segmented<T extends string>({
   readonly label: string
   readonly onChange: (next: T) => void
 }): ReactNode {
-  const press = useRef<ChoicePress | null>(null)
-  // The choice whose press has just been lifted, whether it chose or not: its click is that press's own.
-  const lifted = useRef<T | null>(null)
+  const press = useRef<ChoicePress<T> | null>(null)
+  // A cancel of the pointer that pressed, or the loss of its capture, before its lift. After the lift the
+  // record stays for the click that follows: the capture is let go of then, and that is no loss.
+  const endPress = (pointer: number): void => {
+    const held = press.current
+    if (held !== null && held.liftedAt === null && held.pointer === pointer) press.current = null
+  }
   return (
     <div className="segmented" role="tablist" aria-label={label}>
       {options.map((option, index) => (
@@ -564,32 +580,43 @@ export function Segmented<T extends string>({
           aria-selected={option.value === value}
           tabIndex={option.value === value ? 0 : -1}
           onPointerDown={(event) => {
-            lifted.current = null
+            if (!event.isPrimary) return
+            // A press of the primary pointer ends the one before it, and the click that one was owed.
             press.current = null
             if (event.button !== 0) return
-            press.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false }
+            press.current = {
+              pointer: event.pointerId,
+              choice: option.value,
+              element: event.currentTarget,
+              x: event.clientX,
+              y: event.clientY,
+              liftedAt: null
+            }
             try {
               event.currentTarget.setPointerCapture(event.pointerId)
             } catch {
-              // A pointer that the engine no longer holds: the press goes the way a click does.
+              // A pointer that the engine no longer holds: the lift is heard where it lands, and still
+              // chooses the choice where the press began.
             }
-          }}
-          onPointerMove={(event) => {
-            const held = press.current
-            if (held === null || held.pointer !== event.pointerId) return
-            if (Math.hypot(event.clientX - held.x, event.clientY - held.y) > SLOP) held.moved = true
           }}
           onPointerUp={(event) => {
             const held = press.current
-            if (held === null || held.pointer !== event.pointerId) return
-            press.current = null
-            lifted.current = option.value
-            if (held.moved || Math.hypot(event.clientX - held.x, event.clientY - held.y) > SLOP) return
-            onChange(option.value)
+            if (held === null || held.liftedAt !== null || held.pointer !== event.pointerId) return
+            held.liftedAt = performance.now()
+            const box = held.element.getBoundingClientRect()
+            const inside =
+              event.clientX >= box.left &&
+              event.clientX <= box.right &&
+              event.clientY >= box.top &&
+              event.clientY <= box.bottom
+            if (!inside && Math.hypot(event.clientX - held.x, event.clientY - held.y) > SLOP) return
+            onChange(held.choice)
           }}
-          onPointerCancel={() => {
-            press.current = null
-            lifted.current = null
+          onPointerCancel={(event) => {
+            endPress(event.pointerId)
+          }}
+          onLostPointerCapture={(event) => {
+            endPress(event.pointerId)
           }}
           onKeyDown={(event) => {
             const wrapped = (position: number) =>
@@ -616,10 +643,15 @@ export function Segmented<T extends string>({
             buttons?.[target]?.focus()
           }}
           onClick={(event) => {
-            const own = lifted.current === option.value && event.detail > 0
-            lifted.current = null
-            if (own) return
-            onChange(option.value)
+            const held = press.current
+            let own = false
+            if (held !== null && held.liftedAt !== null) {
+              // The first click after a lift ends the record, and is the press's own where it comes soon
+              // enough and is a pointer's (a click of the keyboard or of an assistive tool has no detail).
+              press.current = null
+              own = event.detail > 0 && performance.now() - held.liftedAt <= CLICK_WITHIN
+            }
+            if (!own) onChange(option.value)
           }}
         >
           {option.label}

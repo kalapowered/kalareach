@@ -2550,6 +2550,44 @@ test.describe('how the host presents a raw view', () => {
     }
   }
 
+  // KR-REQ-13.12: a press on a tab that moves between the press and the lift (a mouse's, which a click
+  // always chose the tab for) chooses the tab where the press began, once: the pane changes one time, to
+  // that tab's, and the click that follows the lift chooses nothing more.
+  test('a press on a tab that moves past the slop before it is lifted on the tab chooses that tab once', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 360, height: 720 })
+    await page.goto(`/harness.html?surface=android&session=${SESSION_MAIN}`)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    const tab = page.getByRole('tab', { name: 'Conversation' })
+    await expect(tab).toBeVisible()
+    const box = await tab.boundingBox()
+    expect(box, 'the tab is drawn').not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+    // Every value that the pane takes from here on.
+    await page.evaluate(() => {
+      const changes: string[] = []
+      ;(window as unknown as { paneChanges: string[] }).paneChanges = changes
+      const session = document.querySelector('.m-session')
+      if (session === null) return
+      new MutationObserver(() => {
+        changes.push(session.getAttribute('data-pane') ?? '')
+      }).observe(session, { attributes: true, attributeFilter: ['data-pane'] })
+    })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // Past the slop of the press (10 px) and still inside the tab, which is a third of the row.
+    await page.mouse.move(x + 16, y + 2, { steps: 4 })
+    await page.mouse.up()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    await expect(tab).toHaveAttribute('aria-selected', 'true')
+    // Longer than the click that follows the lift takes to come.
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 400)))
+    const changes = await page.evaluate(() => (window as unknown as { paneChanges: string[] }).paneChanges)
+    expect(changes, 'the pane changed once, to the tab where the press began').toEqual(['semantic'])
+  })
+
   // KR-REQ-13.12: a press of a control never scrolls the page from under its own press. With the keyboard
   // up, the control that shows the conversation takes the focus when it is pressed, and the page stays
   // where it was until the finger lifts, so the press ends on the control and changes the view.
