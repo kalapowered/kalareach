@@ -338,6 +338,20 @@ jobs:
       - name: The bundled package matches its lock
         run: bash scripts/sync-bundled-plugins.sh --verify
 
+      # The tester bundle, checked against its own lock and against the list of tester roots that the
+      # plugins repository holds at the commit that lock names. This one step reads that repository:
+      # it fetches the one commit into the runner's temporary folder, outside the workspace, so that
+      # no later step of this job sees a second repository inside the first.
+      - name: The tester bundle matches its lock and the list of tester roots
+        run: |
+          set -euo pipefail
+          commit="$(python3 -I -c 'import json; print(json.load(open("bundled-plugins-tester.lock"))["source"]["commit"])')"
+          plugins="$RUNNER_TEMP/plugins-source"
+          git init --quiet "$plugins"
+          git -C "$plugins" fetch --quiet --depth 1 https://github.com/kalapowered/kalareach-plugins.git "$commit"
+          git -C "$plugins" checkout --quiet FETCH_HEAD
+          bash scripts/sync-bundled-plugins.sh --verify --flavour tester --tester-roots "$plugins/tester-roots.txt"
+
       - name: Format
         run: cargo fmt --all -- --check
 
