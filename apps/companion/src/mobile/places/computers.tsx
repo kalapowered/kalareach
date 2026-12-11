@@ -101,6 +101,12 @@ export function MobileHosts({
   // because the last computer was forgotten.
   const [flow, setFlow] = useState<HTMLDivElement | null>(null)
   const focusFlow = useRef(false)
+  // The question stands in the stack while the cards show it. The platform's Back answers it as Keep it
+  // does: nothing is forgotten, and the focus goes back to the computer's own control.
+  useBackItem(BACK_LAYER.page, asking !== null && !pairing, () => {
+    restore.current = asking
+    setAsking(null)
+  })
 
   const markForget = (reference: string, next: Forget | null): void => {
     setForgets((held) => {

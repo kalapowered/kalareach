@@ -159,6 +159,12 @@ export function PairScreens({
     if (holdsHost && atEntry && !holding) onPaired()
   }, [holdsHost, atEntry, holding, onPaired])
 
+  // The wait for the computer's approval and the reconnection after the link was lost each end with
+  // the page's own Stop waiting control, so the platform's Back is that control: it asks for the stop,
+  // and a Back that comes while a stop is out asks for nothing more.
+  const stoppable = !holding && (state.state === 'awaiting_approval' || state.state === 'reconnecting')
+  useBackItem(BACK_LAYER.page, stoppable, model.stopWaiting)
+
   const status = (
     <p className="visually-hidden" role="status" aria-live="polite">
       {model.announcement}
@@ -526,6 +532,9 @@ function PastedScreen({ model }: { readonly model: PairingModel }): ReactNode {
   const cancel = () => {
     model.finish()
   }
+  // The platform's Back is the page's own Cancel, and Escape's: the invitation is not used, and a Back
+  // that comes while the stop is out asks for nothing more.
+  useBackItem(BACK_LAYER.page, true, cancel)
   return (
     <Page
       title="Pair with this code?"

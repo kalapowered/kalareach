@@ -15,7 +15,7 @@ import { AppProvider } from '../../src/app/state'
 import { BackStackProvider } from '../../src/components/back-stack'
 import { DeleteAccount, type DeletionFlow, type DeletionStep } from '../../src/components/DeleteAccount'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import type { HostRow } from '../../src/host/port'
+import type { AttemptState, HostRow, PairingView } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { FirstRun } from '../../src/mobile/first-run/FirstRun'
 import { NO_LATCH } from '../../src/mobile/model/accessory'
@@ -93,6 +93,118 @@ describe('the first run’s typed-code page', () => {
     // The first page holds no item: a Back there leaves the application.
     pressBack(controls)
     expect(controls.appLeft.count).toBe(1)
+  })
+})
+
+describe('the first run’s pages that a person can cancel', () => {
+  const IN_FIVE_MINUTES = Date.now() + 5 * 60_000
+  const AWAITING: AttemptState = {
+    state: 'awaiting_approval',
+    value: 'f3c1 46fd',
+    expires_at_ms: IN_FIVE_MINUTES,
+    rights: ['view'],
+    authority: 'answer questions',
+    grant_expires_at_ms: null
+  }
+  const RECONNECTING: AttemptState = { state: 'reconnecting', value: 'f3c1 46fd', expires_at_ms: IN_FIVE_MINUTES }
+  const PASTED: Partial<PairingView> = {
+    invitation: {
+      mode: 'code',
+      origin_host: 'reach.kala.to',
+      names_another_origin: false,
+      rights: null,
+      authority: null,
+      grant_expires_at_ms: null,
+      expires_at_ms: null
+    }
+  }
+
+  /** The first run on Android with nothing paired, on its first page. */
+  async function startFirstRun(): Promise<FakeHostControls> {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ sources: { camera: true, photo: true } })
+    render(
+      <AppProvider port={port}>
+        <BackStackProvider source={port}>
+          <FirstRun surface="android">
+            <div data-testid="the-application">The application</div>
+          </FirstRun>
+        </BackStackProvider>
+      </AppProvider>
+    )
+    await screen.findByRole('heading', { name: 'Pair your computer' })
+    return controls
+  }
+
+  function attempt(controls: FakeHostControls, change: Partial<PairingView>): void {
+    act(() => {
+      controls.setPairing(change)
+    })
+  }
+
+  it.each([
+    ['the wait for an approval', { state: AWAITING }, 'Type this value on your computer'],
+    ['the reconnection', { state: RECONNECTING }, 'Type this value on your computer'],
+    ['a pasted invitation', PASTED, 'Pair with this code?']
+  ] as const)('stops %s on a Back, as its own control does, and the next Back leaves', async (_page, change, title) => {
+    const controls = await startFirstRun()
+    attempt(controls, change)
+    await screen.findByRole('heading', { name: title })
+
+    pressBack(controls)
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(controls.stops.count).toBe(1)
+    expect(controls.appLeft.count).toBe(0)
+
+    // The first page holds no item: a Back there leaves the application.
+    pressBack(controls)
+    expect(controls.appLeft.count).toBe(1)
+  })
+
+  it('asks for one stop where a Back and the page’s own control come while the stop is out', async () => {
+    const controls = await startFirstRun()
+    attempt(controls, { state: AWAITING })
+    const stopControl = await screen.findByTestId('stop-waiting')
+    const held = controls.holdStop()
+
+    pressBack(controls)
+    expect(controls.stops.count).toBe(1)
+    await userEvent.click(stopControl)
+    expect(controls.stops.count).toBe(1)
+    act(() => {
+      held.answer()
+    })
+    expect(await screen.findByRole('heading', { name: 'Pair your computer' })).toBeInTheDocument()
+    expect(controls.stops.count).toBe(1)
+    expect(controls.appLeft.count).toBe(0)
+  })
+})
+
+describe('the Computers place’s question about forgetting a computer', () => {
+  it('is answered by a Back as Keep it answers it: nothing is forgotten, the cards stay, and the next Back leaves', async () => {
+    const { port, controls } = fakeHost()
+    render(
+      <AppProvider port={port}>
+        <BackStackProvider source={port}>
+          <MobileApp surface="android" storage={null} />
+        </BackStackProvider>
+      </AppProvider>
+    )
+    act(() => {
+      controls.setPairing({ hosts: [STUDIO] })
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Computers' }))
+    await userEvent.click(await screen.findByTestId('computer-details-toggle'))
+    await userEvent.click(await screen.findByTestId('forget-host'))
+    expect(await screen.findByTestId('forget-host-ask')).toBeInTheDocument()
+
+    pressBack(controls)
+    await waitFor(() => {
+      expect(screen.queryByTestId('forget-host-ask')).toBeNull()
+    })
+    expect(screen.getByTestId('computer-cards')).toBeInTheDocument()
+    expect(screen.getByTestId('forget-host')).toHaveFocus()
+    expect(controls.appLeft.count).toBe(0)
   })
 })
 
