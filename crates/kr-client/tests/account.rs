@@ -2058,13 +2058,14 @@ async fn two_callers_at_once_cause_one_refresh() {
     let (a, b) = (Arc::clone(&signed_in), Arc::clone(&signed_in));
     let first = tokio::spawn(async move { a.token("voice").await });
     let second = tokio::spawn(async move { b.token("voice").await });
-    while stub.refreshes.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
-    }
+    until("the refresh begins at the service", || {
+        stub.refreshes.load(Ordering::SeqCst) > 0
+    })
+    .await;
     stub.release();
     stub.release();
-    let first = first.await.expect("a task").expect("a token");
-    let second = second.await.expect("a task").expect("a token");
+    let first = ends(first, "the first caller").await.expect("a token");
+    let second = ends(second, "the second caller").await.expect("a token");
     assert_eq!(first, second);
     assert_eq!(stub.refreshes.load(Ordering::SeqCst), 1);
     rewind();
@@ -2092,9 +2093,10 @@ async fn a_sign_out_during_a_refresh_waits_and_revokes_the_rotated_token() {
         let signed_in = Arc::clone(&signed_in);
         tokio::spawn(async move { signed_in.token("voice").await })
     };
-    while stub.refreshes.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
-    }
+    until("the refresh begins at the service", || {
+        stub.refreshes.load(Ordering::SeqCst) > 0
+    })
+    .await;
     let signing_out = {
         let signed_in = Arc::clone(&signed_in);
         tokio::spawn(async move { signed_in.sign_out(|| Ok::<(), ()>(())).await })
@@ -2105,13 +2107,11 @@ async fn a_sign_out_during_a_refresh_waits_and_revokes_the_rotated_token() {
         "the sign-out waits for the refresh"
     );
     stub.release();
-    refreshing
+    ends(refreshing, "the refresh that began")
         .await
-        .expect("a task")
         .expect("the refresh finished first");
-    let signed_out = signing_out
+    let signed_out = ends(signing_out, "the sign-out")
         .await
-        .expect("a task")
         .expect("a sign-out")
         .expect("nothing refuses it");
     assert!(signed_out.was_signed_in);
