@@ -618,7 +618,7 @@ fn run_step(
         Step::Shell => shell_entry(surface, go),
         Step::Startup => choose_start(host, surface, go),
         Step::Network => join_network(surface, record, go),
-        Step::Agents => connect_agents(host, surface, go),
+        Step::Agents => connect_agents(host, surface, course, go),
         Step::Account => account(host, plan, surface, results, go),
         Step::Pair => pair(host, plan, course, surface, go),
         Step::Start => start::start_daemon(host, surface, go),
@@ -890,10 +890,14 @@ pub(super) fn agents_to_connect(host: &Host, surface: &dyn Surface) -> Vec<Agent
         .collect()
 }
 
-fn connect_agents(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
+/// Connects the agents that the course lists. A read now can only do less than the course named: an
+/// agent that shows work only at this read is left as it is, and the step says that the opening did
+/// not list it.
+fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Option<Go>) -> Outcome {
     let (mut found, mut connected, mut already) = (0_u32, 0_u32, 0_u32);
     let mut failed = None;
     let mut unread_call = None;
+    let mut unlisted = false;
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             continue;
@@ -910,8 +914,9 @@ fn connect_agents(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome
             }
             Connected::No => {}
         }
-        let Some(go) = go else {
-            return not_in_the_course();
+        let Some(go) = go.filter(|_| course.agents().contains(&agent)) else {
+            unlisted = true;
+            continue;
         };
         match act(surface, &Call::SkillInstall(agent), go) {
             Outcome::Failed(reason) => failed = Some(reason),
@@ -930,7 +935,13 @@ fn connect_agents(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome
     } else if let Some(call) = unread_call {
         unread(&call)
     } else if connected > 0 {
+        // The agents that were connected say so above; one that is left as it is says so too.
+        if unlisted && let Some(words) = not_in_the_course().detail() {
+            surface.say(words);
+        }
         Outcome::Done
+    } else if unlisted {
+        not_in_the_course()
     } else if already > 0 {
         Outcome::AlreadyDone
     } else if found == 0 {

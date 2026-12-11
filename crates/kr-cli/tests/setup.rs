@@ -4703,6 +4703,48 @@ fn a_step_that_finds_work_that_the_course_did_not_take_changes_nothing() {
 }
 
 #[test]
+fn the_agents_step_connects_only_the_agents_that_the_course_lists() {
+    // The course lists Claude Code alone: Codex is connected when the course reads it. Before the
+    // step runs, Codex shows work (its hooks are gone). The step reads that and leaves Codex as it
+    // is: one install, and the words that the opening did not list it.
+    let world = World::new();
+    let host = world.with_everything();
+    let plan = only(&[Step::Agents], false);
+    let mut record = Record::default();
+    let course = Course::read(&host, &plan, &record, &Stand::new().already(&["codex"]));
+    assert!(course.takes(Step::Agents));
+    let changed = Stand::new();
+    let results = kr_cli::setup::steps::execute(
+        &host,
+        &plan,
+        &course,
+        &changed,
+        &mut record,
+        false,
+        &mut |_, _| {},
+    );
+    assert_eq!(
+        changed.actions(),
+        vec![Call::SkillInstall(Agent::ClaudeCode)],
+        "{:?}",
+        changed.calls()
+    );
+    assert!(
+        matches!(outcome(&results, Step::Agents), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Agents)
+    );
+    assert!(
+        changed
+            .said()
+            .iter()
+            .any(|line| line.contains("did not list it")),
+        "{:?}",
+        changed.said()
+    );
+}
+
+#[test]
 fn the_opening_has_no_sign_in_and_no_pairing_line_inside_a_session() {
     let world = World::new();
     let mut host = world.with_everything();
