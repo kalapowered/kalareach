@@ -1,7 +1,7 @@
 /**
  * Closing a session from the phone.
  *
- * The bar of the session screen carries one control, `Session actions`, that opens a sheet with one
+ * The session's own bar carries one control, `Session actions`, that opens a sheet with one
  * action for now: `Close session`. The action asks first, since it ends the session's terminal on the
  * computer and stops a program that runs in it. The host decides: an applied close leads back to the
  * list of sessions with a message in passing; a refusal is said in the sheet, which stays. Where the
@@ -18,6 +18,7 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from 'react'
+import { createPortal } from 'react-dom'
 
 import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
@@ -340,6 +341,8 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
           <circle cx="19" cy="12" r="1.8" fill="currentColor" />
         </svg>
       </button>
+      {/* The bar blurs what is behind it, which makes the bar the box that a fixed sheet is placed in: the sheet is drawn at the page's top level. */}
+      {createPortal(
       <Sheet
         open={open}
         title={asking ? 'Close this session?' : 'Session actions'}
@@ -398,7 +401,9 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
             </Button>
           </div>
         )}
-      </Sheet>
+      </Sheet>,
+      document.body
+      )}
     </>
   )
 }

@@ -154,6 +154,69 @@
   justify-content: flex-end;
 }
 
+/*
+ * The bar of a session: the way back, the title with its one state under it, and the settings. It is
+ * one height in every state. The title takes one line and ends in an ellipsis; the line under it is
+ * kept whether a state is drawn there or not, and its type is capped as the tab labels' is, so the
+ * state never grows the bar with the text.
+ */
+.m-sessionbar {
+  --sb-state-size: min(calc(var(--chrome-unit) * 0.75), 14px);
+}
+
+.m-sessionbar-title {
+  display: grid;
+  justify-items: center;
+  min-inline-size: 0;
+}
+
+.m-sessionbar h1 {
+  max-inline-size: 100%;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+}
+
+.m-sessionbar-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-inline-size: 100%;
+  min-block-size: calc(var(--sb-state-size) * 1.3 + var(--chrome-unit) * 0.4);
+}
+
+.m-sessionbar-state .pl-status {
+  font-size: var(--sb-state-size);
+}
+
+/*
+ * The number of things that wait for the person stands over the way back's corner, as the tab bar's
+ * badge does. It stands above the arrow's top and its type is capped as the state's under the title
+ * is, so a number that grows with the text or has three characters never covers the arrow.
+ */
+.m-back {
+  position: relative;
+}
+
+.m-back-mark {
+  position: absolute;
+  inset-block-end: calc(50% + 7px);
+  inset-inline-end: -3px;
+  min-inline-size: 1.4167em;
+  padding-inline: 0.3333em;
+  border-radius: 999px;
+  background: var(--danger);
+  color: var(--primary-text);
+  font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
+  font-weight: 700;
+  line-height: 1.4167;
+  text-align: center;
+  pointer-events: none;
+}
+
+:root[data-theme='dark'] .m-back-mark {
+  color: var(--bg);
+}
+
 .m-connection {
   grid-column: 1 / -1;
   font-size: calc(var(--chrome-unit) * 0.8125);
@@ -644,23 +707,84 @@
 .m-session {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto;
+  /* The body takes what the foot leaves and never less than its own slots need, which the view's floor sets. */
+  grid-template-rows: 1fr auto;
   block-size: 100%;
   gap: var(--gap-3);
 }
 
 /*
- * The switch between the conversation and the terminal: with text too large for its two choices to
- * sit side by side, each takes a line of its own, as wide as the switch, rather than run past the
- * screen's edge. At other sizes nothing changes.
+ * The body: the switch row, the notices and the view, in that order and in both views. It is a column
+ * that takes the view's floor into the room it asks for, and a slot with nothing in it takes none:
+ * the spacing under the switch and under the notices belongs to those slots, so a slot that is empty
+ * leaves no gap and the view's top edge is the body's.
  */
-.m-session .segmented {
-  flex-wrap: wrap;
+.ms-body {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
 }
 
-.m-session .segmented button {
+.ms-body > .ms-switch,
+.ms-body > .ms-switch-room,
+.ms-body > .ms-notices {
+  flex: none;
+  min-inline-size: 0;
+}
+
+/*
+ * The room of the switch row that the terminal view keeps where no switch is drawn: the row's own markup, so its
+ * height is the row's at every text size, with the space under the row that the row carries. Plain space of the
+ * page's ground: nothing of it is seen, read or pressed. It stands only where no keyboard does (see MobileSession).
+ */
+.ms-body > .ms-switch-room {
+  padding-block-end: var(--gap-2);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/*
+ * The switch's slot and its reserve are flex boxes, so that the control does not stand on a line of the body's text:
+ * that line is taller than the control at the largest text size, and the row would follow it. The rule is here and
+ * not in the sticky row's selector below, which would outweigh the rule for an empty slot.
+ */
+.ms-body > .ms-switch,
+.ms-body > .ms-switch-room {
+  display: flex;
+}
+
+/* The switch is drawn only where it has something to show. */
+.ms-body > .ms-switch:empty {
+  display: none;
+}
+
+/* The space under the row is two of the first gap, the second gap's size. */
+.ms-body > .ms-switch {
+  margin-block-end: var(--gap-2);
+}
+
+/* The notices' stack stays in the page, with its live region, whether it shows a notice or not. */
+.ms-body > .ms-notices:has(> .ms-banners:not([data-count='0'])) {
+  margin-block-end: var(--gap-3);
+}
+
+/* The view takes all that is left of the body, and its floor is the room it never gives up. */
+.ms-body > .ms-view {
+  flex: 1 1 0;
+  min-block-size: var(--view-floor, 0px);
+}
+
+/*
+ * The switch between the chat and the terminal. Its words take the cap that the tab bar's labels
+ * take, so that the two choices sit side by side on one line at the largest text and the row keeps
+ * the height that it has at the default one.
+ */
+.ms-body > .ms-switch .segmented button,
+.ms-body > .ms-switch-room .segmented button {
   flex: 1 1 auto;
   justify-content: center;
+  font-size: min(calc(var(--chrome-unit) * 0.75), 14px);
+  white-space: nowrap;
 }
 
 /*
@@ -672,6 +796,8 @@
 .m-pane {
   overflow-y: auto;
   overscroll-behavior-y: contain;
+  /* The conversation holds the reader's place by hand, in every engine: one engine's own anchoring must not hide a broken hold. */
+  overflow-anchor: none;
   min-block-size: 0;
   scrollbar-width: none;
 }
@@ -681,46 +807,173 @@
 }
 
 /*
- * While the terminal shows, it is the content and the composer is its bar. The terminal never has
- * less than four rows at its type's own size, whatever the keyboard covers: four lines, the grid's
- * padding, the surface's border and a pixel over, so rounding never takes the fourth. The composer
- * takes what it needs of the rest, never less than the field's line, and the terminal all that is
- * left. Where the screen cannot hold both, the page scrolls rather than cut either.
+ * While the terminal shows, it is the content and the composer is its bar. The terminal's own floor is
+ * one row at its type's own size: a line, the grid's padding, the surface's border and a pixel over,
+ * so rounding never takes it. The session is a column of the body, the group above the field's line (the
+ * status line, the files, the reasons, the state of the newest send: one scroll, see session.css) and the foot
+ * (the field's line, the keys, the program's place). The foot takes what its rows need, the group what its words
+ * need, and the body all that is left. Where the room is short the parts give way in one order, with a keyboard
+ * up or without: the air between the parts (below), the terminal's rows down to one, the group down to one
+ * target (it scrolls), and last the body's floor, the switch row and the one row: the body is given less than
+ * its floor, down to nothing, and what it holds is reached by scrolling it or by lowering the keyboard. The
+ * field's line, the key row, the program's place and the group's one target keep their height, never overlap,
+ * and never lie under the keyboard. Where the room holds the floor, the body has it, since it takes all that
+ * the group and the foot leave.
  */
 .m-session[data-pane='terminal'] {
+  /* The grid's padding over and under its lines. Three parts read it: the view's floor, the grid and the cursor's place. */
+  --terminal-pad-block: var(--gap-2);
   --terminal-floor: calc(
-    4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px
+    1 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--terminal-pad-block) + 3px
   );
-  grid-template-rows: auto minmax(var(--terminal-floor), 1fr) auto;
+  --view-floor: var(--terminal-floor);
+  display: flex;
+  flex-direction: column;
+}
+
+/*
+ * While a keyboard is up the room above it is short, and the grid has the field's own padding over and under its
+ * lines (the same token as the field's, below). The padding at the sides stays, so the columns do not change when a
+ * keyboard comes up. There is no transition: the keyboard's steps move the room, and a padding that followed them
+ * would keep the cursor's line under the switch row while it ran.
+ */
+.m-session[data-pane='terminal'][data-keyboard] {
+  --terminal-pad-block: var(--gap-1);
+}
+
+/* The body's size without growing is its floor (the view's floor, the switch row and the notices); it grows into what is left. */
+.m-session[data-pane='terminal'] > .ms-body {
+  flex: 1 1 auto;
+}
+
+.m-session[data-pane='terminal'] > .m-composer {
+  flex: none;
+}
+
+/*
+ * In the terminal view the page does not scroll: the bar, the body and the foot are fixed in the
+ * shell. Where the screen cannot hold the floor, the body scrolls, and it is kept at its end by the
+ * session (the program's last row stays in view); a finger cannot scroll it, since the screen owns
+ * the touch. The foot takes the room under the body, so the page keeps no padding at its end; its
+ * padding at the top is the conversation's, so that the switch stands where it stood in Chat.
+ */
+.m-main:has(> .m-session[data-pane='terminal']) {
+  overflow: hidden;
+  padding-block-end: 0;
+}
+
+.m-session[data-pane='terminal'] > .ms-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: none;
+}
+
+.m-session[data-pane='terminal'] > .ms-body::-webkit-scrollbar {
+  display: none;
+}
+
+/*
+ * The switch between the chat and the terminal stays at the top of the body, whatever the body's
+ * scroll. The body is kept at its end and a finger cannot scroll it back, so a row that scrolled out
+ * of view where the foot leaves little room would stay out of reach. The row has the page's own
+ * ground, so that the notices and the terminal pass under it, and it carries the space under it as its
+ * own padding, so that nothing shows through that gap. Where the body does not scroll, the row stands
+ * where it stood.
+ */
+.m-session:is([data-pane='terminal'], [data-pane='semantic']) > .ms-body > .ms-switch {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  margin-block-end: 0;
+  padding-block-end: var(--gap-2);
+  background: var(--bg);
+}
+
+/*
+ * Under a keyboard the terminal view has no padding under the switch row: the room above the keyboard is short, and the
+ * cursor's line stands against the row's lower edge. (The air over the row goes too, with the page's: see below.)
+ */
+.m-session[data-pane='terminal'][data-keyboard] > .ms-body > .ms-switch {
+  padding-block-end: 0;
 }
 
 /*
  * The conversation never has less than three lines at its type's own size, whatever the composer
  * holds. The composer takes what it needs of the rest and the conversation all that is left, which
- * it scrolls within. Where the screen cannot hold both, the page scrolls rather than cut either.
+ * it scrolls within. Where the screen cannot hold both, the body scrolls rather than cut either: the
+ * place does not scroll, so the top bar stays at the top and the foot where it is, as under the terminal.
+ * The body is never given less than its switch row, so the foot cannot take the room that the row stands in:
+ * the foot's one part that is as tall as its words, the reasons box, has a bound of its own (session.css).
  */
 .m-session[data-pane='semantic'] {
   --stream-floor: calc(3 * var(--stream-size) * var(--stream-leading));
-  grid-template-rows: auto minmax(var(--stream-floor), 1fr) auto;
+  --view-floor: var(--stream-floor);
+  /* The switch row: its target, the control's padding and border, the space under it, and a little over. */
+  --switch-room: calc(var(--target) + 8px + var(--gap-2) + 6px);
+  grid-template-rows: minmax(var(--switch-room), 1fr) auto;
+}
+
+.m-main:has(> .m-session[data-pane='semantic']) {
+  overflow: hidden;
+}
+
+.m-session[data-pane='semantic'] > .ms-body {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.m-session[data-pane='semantic'] > .ms-body::-webkit-scrollbar {
+  display: none;
 }
 
 /* The terminal fills its pane, under the words of a view that has ended. */
-.m-session[data-pane='terminal'] > .m-pane {
+.m-session[data-pane='terminal'] .ms-view {
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
 /*
- * The retained output fills the pane and scrolls within it, so the page keeps the view switch above
- * it. The composer is not drawn under it: the draft stays in the page and is there when the
- * conversation comes back.
+ * Where the view holds words and no screen (a share without the live screen, a session that is not open) or the
+ * words of a terminal that has ended above its last screen, they can be taller than the room at a large text
+ * size, and the way on that stands under them (open the output, attach again) must still be reached. Nothing
+ * there owns the touch, so the view scrolls under a finger. It is the scroll container, so the body's own rule
+ * for a finger does not reach it.
  */
-.m-session[data-pane='output'] {
-  grid-template-rows: auto minmax(0, 1fr);
+.m-session[data-pane='terminal'] .ms-view:is(:has(> .m-empty), :has(> .banner)) {
+  /* The words keep the room of four rows, whatever the one row that the screen may be left with, so that a way on is whole in the view at the largest text. */
+  min-block-size: calc(4 * var(--terminal-size) * var(--terminal-leading) + 2 * var(--gap-2) + 3px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  touch-action: pan-y;
 }
 
-.m-session[data-pane='output'] > .m-pane {
+.m-session[data-pane='terminal'] .ms-view:is(:has(> .m-empty), :has(> .banner))::-webkit-scrollbar {
+  display: none;
+}
+
+/* Under the words of an ended terminal its last screen keeps the floor, and the view scrolls to it. */
+.m-session[data-pane='terminal'] .ms-view:has(> .banner) > .m-terminal {
+  min-block-size: var(--view-floor);
+}
+
+/*
+ * The retained output fills the pane and scrolls within it, so the page keeps the view switch above
+ * it. The composer is not drawn under it: the draft stays in the page and is there when the
+ * conversation comes back. With no foot to carry it, the session itself keeps clear of the home
+ * indicator.
+ */
+.m-session:is([data-pane='output'], [data-pane='waiting']) {
+  grid-template-rows: minmax(0, 1fr);
+  padding-block-end: var(--safe-bottom);
+}
+
+.m-session[data-pane='output'] .ms-view {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -737,33 +990,41 @@
   max-block-size: none;
 }
 
-.m-session[data-pane='output'] > .m-composer {
+.m-session:is([data-pane='output'], [data-pane='waiting']) > .m-composer {
   display: none;
 }
 
-/* Streamed output never animates: text that fades in is text a person cannot read as it arrives. */
-.m-stream * {
+/* The way into the kept output, under the sentence that stands where a view cannot be shown. */
+.ms-output-way {
+  display: flex;
+  justify-content: center;
+  margin-block-start: var(--gap-3);
+}
+
+/* The one control over the kept output, which goes back to where the person came from. */
+.ms-output-close {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  padding-block-end: var(--gap-2);
+}
+
+/*
+ * Streamed output never animates: text that fades in is text a person cannot read as it arrives. The one
+ * thing under the stream that is not the host's text is the person's own message, whose row carries
+ * `data-own`: it and what it holds are the only part this rule leaves alone, and its one fade is
+ * declared with the stream's own rows.
+ */
+.m-stream *:not([data-own], [data-own] *) {
   transition: none !important;
   animation: none !important;
 }
 
+/* A row of the conversation: the type of its words. Its box is drawn by the stream's own sheet. */
 .m-node {
-  padding-block: var(--gap-2);
-  border-block-end: 1px solid var(--line);
   font-family: var(--font-system);
   font-size: var(--stream-size);
   line-height: var(--stream-leading);
-}
-
-.m-node:last-child {
-  border-block-end: 0;
-}
-
-.m-node-role {
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: normal;
-  color: var(--faint);
 }
 
 /*
@@ -839,7 +1100,7 @@
 
 .m-terminal-grid {
   margin: 0;
-  padding: var(--gap-2);
+  padding: var(--terminal-pad-block) var(--gap-2);
   font-family: var(--font-mono);
   font-size: calc(var(--terminal-size) * var(--zoom, 1));
   line-height: var(--terminal-leading);
@@ -905,14 +1166,27 @@
 /* ---- The composer and the accessory row ------------------------------------------------------ */
 
 /*
- * Above a software keyboard the composer is lifted by what the keyboard covers beyond the padding
- * and the tab bar under the session, which the session measures, and by nothing when it covers no
- * more. The tab bar keeps clear of the home indicator for both. Where the session is taller than
+ * Above a software keyboard the composer is lifted by what the keyboard covers beyond what lies under
+ * the session, which the session measures (a session has no tab bar: what stands there is the place's
+ * own padding at its foot), and by nothing when it covers no more. Where the session is taller than
  * the room above the keyboard and scrolls, the session adds what scrolling could not bring the field
  * up by, so the field rests on the keyboard's top edge.
  */
 .m-composer {
   padding-block-end: calc(max(0px, calc(var(--keyboard) - var(--under-session, 0px))) + var(--lift-more, 0px));
+}
+
+/*
+ * A session has no tab bar to keep its foot clear of the home indicator, so the foot does it, and
+ * this one rule carries the inset and the lift together: the foot's bottom padding is the larger of
+ * the inset and what the keyboard covers beyond what lies under the session, plus what the session
+ * adds so that the field rests on the keyboard's edge. The inset is not counted twice, because the
+ * keyboard's cover includes the area the inset stands over.
+ */
+.m-session > .m-composer {
+  padding-block-end: calc(
+    max(var(--safe-bottom), max(0px, calc(var(--keyboard) - var(--under-session, 0px)))) + var(--lift-more, 0px)
+  );
 }
 
 .m-composer-body {
@@ -922,36 +1196,93 @@
 }
 
 /*
- * Under the terminal the composer scrolls when it holds more than the room it has, and it scrolls
- * from its bottom: the field's line stays in view above the keyboard, with the reason sending is
- * held back and then the terminal keys above it, and the bar above them is what goes out of view
- * first. Its room is never less than the field's line: one line of the field's type inside its
- * padding and border, and the platform's target at least, as the field is. The padding that lifts
- * it over a keyboard is added to that room. It comes to rest with the line at its bottom edge, so a
- * change above it that takes some of its room, text growing or a banner arriving, leaves the line
- * in view: an engine that keeps the top of what it shows would otherwise cut the line.
+ * Under the terminal the foot is fixed: it takes what its rows need and never scrolls, so a press on
+ * one of its controls ends on that control. The padding that carries the home indicator's inset, or
+ * lifts the foot over a keyboard, is the rule above and the same as in the conversation. Nothing in the
+ * foot scrolls or gives way: what stands above the field's line is the group outside it (session.css), the
+ * one part of the terminal view that gives way where the room is short.
  */
 .m-session[data-pane='terminal'] > .m-composer {
-  display: flex;
-  flex-direction: column-reverse;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scroll-snap-type: y proximity;
   box-sizing: content-box;
-  min-block-size: max(
-    var(--target),
-    calc(var(--field-size) * var(--field-leading) + 2 * var(--gap-2) + 2px)
-  );
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.m-session[data-pane='terminal'] > .m-composer > .m-composer-body {
+  /* The gap between the foot's rows, which a part that draws nothing takes back (session.css). */
+  --foot-gap: var(--gap-2);
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: var(--foot-gap);
+  min-block-size: 0;
+}
+
+.m-session[data-pane='terminal'] > .m-composer > .m-composer-body > :not(.ms-compose) {
+  flex: none;
 }
 
 /*
- * Under the terminal, what does not fit beside the field and Send on their line, the state of the
- * last thing sent, goes on a row above them rather than under them, so the field and Send keep the
- * composer's bottom.
+ * On a screen as short as 640 points the air around the parts gives way to the parts that stay: the space over the
+ * switch row (in both views, so that the switch stands in one place), the space between the body and the foot, and
+ * the space between the foot's rows are smaller. Nothing is drawn smaller, and the parts give way in the same order.
  */
-.m-session[data-pane='terminal'] .m-composer-line {
-  flex-wrap: wrap-reverse;
-  scroll-snap-align: end;
+@media (max-height: 640px) {
+  .m-main:has(> .m-session) {
+    padding-block-start: var(--gap-2);
+  }
+
+  .m-session[data-pane='terminal'] {
+    row-gap: var(--gap-1);
+  }
+
+  .m-session[data-pane='terminal'] > .m-composer > .m-composer-body {
+    --foot-gap: var(--gap-1);
+  }
+}
+
+/*
+ * What is short under a keyboard is the room above it, whatever the window's height: the same air gives way there
+ * (the space over the switch row, between the body and the foot, between the foot's rows), so that a keyboard that
+ * takes most of a window of 658 points leaves the parts that stay the room they need.
+ */
+.m-main:has(> .m-session[data-keyboard]) {
+  padding-block-start: var(--gap-2);
+}
+
+/*
+ * Where the switch row stands (the terminal and the conversation) there is no space over it while a keyboard is up. The
+ * keyboard's own mark sets it with its first step, and it has no transition: the row stays in one place while the
+ * keyboard rises in steps, and the room that the space held goes to the parts that stay.
+ */
+.m-main:has(> .m-session[data-keyboard]:is([data-pane='terminal'], [data-pane='semantic'])) {
+  padding-block-start: 0;
+}
+
+.m-session[data-pane='terminal'][data-keyboard] {
+  row-gap: var(--gap-1);
+}
+
+.m-session[data-pane='terminal'][data-keyboard] > .m-composer > .m-composer-body {
+  --foot-gap: var(--gap-1);
+}
+
+/*
+ * With a keyboard up the status line takes its type's cap, as the bars' small type does: at the largest text it
+ * would be a line of 40 points over the keys, in the room that the keyboard leaves. Its words are as they were
+ * and the tray holds them whole.
+ */
+.m-session[data-keyboard] .ms-thin-row {
+  --text-caption: min(0.8125rem, 14px);
+}
+
+/*
+ * Under a keyboard the field has 6 points of padding over and under its line: the room above the keyboard
+ * is short, and the field's line is a part that never gives way.
+ */
+.m-session[data-keyboard] .m-composer-line textarea {
+  padding-block: var(--gap-1);
 }
 
 /*
@@ -965,7 +1296,8 @@
  * the line or pushes the reason out of view, and no intrinsic keyword can stand for the content's
  * height on every engine (WebKit takes a block-size `min-content` for `auto`). Where the screen
  * cannot hold the composer and the conversation's three lines, the page scrolls, as it does for the
- * whole form.
+ * whole form. (Under the terminal the page does not scroll: there the reasons above the line are
+ * their own scroll box, and the line is never in it; see session.css.)
  */
 
 /* The field in the whole composer: laid out as the composer's other rows are. */
@@ -1242,7 +1574,8 @@
  */
 .m-shell > .toast {
   --toast-bottom: calc(
-    max(var(--tabbar-room, 0px), var(--keyboard), var(--toast-composer-room, 0px)) + var(--gap-2)
+    max(var(--tabbar-room, 0px), var(--safe-bottom), var(--keyboard), var(--toast-composer-room, 0px)) +
+      var(--gap-2)
   );
   /* The place is what lies between the two bars; the message takes two fifths of it at most. */
   --toast-place: calc(100dvh - var(--topbar-room, 0px) - var(--tabbar-room, 0px));

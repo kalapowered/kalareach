@@ -30,11 +30,13 @@ import {
   applicationName,
   directoryName,
   freshnessNote,
+  shownTitle,
   sourceLabel,
   useDescriptions,
   useOnScreen
 } from '../../model/describe'
 import { useHeld } from '../model/held'
+import type { Where } from '../model/where'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
 import { PHONE_SHOWS } from '../hidden-features'
@@ -70,6 +72,8 @@ interface Row {
   readonly cwd: string
   /** When the host made the session, which says which folder was started in last. */
   readonly createdAtMs: number
+  /** The application in front in the session, or null for a shell. */
+  readonly application: string | null
   readonly status: Status
   /** The application, the views attached and the stock shell label, as far as each is known. */
   readonly meta: string
@@ -92,6 +96,7 @@ function rowOf(session: SessionListResult['sessions'][number]): Row {
     directory: directoryName(session.cwd),
     cwd: session.cwd,
     createdAtMs: Number(session.created_at_ms),
+    application: applicationName(session),
     status: sessionStatus(session),
     // The application in the foreground comes first, as it does in the desktop's list. A stock
     // shell is labelled wherever the session is listed.
@@ -158,7 +163,7 @@ export function MobileSessions({
   environmentId
 }: {
   readonly surface: Surface
-  readonly onOpen: (sessionId: string, grantId?: string | null) => void
+  readonly onOpen: (sessionId: string, grantId?: string | null, where?: Where) => void
   /**
    * Opens the screen of a session that this phone has just started, on its terminal. The second
    * argument says whether the start asked the computer to open a terminal window.
@@ -421,7 +426,12 @@ export function MobileSessions({
                   ref={track}
                   style={{ minBlockSize: target }}
                   onClick={() => {
-                    onOpen(row.id)
+                    onOpen(row.id, undefined, {
+                      title: shownTitle(row.directory ?? `Session ${row.number}`, described),
+                      application: row.application,
+                      folder: row.directory,
+                      computer: several ? inUseName : null
+                    })
                   }}
                 >
                   <span className="pl-tile" aria-hidden="true">
