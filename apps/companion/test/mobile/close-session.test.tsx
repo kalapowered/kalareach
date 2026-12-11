@@ -564,6 +564,26 @@ describe('a close that is on its way', () => {
     expect(onClosed).not.toHaveBeenCalled()
   })
 
+  it('sends nothing, says so once and leads nowhere where the sheet is opened again before the session is read', async () => {
+    const { hold, closes, onClosed } = draw()
+    await ask()
+    const first = screen.getByTestId('sheet')
+    await waitFor(() => {
+      expect(first).toHaveAttribute('data-presentation', 'here')
+    })
+    const release = hold('read')
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    pressBack()
+    await waitFor(() => {
+      expect(first).toHaveAttribute('data-open', 'false')
+    })
+    await reopen()
+    release()
+    await saidOnce('Not closed.')
+    expect(closes, 'no close was sent').toHaveLength(0)
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
   it('says it was closed, once, and leads nowhere where the screen is left before the host answers', async () => {
     const { host, hold, closes, onClosed } = draw()
     const read = await host.port.sessionRead({ session_id: SESSION })
