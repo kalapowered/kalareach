@@ -84,10 +84,16 @@ impl<P: serde::Serialize + Sync + ?Sized> ForwardedCall<'_, P> {
     }
 }
 
-/// Whether an exchange over a read link failed in the transport: the peer closed, a frame was cut
-/// short or the socket failed. Only such a failure says that the worker or the path ended a link
-/// since it was last used. A refusal of the link, an answer to another request and a frame that
-/// cannot be read are the worker's words, and a read is not sent again for them.
+/// The methods that go over the forwarded read path. A method is listed only after its worker's
+/// handler was read: a second arrival of it changes nothing and leaves nothing on the connection.
+pub(crate) const FORWARDED_READS: &[Method] = &[Method::SessionGlance];
+
+/// Whether an exchange over a read link ended with an error after which a read that used a kept
+/// link is sent once more on a fresh one: the peer closed, a frame was cut short, or the client
+/// gave a socket error (a failure of the stream; its bound on held frames; a refusal of the
+/// caller's account that a socket error carries). A refusal of the link, an answer to another
+/// request and a frame that cannot be read are the worker's words, and a read is not sent again
+/// for them.
 fn failed_in_transport(error: &kr_ipc::IpcError) -> bool {
     matches!(
         error,
@@ -573,10 +579,9 @@ impl Controller {
     /// are waits on one worker. The link is taken out of its slot for the exchange and goes back
     /// only when an answer was read to its end, so a read that ran out of time, or whose future was
     /// dropped, leaves the slot empty and the link closed: an answer still on its way would be
-    /// taken for the next read's own. A link that came out of the slot and fails in the transport
-    /// is an old one, which the worker or the path ended since: it is closed, and one fresh link is
-    /// opened for the read inside the same deadline. Any other failure of the exchange ends the
-    /// link and is the read's.
+    /// taken for the next read's own. A link that came out of the slot and fails with an error that
+    /// `failed_in_transport` names is closed, and one fresh link is opened for the read inside the
+    /// same deadline. Any other failure of the exchange ends the link and is the read's.
     pub(super) async fn read_over_the_read_link(
         self: &Arc<Self>,
         worker: &KnownWorker,
@@ -625,10 +630,11 @@ impl Controller {
     /// The link is taken out of its slot for the exchange under one deadline, which covers the wait
     /// for the slot, the opening of the link and the exchange.
     ///
-    /// Only a read goes over this path, because a worker can be sent one request twice (a cut
-    /// answer, a peer that closed after it read the request, the read's own bound), which only a
-    /// read survives. A call whose method is not a read is refused first, with no slot, no link and
-    /// no write.
+    /// Only the methods that `FORWARDED_READS` lists go over this path, because a worker can be
+    /// sent one request twice (after a cut answer, after a peer that closed once it had read the
+    /// request, after a socket error that came after the write), and a second arrival must change
+    /// nothing. A call whose method is not listed is refused first, with no slot, no link and no
+    /// write. The deadline ends the read with no second send.
     ///
     /// The level comes next: a worker whose level cannot read the parameters is sent nothing, and
     /// takes no slot and no link. `still_admitted` is asked immediately before each write, the
@@ -663,14 +669,13 @@ impl Controller {
         R: WireMessage,
     {
         // A worker can be sent one forwarded request twice: after an answer that was cut, after a
-        // peer that closed once it had read the request, and after this read's own bound. That is
-        // harmless for a read alone, so no other call goes over this path, and a call that is not a
-        // read is refused before a link is opened or a byte is written.
-        let entry = call.method.entry();
-        if entry.effect != kr_protocol::authority::EffectClass::Read {
+        // peer that closed once it had read the request, and after a socket error that came after
+        // the write. So only a listed method goes over this path, and any other call is refused
+        // before a link is opened or a byte is written.
+        if !FORWARDED_READS.contains(&call.method) {
             return Err(ControllerError::InvalidArgument(format!(
-                "{} is not a read, and only a read goes over the read link",
-                entry.name
+                "{} does not go over the read link",
+                call.method.entry().name
             )));
         }
         worker

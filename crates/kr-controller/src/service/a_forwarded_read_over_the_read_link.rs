@@ -23,16 +23,17 @@ use kr_ipc::verify::WorkerIdentity;
 use kr_protocol::envelope::{ControlFrame, Outcome, ParamsValue, Response};
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::StreamKind;
+use kr_protocol::glance::SessionGlanceParams;
 use kr_protocol::grant::HistoryScope;
 use kr_protocol::ids::{ConnectionId, RequestId, SessionId};
 use kr_protocol::local::ForwardedRequest;
 use kr_protocol::method::Method;
 use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs, U64};
-use kr_protocol::session::{SessionReadParams, SessionReadResult};
+use kr_protocol::session::SessionReadResult;
 use tokio::sync::{Notify, oneshot};
 
 use super::a_close_a_worker_never_answers::{self as world, Silent};
-use super::workers::ForwardedCall;
+use super::workers::{FORWARDED_READS, ForwardedCall};
 use crate::error::{ControllerError, Result};
 
 /// How long a case may run in all, on the real clock. Nothing is decided by it: a case that does
@@ -395,9 +396,9 @@ async fn read_within(
 ) -> Result<SessionReadResult> {
     let scope = the_scope();
     let call = ForwardedCall {
-        method: Method::SessionRead,
-        params: &SessionReadParams {
-            session_id: silent.session_id,
+        method: Method::SessionGlance,
+        params: &SessionGlanceParams {
+            session_ids: vec![silent.session_id],
         },
         actor: &silent.actor,
         authority_deadline_boot_ms: Nullable::some(U64::new(9)),
@@ -405,7 +406,7 @@ async fn read_within(
     };
     silent
         .controller
-        .forwarded_over_the_read_link::<SessionReadParams, SessionReadResult>(
+        .forwarded_over_the_read_link::<SessionGlanceParams, SessionReadResult>(
             &silent.worker,
             &call,
             still_admitted,
@@ -458,7 +459,7 @@ async fn a_forwarded_read_carries_its_caller_and_leaves_its_link_in_the_slot() {
         assert_eq!(script.connections(), 1, "over one connection");
         assert_eq!(reads[0].0, reads[1].0);
         let read = &reads[0].1;
-        assert_eq!(read.request.method, Method::SessionRead.into());
+        assert_eq!(read.request.method, Method::SessionGlance.into());
         assert_eq!(read.actor, silent.actor);
         assert_eq!(read.authority_deadline_boot_ms, Nullable::some(U64::new(9)));
         assert_eq!(read.history, Some(the_scope()));
@@ -784,9 +785,9 @@ async fn a_read_the_check_refuses_is_not_sent() {
     .expect("the case ends in time");
 }
 
-/// Only a read goes over the read link, because a worker can be sent one request twice and only a
-/// read survives that: an `input.write`, which the worker serves as a keystroke, is refused before
-/// a link is opened or a byte is written, and a read goes over the link as before.
+/// A method that `FORWARDED_READS` does not list, an `input.write`, which the worker serves as a
+/// keystroke, is refused before a link is opened or a byte is written, and a listed read goes over
+/// the link as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
     tokio::time::timeout(CASE_DEADLINE, async {
@@ -822,7 +823,7 @@ async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
             .expect_err("a write does not go over the read link");
         assert!(
             matches!(&refused, ControllerError::InvalidArgument(text)
-                if text.contains("input.write is not a read")),
+                if text == "input.write does not go over the read link"),
             "{refused}"
         );
         assert_eq!(script.connections(), 0, "no link was opened");
@@ -838,6 +839,69 @@ async fn a_call_that_is_not_a_read_is_refused_and_the_worker_sees_nothing() {
     })
     .await
     .expect("the case ends in time");
+}
+
+/// A read that `FORWARDED_READS` does not list, the subscription to a session's events, is refused
+/// as a write is: before a link is opened or a byte is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_that_is_not_listed_is_refused_and_the_worker_sees_nothing() {
+    tokio::time::timeout(CASE_DEADLINE, async {
+        let (silent, script) = worker_that(Vec::new()).await;
+        assert_eq!(
+            Method::EventsSubscribe.entry().effect,
+            kr_protocol::authority::EffectClass::Read,
+            "the subscription to events is a read"
+        );
+        let params = kr_protocol::recovery::EventsSubscribeParams {
+            session_id: silent.session_id,
+            attachment_id: kr_protocol::ids::AttachmentId::new(
+                kr_protocol::scalars::Uuid::from_bytes([9; 16]),
+            ),
+            streams: CanonicalSet::new(),
+            from_cursor: Nullable::null(),
+        };
+        let scope = the_scope();
+        let call = ForwardedCall {
+            method: Method::EventsSubscribe,
+            params: &params,
+            actor: &silent.actor,
+            authority_deadline_boot_ms: Nullable::some(U64::new(9)),
+            history: Some(&scope),
+        };
+        let refused = silent
+            .controller
+            .forwarded_over_the_read_link::<kr_protocol::recovery::EventsSubscribeParams, SessionReadResult>(
+                &silent.worker,
+                &call,
+                &always,
+                LONG_PATIENCE,
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(ControllerError::InvalidArgument(text))
+                if text == "events.subscribe does not go over the read link"),
+            "{refused:?}"
+        );
+        assert_eq!(script.connections(), 0, "no link was opened");
+        assert_eq!(script.reads().len(), 0, "nothing was sent");
+        assert!(!slot_holds_a_link(&silent).await, "no link is in the slot");
+        end(silent).await;
+    })
+    .await
+    .expect("the case ends in time");
+}
+
+/// Every method that `FORWARDED_READS` lists has the effect `Read`.
+#[test]
+fn every_listed_method_has_the_effect_read() {
+    for method in FORWARDED_READS {
+        assert_eq!(
+            method.entry().effect,
+            kr_protocol::authority::EffectClass::Read,
+            "{} is listed",
+            method.entry().name
+        );
+    }
 }
 
 /// Reads the world's own session over its read link as a read of a session, which is not forwarded.
