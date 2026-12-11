@@ -302,6 +302,14 @@ pub const NARROWER: &[Narrower] = &[
                                     "5bdb9205ab3d1d7508b8debd33ed317606231681742fcef15eae45f581197c79",
                                     "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
                                 ),
+                                (
+                                    "240a0f7ca86e304f9e183315fa337193f9f6e68a3dae871d6ed888b074b33861",
+                                    "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
+                                ),
+                                (
+                                    "7e386c28a2c70edc208db2529330eac8dda2a9bda8c2dc0088bad3bb40a86793",
+                                    "Names the host's commands and the method each sends; all six are among them. It gains the three commands for a quiet link item (`link_item_view`, `link_item_open`, `link_item_dismiss`), each with no method: the page supplies none for them, and native code reads and ends the item with `question.read` and `question.cancel` on the item's own question target, so none of the three sends one of the six. It builds no request, and each of the six's commands takes its target from its parameters.",
+                                ),
                             ],
                         },
                         Item {
