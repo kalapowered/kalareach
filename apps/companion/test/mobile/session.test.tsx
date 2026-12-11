@@ -514,14 +514,28 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     const events: string[] = []
     const named = (target: EventTarget | null): string => {
       if (target === send) return 'the pressed Send'
-      if (target === window) return 'window'
-      if (target === document) return 'document'
-      if (!(target instanceof Element)) return 'something else'
+      if (target === null) return 'nothing'
+      // The kind of object it is, so that a window, a document and an element are told apart by what they are.
+      const kind = Object.prototype.toString.call(target).slice(8, -1)
+      if (target === window || kind === 'Window') return 'window'
+      if (target === document || kind === 'HTMLDocument' || kind === 'Document') return 'document'
+      if (!(target instanceof Element)) return `an object of kind ${kind}`
       const label =
         target.getAttribute('data-testid') ??
         target.getAttribute('aria-label') ??
         (target.tagName === 'BUTTON' ? (target.textContent ?? '').trim() : '')
       return `${target.tagName.toLowerCase()}${label === '' ? '' : ` ${label}`}${target.isConnected ? '' : ' (gone)'}`
+    }
+    // What the control and the focus say at the moment an event is heard: the slot's class (Send or Stop), whether it is
+    // off, whether a long press's mark is drawn on it, where the focus stands, and whether the sheet is open.
+    const standing = (): string => {
+      const slot = document.querySelector('.ms-send > button')
+      const control =
+        slot === null
+          ? 'no control'
+          : `${slot.className}${slot.hasAttribute('disabled') ? ', off' : ''}${slot.getAttribute('data-long-press-reached') === 'true' ? ', mark drawn' : ''}`
+      const sheet = document.querySelector('[role="dialog"]') === null ? '' : ', sheet open'
+      return `control: ${control}; focus: ${named(document.activeElement)}${sheet}`
     }
     const heard = (event: Event) => {
       const pointer =
@@ -530,7 +544,7 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
           : ''
       const detail = event instanceof MouseEvent ? ` detail ${String(event.detail)}` : ''
       const key = event instanceof KeyboardEvent ? ` ${event.key}` : ''
-      events.push(`${event.type}${pointer}${detail}${key} on ${named(event.target)}`)
+      events.push(`${event.type}${pointer}${detail}${key} on ${named(event.target)} {${standing()}}`)
     }
     const kinds = ['pointerdown', 'pointerup', 'pointercancel', 'click', 'keydown', 'blur', 'focus']
     for (const kind of kinds) window.addEventListener(kind, heard, true)
