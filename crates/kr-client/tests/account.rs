@@ -1596,6 +1596,206 @@ async fn a_keep_that_is_withheld_ends_its_token_as_the_client_it_was_issued_to()
     }
 }
 
+/* ---- Law 1 at every site of a revocation: a store that refuses its writes -------------------- */
+
+/// A store that refuses every write of the revocation queue, for the cases below: nothing can
+/// queue a token, so each of them ends in a send of the token alone.
+fn refusing_the_queue() -> Arc<FaultyStore> {
+    let store = Arc::new(FaultyStore::new());
+    store.queue_writes(&[true; 16]);
+    store
+}
+
+/// A service that ends a grant only for a revocation made as `client`, as the real service does.
+fn ending_only_as(client: Client) -> Arc<Stub> {
+    let stub = Arc::new(Stub::new());
+    *stub.ends_only_as.lock().expect("the plan") = Some(client);
+    stub
+}
+
+/// The send of a token alone, which a refused queue leaves, names the client of the exchange that
+/// issued the token, not the account's own: the account signs in as the desktop's client, and the
+/// service ends the grant only for the client it was issued to.
+#[tokio::test]
+async fn a_withheld_end_that_the_queue_refuses_is_sent_as_the_client_of_its_exchange() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for attempted in [Client::Host, Client::Mobile] {
+        let stub = ending_only_as(attempted);
+        let store = refusing_the_queue();
+        let signed_in = account_on(&stub, &store);
+        let (commit, unrevoked) = signed_in
+            .end_withheld(RefreshToken::new("grant-x").expect("a token"), attempted)
+            .await;
+        assert_eq!(commit, Commit::Withheld, "{attempted:?}");
+        assert!(
+            matches!(unrevoked, Some(Unrevoked::Ended(_))),
+            "ended at once, and the failure of the queue is reported: {unrevoked:?}"
+        );
+        assert_eq!(
+            stub.revoked_as(),
+            [("grant-x".to_owned(), attempted)],
+            "the grant is ended only by a revocation made as its own client"
+        );
+        assert_eq!(queue_text(&store), None, "nothing was queued");
+    }
+}
+
+/// A grant whose write the store could not settle has its token queued as the grant's client, and
+/// the next start sends it as that client, whichever client the account signs in as.
+#[tokio::test]
+async fn an_unsettled_commit_queues_its_token_as_the_client_of_its_grant() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for issued_to in [Client::Host, Client::Mobile] {
+        let stub = ending_only_as(issued_to);
+        let store = Arc::new(FaultyStore::new());
+        let signed_in = account_on(&stub, &store);
+        // The read before the write works; the read-back fails, so the store cannot say.
+        store.session_next(SessionWrite::Refused);
+        store.session_reads(&[false, true]);
+        let commit = signed_in
+            .commit(
+                issued_as(issued_to, "account-1", "grant-b", &["openid"]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("the store could not say");
+        assert_eq!(commit, Commit::Unsettled);
+        assert!(
+            stub.revoked().is_empty(),
+            "nothing is ended behind the store's back"
+        );
+        let queued = queue_text(&store).expect("the token is queued");
+        assert!(queued.contains(issued_to.id()), "{queued}");
+
+        // The process stops; the next run settles from what the store holds.
+        let restarted = account_on(&stub, &store);
+        assert_eq!(restarted.recover().await.expect("a recovery"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-b".to_owned(), issued_to)]);
+    }
+}
+
+/// A token that an unsettled commit could only keep in memory is sent, once the queue refuses it
+/// again, as the client of the grant it came with.
+#[tokio::test]
+async fn an_unsettled_commit_holds_its_token_in_memory_as_the_client_of_its_grant() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for issued_to in [Client::Host, Client::Mobile] {
+        let stub = ending_only_as(issued_to);
+        let store = refusing_the_queue();
+        let signed_in = account_on(&stub, &store);
+        store.session_next(SessionWrite::Refused);
+        store.session_reads(&[false, true]);
+        let commit = signed_in
+            .commit(
+                issued_as(issued_to, "account-1", "grant-b", &["openid"]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await
+            .expect("the store could not say");
+        assert_eq!(commit, Commit::Unsettled);
+        assert_eq!(queue_text(&store), None, "only memory holds the token");
+        assert!(stub.revoked().is_empty());
+
+        // The queue refuses the token again, so the send is the token's alone.
+        assert_eq!(signed_in.send_pending().await.expect("a send"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-b".to_owned(), issued_to)]);
+        assert_eq!(queue_text(&store), None);
+    }
+}
+
+/// A keep whose commit fails ends the tokens it was given as the client they were issued to, and
+/// sends them on their own when the queue refuses them.
+#[tokio::test]
+async fn a_keep_that_meets_a_commit_error_ends_its_token_as_the_client_it_was_issued_to() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for issued_to in [Client::Host, Client::Mobile] {
+        let stub = ending_only_as(issued_to);
+        let store = refusing_the_queue();
+        let signed_in = account_on(&stub, &store);
+        // The store refuses the grant's write and says it holds no grant: the commit fails.
+        store.session_next(SessionWrite::Refused);
+        let outcome = signed_in
+            .keep(
+                issued_as(issued_to, "account-1", "grant-c", &["openid"]),
+                "a-nonce",
+                || Some(()),
+            )
+            .await;
+        assert!(outcome.answer.is_err(), "the grant was not kept");
+        assert!(
+            matches!(outcome.unrevoked, Some(Unrevoked::Ended(_))),
+            "{:?}",
+            outcome.unrevoked
+        );
+        assert_eq!(stored_refresh(&store.inner), None);
+        assert_eq!(stub.revoked_as(), [("grant-c".to_owned(), issued_to)]);
+    }
+}
+
+/// A token that only memory holds, because the queue refused it and the service could not be
+/// reached, is sent on its own at the next send as the client it was issued to, and not as the
+/// account's own, once the queue refuses it again.
+#[tokio::test]
+async fn a_token_held_in_memory_that_the_queue_refuses_again_is_sent_as_its_client() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for attempted in [Client::Host, Client::Mobile] {
+        let stub = Arc::new(Stub::new());
+        stub.revoke_works.store(false, Ordering::SeqCst);
+        let store = refusing_the_queue();
+        let signed_in = account_on(&stub, &store);
+        let (commit, unrevoked) = signed_in
+            .end_withheld(RefreshToken::new("grant-x").expect("a token"), attempted)
+            .await;
+        assert_eq!(commit, Commit::WithheldOwing);
+        assert!(
+            matches!(unrevoked, Some(Unrevoked::Held(_))),
+            "{unrevoked:?}"
+        );
+        assert!(stub.revoked_as().is_empty());
+
+        stub.revoke_works.store(true, Ordering::SeqCst);
+        *stub.ends_only_as.lock().expect("the plan") = Some(attempted);
+        assert_eq!(signed_in.send_pending().await.expect("a send"), 0);
+        assert_eq!(stub.revoked_as(), [("grant-x".to_owned(), attempted)]);
+        assert_eq!(queue_text(&store), None, "the queue never took it");
+    }
+}
+
+/// A keep whose caller's standing ended sends the end of its token on its own, when the queue
+/// refuses it, as the client the token was issued to.
+#[tokio::test]
+async fn a_withheld_keep_that_the_queue_refuses_ends_its_token_as_the_client_it_was_issued_to() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    for issued_to in [Client::Host, Client::Mobile] {
+        let stub = ending_only_as(issued_to);
+        let store = refusing_the_queue();
+        let signed_in = account_on(&stub, &store);
+        let outcome = signed_in
+            .keep(
+                issued_as(issued_to, "account-1", "grant-d", &["openid"]),
+                "a-nonce",
+                || None::<()>,
+            )
+            .await;
+        assert!(matches!(outcome.answer, Ok(Commit::Withheld)));
+        assert!(
+            matches!(outcome.unrevoked, Some(Unrevoked::Ended(_))),
+            "{:?}",
+            outcome.unrevoked
+        );
+        assert_eq!(stub.revoked_as(), [("grant-d".to_owned(), issued_to)]);
+        assert_eq!(queue_text(&store), None, "nothing was queued");
+    }
+}
+
 /// The token a refused refresh answer carried is revoked as the client the grant is stored under.
 #[tokio::test]
 async fn the_token_of_a_refused_refresh_is_revoked_as_the_stored_client() {
