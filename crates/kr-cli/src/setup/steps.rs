@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 
-use super::course::{Course, Devices, Go};
+use super::course::{Course, Go};
 use super::plan::{Outcome, Plan, Record, Step};
 use super::start::Machine;
 use super::{login, path, start};
@@ -161,6 +161,27 @@ impl Call {
     #[must_use]
     pub fn prints_a_document(&self) -> bool {
         self.arguments().contains(&"--json")
+    }
+
+    /// The command that shows the state that this call reads, or, for a call that changes
+    /// something, the command that does it: what a step names where it could not read.
+    #[must_use]
+    pub const fn shows(&self) -> &'static str {
+        match self {
+            Self::ShellStatus => "kr shell status",
+            Self::StartupShow => "kr host startup",
+            Self::NetworkShow => "kr host network",
+            Self::SkillStatus(Agent::ClaudeCode) => {
+                "kr skill status --agent claude-code --scope user"
+            }
+            Self::SkillStatus(Agent::Codex) => "kr skill status --agent codex --scope user",
+            Self::DeviceList => "kr device list",
+            Self::AccountShow => "kr account show",
+            Self::PowerShow => "kr host power",
+            Self::LoginItemStatus => "kr host login-item status",
+            Self::LingerStatus => "kr host linger",
+            other => other.retry(),
+        }
     }
 
     /// The command the person runs to do again what this call did, as the run prints it.
@@ -450,17 +471,30 @@ impl Unread {
         Self(ran.errors.clone())
     }
 
+    /// A read whose reason a document gave, in place of the errors of a command.
+    pub(super) fn saying(reason: &str) -> Self {
+        Self(reason.as_bytes().to_vec())
+    }
+
     pub(super) fn show(&self, surface: &dyn Surface) {
         surface.show(&self.0);
     }
 }
 
-/// The outcome of a step whose state could not be read: it does nothing, and says what to run.
+/// The outcome of a step whose state could not be read: it does nothing, and names the command that
+/// shows the state, never the command that would change it.
 pub(super) fn unread(call: &Call) -> Outcome {
-    Outcome::Pending(shown!(
-        "could not read what is already done; nothing was changed. Run `{}` when you can",
-        call.retry()
+    Outcome::CouldNotRead(shown!(
+        "what is already done is not known, so nothing was changed. Run `{}` to see why",
+        call.shows()
     ))
+}
+
+/// The outcome of a step whose state could not be read, after `why` showed what the read wrote on
+/// its errors: the first line stands above the step's own line.
+pub(super) fn unread_because(call: &Call, why: &Unread, surface: &dyn Surface) -> Outcome {
+    why.show(surface);
+    unread(call)
 }
 
 /// The one short line of a step that changed something. A step that found its work done, or had
@@ -502,6 +536,10 @@ fn say_the_end_of(
     if step == Step::Account && matches!(outcome, Outcome::Pending(_) | Outcome::Blocked(_)) {
         return;
     }
+    // The boot start and lingering are one decision: where it left them off, the boot step said so.
+    if step == Step::Linger && matches!(outcome, Outcome::LeftOff(_)) {
+        return;
+    }
     if let Some(line) = done_line(step, outcome, results) {
         surface.say(&Shown::said(line));
     } else if let Some(detail) = outcome.detail() {
@@ -536,16 +574,6 @@ pub(super) fn run_action(surface: &dyn Surface, call: &Call, _go: Go) -> Ran {
         surface.show(&ran.errors);
     }
     ran
-}
-
-/// What a step ends as where its own read finds work that the run's course did not take: it changes
-/// nothing, and says that the opening did not name it. The words name the step's own command, which
-/// the person runs to do it: another run of setup with the same choices would decide the same.
-pub(super) fn not_in_the_course(command: &'static str) -> Outcome {
-    Outcome::Pending(shown!(
-        "this run did not list it, so nothing was changed; run `{}` to do it",
-        command
-    ))
 }
 
 /// Runs one command and turns a failure into the outcome that says what to run by hand.
@@ -595,19 +623,28 @@ pub fn execute(
             .collect();
     }
     let told = told || tell_of_the_daily_read(host, surface);
+    // The record as it stood before this run, read once after the person's Enter. A step decides
+    // from it whether an earlier setup did its work; what this run notes into `record` is never
+    // evidence.
+    let before = record.clone();
     let mut results = Vec::new();
     for step in Step::ALL {
         if step == Step::Account {
             keep(record, super::plan::acted(&results));
         }
-        let outcome = if plan.skips(step) {
+        let outcome = if skipped(plan, step) {
             Outcome::Skipped
         } else if !plan.takes(step) {
             Outcome::Declined
-        } else if course.left_off(step) {
-            Outcome::Skipped
         } else {
-            run_step(step, host, plan, course, surface, record, &results)
+            let at = Setting {
+                host,
+                plan,
+                surface,
+                before: &before,
+                results: &results,
+            };
+            run_step(step, &at, course.go(step), record)
         };
         say_the_end_of(surface, step, &outcome, &results);
         record.note(step, &outcome);
@@ -624,59 +661,99 @@ pub fn execute(
     results
 }
 
-/// Runs one step. `results` are what the steps before it came to in this run. The step gets the
-/// right to change something only where the `course` took it.
-fn run_step(
-    step: Step,
-    host: &Host,
-    plan: &Plan,
-    course: &Course,
-    surface: &dyn Surface,
-    record: &mut Record,
-    results: &[(Step, Outcome)],
-) -> Outcome {
-    let go = course.go(step);
-    match step {
-        Step::Check => check(host, surface),
-        Step::Path => put_on_path(host, surface, record, go),
-        Step::Shell => shell_entry(surface, go),
-        Step::Startup => choose_start(host, surface, go),
-        Step::Network => join_network(surface, record, go),
-        Step::Agents => connect_agents(host, surface, course, go),
-        Step::Account => account(host, plan, surface, results, go),
-        Step::Pair => pair(host, plan, course, surface, go),
-        Step::Start => start::start_daemon(host, surface, go),
-        Step::Login => login::login_item(host, surface, go),
-        // The boot start is read from the host's start, which makes the host's identity where none
-        // is recorded: where none is, neither the course nor this step reads it until a start in
-        // this run has made one, and nothing has started yet.
-        Step::Boot if nothing_started(host, results) => {
-            surface.say(&Shown::said(
-                "the host has not started yet, so there is no boot start to set up; run `kr setup` again after it has",
-            ));
-            Outcome::NotNeeded
-        }
-        Step::Linger if nothing_started(host, results) => Outcome::NotNeeded,
-        Step::Boot => login::boot_start(host, surface, go),
-        Step::Linger => login::lingering(host, surface, go),
-        Step::Power => login::keep_awake(host, surface, no_identity(host, results), go),
+/// Whether the person skipped `step`. The boot start and lingering are one pair, and skipping
+/// either skips both.
+fn skipped(plan: &Plan, step: Step) -> bool {
+    plan.skips(step)
+        || (matches!(step, Step::Boot | Step::Linger)
+            && (plan.skips(Step::Boot) || plan.skips(Step::Linger)))
+}
+
+/// What a step may use when it runs: the facts of the host, the person's options, the surface, the
+/// record as it stood before this run, and what the steps before it came to in this run.
+pub(super) struct Setting<'a> {
+    pub(super) host: &'a Host,
+    pub(super) plan: &'a Plan,
+    pub(super) surface: &'a dyn Surface,
+    pub(super) before: &'a Record,
+    pub(super) results: &'a [(Step, Outcome)],
+}
+
+/// Runs one step. It gets the right to change something only where the course took it, and a step
+/// that the course did not take, and that needs no words of its own, does not apply on this
+/// computer or in this run.
+fn run_step(step: Step, at: &Setting<'_>, go: Option<Go>, record: &mut Record) -> Outcome {
+    match (step, go) {
+        (Step::Check, _) => check(at.host, at.surface),
+        // The sign-in and the pairing say their own words where the run does not take them.
+        (Step::Account, _) => account(at, go),
+        (Step::Pair, _) => pair(at, go),
+        (_, None) => Outcome::NotNeeded,
+        (Step::Path, Some(go)) => put_on_path(at, record, go),
+        (Step::Shell, Some(go)) => shell_entry(at, go),
+        (Step::Startup, Some(go)) => choose_start(at, go),
+        (Step::Network, Some(go)) => join_network(at, go),
+        (Step::Agents, Some(go)) => connect_agents(at, go),
+        (Step::Start, Some(go)) => start::start_daemon(at.host, at.surface, go),
+        (Step::Login, Some(go)) => login::login_item(at, go),
+        (Step::Boot, Some(go)) => login::boot_start(at, go),
+        (Step::Linger, Some(go)) => login::lingering(at, go),
+        (Step::Power, Some(go)) => login::keep_awake(at, go),
     }
 }
 
-/// Whether no identity is recorded and the start step of THIS run has not made one: what an earlier
-/// run recorded of the start says nothing about the identity that stands now. The commands that
-/// read the host's state make the identity where there is none.
-fn no_identity(host: &Host, results: &[(Step, Outcome)]) -> bool {
-    let started_here = results
-        .iter()
-        .any(|(step, outcome)| *step == Step::Start && outcome.holds());
-    matches!(host.environment, Environment::Absent) && !started_here
+/// Whether the host runs, for a step that needs it, from the start step of THIS run and nothing
+/// that discovery saw before it.
+enum Hosting {
+    /// The start step held in this run, or it did not run and an identity is recorded: the step
+    /// reads what it needs at its own time.
+    Runs,
+    /// No start in this run left the host running.
+    NotStarted,
+    /// The record of the host's identity could not be read.
+    Unknown(Shown),
 }
 
-/// Whether no identity is recorded and the start step of this run has not made one: on Linux, where
-/// the boot start is offered. The commands that read the boot start would make the identity.
-fn nothing_started(host: &Host, results: &[(Step, Outcome)]) -> bool {
-    !host.macos && no_identity(host, results)
+fn hosting(host: &Host, results: &[(Step, Outcome)]) -> Hosting {
+    let start = results
+        .iter()
+        .find(|(step, _)| *step == Step::Start)
+        .map(|(_, outcome)| outcome);
+    match start {
+        Some(outcome) if outcome.holds() => Hosting::Runs,
+        Some(Outcome::Skipped | Outcome::Declined) | None => match &host.environment {
+            Environment::Recorded => Hosting::Runs,
+            Environment::Absent => Hosting::NotStarted,
+            Environment::Unreadable(reason) => Hosting::Unknown(reason.clone()),
+        },
+        Some(_) => Hosting::NotStarted,
+    }
+}
+
+/// What a step that needs the running host ends as where the host does not run: it changes nothing
+/// and names the start. None where the host runs.
+pub(super) fn without_the_host(at: &Setting<'_>) -> Option<Outcome> {
+    match hosting(at.host, at.results) {
+        Hosting::Runs => None,
+        Hosting::NotStarted => Some(Outcome::Blocked(shown!(
+            "the host has not started. Run `{}`, then `kr setup` again",
+            Call::Restart.retry()
+        ))),
+        Hosting::Unknown(reason) => Some(Outcome::CouldNotRead(shown!(
+            "whether the host has started is not known ({}), so nothing was changed. Run `{}`, then `kr setup` again",
+            reason,
+            Call::Restart.retry()
+        ))),
+    }
+}
+
+/// The words of a step that finds work that an earlier setup did, absent now: it leaves it off, and
+/// names the command that makes it again.
+pub(super) fn left_off(command: &'static str) -> Outcome {
+    Outcome::LeftOff(shown!(
+        "an earlier setup made it, and it is off now. Run `{}` to make it again",
+        command
+    ))
 }
 
 /// Reads the system, the program store and whether Git is there. It changes nothing and says only
@@ -726,21 +803,8 @@ fn by_hand(directory: &Path, shell: Option<&str>) -> Shown {
     }
 }
 
-/// Whether the files that decide hold no block for this `kr` yet: the path step has a file to write.
-pub(super) fn path_has_work(host: &Host) -> bool {
-    let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
-    else {
-        return false;
-    };
-    files.iter().any(|profile| {
-        matches!(
-            path::held(profile, &host.home, &host.kr_directory),
-            Ok(path::Held::No)
-        )
-    })
-}
-
-fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record, go: Option<Go>) -> Outcome {
+fn put_on_path(at: &Setting<'_>, record: &mut Record, go: Go) -> Outcome {
+    let (host, surface) = (at.host, at.surface);
     let path::Choice::Files(files) = path::choose(&host.layout, host.shell.as_deref(), host.macos)
     else {
         return Outcome::Pending(by_hand(&host.kr_directory, host.shell.as_deref()));
@@ -761,10 +825,19 @@ fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record, go: Opti
         record.path_files = here;
         return Outcome::AlreadyDone;
     }
-    // The path has no command of its own: setup writes the block.
-    let Some(go) = go else {
-        return not_in_the_course("kr setup");
-    };
+    // A file that the record names and that holds no block now was made by an earlier setup and
+    // taken out since: it stays off. A file that the record does not name (the file of a shell that
+    // the person changed to) is new work.
+    let (named, missing): (Vec<_>, Vec<_>) = missing.into_iter().partition(|profile| {
+        at.before.holds(Step::Path) && at.before.path_files.contains(&profile.file)
+    });
+    if missing.is_empty() {
+        return Outcome::LeftOff(shown!(
+            "an earlier setup made it, and it is off now. Put {} first on your search path yourself to make it again",
+            Shown::root(&host.kr_directory)
+        ));
+    }
+    let left: Vec<PathBuf> = named.iter().map(|profile| profile.file.clone()).collect();
     for profile in missing {
         match path::add(profile, &host.home, &host.kr_directory, go) {
             Ok(path::Added::Written | path::Added::Already) => {}
@@ -777,7 +850,9 @@ fn put_on_path(host: &Host, surface: &dyn Surface, record: &mut Record, go: Opti
             }
         }
     }
-    record.path_files = here;
+    // The files that the record names and that stay off stay named, so that the next run leaves
+    // them off too.
+    record.path_files = here.into_iter().chain(left).collect();
     Outcome::Done
 }
 
@@ -789,25 +864,21 @@ fn entries_in_place(document: &ShellDocument) -> bool {
         })
 }
 
-/// Whether `kr shell status` says that an entry is still to write. A status that cannot be read
-/// says nothing, and the step then names what to run.
-pub(super) fn shell_has_work(surface: &dyn Surface) -> bool {
-    read::<ShellDocument>(&surface.invoke(&Call::ShellStatus))
-        .is_some_and(|document| !entries_in_place(&document))
-}
-
-fn shell_entry(surface: &dyn Surface, go: Option<Go>) -> Outcome {
+fn shell_entry(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
     let ran = surface.invoke(&Call::ShellStatus);
     let Some(document) = read::<ShellDocument>(&ran) else {
-        Unread::of(&ran).show(surface);
-        return unread(&Call::ShellStatus);
+        return unread_because(&Call::ShellStatus, &Unread::of(&ran), surface);
     };
     if entries_in_place(&document) {
         return Outcome::AlreadyDone;
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::ShellInstall.retry());
-    };
+    // An entry that an earlier setup made and that is absent now, read by a successful status, was
+    // taken out by the person. A package that a later release adds reads this way too: `kr shell
+    // install` makes it.
+    if at.before.holds(Step::Shell) {
+        return left_off(Call::ShellInstall.retry());
+    }
     act(surface, &Call::ShellInstall, go)
 }
 
@@ -822,10 +893,10 @@ fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, (Outco
         Environment::Absent => None,
         Environment::Unreadable(reason) => {
             return Err((
-                Outcome::Pending(shown!(
-                    "could not tell whether a start is chosen ({}); nothing was changed. Run `{}` when you can",
+                Outcome::CouldNotRead(shown!(
+                    "whether a start is chosen is not known ({}), so nothing was changed. Run `{}` to see why",
                     reason.clone(),
-                    Call::StartupStandalone.retry()
+                    Call::StartupShow.shows()
                 )),
                 Unread::default(),
             ));
@@ -851,33 +922,25 @@ fn start_is_to_choose(host: &Host, surface: &dyn Surface) -> Result<bool, (Outco
         .is_none())
 }
 
-/// Whether the step that chooses how the host starts has work: no start is chosen yet.
-pub(super) fn startup_has_work(host: &Host, surface: &dyn Surface) -> bool {
-    matches!(start_is_to_choose(host, surface), Ok(true))
-}
-
-fn choose_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
-    match start_is_to_choose(host, surface) {
+fn choose_start(at: &Setting<'_>, go: Go) -> Outcome {
+    match start_is_to_choose(at.host, at.surface) {
         Err((outcome, why)) => {
-            why.show(surface);
+            why.show(at.surface);
             return outcome;
         }
         Ok(false) => return Outcome::AlreadyDone,
         Ok(true) => {}
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::StartupStandalone.retry());
-    };
-    act(surface, &Call::StartupStandalone, go)
+    act(at.surface, &Call::StartupStandalone, go)
 }
 
-fn join_network(surface: &dyn Surface, record: &Record, go: Option<Go>) -> Outcome {
-    if record.holds(Step::Network) {
+/// Joins the network once: the record of an earlier run is the one rule, and says nothing of the
+/// network's present state.
+fn join_network(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
+    if at.before.holds(Step::Network) {
         return Outcome::AlreadyDone;
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::NetworkJoin.retry());
-    };
     if run_action(surface, &Call::NetworkJoin, go).ok {
         Outcome::Done
     } else {
@@ -895,64 +958,51 @@ enum Connected {
     Unread(Unread),
 }
 
-/// What the status of `agent` says. The status command finds this installation's environment and
-/// makes it where it is not there, so with no identity recorded the agent is not connected and
-/// nothing is run.
-fn agent_status(host: &Host, surface: &dyn Surface, agent: Agent) -> Connected {
-    match &host.environment {
-        Environment::Absent => Connected::No,
-        Environment::Unreadable(_) => Connected::Unread(Unread::default()),
-        Environment::Recorded => {
-            let ran = surface.invoke(&Call::SkillStatus(agent));
-            match read::<SkillDocument>(&ran) {
-                // Connected means whole: installed, nothing drifted, every file intact. An agent
-                // that is not installed or has gaps gets the install (again); only an answer that
-                // cannot be read, or lacks a needed field, is unread.
-                Some(document) if document.connected() => Connected::Yes,
-                Some(_) => Connected::No,
-                None => Connected::Unread(Unread::of(&ran)),
-            }
-        }
+/// What the status of `agent` says, at the step's own time: the host runs, so the read makes no
+/// identity.
+fn agent_status(surface: &dyn Surface, agent: Agent) -> Connected {
+    let ran = surface.invoke(&Call::SkillStatus(agent));
+    match read::<SkillDocument>(&ran) {
+        // Connected means whole: installed, nothing drifted, every file intact. An agent that is
+        // not installed or has gaps gets the install (again); only an answer that cannot be read,
+        // or lacks a needed field, is unread.
+        Some(document) if document.connected() => Connected::Yes,
+        Some(_) => Connected::No,
+        None => Connected::Unread(Unread::of(&ran)),
     }
 }
 
-/// The agents on the search path that the step would connect: those that are not connected whole.
-pub(super) fn agents_to_connect(host: &Host, surface: &dyn Surface) -> Vec<Agent> {
-    Agent::ALL
+/// Connects the agents that are installed and not connected whole, each at its own read. Each agent
+/// keeps its own result: one that is connected says so, one that could not be read shows why, and
+/// one that failed shows what the install printed.
+fn connect_agents(at: &Setting<'_>, go: Go) -> Outcome {
+    let (host, surface) = (at.host, at.surface);
+    // Where no agent is installed the step does not apply, whatever the host does.
+    if Agent::ALL
         .into_iter()
-        .filter(|agent| host.on_path(agent.program()).is_some())
-        .filter(|agent| matches!(agent_status(host, surface, *agent), Connected::No))
-        .collect()
-}
-
-/// Connects the agents that the course lists. A read now can only do less than the course named: an
-/// agent that shows work only at this read is left as it is, and the step says that the opening did
-/// not list it.
-fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Option<Go>) -> Outcome {
-    let (mut found, mut connected, mut already) = (0_u32, 0_u32, 0_u32);
+        .all(|agent| host.on_path(agent.program()).is_none())
+    {
+        return Outcome::NotNeeded;
+    }
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
+    }
+    let mut connected = 0_u32;
     let mut failed = None;
     let mut unread_call = None;
-    let mut unlisted = None;
     for agent in Agent::ALL {
         if host.on_path(agent.program()).is_none() {
             continue;
         }
-        found += 1;
-        match agent_status(host, surface, agent) {
-            Connected::Yes => {
-                already += 1;
-                continue;
-            }
+        match agent_status(surface, agent) {
+            Connected::Yes => continue,
             Connected::Unread(why) => {
-                unread_call.get_or_insert((Call::SkillStatus(agent), why));
+                why.show(surface);
+                unread_call.get_or_insert(Call::SkillStatus(agent));
                 continue;
             }
             Connected::No => {}
         }
-        let Some(go) = go.filter(|_| course.agents().contains(&agent)) else {
-            unlisted.get_or_insert(agent);
-            continue;
-        };
         match act(surface, &Call::SkillInstall(agent), go) {
             Outcome::Failed(reason) => failed = Some(reason),
             _ => {
@@ -965,25 +1015,13 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
             }
         }
     }
+    // Each agent said its own result above; the step ends as the worst of them.
     if let Some(reason) = failed {
         Outcome::Failed(reason)
-    } else if let Some((call, why)) = unread_call {
-        why.show(surface);
+    } else if let Some(call) = unread_call {
         unread(&call)
     } else if connected > 0 {
-        // The agents that were connected say so above; one that is left as it is says so too.
-        if let Some(agent) = unlisted
-            && let Some(words) = not_in_the_course(Call::SkillInstall(agent).retry()).detail()
-        {
-            surface.say(words);
-        }
         Outcome::Done
-    } else if let Some(agent) = unlisted {
-        not_in_the_course(Call::SkillInstall(agent).retry())
-    } else if already > 0 {
-        Outcome::AlreadyDone
-    } else if found == 0 {
-        Outcome::NotNeeded
     } else {
         Outcome::AlreadyDone
     }
@@ -992,12 +1030,24 @@ fn connect_agents(host: &Host, surface: &dyn Surface, course: &Course, go: Optio
 /// The page that says how to get the phone app.
 const PHONE_PAGE: &str = "https://reach.kala.to/tester";
 
-/// Whether a device is paired with this host, as the command line's own list says: what the read
+/// Whether a phone is paired with this host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Paired {
+    /// A device is paired and its access has not ended.
+    Yes,
+    /// A device is paired and its access has ended: it is not paired as far as the phone goes.
+    Ended,
+    /// No device is paired.
+    No,
+}
+
+/// Which devices are paired with this host, as the command line's own list says: what the read
 /// wrote on its errors where the list could not be read, that is, where the command failed or its
 /// text is not the successful list. The list is a JSON object whose `ok` is true and whose `devices`
-/// is a sequence of objects that each say whether the device is `revoked`; no member has a default,
-/// and a sequence in place of the object, or an entry that is not an object, is not the list.
-pub(super) fn devices_paired(surface: &dyn Surface) -> Result<bool, Unread> {
+/// is a sequence of objects that each say whether the device is `revoked`; a sequence in place of
+/// the object, or an entry that is not an object, is not the list. A device whose access has ended
+/// (`grant_expired`) is not paired.
+fn devices_paired(surface: &dyn Surface) -> Result<Paired, Unread> {
     let ran = surface.invoke(&Call::DeviceList);
     let Some(Object(document)) = read::<Object<DeviceList>>(&ran) else {
         return Err(Unread::of(&ran));
@@ -1005,10 +1055,19 @@ pub(super) fn devices_paired(surface: &dyn Surface) -> Result<bool, Unread> {
     if !document.ok {
         return Err(Unread::of(&ran));
     }
-    Ok(document
+    let standing: Vec<&DeviceOne> = document
         .devices
         .iter()
-        .any(|Object(device)| !device.revoked))
+        .map(|Object(device)| device)
+        .filter(|device| !device.revoked)
+        .collect();
+    Ok(if standing.iter().any(|device| !device.grant_expired) {
+        Paired::Yes
+    } else if standing.is_empty() {
+        Paired::No
+    } else {
+        Paired::Ended
+    })
 }
 
 /// The `device list` answer. Every member is needed, and it is an object: a sequence in place of it,
@@ -1022,6 +1081,10 @@ struct DeviceList {
 #[derive(Deserialize)]
 struct DeviceOne {
     revoked: bool,
+    /// The device's access has ended; the list always says so, and a list that does not is read as
+    /// one whose devices' access stands.
+    #[serde(default)]
+    grant_expired: bool,
 }
 
 /// A JSON object and nothing else. A derived reader also takes a sequence for a struct, member by
@@ -1048,13 +1111,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     }
 }
 
-fn pair(
-    host: &Host,
-    plan: &Plan,
-    course: &Course,
-    surface: &dyn Surface,
-    go: Option<Go>,
-) -> Outcome {
+fn pair(at: &Setting<'_>, go: Option<Go>) -> Outcome {
+    let (host, plan, surface) = (at.host, at.plan, at.surface);
     let later = || {
         Outcome::Pending(shown!(
             "run `{}` when you are ready to pair your phone",
@@ -1073,44 +1131,34 @@ fn pair(
         ));
         return later();
     }
-    // A second run does not ask for a new owner: more devices are paired by `kr pair`. The list
-    // that the run's course read decides; it is read here only where no daemon answered when the
-    // course was made and this run has started it.
-    let paired = match course.devices() {
-        // The opening showed why a list that the course read could not be read.
-        Devices::Read(paired) => paired.clone(),
-        Devices::AfterStart => {
-            let paired = devices_paired(surface);
-            if let Err(why) = &paired {
-                why.show(surface);
-            }
-            paired
-        }
-        // No daemon answers and this run started none: setup read nothing, which is not a read that
-        // failed.
-        Devices::NotRead => {
+    let Some(go) = go else {
+        return later();
+    };
+    // The host must run: the list of devices is the host's, read at this step's own time.
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
+    }
+    // A second run does not ask for a new owner: more devices are paired by `kr pair`.
+    match devices_paired(surface) {
+        Ok(Paired::Yes) => return Outcome::AlreadyDone,
+        Ok(Paired::Ended) => {
+            // A phone whose access has ended starts no pairing by itself: the person decides.
             return Outcome::Pending(shown!(
-                "no daemon runs, so setup read no list of devices and started no pairing. Run `{}` \
-                 to pair your phone",
+                "a paired phone's access has ended. Run `{}`",
                 Call::Pair.retry()
             ));
         }
-    };
-    match paired {
-        Ok(true) => return Outcome::AlreadyDone,
-        Ok(false) => {}
-        Err(_) => {
+        Ok(Paired::No) => {}
+        Err(why) => {
             // The first owner's invitation never starts on a list that was not read.
-            return Outcome::Pending(shown!(
-                "could not read which devices are paired, so no pairing was started. Run `{}` to \
-                 pair your phone",
+            why.show(surface);
+            return Outcome::CouldNotRead(shown!(
+                "which devices are paired is not known, so no pairing was started. Run `{}` to see why, then `{}`",
+                Call::DeviceList.shows(),
                 Call::Pair.retry()
             ));
         }
     }
-    let Some(go) = go else {
-        return later();
-    };
     surface.say(&shown!(
         "Get the app on your phone: {}",
         PHONE_PAGE.strip_prefix("https://").unwrap_or(PHONE_PAGE)
@@ -1415,16 +1463,6 @@ fn not_readable() -> Outcome {
     ))
 }
 
-/// The words of a step that found no identity and no start in this run: the host comes first.
-fn no_host_yet() -> Outcome {
-    Outcome::Blocked(shown!(
-        "the host has not started on this computer yet, and a sign-in needs a running host. Run \
-         `{}` to start it, then `{}`",
-        Call::Restart.retry(),
-        Call::AccountSignIn.retry()
-    ))
-}
-
 /// How long setup waits for a sign-in that is open, and how often it looks while it waits.
 const SIGN_IN_BOUND: Duration = Duration::from_secs(10 * 60);
 const SIGN_IN_LOOK: Duration = Duration::from_secs(2);
@@ -1458,13 +1496,8 @@ const SIGN_IN_GOES_ON: &str = "Setup goes on when you are signed in.";
 /// sign-in, or until [`SIGN_IN_BOUND`]. A sign-in that is stopped or does not finish ends the step
 /// as not done yet, never as a failure: the run goes on, and the pairing's code is never shown
 /// while a sign-in that setup waits for is open.
-fn account(
-    host: &Host,
-    plan: &Plan,
-    surface: &dyn Surface,
-    results: &[(Step, Outcome)],
-    go: Option<Go>,
-) -> Outcome {
+fn account(at: &Setting<'_>, go: Option<Go>) -> Outcome {
+    let (host, plan, surface, results) = (at.host, at.plan, at.surface, at.results);
     let later = || {
         Outcome::Pending(shown!(
             "run `{}` when you want your phone to reach this computer from another network",
@@ -1472,24 +1505,21 @@ fn account(
         ))
     };
     // The command that shows the account finds this installation's environment, and makes it
-    // where it is not there: with no identity recorded it is not run, and nothing is written.
-    if no_identity(host, results) {
-        return no_host_yet();
+    // where it is not there: where the host has not started it is not run, and nothing is written.
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
     }
-    match standing(&surface.invoke(&Call::AccountShow)) {
+    let shown_account = surface.invoke(&Call::AccountShow);
+    match standing(&shown_account) {
         Standing::SignedIn => return Outcome::AlreadyDone,
         Standing::NoRelayRight => return without_the_relay_right(surface, results, None),
         Standing::Withheld => return withheld(),
         Standing::Unavailable => return unavailable(),
-        Standing::Silent => {
-            return Outcome::Blocked(shown!(
-                "the host's daemon does not answer, so nothing was started. Run `{}` to start it, \
-                 then `{}`",
-                Call::Restart.retry(),
-                Call::AccountSignIn.retry()
-            ));
+        // A command that failed or said something that is not its document: the step says that it
+        // could not read, with the first line of what the command wrote, and starts nothing.
+        Standing::Silent | Standing::Unread => {
+            return unread_because(&Call::AccountShow, &Unread::of(&shown_account), surface);
         }
-        Standing::Unread => return unread(&Call::AccountShow),
         // A sign-in that waits or finishes is no account yet: the step goes on to its sign-in.
         Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => {}
     }
@@ -1571,36 +1601,6 @@ fn say_how_to_sign_in(surface: &dyn Surface, page: &Page) {
     }
 }
 
-/// Whether the sign-in step starts a sign-in in this run, by the conditions that [`account`] checks
-/// in the same order: none inside a session, none where this computer is signed in or cannot sign
-/// in, and, where the host's daemon does not answer, one only if this run starts the daemon. The
-/// opening's list and the step both go by it. `daemon` says whether the daemon answers now, and
-/// `starting` whether this run starts it. Where the daemon answers and the account cannot be read,
-/// the result holds what the read wrote on its errors: that is neither work nor no work, and the
-/// course says that it could not read it.
-pub(super) fn sign_in_has_work(
-    host: &Host,
-    surface: &dyn Surface,
-    daemon: bool,
-    starting: bool,
-) -> Result<bool, Unread> {
-    if host.in_session {
-        return Ok(false);
-    }
-    if !daemon {
-        return Ok(starting);
-    }
-    let ran = surface.invoke(&Call::AccountShow);
-    match standing(&ran) {
-        Standing::SignedOut | Standing::Waiting | Standing::Finishing | Standing::Ended => Ok(true),
-        Standing::Silent | Standing::Unread => Err(Unread::of(&ran)),
-        Standing::SignedIn
-        | Standing::NoRelayRight
-        | Standing::Withheld
-        | Standing::Unavailable => Ok(false),
-    }
-}
-
 /// Whether a sign-in is open: it waits for the browser, or the browser's answer is being used.
 const fn is_open(reading: Standing) -> bool {
     matches!(reading, Standing::Waiting | Standing::Finishing)
@@ -1629,7 +1629,13 @@ fn wait_for_the_sign_in(
         say_how_to_sign_in(surface, &page);
         said = true;
     }
-    let mut reading = standing(&surface.invoke_within(&Call::AccountShow, left()));
+    // The first read keeps to the time that is left, as every later one does: none starts with less
+    // than the least read of the wait left.
+    let mut reading = if left() >= SIGN_IN_LEAST_READ {
+        standing(&surface.invoke_within(&Call::AccountShow, left()))
+    } else {
+        Standing::Unread
+    };
     loop {
         // A sign-in that waits for the browser, with no address that setup can give, is never waited
         // for: nobody can finish it, so the one way on is said at once.

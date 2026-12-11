@@ -84,9 +84,6 @@ struct Stand {
     /// What the setup record held when the sign-in command started: nothing where the stand-in did
     /// not see a sign-in start, and `Some(None)` where no record stood.
     record_at_sign_in: RefCell<Option<Option<String>>>,
-    /// Whether the next read of the device list ends with a failure: the one after it is the
-    /// stand-in's own answer.
-    first_device_read_fails: Cell<bool>,
     /// What the sign-in command prints where it ends with success, in place of its document.
     sign_in_prints: Option<&'static str>,
 }
@@ -164,7 +161,6 @@ impl Stand {
             bounded_reads: RefCell::new(Vec::new()),
             watched: None,
             record_at_sign_in: RefCell::new(None),
-            first_device_read_fails: Cell::new(false),
             sign_in_prints: None,
         }
     }
@@ -173,12 +169,6 @@ impl Stand {
     /// document.
     fn printing_on_sign_in(mut self, text: &'static str) -> Self {
         self.sign_in_prints = Some(text);
-        self
-    }
-
-    /// A stand-in whose first read of the device list fails, and whose later reads answer.
-    fn failing_the_first_device_read(self) -> Self {
-        self.first_device_read_fails.set(true);
         self
     }
 
@@ -343,23 +333,6 @@ impl Stand {
             .count()
     }
 
-    /// What the stand-in has seen so far: the events, the reads that had a bound of their own, and
-    /// the reads of the account.
-    fn mark(&self) -> (usize, usize, usize) {
-        (
-            self.events.borrow().len(),
-            self.bounded_reads.borrow().len(),
-            self.account_reads.get(),
-        )
-    }
-
-    /// Forgets everything that the stand-in saw after `mark`.
-    fn rewind(&self, mark: (usize, usize, usize)) {
-        self.events.borrow_mut().truncate(mark.0);
-        self.bounded_reads.borrow_mut().truncate(mark.1);
-        self.account_reads.set(mark.2);
-    }
-
     fn calls(&self) -> Vec<Call> {
         self.events
             .borrow()
@@ -439,9 +412,6 @@ impl Surface for Stand {
 
     fn invoke(&self, call: &Call) -> Ran {
         self.events.borrow_mut().push(Event::Ran(call.clone()));
-        if matches!(call, Call::DeviceList) && self.first_device_read_fails.replace(false) {
-            return Ran::default();
-        }
         let status = matches!(
             call,
             Call::ShellStatus
@@ -735,9 +705,7 @@ fn typed(calls: &[Call]) -> Vec<String> {
 /// the commands of the steps counts only what the steps ran. The cases of the course itself go
 /// through [`run_steps`].
 fn execute(host: &Host, plan: &Plan, stand: &Stand, record: &mut Record) -> Vec<(Step, Outcome)> {
-    let mark = stand.mark();
-    let course = Course::read(host, plan, record, stand);
-    stand.rewind(mark);
+    let course = Course::of(host, plan);
     kr_cli::setup::steps::execute(host, plan, &course, stand, record, false, &mut |_, _| {})
 }
 
@@ -2081,7 +2049,7 @@ fn a_boot_start_whose_lingering_was_refused_is_completed_by_the_next_run() {
     // The second run finds the boot start in place and lingering off: it takes both steps, leaves
     // the boot start alone and turns lingering on.
     let second = Stand::new().holding("keys-directory").holding("boot");
-    let course = Course::read(&host, &plan, &record, &second);
+    let course = Course::of(&host, &plan);
     assert!(course.takes(Step::Boot) && course.takes(Step::Linger));
     let results = execute(&host, &plan, &second, &mut record);
     assert!(matches!(
@@ -2122,7 +2090,7 @@ fn a_half_of_the_boot_pair_that_the_person_turned_off_stays_off() {
         for step in [Step::Boot, Step::Linger] {
             let came = outcome(&results, step);
             assert!(
-                matches!(came, Outcome::Skipped),
+                matches!(came, Outcome::LeftOff(_)),
                 "{what} turned off, {}: {came:?}",
                 step.id()
             );
@@ -2133,47 +2101,6 @@ fn a_half_of_the_boot_pair_that_the_person_turned_off_stays_off() {
             "{what}: {actions:?}"
         );
     }
-}
-
-#[test]
-fn a_boot_step_that_the_course_did_not_take_names_its_own_command() {
-    let world = World::new();
-    let host = linux(&world, false, false);
-    // Lingering is skipped, so the pair is not taken: the boot start has work, and says what runs
-    // it.
-    let stand = Stand::new().holding("keys-directory");
-    let results = execute(
-        &host,
-        &only(&[Step::Boot], false),
-        &stand,
-        &mut Record::default(),
-    );
-    let said = outcome(&results, Step::Boot)
-        .detail()
-        .expect("a detail")
-        .to_string();
-    assert!(
-        said.contains("`kr host startup --set service --boot`") && !said.contains("kr setup"),
-        "{said}"
-    );
-    assert!(!stand.actions().contains(&Call::StartupBoot));
-    // The boot start is skipped and stands, so lingering has work and says what runs it.
-    let stand = Stand::new().holding("keys-directory").holding("boot");
-    let results = execute(
-        &host,
-        &only(&[Step::Linger], false),
-        &stand,
-        &mut Record::default(),
-    );
-    let said = outcome(&results, Step::Linger)
-        .detail()
-        .expect("a detail")
-        .to_string();
-    assert!(
-        said.contains("`kr host linger --enable`") && !said.contains("kr setup"),
-        "{said}"
-    );
-    assert!(!stand.actions().contains(&Call::LingerEnable));
 }
 
 #[test]
@@ -4594,12 +4521,13 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
     assert_eq!(fs::read(&file).expect("the record"), before);
 }
 
-/// The prompt that the opening ends with.
-const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop.";
+/// The prompt that the opening ends with, the line that heads its list and the line under it.
+const OPENING_PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup later.";
+const OPENING_HEADING: &str = "Where it can, KalaReach setup will:";
+const OPENING_SKIPS: &str = "It skips what is done already, and what was turned off.";
+const AGENTS_LINE: &str = "  - connect Claude Code and Codex where they are installed (adds KalaReach's hooks to their settings)";
 
-/// The line of the opening for the choice of how the host starts, where the list has no start line
-/// beside it (a start line covers the choice), and the line for the step that joins the network.
-const START_CHOICE_LINE: &str = "  - let KalaReach start on its own (not as a system service)";
+/// The line of the opening for the step that joins the network.
 const NETWORK_LINE: &str = "  - join the network, so that your phone can reach this computer";
 
 /// Runs the whole of `plan` on `host` against `stand`, and gives the lines that the run said before
@@ -4640,13 +4568,14 @@ fn the_opening_of_a_mac_with_a_battery_and_both_agents() {
     assert_eq!(
         said,
         [
-            "KalaReach setup will:",
+            OPENING_HEADING,
             "  - put kr on your search path and into your shell",
             NETWORK_LINE,
             "  - start KalaReach now, and each time you sign in",
             "  - keep this computer awake while an agent works (mains power only)",
-            "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
+            AGENTS_LINE,
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
+            OPENING_SKIPS,
         ]
     );
 }
@@ -4661,12 +4590,14 @@ fn the_opening_of_a_linux_desktop_with_no_battery_and_one_agent() {
     assert_eq!(
         said,
         [
-            "KalaReach setup will:",
+            OPENING_HEADING,
             "  - put kr on your search path and into your shell",
             NETWORK_LINE,
-            "  - start KalaReach now, and each time you sign in",
-            "  - connect Codex (adds KalaReach's hooks to its settings)",
+            "  - start KalaReach now, each time you sign in, and each time this computer starts (your user services then start at boot)",
+            "  - keep this computer awake while an agent works",
+            AGENTS_LINE,
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
+            OPENING_SKIPS,
         ]
     );
 }
@@ -4680,57 +4611,15 @@ fn the_opening_of_a_linux_server_where_the_boot_start_applies() {
     assert_eq!(
         said,
         [
-            "KalaReach setup will:",
+            OPENING_HEADING,
             "  - put kr on your search path and into your shell",
             NETWORK_LINE,
             "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
-            "  - connect Claude Code and Codex (adds KalaReach's hooks to their settings)",
+            "  - keep this computer awake while an agent works",
+            AGENTS_LINE,
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
+            OPENING_SKIPS,
         ]
-    );
-}
-
-#[test]
-fn the_opening_of_a_run_with_nothing_left_but_the_sign_in_and_the_pairing_shows_that_line_alone() {
-    let world = World::new();
-    let host = world.with_everything();
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    an_earlier_run_did(&world, &["network"]);
-    let stand = Stand::new().already(&["shell", "startup", "claude-code", "codex", "daemon"]);
-    let said = said_before_the_first_prompt(&host, &asking(), &stand);
-    assert_eq!(
-        said,
-        [
-            "KalaReach setup will:",
-            "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
-        ]
-    );
-}
-
-#[test]
-fn the_path_line_says_only_the_half_that_the_run_does() {
-    let world = World::new();
-    let host = world.with_everything();
-    let line_of = |said: &[String]| -> Vec<String> {
-        said.iter()
-            .filter(|line| line.contains("search path") || line.contains("your shell"))
-            .cloned()
-            .collect()
-    };
-    // The search path is done and the shell's entry is not: the line names the shell alone.
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new());
-    assert_eq!(line_of(&said), ["  - put kr into your shell"], "{said:?}");
-    // The shell's entry is done and the search path is not: the line names the path alone.
-    let world = World::new();
-    let host = world.with_everything();
-    let said = said_before_the_first_prompt(&host, &asking(), &Stand::new().holding("shell"));
-    assert_eq!(
-        line_of(&said),
-        ["  - put kr on your search path"],
-        "{said:?}"
     );
 }
 
@@ -4743,180 +4632,13 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
     assert_eq!(
         said,
         [
-            "KalaReach setup will:",
+            OPENING_HEADING,
             NETWORK_LINE,
-            "  - start KalaReach now",
+            "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
+            "  - keep this computer awake while an agent works",
             "  - pair your phone (it can then control this computer's terminals)",
+            OPENING_SKIPS,
         ]
-    );
-}
-
-#[test]
-fn the_opening_names_the_choice_of_the_start_only_where_no_start_line_covers_it() {
-    let world = World::new();
-    let host = world.with_everything();
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    an_earlier_run_did(&world, &["network"]);
-    let stand = Stand::new().already(&["shell", "claude-code", "codex", "daemon", "signed-in"]);
-    let said = said_before_the_first_prompt(&host, &asking(), &stand);
-    assert_eq!(
-        said,
-        [
-            "KalaReach setup will:",
-            START_CHOICE_LINE,
-            "  - pair your phone (it can then control this computer's terminals)",
-        ]
-    );
-    // The same choice, with a start line in the list, has no line of its own.
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new().already(&["shell", "claude-code", "codex", "signed-in"]);
-    let said = said_before_the_first_prompt(&host, &asking(), &stand);
-    assert!(
-        said.iter().any(|line| line.contains("start KalaReach now")),
-        "{said:?}"
-    );
-    assert!(
-        said.iter().all(|line| line != START_CHOICE_LINE),
-        "the start line covers the choice: {said:?}"
-    );
-}
-
-#[test]
-fn the_opening_has_no_sign_in_line_where_the_computer_is_signed_in_already() {
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new().holding("daemon").holding("signed-in");
-    let said = said_before_the_first_prompt(&host, &asking(), &stand);
-    assert!(
-        said.iter()
-            .all(|line| !line.contains("sign this computer in")),
-        "{said:?}"
-    );
-    assert!(
-        said.iter().any(|line| line.contains("pair your phone")),
-        "{said:?}"
-    );
-}
-
-#[test]
-fn a_later_run_with_nothing_to_do_shows_no_list_and_asks_for_no_enter() {
-    let world = World::new();
-    let host = world.with_everything();
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    an_earlier_run_did(&world, &["network"]);
-    let stand = Stand::new()
-        .already(&[
-            "shell",
-            "startup",
-            "claude-code",
-            "codex",
-            "daemon",
-            "signed-in",
-        ])
-        .holding("paired");
-    let _completion = run_steps(&host, &asking(), &stand, false);
-    assert_eq!(stand.asks(), 0);
-    assert!(
-        stand
-            .said()
-            .iter()
-            .all(|line| !line.contains("KalaReach setup will")),
-        "{:?}",
-        stand.said()
-    );
-    // A plan that lists nothing changes nothing: no command that changes something runs.
-    assert!(
-        stand.actions().is_empty() && stand.attached().is_empty(),
-        "{:?} {:?}",
-        stand.actions(),
-        stand.attached()
-    );
-}
-
-#[test]
-fn a_step_that_finds_work_that_the_course_did_not_take_changes_nothing() {
-    // The course is read where the work of every step stands, so it takes no step. The steps then
-    // run where none of that work stands: each one finds work, and none has the course's right to
-    // change anything, so none does.
-    let world = World::new();
-    let host = world.with_everything();
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    let plan = skipping(&["network"]);
-    let done = Stand::new()
-        .already(&[
-            "shell",
-            "startup",
-            "claude-code",
-            "codex",
-            "daemon",
-            "signed-in",
-        ])
-        .holding("paired");
-    let mut record = Record::default();
-    let course = Course::read(&host, &plan, &record, &done);
-    assert!(course.changes_nothing());
-    let bare = Stand::new();
-    let results = kr_cli::setup::steps::execute(
-        &host,
-        &plan,
-        &course,
-        &bare,
-        &mut record,
-        false,
-        &mut |_, _| {},
-    );
-    assert!(
-        bare.actions().is_empty() && bare.attached().is_empty(),
-        "{:?} {:?}",
-        bare.actions(),
-        bare.attached()
-    );
-    assert!(!acted(&results), "{results:?}");
-}
-
-#[test]
-fn the_agents_step_connects_only_the_agents_that_the_course_lists() {
-    // The course lists Claude Code alone: Codex is connected when the course reads it. Before the
-    // step runs, Codex shows work (its hooks are gone). The step reads that and leaves Codex as it
-    // is: one install, and the words that the opening did not list it.
-    let world = World::new();
-    let host = world.with_everything();
-    let plan = only(&[Step::Agents], false);
-    let mut record = Record::default();
-    let course = Course::read(&host, &plan, &record, &Stand::new().already(&["codex"]));
-    assert!(course.takes(Step::Agents));
-    let changed = Stand::new();
-    let results = kr_cli::setup::steps::execute(
-        &host,
-        &plan,
-        &course,
-        &changed,
-        &mut record,
-        false,
-        &mut |_, _| {},
-    );
-    assert_eq!(
-        changed.actions(),
-        vec![Call::SkillInstall(Agent::ClaudeCode)],
-        "{:?}",
-        changed.calls()
-    );
-    assert!(
-        matches!(outcome(&results, Step::Agents), Outcome::Done),
-        "{:?}",
-        outcome(&results, Step::Agents)
-    );
-    assert!(
-        changed
-            .said()
-            .iter()
-            .any(|line| line.contains("did not list it")),
-        "{:?}",
-        changed.said()
     );
 }
 
@@ -4933,37 +4655,6 @@ fn the_opening_has_no_sign_in_and_no_pairing_line_inside_a_session() {
         ),
         "{said:?}"
     );
-}
-
-#[test]
-fn the_opening_has_a_line_for_the_sign_in_and_for_the_pairing_exactly_where_the_run_does_them() {
-    // Four starting points, each with a daemon: signed in or not, inside a session or not.
-    for (signed_in, in_session) in [(false, false), (true, false), (false, true), (true, true)] {
-        let world = World::new();
-        let mut host = world.with_everything();
-        host.in_session = in_session;
-        let stand = if signed_in {
-            Stand::new().holding("daemon").holding("signed-in")
-        } else {
-            Stand::new().holding("daemon")
-        };
-        let _completion = run_steps(&host, &asking(), &stand, false);
-        let said = stand.said();
-        let listed = |words: &str| {
-            said.iter()
-                .any(|line| line.starts_with("  - ") && line.contains(words))
-        };
-        assert_eq!(
-            listed("sign this computer in"),
-            stand.calls().contains(&Call::AccountSignIn),
-            "signed in {signed_in}, in a session {in_session}: {said:?}"
-        );
-        assert_eq!(
-            listed("pair your phone"),
-            stand.attached().contains(&Call::Pair),
-            "signed in {signed_in}, in a session {in_session}: {said:?}"
-        );
-    }
 }
 
 #[test]
@@ -5003,21 +4694,6 @@ fn the_opening_has_no_boot_start_where_the_boot_start_or_lingering_is_skipped() 
     assert!(
         calls.contains(&Call::StartupBoot) && calls.contains(&Call::LingerEnable),
         "{calls:?}"
-    );
-}
-
-#[test]
-fn the_opening_names_the_start_at_sign_in_and_the_start_at_boot_where_the_run_does_both() {
-    let world = World::new();
-    let host = linux(&world, true, false);
-    let stand = Stand::new().holding("keys-directory");
-    let said = said_before_the_first_prompt(&host, &asking(), &stand);
-    assert!(
-        said.contains(
-            &"  - start KalaReach now, each time you sign in, and each time this computer starts (your user services then start at boot)"
-                .to_owned()
-        ),
-        "{said:?}"
     );
 }
 
@@ -5102,39 +4778,7 @@ fn the_run_takes_exactly_the_steps_that_the_opening_lists_under_each_skip() {
 }
 
 #[test]
-fn a_device_list_that_fails_for_the_opening_starts_no_pairing_when_a_later_read_would_answer() {
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new()
-        .holding("daemon")
-        .failing_the_first_device_read();
-    let _completion = run_steps(&host, &asking(), &stand, false);
-    let said = stand.said();
-    assert!(
-        said.iter().any(|line| line
-            == "Setup could not read which devices are paired, so it starts no pairing."),
-        "the opening says that the list was not read: {said:?}"
-    );
-    assert!(
-        said.iter()
-            .all(|line| !(line.starts_with("  - ") && line.contains("pair your phone"))),
-        "{said:?}"
-    );
-    assert!(
-        stand.attached().is_empty(),
-        "no pairing starts: {:?}",
-        stand.attached()
-    );
-    let reads = stand
-        .calls()
-        .iter()
-        .filter(|call| **call == Call::DeviceList)
-        .count();
-    assert_eq!(reads, 1, "the list is read once, for the whole run");
-}
-
-#[test]
-fn a_login_item_whose_status_cannot_be_read_is_no_work_and_the_step_says_so() {
+fn a_login_item_whose_status_cannot_be_read_changes_nothing_and_the_step_says_so() {
     let world = World::new();
     let host = linux(&world, true, false);
     let plan = only(&[Step::Login], false);
@@ -5142,115 +4786,20 @@ fn a_login_item_whose_status_cannot_be_read_is_no_work_and_the_step_says_so() {
     let failing = Stand::new().unreadable("kr host login-item install");
     let stateless = Stand::new().replying("kr host login-item install", "{}");
     for (what, stand) in [("a failure", failing), ("no state", stateless)] {
-        let course = Course::read(&host, &plan, &Record::default(), &stand);
-        assert!(!course.takes(Step::Login), "{what}");
         let results = execute(&host, &plan, &stand, &mut Record::default());
         let login = outcome(&results, Step::Login);
         assert!(
-            matches!(login, Outcome::Pending(_)) && !login.fails(),
+            matches!(login, Outcome::CouldNotRead(_)) && !login.fails(),
             "{what}: {login:?}"
         );
         let said = login.detail().expect("a detail").to_string();
-        assert!(said.contains("could not read"), "{what}: {said}");
+        assert!(said.contains("kr host login-item status"), "{what}: {said}");
         assert!(
             !stand.actions().contains(&Call::LoginItemInstall),
             "{what}: {:?}",
             stand.actions()
         );
     }
-}
-
-#[test]
-fn an_account_that_cannot_be_read_is_said_in_one_line_and_starts_no_sign_in() {
-    let world = World::new();
-    let host = world.with_everything();
-    let said_account = "Setup could not read this computer's account, so it starts no sign-in.";
-    for (what, answer) in [
-        ("a command that fails", Ran::default()),
-        (
-            "an answer that is not its document",
-            Ran {
-                ok: true,
-                output: b"not a document".to_vec(),
-                ..Ran::default()
-            },
-        ),
-    ] {
-        let stand = Stand::new().holding("daemon").account_says(vec![answer]);
-        let said = said_before_the_first_prompt(&host, &asking(), &stand);
-        assert_eq!(
-            said.iter().filter(|line| *line == said_account).count(),
-            1,
-            "{what}: {said:?}"
-        );
-        assert!(
-            said.iter()
-                .all(|line| !(line.starts_with("  - ") && line.contains("sign this computer in"))),
-            "{what}: {said:?}"
-        );
-        assert!(!stand.sign_in_started(), "{what}");
-    }
-}
-
-#[test]
-fn reads_that_failed_and_hide_a_line_are_said_where_the_list_is_otherwise_empty() {
-    let world = World::new();
-    let host = world.with_everything();
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    an_earlier_run_did(&world, &["network"]);
-    let done = [
-        "shell",
-        "startup",
-        "claude-code",
-        "codex",
-        "daemon",
-        "signed-in",
-    ];
-    // The account and the list of devices cannot be read: each has one line, there is no list and no
-    // heading, nothing asks for an Enter, and nothing changes.
-    let stand = Stand::new()
-        .already(&done)
-        .account_says(vec![Ran::default()])
-        .unreadable("kr device list");
-    let _completion = run_steps(&host, &asking(), &stand, false);
-    let said = stand.said();
-    assert_eq!(
-        said[..2],
-        [
-            "Setup could not read this computer's account, so it starts no sign-in.",
-            "Setup could not read which devices are paired, so it starts no pairing.",
-        ],
-        "{said:?}"
-    );
-    assert!(
-        said.iter().all(|line| line != "KalaReach setup will:"),
-        "the opening has no heading: {said:?}"
-    );
-    assert_eq!(stand.asks(), 0, "no Enter is asked for");
-    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
-    assert!(stand.attached().is_empty());
-}
-
-#[test]
-fn the_pairing_says_that_it_read_nothing_where_no_daemon_runs_and_none_was_started() {
-    let world = World::new();
-    let host = world.with_everything();
-    // The start is skipped and no daemon answers: no list is read, which is no failed read.
-    let stand = Stand::new();
-    let results = execute(&host, &skipping(&["start"]), &stand, &mut Record::default());
-    let pair = outcome(&results, Step::Pair);
-    assert!(
-        matches!(pair, Outcome::Pending(_)) && !pair.fails(),
-        "{pair:?}"
-    );
-    let said = pair.detail().expect("a detail").to_string();
-    assert!(
-        said.contains("read no list of devices") && !said.contains("could not read"),
-        "{said}"
-    );
-    assert!(!stand.calls().contains(&Call::DeviceList));
-    assert!(stand.attached().is_empty());
 }
 
 #[test]
@@ -6186,33 +5735,6 @@ fn the_power_step_leaves_a_setting_that_it_could_not_read_as_it_is_and_says_so()
 }
 
 #[test]
-fn the_course_takes_no_power_step_for_a_setting_that_it_could_not_read() {
-    // A setting that the host could not read is no work that the run takes: the opening has no line
-    // for it. Where the daemon did not answer, the read says nothing of the setting, and the daemon
-    // may start in this run: the line stands then, as it does where the setting is read as not chosen.
-    // Each run has a computer of its own: a run keeps a record of what it did, and a later run on the
-    // same computer would find the power step turned off.
-    let opening = |stand: &Stand| {
-        let world = World::new();
-        let host = linux(&world, true, true);
-        said_before_the_first_prompt(&host, &asking(), stand)
-    };
-    let awake = |line: &String| line.contains("keep this computer awake");
-    let unread = Stand::new().holding("daemon").holding("power-unread");
-    let said = opening(&unread);
-    assert!(!said.iter().any(awake), "{said:?}");
-    assert!(
-        !unread.calls().contains(&Call::PowerMains),
-        "{:?}",
-        unread.calls()
-    );
-    for stand in [Stand::new().holding("daemon"), Stand::new()] {
-        let said = opening(&stand);
-        assert!(said.iter().any(awake), "{said:?}");
-    }
-}
-
-#[test]
 fn a_run_where_every_step_is_already_done_keeps_no_record() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
@@ -6430,63 +5952,6 @@ fn no_status_command_that_makes_the_identity_runs_before_the_start() {
         "{:?}",
         stand.actions()
     );
-}
-
-#[test]
-fn where_no_identity_stands_and_this_run_starts_no_host_nothing_is_read_and_no_line_promises_a_change()
- {
-    let world = World::new();
-    let mut host = linux(&world, false, true);
-    host.environment = Environment::Absent;
-    let state_reads = |call: &Call| {
-        matches!(
-            call,
-            Call::StartupShow
-                | Call::LingerStatus
-                | Call::PowerShow
-                | Call::AccountShow
-                | Call::SkillStatus(_)
-        )
-    };
-    // The start is skipped, so no host starts in this run: a laptop that is a server has no line for
-    // the boot start or for staying awake, and no read of the host's state runs, since it would
-    // make the identity.
-    let stand = Stand::new().holding("keys-directory");
-    run_steps(&host, &skipping(&["start", "pair"]), &stand, false);
-    let said = stand.said();
-    for promise in ["keep this computer awake", "this computer starts"] {
-        assert!(
-            said.iter().all(|line| !line.contains(promise)),
-            "{promise}: {said:?}"
-        );
-    }
-    assert!(
-        !stand.calls().iter().any(state_reads),
-        "{:?}",
-        stand.calls().iter().map(Call::retry).collect::<Vec<_>>()
-    );
-    let changes = stand.actions();
-    assert!(
-        !changes.iter().any(|call| matches!(
-            call,
-            Call::PowerMains | Call::StartupBoot | Call::LingerEnable
-        )),
-        "{changes:?}"
-    );
-    // The control: where the run starts the host, both lines stand and both steps run after it.
-    let stand = Stand::new().holding("keys-directory");
-    run_steps(&host, &skipping(&["pair"]), &stand, false);
-    let said = stand.said();
-    for promise in ["keep this computer awake", "each time this computer starts"] {
-        assert!(
-            said.iter().any(|line| line.contains(promise)),
-            "{promise}: {said:?}"
-        );
-    }
-    let changes = stand.actions();
-    for call in [Call::Restart, Call::PowerMains, Call::StartupBoot] {
-        assert!(changes.contains(&call), "{:?}: {changes:?}", call.retry());
-    }
 }
 
 #[test]
@@ -6740,45 +6205,6 @@ fn a_read_that_failed_shows_what_it_wrote_on_its_errors_where_a_step_says_it_cou
 }
 
 #[test]
-fn a_read_that_failed_shows_what_it_wrote_on_its_errors_above_the_opening_line_that_says_so() {
-    let world = World::new();
-    let host = world.with_everything();
-    let profile = zshrc_profile(&world);
-    add_block(&profile, &world.home(), &host.kr_directory).expect("the block");
-    an_earlier_run_did(&world, &["network"]);
-    let done = [
-        "shell",
-        "startup",
-        "claude-code",
-        "codex",
-        "daemon",
-        "signed-in",
-    ];
-    // The account and the list of devices cannot be read, and each says why on its errors.
-    let stand = Stand::new()
-        .already(&done)
-        .account_says(vec![Ran {
-            errors: b"kr: the account is locked\n".to_vec(),
-            ..Ran::default()
-        }])
-        .unreadable_saying("kr device list", "kr: the list is locked\n");
-    let _completion = run_steps(&host, &asking(), &stand, false);
-    let said = stand.said();
-    assert_eq!(
-        said[..4],
-        [
-            "kr: the account is locked",
-            "Setup could not read this computer's account, so it starts no sign-in.",
-            "kr: the list is locked",
-            "Setup could not read which devices are paired, so it starts no pairing.",
-        ],
-        "{said:?}"
-    );
-    assert_eq!(stand.asks(), 0, "no Enter is asked for");
-    assert!(stand.actions().is_empty(), "{:?}", stand.actions());
-}
-
-#[test]
 fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
     // A document without the list, one of another shape, and one that says it failed: none reads
     // as 'no device is paired'.
@@ -6818,22 +6244,6 @@ fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
             "{document}: {pair:?}"
         );
     }
-}
-
-#[test]
-fn the_opening_has_no_pairing_where_a_device_is_paired() {
-    let world = World::new();
-    let host = world.with_everything();
-    let stand = Stand::new().holding("daemon").holding("paired");
-    let said = said_before_the_first_prompt(&host, &asking(), &stand);
-    assert!(
-        said.iter().all(|line| !line.contains("pair your phone")),
-        "{said:?}"
-    );
-    assert!(
-        said.iter().any(|line| line == "  - sign this computer in"),
-        "{said:?}"
-    );
 }
 
 #[test]
@@ -7206,7 +6616,7 @@ fn the_agents_step_with_no_host_says_that_the_host_has_not_started_and_runs_no_s
         &stand,
         &mut Record::default(),
     );
-    let Outcome::Pending(words) = outcome(&results, Step::Agents) else {
+    let Outcome::Blocked(words) = outcome(&results, Step::Agents) else {
         panic!("{:?}", outcome(&results, Step::Agents));
     };
     let words = words.to_string();

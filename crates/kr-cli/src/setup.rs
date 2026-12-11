@@ -161,9 +161,8 @@ pub async fn first_run(
 pub struct Run {
     /// How the run ended.
     pub completion: Completion,
-    /// Whether the run got to its steps: a course that takes at least one, a person who did not stop
-    /// at the Enter, and a host that setup does not refuse. A run that took none changes nothing,
-    /// and nothing follows it.
+    /// Whether a step of the run changed something or failed: the results say so, and the right to
+    /// change does not. A run that took none changes nothing, and nothing follows it.
     pub took_a_step: bool,
 }
 
@@ -177,24 +176,11 @@ pub fn run_steps(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) ->
 /// Runs the steps like [`run_steps`], and says whether the run took a step. The run of `kr setup`
 /// calls it with the terminal and this program's own commands.
 pub fn run_course(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -> Run {
-    let mut notes = Vec::new();
-    let read = Record::read(&host.state_root);
-    match &read {
-        Loaded::Newer(_) => notes.push(Shown::said(
-            "the setup record was written by a newer kr, so this kr does not use or change it",
-        )),
-        Loaded::Large(reason) | Loaded::Damaged(reason) => notes.push(reason.clone()),
-        Loaded::Absent | Loaded::Found(_) => {}
-    }
-    for note in &notes {
-        surface.say(note);
-    }
-    // A run in a terminal lists what it will do and asks once; a run that is refused says why in
-    // `execute`, and `--yes` and `--json` take no prompt at all.
-    let mut record = Record::start_from(&read);
-    // The computer is read once, here: the opening lists the steps of this course and the run takes
-    // exactly those steps.
-    let course = Course::read(host, plan, &record, surface);
+    // The course is chosen from the person's options and four facts of this computer: it runs no
+    // command and reads no state, and the opening lists exactly the steps that it takes. A run in a
+    // terminal lists them and asks once; a run that is refused says why in `execute`, and `--yes`
+    // and `--json` take no prompt at all.
+    let course = Course::of(host, plan);
     let mut told = false;
     if !json && !plan.yes() && host.refusal().is_none() {
         match opening::opening(host, surface, &course) {
@@ -208,7 +194,20 @@ pub fn run_course(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -
             Opened::Go { told: shown } => told = shown,
         }
     }
-    let took_a_step = host.refusal().is_none() && !course.changes_nothing();
+    // The record of earlier runs is read once, after the person's Enter.
+    let mut notes = Vec::new();
+    let read = Record::read(&host.state_root);
+    match &read {
+        Loaded::Newer(_) => notes.push(Shown::said(
+            "the setup record was written by a newer kr, so this kr does not use or change it",
+        )),
+        Loaded::Large(reason) | Loaded::Damaged(reason) => notes.push(reason.clone()),
+        Loaded::Absent | Loaded::Found(_) => {}
+    }
+    for note in &notes {
+        surface.say(note);
+    }
+    let mut record = Record::start_from(&read);
     // The steps keep the record once before the sign-in, which can wait for ten minutes, and the
     // run keeps it again at its end. What the first keeping wrote is the baseline of the second.
     let mut early = None;
@@ -226,6 +225,9 @@ pub fn run_course(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
+    // The run took a step where a step changed something or failed after it began: a run in which
+    // every step found its work done, or had none, writes nothing and starts no notice.
+    let took_a_step = plan::took_a_step(&results);
     let recorded = if refused {
         Recorded::Unchanged
     } else {

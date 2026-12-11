@@ -125,8 +125,15 @@ pub enum Outcome {
     /// The run took no step of this kind: `--yes` and `--json` answer no for a step that makes the
     /// host start by itself or changes the computer's power policy.
     Declined,
-    /// The step had nothing to work on.
+    /// The step had nothing to work on: it does not apply here.
     NotNeeded,
+    /// The person's own choice stands, and setup leaves it as it is.
+    Kept,
+    /// An earlier setup made this work and it is absent now: the run leaves it off. The words say
+    /// what to run to make it again.
+    LeftOff(Shown),
+    /// The state could not be read, so nothing was changed. The words say what to run.
+    CouldNotRead(Shown),
     /// The step could not finish yet, and says what to run later. The run still succeeds.
     Pending(Shown),
     /// The step could not finish, and something else must be put right first: the words name that
@@ -149,6 +156,9 @@ impl Outcome {
             Self::Skipped => "skipped",
             Self::Declined => "declined",
             Self::NotNeeded => "nothing to do",
+            Self::Kept => "kept",
+            Self::LeftOff(_) => "left off",
+            Self::CouldNotRead(_) => "could not read",
             Self::Pending(_) | Self::Blocked(_) => "not done yet",
             Self::Failed(_) => "failed",
             Self::Refused(_) => "refused",
@@ -159,7 +169,9 @@ impl Outcome {
     #[must_use]
     pub const fn detail(&self) -> Option<&Shown> {
         match self {
-            Self::Pending(detail)
+            Self::LeftOff(detail)
+            | Self::CouldNotRead(detail)
+            | Self::Pending(detail)
             | Self::Blocked(detail)
             | Self::Failed(detail)
             | Self::Refused(detail) => Some(detail),
@@ -208,6 +220,16 @@ pub fn acted(results: &[(Step, Outcome)]) -> bool {
     results
         .iter()
         .any(|(step, outcome)| *step != Step::Check && matches!(outcome, Outcome::Done))
+}
+
+/// Whether the run took a step: a step other than the check changed something, or failed. A step
+/// that found its work done, had none, was skipped, was left off or could not read its state took
+/// none, and a run in which every step is of that kind writes nothing and starts no notice.
+#[must_use]
+pub fn took_a_step(results: &[(Step, Outcome)]) -> bool {
+    results.iter().any(|(step, outcome)| {
+        *step != Step::Check && matches!(outcome, Outcome::Done | Outcome::Failed(_))
+    })
 }
 
 /// Which steps run, and whether the run takes a prompt.

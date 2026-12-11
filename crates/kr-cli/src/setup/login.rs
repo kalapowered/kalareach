@@ -1,19 +1,20 @@
-//! The steps that make the host start by itself and keep a laptop awake: the login item, the boot
+//! The steps that make the host start by itself and keep a computer awake: the login item, the boot
 //! start, lingering and the stay-awake choice.
 //!
-//! Each step reads what is already done through a command of this program, asks nothing (the run
-//! asks once, at its opening), and changes something only through one command with one fixed
-//! argument list. Which steps have work depends on the machine ([`super::start::Machine`]); no
-//! refusal rests on it, since each command refuses root and a keyring host itself.
+//! Each step reads what is already done through a command of this program at its own time, asks
+//! nothing (the run asks once, at its opening), and changes something only through one command with
+//! one fixed argument list. Each reader takes every state that its writer prints: a state that is
+//! read is acted on or said, and one that could not be read is said as such and changes nothing.
 
 use kr_client::shown;
 use kr_client::shown::Shown;
 use serde::Deserialize;
 
 use super::course::Go;
-use super::plan::{Outcome, Record, Step};
+use super::plan::{Outcome, Step};
 use super::steps::{
-    Call, Environment, Host, Ran, Surface, Unread, act, not_in_the_course, run_action, unread,
+    Call, Environment, Ran, Setting, Surface, Unread, act, left_off, run_action, unread,
+    unread_because, without_the_host,
 };
 use crate::linger::End;
 
@@ -33,6 +34,9 @@ struct StartupDocument {
 struct StartupBody {
     boot_start: Option<BootInfo>,
     definition: Option<DefinitionInfo>,
+    /// Why the definition could not be established, where it could not.
+    #[serde(default)]
+    definition_unestablished: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -48,8 +52,16 @@ struct BootInfo {
 struct DefinitionInfo {
     #[serde(default)]
     boot: bool,
+    /// Whether the manager says that the unit is enabled; null where the manager could not be read.
     #[serde(default)]
-    boot_enabled: bool,
+    boot_enabled: Option<bool>,
+    /// Why the manager could not be read, where it could not.
+    #[serde(default)]
+    boot_enabled_unread: Option<String>,
+    /// Whether the host's keys no longer sit in the owner-only directory, so that the boot unit
+    /// cannot open them.
+    #[serde(default)]
+    boot_keys_moved: bool,
 }
 
 /// The `host linger` answer.
@@ -58,12 +70,19 @@ struct LingerDocument {
     linger: Option<String>,
 }
 
-/// The `host power` answer: whether the host's configuration declares a setting. The setting
-/// itself reads `off` for the default and for a chosen `off` alike, so it says nothing of a choice.
-/// The member is `null` where the configuration could not be read.
+/// The `host power` answer: whether the host's configuration declares a setting, and the setting.
+/// The setting reads `off` for the default and for a chosen `off` alike, so it says nothing of a
+/// choice where none is declared. The declared member is `null` where the configuration could not
+/// be read.
 #[derive(Deserialize)]
 struct PowerDocument {
     setting_declared: Option<bool>,
+    power: Option<PowerBody>,
+}
+
+#[derive(Deserialize)]
+struct PowerBody {
+    setting: String,
 }
 
 /// What `kr host startup --json` says of the boot choice, where it can be read.
@@ -75,36 +94,83 @@ struct Boot {
     chosen: bool,
     /// The manager, asked now, says the unit is enabled.
     enabled: bool,
+    /// The host's keys moved out of the owner-only directory since the boot choice.
+    keys_moved: bool,
 }
 
-fn read_boot(surface: &dyn Surface) -> Option<Boot> {
+impl Boot {
+    /// Whether the boot start stands: chosen, and enabled in the manager.
+    const fn stands(&self) -> bool {
+        self.chosen && self.enabled
+    }
+}
+
+/// What the writer says of the boot choice, or why it could not be read: a failed command, a
+/// document that is not the startup document, a definition that could not be established, and a
+/// service manager that could not be asked while the boot choice is recorded.
+fn read_boot(surface: &dyn Surface) -> Result<Boot, Unread> {
     let ran = surface.invoke(&Call::StartupShow);
     if !ran.ok {
-        return None;
+        return Err(Unread::of(&ran));
     }
     let body = serde_json::from_slice::<StartupDocument>(&ran.output)
-        .ok()?
-        .startup?;
-    Some(Boot {
-        manager: body
-            .boot_start
-            .as_ref()
-            .is_none_or(|info| info.manager.unwrap_or(true)),
-        keys: body.boot_start.map(|info| info.keys),
-        chosen: body
-            .definition
-            .as_ref()
-            .is_some_and(|definition| definition.boot),
-        enabled: body
-            .definition
-            .is_some_and(|definition| definition.boot && definition.boot_enabled),
+        .ok()
+        .and_then(|document| document.startup)
+        .ok_or_else(|| Unread::of(&ran))?;
+    if let Some(reason) = body.definition_unestablished {
+        return Err(Unread::saying(&reason));
+    }
+    let manager = body
+        .boot_start
+        .as_ref()
+        .is_none_or(|info| info.manager.unwrap_or(true));
+    let keys = body.boot_start.map(|info| info.keys);
+    let (chosen, enabled, keys_moved) =
+        match body.definition {
+            Some(definition) if definition.boot => {
+                let enabled =
+                    definition.boot_enabled.ok_or_else(|| {
+                        Unread::saying(definition.boot_enabled_unread.as_deref().unwrap_or(
+                            "the service manager did not say whether the unit is enabled",
+                        ))
+                    })?;
+                (true, enabled, definition.boot_keys_moved)
+            }
+            _ => (false, false, false),
+        };
+    Ok(Boot {
+        keys,
+        manager,
+        chosen,
+        enabled,
+        keys_moved,
     })
 }
 
-/// Whether the login item is installed, as `login-item status` says: what the read wrote on its
-/// errors where the command failed or its answer holds no state. A status that cannot be read is
-/// not "not installed".
-fn login_item_installed(surface: &dyn Surface) -> Result<bool, Unread> {
+/// What `host login-item status` says: its state, where it could be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoginState {
+    /// The item is installed.
+    Installed,
+    /// No record and no file: nothing was made here.
+    None,
+    /// The record names a file that is gone.
+    Gone,
+    /// The file is exactly what this installation writes, and kr has no record of writing it.
+    Unrecorded,
+    /// The file was changed after kr wrote it.
+    Changed,
+    /// The file is not what this installation writes, and kr has no record of writing it.
+    Foreign,
+    /// The file is as kr wrote it, and this installation writes it differently now.
+    Outdated,
+    /// The file the record names is not where this command puts the item.
+    Elsewhere,
+}
+
+/// The state of the login item, as `login-item status` says: what the read wrote on its errors
+/// where the command failed or its answer holds no state that its writer prints.
+fn login_item_state(surface: &dyn Surface) -> Result<LoginState, Unread> {
     let ran = surface.invoke(&Call::LoginItemStatus);
     if !ran.ok {
         return Err(Unread::of(&ran));
@@ -113,139 +179,153 @@ fn login_item_installed(surface: &dyn Surface) -> Result<bool, Unread> {
         .ok()
         .and_then(|document| document.state)
         .ok_or_else(|| Unread::of(&ran))?;
-    Ok(state == "installed")
-}
-
-/// Whether the login item applies here (macOS and a Linux desktop) and is not installed. Where no
-/// host has started on this account, nothing is read and the item is not there. A status that
-/// cannot be read is no work: the step then says that it could not read it.
-pub(super) fn login_item_has_work(host: &Host, surface: &dyn Surface) -> bool {
-    (host.macos || host.machine.desktop)
-        && (matches!(host.environment, Environment::Absent)
-            || login_item_installed(surface) == Ok(false))
-}
-
-/// Installs the login item, on macOS and on a Linux desktop.
-pub(super) fn login_item(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
-    if !(host.macos || host.machine.desktop) {
-        return Outcome::NotNeeded;
+    match state.as_str() {
+        "installed" => Ok(LoginState::Installed),
+        "none" => Ok(LoginState::None),
+        "gone" => Ok(LoginState::Gone),
+        "unrecorded" => Ok(LoginState::Unrecorded),
+        "changed" => Ok(LoginState::Changed),
+        "foreign" => Ok(LoginState::Foreign),
+        "outdated" => Ok(LoginState::Outdated),
+        "elsewhere" => Ok(LoginState::Elsewhere),
+        _ => Err(Unread::of(&ran)),
     }
-    match login_item_installed(surface) {
-        Ok(true) => return Outcome::AlreadyDone,
-        Err(why) => {
-            why.show(surface);
-            return unread(&Call::LoginItemStatus);
+}
+
+/// Installs the login item, on macOS and on a Linux desktop. Each state of the writer has its own
+/// end, by the writer's own words: an install cures `none`, `gone` and `unrecorded` and runs; for
+/// the others it changes nothing, and the step ends not done and names the status command.
+pub(super) fn login_item(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
+    let state = match login_item_state(surface) {
+        Ok(state) => state,
+        Err(why) => return unread_because(&Call::LoginItemStatus, &why, surface),
+    };
+    let status = Call::LoginItemStatus.shows();
+    let words =
+        |sentence: &'static str| Outcome::Pending(shown!("{}; `{}` says more", sentence, status));
+    match state {
+        LoginState::Installed => Outcome::AlreadyDone,
+        // An item that an earlier setup made and that is gone now, where an identity is recorded,
+        // was taken out by the person.
+        LoginState::None | LoginState::Gone
+            if at.before.holds(Step::Login)
+                && matches!(at.host.environment, Environment::Recorded) =>
+        {
+            left_off(Call::LoginItemInstall.retry())
         }
-        Ok(false) => {}
+        LoginState::None | LoginState::Gone | LoginState::Unrecorded => {
+            act(surface, &Call::LoginItemInstall, go)
+        }
+        LoginState::Changed => words(
+            "the login item's file was changed after kr wrote it, so it is no longer kr's to replace or remove",
+        ),
+        LoginState::Foreign => {
+            words("a login item file that kr did not write stands there, and kr leaves it as it is")
+        }
+        LoginState::Outdated => words(
+            "the login item is as kr wrote it, but this kr writes it differently now: `kr host login-item remove` takes it out, then `kr host login-item install` writes this one",
+        ),
+        LoginState::Elsewhere => words(
+            "the login item the record names is not where this command puts it: `kr host login-item remove` takes out the recorded file, then `kr host login-item install` writes the new one",
+        ),
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::LoginItemInstall.retry());
-    };
-    act(surface, &Call::LoginItemInstall, go)
 }
 
-/// Whether lingering is on, as `host linger` says.
-fn linger_on(surface: &dyn Surface) -> bool {
+/// Whether lingering is on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lingering {
+    On,
+    Off,
+}
+
+/// Whether lingering is on, as `host linger` says. A failed read, and a system that does not say
+/// (`unknown`), are not "off".
+fn linger_read(surface: &dyn Surface) -> Result<Lingering, Unread> {
     let ran = surface.invoke(&Call::LingerStatus);
-    ran.ok
-        && serde_json::from_slice::<LingerDocument>(&ran.output)
-            .is_ok_and(|document| document.linger.as_deref() == Some("on"))
+    if !ran.ok {
+        return Err(Unread::of(&ran));
+    }
+    let document =
+        serde_json::from_slice::<LingerDocument>(&ran.output).map_err(|_| Unread::of(&ran))?;
+    match document.linger.as_deref() {
+        Some("on") => Ok(Lingering::On),
+        Some("off") => Ok(Lingering::Off),
+        _ => Err(Unread::saying(
+            "the system did not say whether lingering is on",
+        )),
+    }
 }
 
-/// Whether the boot start has work here. It applies on Linux where a user service manager answers
-/// and the host keeps its keys in the owner-only directory; the work is the choice itself, or
-/// lingering where the choice stands. Where no host has started on this account its keys are not
-/// recorded yet and nothing is read: a computer with no desktop session is taken to start at boot,
-/// but only where this run starts the host (`starting`), as the power step's work is. A run that
-/// starts none has no boot start to make: the later read would make the host's identity.
-pub(super) fn boot_has_work(host: &Host, surface: &dyn Surface, starting: bool) -> bool {
-    if host.macos {
-        return false;
+/// Starts the host at boot on Linux, where the first start recorded the owner-only directory. The
+/// pair of the boot start and lingering is judged as one at this step, before either changes: where
+/// the record holds a half whose work is absent now, the person turned it off and both stay as they
+/// are; a half that failed before and was never recorded is completed. Lingering follows this
+/// step's result in this run.
+pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
     }
-    if matches!(host.environment, Environment::Absent) {
-        return starting && !host.machine.desktop;
-    }
-    let Some(boot) = read_boot(surface) else {
-        return false;
+    let boot = match read_boot(surface) {
+        Ok(boot) => boot,
+        Err(why) => return unread_because(&Call::StartupShow, &why, surface),
     };
-    if !boot.manager {
-        return false;
-    }
-    if boot.chosen && boot.enabled {
-        return !linger_on(surface);
-    }
-    boot.keys.as_deref() == Some("directory")
-}
-
-/// Whether the person turned off what an earlier run did for the boot pair: the record holds the
-/// boot start and it does not stand now, or the record holds lingering and it is off now. A half
-/// whose work an earlier run did not do is not turned off, and a pair that the record does not hold
-/// is taken again. Nothing is read where no identity is recorded: the record of an earlier run says
-/// nothing of the host that stands now.
-pub(super) fn boot_pair_turned_off(host: &Host, surface: &dyn Surface, record: &Record) -> bool {
-    if matches!(host.environment, Environment::Absent) {
-        return false;
-    }
-    (record.holds(Step::Boot)
-        && !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled))
-        || (record.holds(Step::Linger) && !linger_on(surface))
-}
-
-/// Starts the host at boot on Linux, where the first start recorded the owner-only directory.
-pub(super) fn boot_start(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
-    if host.macos {
-        return Outcome::NotNeeded;
-    }
-    let Some(boot) = read_boot(surface) else {
-        return Outcome::Pending(Shown::said(
-            "the host's start could not be read; run `kr host startup` to see it, then `kr setup` again",
-        ));
-    };
-    if boot.chosen && boot.enabled {
-        return Outcome::AlreadyDone;
-    }
     // Where no user service manager answers (a container, or a system without systemd) there is no
-    // boot start to make: it is a unit of that manager. Where the record has the choice and the
-    // manager does not say that the unit is enabled, an enable failed or was ended, and it is made
-    // again.
+    // boot start to make: it is a unit of that manager.
     if !boot.manager {
         return Outcome::NotNeeded;
+    }
+    // The record is history, and the read of this step is the evidence.
+    if at.before.holds(Step::Boot) && !boot.stands() {
+        return left_off(Call::StartupBoot.retry());
+    }
+    if at.before.holds(Step::Linger) && matches!(linger_read(surface), Ok(Lingering::Off)) {
+        return left_off(Call::LingerEnable.retry());
+    }
+    if boot.stands() {
+        // A unit that is enabled and cannot open the keys is not a boot start that works: no install
+        // runs that cannot cure it.
+        if boot.keys_moved {
+            return Outcome::Pending(shown!(
+                "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
+                "kr host startup --set service"
+            ));
+        }
+        return Outcome::AlreadyDone;
     }
     match boot.keys.as_deref() {
-        Some("directory") => {}
+        Some("directory") => act(surface, &Call::StartupBoot, go),
         // A keyring opens only while the person is signed in, so the host cannot start at boot.
-        Some("keyring") => return Outcome::NotNeeded,
-        Some("not_chosen") => {
-            return Outcome::Pending(Shown::said(
-                "the host's first start left no record of where it keeps its keys; start the \
-                 host (`kr host restart`), then run `kr setup` again",
-            ));
-        }
-        _ => {
-            return Outcome::Pending(Shown::said(
-                "the record of where the host keeps its keys could not be read, so no boot start \
-                 is offered; `kr host startup` shows what is wrong",
-            ));
-        }
+        Some("keyring") => Outcome::NotNeeded,
+        Some("not_chosen") => Outcome::Pending(Shown::said(
+            "the host's first start left no record of where it keeps its keys; start the host \
+             (`kr host restart`), then run `kr setup` again",
+        )),
+        _ => unread(&Call::StartupShow),
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::StartupBoot.retry());
-    };
-    act(surface, &Call::StartupBoot, go)
 }
 
-/// Turns lingering on after a boot start, where it is off.
-pub(super) fn lingering(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
-    // Lingering matters only with the boot start, which has to be chosen and enabled.
-    if host.macos || !read_boot(surface).is_some_and(|boot| boot.chosen && boot.enabled) {
-        return Outcome::NotNeeded;
+/// Turns lingering on after a boot start, where it is off. It follows what the boot step came to in
+/// this run: a pair that was left off stays off, and a boot start that does not stand needs no
+/// lingering.
+pub(super) fn lingering(at: &Setting<'_>, go: Go) -> Outcome {
+    let (host, surface) = (at.host, at.surface);
+    let boot = at
+        .results
+        .iter()
+        .find(|(step, _)| *step == Step::Boot)
+        .map(|(_, outcome)| outcome);
+    match boot {
+        Some(outcome) if outcome.holds() => {}
+        Some(Outcome::LeftOff(words)) => return Outcome::LeftOff(words.clone()),
+        _ => return Outcome::NotNeeded,
     }
-    if linger_on(surface) {
-        return Outcome::AlreadyDone;
+    match linger_read(surface) {
+        Ok(Lingering::On) => return Outcome::AlreadyDone,
+        Ok(Lingering::Off) => {}
+        Err(why) => return unread_because(&Call::LingerStatus, &why, surface),
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::LingerEnable.retry());
-    };
     let uid = host.machine.uid;
     // The command names the end that it reached, and setup says one sentence for each. A document
     // that cannot be read is an end of its own: it is never taken for success, and never for the
@@ -296,84 +376,55 @@ fn enable_end(ran: &Ran) -> Option<End> {
     (went_well == ran.ok).then_some(end)
 }
 
-/// Whether the host's configuration declares a power setting, as `host power` says, a declared
-/// `off` included: nothing where no daemon answers, the answer is not the document, or the
-/// configuration could not be read. An unread configuration is not the default, and setup leaves
-/// the setting as it is.
-fn power_declared(ran: &Ran) -> Option<bool> {
+/// What the host's configuration says of the power setting.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Power {
+    /// No value is declared: the default stands.
+    Unset,
+    /// A value is declared, `off` included, and this is the setting.
+    Declared(String),
+}
+
+/// What `host power` says, where it says it: nothing where no daemon answers, the answer is not the
+/// document, or the configuration could not be read. An unread configuration is not the default,
+/// and setup leaves the setting as it is.
+fn power_read(ran: &Ran) -> Option<Power> {
     if !ran.ok {
         return None;
     }
-    serde_json::from_slice::<PowerDocument>(&ran.output)
-        .ok()?
-        .setting_declared
-}
-
-/// Whether staying awake has work here: a computer with a battery whose power setting is not chosen
-/// yet. The setting is the daemon's to read and to change. Where the daemon answers (`daemon`) the
-/// setting is read; where none answers, the step has work only where this run starts the daemon
-/// (`starting`), and it reads again then. A run that starts no daemon cannot keep the computer
-/// awake, so it has no line for it. An answer that says the configuration could not be read is no
-/// work: the run takes no step for it, and the step says that it could not read the setting and
-/// changes nothing.
-pub(super) fn keep_awake_has_work(
-    host: &Host,
-    surface: &dyn Surface,
-    daemon: bool,
-    starting: bool,
-) -> bool {
-    host.machine.battery
-        && if daemon {
-            power_work_in(&surface.invoke(&Call::PowerShow))
-        } else {
-            starting
-        }
-}
-
-/// Whether what `host power` said leaves the setting to be made: a read that failed does, and an
-/// answer does only where it says that no value is declared.
-fn power_work_in(ran: &Ran) -> bool {
-    !ran.ok || power_declared(ran) == Some(false)
-}
-
-/// Keeps a computer with a battery awake on mains power, after the daemon runs. Where no identity is
-/// recorded (`no_identity`: nothing has started, here or in this run) nothing is read, since the read
-/// would make the identity.
-pub(super) fn keep_awake(
-    host: &Host,
-    surface: &dyn Surface,
-    no_identity: bool,
-    go: Option<Go>,
-) -> Outcome {
-    if !host.machine.battery {
-        return Outcome::NotNeeded;
+    let document = serde_json::from_slice::<PowerDocument>(&ran.output).ok()?;
+    if document.setting_declared? {
+        Some(Power::Declared(document.power?.setting))
+    } else {
+        Some(Power::Unset)
     }
-    if no_identity {
-        return Outcome::Pending(shown!(
-            "the host has not started, so the power setting was not read; run `{}` when it runs",
-            Call::PowerMains.retry()
-        ));
+}
+
+/// Whether the host's configuration declares a power setting, as `host power` says, a declared
+/// `off` included.
+#[cfg(test)]
+fn power_declared(ran: &Ran) -> Option<bool> {
+    power_read(ran).map(|power| matches!(power, Power::Declared(_)))
+}
+
+/// Keeps a computer awake on mains power, after the host runs, on every computer whose power setting
+/// is not declared. A value that the person declared stays, and is neither done nor not done. Where
+/// the host has not started nothing is read, since the read would make the identity.
+pub(super) fn keep_awake(at: &Setting<'_>, go: Go) -> Outcome {
+    let surface = at.surface;
+    if let Some(outcome) = without_the_host(at) {
+        return outcome;
     }
     let ran = surface.invoke(&Call::PowerShow);
-    if !ran.ok {
-        return Outcome::Pending(Shown::said(
-            "the host's daemon did not answer; run `kr host power --set mains_only` when it runs",
-        ));
-    }
-    match power_declared(&ran) {
-        // A value that the person set stays, `off` too.
-        Some(true) => Outcome::AlreadyDone,
-        // Setup keeps the computer awake on mains power only; the battery choice is the person's
-        // own.
-        Some(false) => match go {
-            Some(go) => act(surface, &Call::PowerMains, go),
-            None => not_in_the_course(Call::PowerMains.retry()),
-        },
+    match power_read(&ran) {
         // The configuration could not be read: it may declare a value, so nothing is chosen over it.
-        None => Outcome::Pending(shown!(
-            "could not read the power setting, so it was left as it is; run `{}` when you can",
-            Call::PowerShow.retry()
-        )),
+        None => unread_because(&Call::PowerShow, &Unread::of(&ran), surface),
+        Some(Power::Declared(setting)) if setting == "mains_only" => Outcome::AlreadyDone,
+        // A value that the person set stays, `off` too: setup keeps the computer awake on mains
+        // power only where nothing is chosen, and the battery choice is the person's own.
+        Some(Power::Declared(_)) => Outcome::Kept,
+        Some(Power::Unset) if at.before.holds(Step::Power) => left_off(Call::PowerMains.retry()),
+        Some(Power::Unset) => act(surface, &Call::PowerMains, go),
     }
 }
 
@@ -448,28 +499,5 @@ mod tests {
         let document: serde_json::Value = serde_json::from_slice(&ran.output).expect("JSON");
         assert!(document["setting_declared"].is_null(), "{document}");
         assert_eq!(power_declared(&ran), None);
-    }
-
-    #[test]
-    fn a_failed_read_and_a_setting_never_chosen_are_work_and_no_other_state_is() {
-        assert!(power_work_in(&Ran::default()), "the daemon did not answer");
-        let states: [(&str, configuration::Loaded, bool); 5] = [
-            ("never chosen", configuration::load(None), true),
-            ("chosen off", document_with("off"), false),
-            ("chosen mains_only", document_with("mains_only"), false),
-            (
-                "unreadable",
-                configuration::unreadable(Sentence::new().stated("no access")),
-                false,
-            ),
-            (
-                "not valid",
-                configuration::load(Some(b"this is not a document")),
-                false,
-            ),
-        ];
-        for (name, loaded, work) in states {
-            assert_eq!(power_work_in(&written(&loaded)), work, "{name}");
-        }
     }
 }

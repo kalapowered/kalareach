@@ -11,7 +11,7 @@ use kr_client::shown::Shown;
 
 use super::course::Go;
 use super::plan::Outcome;
-use super::steps::{Call, Environment, Host, Surface, not_in_the_course, run_action};
+use super::steps::{Call, Environment, Host, Surface, run_action};
 
 /// What setup reads of the machine and the way the person is connected to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +116,16 @@ fn pmset_batt() -> Option<String> {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Ok(None) | Err(_) => {
-                // This process's own child, not collected yet.
+                // This process's own child, not collected yet. It is ended and then looked at for
+                // a short time more, never waited for without an end: a probe that does not end is
+                // left, and the computer is taken to have no battery.
                 let _ = child.kill();
-                let _ = child.wait();
+                let ended = Instant::now() + Duration::from_secs(1);
+                while child.try_wait().is_ok_and(|status| status.is_none())
+                    && Instant::now() < ended
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
                 return None;
             }
         }
@@ -135,13 +142,12 @@ pub(super) fn daemon_answers(host: &Host, surface: &dyn Surface) -> bool {
 }
 
 /// Starts the host's daemon with no session, where none answers yet.
-pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Option<Go>) -> Outcome {
+pub(super) fn start_daemon(host: &Host, surface: &dyn Surface, go: Go) -> Outcome {
     if daemon_answers(host, surface) {
         return Outcome::AlreadyDone;
     }
-    let Some(go) = go else {
-        return not_in_the_course(Call::Restart.retry());
-    };
+    // A host that does not answer is the state that this step acts on: it starts the host, and its
+    // own result says what happened.
     if host.macos && host.machine.remote {
         surface.say(&Shown::said(
             "You are connected over SSH. On a Mac the host's keys are in the login keychain, \
