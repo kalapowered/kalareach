@@ -4,15 +4,18 @@
  *
  * Each start is the row's own control, with its words and its size (`launch-chips.ts`), and its press is
  * guarded by the row's own guard (`useStartPress`): the settle time, the run of dimmed intervals, the
- * command and the prompt's identity at the release. A press does not start anything here: it arms that
- * offer, and the terminal makes the launch (`useAgentStart`). The starts are dimmed while a launch of this
- * screen is pending, since the row and the palette share one flight.
+ * command and the prompt's identity at the release. The guard has a limit: an editor that is not verified
+ * gives no identity, so the two identities that it compares are empty and a re-read that keeps the editor
+ * unverified passes it; the launch quotes the terminal view's own reading, so that affects no launch. A
+ * press does not start anything here: it arms that offer, and the terminal makes the launch
+ * (`useAgentStart`). The starts are dimmed while a launch of this screen is pending, with the surface's
+ * words for it, since the row and the palette share one flight.
  */
 
 import { useId, useMemo, type ReactNode } from 'react'
 
 import { Button, CommitButton } from '../../components/ui'
-import type { LaunchOffer } from '../../model/launch'
+import { UNVERIFIED_WORDS, type LaunchOffer } from '../../model/launch'
 import { CHIPS_NAME, chipName, type ChipsDrawing } from './launch-chips'
 import { IN_TERMINAL_WORDS, NO_OFFER_WORDS, type PaletteState } from './palette-rules'
 import { useStartPress, type RowStands } from './useStartPress'
@@ -63,6 +66,10 @@ export function Palette({
   const guard = useStartPress({ stands, live: lit, controlNumber: null, drawing, offers })
   const reasonId = useId()
   const size = Math.max(LEAST_TARGET, target)
+  // The starts' words: the reason that none is lit, or, where the reading lights them and a launch of this screen
+  // is pending, the surface's own sentence for a launch in progress.
+  const words =
+    state.kind !== 'starts' ? null : (state.words ?? (state.lit && flying ? UNVERIFIED_WORDS.launch_in_progress : null))
   switch (state.kind) {
     case 'none':
     case 'waiting':
@@ -105,7 +112,7 @@ export function Palette({
                 data-offer={offer.plugin_id}
                 disabled={!lit}
                 guard={guard}
-                aria-describedby={!lit && state.words !== null ? reasonId : undefined}
+                aria-describedby={!lit && words !== null ? reasonId : undefined}
                 style={{ minBlockSize: size }}
                 onCommit={() => {
                   onStart(offer)
@@ -115,9 +122,9 @@ export function Palette({
               </CommitButton>
             ))}
           </div>
-          {state.words === null ? null : (
+          {words === null ? null : (
             <p className="m-caption" data-testid="palette-reason" id={reasonId}>
-              {state.words}
+              {words}
             </p>
           )}
           {state.act ? (

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
-import { SURFACE_WORDS, type LaunchOffer } from '../../src/model/launch'
+import { SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffer } from '../../src/model/launch'
 import { chipName } from '../../src/mobile/session/launch-chips'
 import { Palette } from '../../src/mobile/session/Palette'
 import type { PaletteState } from '../../src/mobile/session/palette-rules'
@@ -168,6 +168,35 @@ describe('the palette of starts', () => {
     expect(reason.id).not.toBe('')
     expect(first.getAttribute('aria-describedby')).toBe(reason.id)
     expect(first.hasAttribute('aria-busy')).toBe(false)
+  })
+
+  it('says_the_surfaces_words_for_a_launch_in_progress_while_one_is_pending_and_links_each_start_to_them', () => {
+    draw(STARTS, null, true)
+    const reason = screen.getByTestId('palette-reason')
+    expect(reason.textContent).toBe(UNVERIFIED_WORDS.launch_in_progress)
+    expect(reason.id).not.toBe('')
+    for (const offer of OFFERS) {
+      const start = screen.getByRole('button', { name: chipName(offer) })
+      expect((start as HTMLButtonElement).disabled).toBe(true)
+      expect(start.getAttribute('aria-describedby')).toBe(reason.id)
+      expect(start.hasAttribute('aria-busy')).toBe(false)
+    }
+  })
+
+  it('keeps_the_reason_of_an_unlit_reading_while_a_launch_is_pending', () => {
+    draw(starts(false, SURFACE_WORDS.heldElsewhere), null, true)
+    expect(screen.getByTestId('palette-reason').textContent).toBe(SURFACE_WORDS.heldElsewhere)
+  })
+
+  it('dims_the_starts_with_no_words_and_no_busy_mark_while_an_offer_is_armed', () => {
+    draw(STARTS, FIRST.plugin_id)
+    expect(screen.queryByTestId('palette-reason')).toBeNull()
+    for (const offer of OFFERS) {
+      const start = screen.getByRole('button', { name: chipName(offer) })
+      expect((start as HTMLButtonElement).disabled).toBe(true)
+      expect(start.hasAttribute('aria-describedby')).toBe(false)
+      expect(start.hasAttribute('aria-busy')).toBe(false)
+    }
   })
 
   it('takes_a_press_again_when_the_palette_is_lit_after_being_dimmed_and_has_stood_the_settle_time', () => {
