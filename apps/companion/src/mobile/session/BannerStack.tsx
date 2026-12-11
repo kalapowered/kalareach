@@ -1,13 +1,17 @@
 /**
  * The notices above a session.
  *
- * The notice that the phone is out of contact stands first and whole, outside the fold: it is never
- * behind the control that shows the rest. Under it, at most one notice shows at a time and in one
- * line; a tap on the control beside it shows the rest, each in full.
+ * Closed, the stack is one row: the title of the first notice on one line, cut with an ellipsis where it
+ * does not fit, and beside it the control that opens the stack. The first notice is the notice of lost
+ * contact where one stands, else the first of the list; it is never behind the control. Nothing
+ * else is drawn: no detail, no action of the notice, no second notice. The control shows wherever the row
+ * hides something (another notice, or the first notice's own detail or action); a single notice that is
+ * only a title has none. Open, every notice is whole (title, detail, its own action), then the control
+ * that closes it; the open form scrolls inside its share.
  *
  * Each child is a notice of its own, or a region that is empty until it has something to say. A
  * notice that is not shown is out of sight and not removed. The stack keeps one live region, in the
- * page whatever it shows, that says each notice once as it arrives, the ones the fold hides too, and
+ * page whatever it shows, that says each notice once as it arrives, the ones the closed row hides too, and
  * its actions are there as soon as the stack is opened.
  *
  * The stack stands in the session's flow above the body, and the layout gives it its share (mobile.css):
@@ -36,6 +40,16 @@ function hasSomething(element: Element): boolean {
   return (element.textContent ?? '').trim().length > 0 || element.querySelector('button') !== null
 }
 
+/** Whether a notice has more than its title to show: a detail, or an action of its own. */
+function hasMore(notice: Element): boolean {
+  const banner = notice.closest('.banner') ?? notice.querySelector('.banner')
+  if (banner === null) return false
+  if (banner.querySelector('button, a[href]') !== null) return true
+  const words = banner.querySelector(':scope > .spacer')
+  const title = words?.querySelector('strong')?.textContent ?? ''
+  return (words?.textContent ?? '').replace(title, '').trim().length > 0
+}
+
 export function BannerStack({
   lead,
   children
@@ -48,7 +62,10 @@ export function BannerStack({
   const notices = useRef<HTMLDivElement | null>(null)
   const list = useRef<HTMLDivElement | null>(null)
   const settle = useRef<(() => void) | null>(null)
+  // The notices of the list that have something to show.
   const [count, setCount] = useState(0)
+  // What the control shows: null for no control, 0 for the details of the one notice, else the notices behind the row.
+  const [behind, setBehind] = useState<number | null>(null)
   const [open, setOpen] = useState(false)
   const standing = lead !== undefined && lead !== null && lead !== false
 
@@ -69,10 +86,10 @@ export function BannerStack({
       const height = drawn ? outer.getBoundingClientRect().height : 0
       const room = drawn && height >= TOLERANCE
       inner.toggleAttribute('inert', drawn && !room)
-      const range = room ? outer.scrollHeight - outer.clientHeight : 0
+      const range = room && outer.hasAttribute('data-open') ? outer.scrollHeight - outer.clientHeight : 0
       const region = range > TOLERANCE
-      // A box that scrolls is reached by the keyboard and has a name; a box that holds all its notices is neither,
-      // and a box that has no height is not a place for the focus.
+      // The open form that scrolls is reached by the keyboard and has a name; the closed row never scrolls, a box
+      // that holds all its notices is neither, and a box that has no height is not a place for the focus.
       if (region) {
         outer.setAttribute('role', 'region')
         outer.setAttribute('aria-label', 'Notices')
@@ -90,13 +107,26 @@ export function BannerStack({
     }
     settle.current = settleBox
     const mark = () => {
-      let found = 0
+      // The first notice is the notice of lost contact where one stands, else the first of the list that has
+      // something to show; every other notice is behind the control.
+      const standingLead = outer.querySelector('.ms-banners-lead')
+      let first = standingLead !== null && hasSomething(standingLead) ? standingLead : null
+      let found = first === null ? 0 : 1
+      let listed = 0
       for (const child of Array.from(element.children)) {
         const something = hasSomething(child)
-        if (something) found += 1
-        child.toggleAttribute('data-rest', something && found > 1)
+        if (something) {
+          found += 1
+          listed += 1
+          first ??= child
+        }
+        child.toggleAttribute('data-rest', something && child !== first)
       }
-      setCount(found)
+      setCount(listed)
+      const control = found > 1 ? found - 1 : first !== null && hasMore(first) ? 0 : null
+      setBehind(control)
+      // A stack that has no control cannot be closed by a person, so it is not left open.
+      if (control === null) setOpen(false)
       const now = [
         outer.querySelector('.ms-banners-lead')?.textContent ?? '',
         ...Array.from(element.children).map((child) => child.textContent ?? '')
@@ -130,7 +160,7 @@ export function BannerStack({
     settle.current?.()
   }, [open])
 
-  const words = open ? 'Less' : count > 1 ? `${count - 1} more` : 'Details'
+  const words = open ? 'Less' : behind === null || behind === 0 ? 'Details' : `${behind} more`
   return (
     <div
       className="ms-banners"
@@ -146,7 +176,7 @@ export function BannerStack({
           <div className="ms-banners-list" ref={list}>
             {children}
           </div>
-          {count > 0 ? (
+          {behind !== null ? (
             <button
               type="button"
               className="ms-banners-toggle"

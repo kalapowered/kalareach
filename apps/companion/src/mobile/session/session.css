@@ -8,10 +8,12 @@
 /* ---- The notices ----------------------------------------------------------------------------- */
 
 /*
- * The notice of lost contact stands first, across the whole stack and in full, outside the fold.
- * Under it at most one notice shows, in one line; the control beside it shows the rest, each in
- * full. A notice that is not shown is only out of sight: it is still in the page and its words were
- * announced. The stack marks each notice after the first that has something to show.
+ * Closed, the stack is one row: the first notice's title on one line, cut with an ellipsis where it does not fit,
+ * in the tone of that notice, and at the trailing end the control that opens the stack. The first notice is the
+ * notice of lost contact where one stands, else the list's first. The row is one target tall at least and as tall
+ * as its one line, and it never scrolls. Open, every notice is whole, then the control that closes the stack. A
+ * notice that is not shown is only out of sight: it is still in the page and its words were announced. The stack
+ * marks each notice after the first that has something to show.
  */
 .ms-banners {
   position: relative;
@@ -120,13 +122,13 @@
   min-inline-size: 0;
 }
 
-.ms-banners[data-listed] .ms-banners-lead {
+.ms-banners[data-open][data-listed] .ms-banners-lead {
   margin-block-end: var(--gap-1);
 }
 
 /*
- * The list takes the line, and the control that shows the rest stands at its end while the list keeps
- * ten rems of room (its basis: a measure that follows the text size). Where the text is too large for
+ * The open form: the list takes the line, and the control that closes the stack stands at its end while the list
+ * keeps ten rems of room (its basis: a measure that follows the text size). Where the text is too large for
  * that, the control goes under the list, at the line's end, and the list keeps the whole width: a
  * column beside the control would leave a notice less room than a control in it needs for its word.
  */
@@ -138,35 +140,67 @@
   min-inline-size: 0;
 }
 
+/*
+ * The closed row: the first notice and the control in one line that does not wrap, the notice taking the room
+ * that the control leaves. The closed row never scrolls. A notice behind the control is out of sight, and where
+ * the notice of lost contact is the first the list is out of the row altogether.
+ */
+.ms-banners:not([data-open]) {
+  overflow-y: hidden;
+}
+
+.ms-banners:not([data-open]) .ms-banners-notices {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.ms-banners:not([data-open]) :is(.ms-banners-lead, .ms-banners-list) {
+  flex: 1 1 0;
+}
+
+.ms-banners:not([data-open]) .ms-banners-lead ~ .ms-banners-list,
 .ms-banners:not([data-open]) .ms-banners-list > [data-rest] {
   display: none;
 }
 
 /*
- * In one line the words keep five rems at least, and a control in the notice goes to a line of its own
- * under them where it does not fit beside them: the words give way, and the control keeps its word.
+ * The first notice in the closed row keeps its tone and shows its title alone: nothing of the notice's detail or of
+ * its action is drawn (a control is not in the page's flow where it is not drawn, so it has no tab stop either), and
+ * the row is a target tall at least and as tall as its line of words.
  */
-.ms-banners:not([data-open]) .ms-banners-list .banner > .spacer {
-  flex: 1 1 5rem;
+.ms-banners:not([data-open]) .banner {
+  flex-wrap: nowrap;
+  align-items: center;
+  min-block-size: var(--target);
+  padding-block: var(--gap-1);
+}
+
+.ms-banners:not([data-open]) .banner > :not(.spacer) {
+  display: none;
+}
+
+/* The words are held to one line, so the detail that follows the title is cut off under it. */
+.ms-banners:not([data-open]) .banner > .spacer {
+  flex: 1 1 0;
   min-inline-size: 0;
+  max-block-size: 1lh;
+  overflow: hidden;
+}
+
+/* The title is a box of its own, so it ends at the line's end with an ellipsis and not at the end of its words. */
+.ms-banners:not([data-open]) .banner > .spacer > strong {
+  display: block;
+  margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* The title is its own box inside the line, so it ends at the line's end and not at the end of its words. */
-.ms-banners:not([data-open]) .ms-banners-list .banner > .spacer > strong {
-  display: inline-block;
-  max-inline-size: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  vertical-align: bottom;
 }
 
 .ms-banners-toggle {
   flex: 0 0 auto;
   margin-inline-start: auto;
   min-block-size: var(--target);
+  min-inline-size: var(--target);
   padding-inline: var(--gap-2);
   border: 0;
   background: transparent;
