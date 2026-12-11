@@ -369,7 +369,7 @@ for (const surface of ['ios', 'android'] as const) {
       }
     })
 
-    // The launch cases: a press on a start of the palette ends in the terminal with one launch requested. A palette that
+    // The launch cases: a press on a start of the palette ends in the terminal with a launch requested. A palette that
     // comes where nothing of it stood takes no press for its settle time, so each case waits that time out once the
     // starts are live.
     test(`launches once from a press on the palette and ends in the terminal, ${size.name}, ${surface}`, async ({ page }) => {
@@ -397,7 +397,7 @@ for (const surface of ['ios', 'android'] as const) {
         .toBe(true)
     })
 
-    test(`launches once from a start pressed from the keyboard, ${size.name}, ${surface}`, async ({ page }) => {
+    test(`launches from a start pressed from the keyboard, ${size.name}, ${surface}`, async ({ page }) => {
       await startSession(page, surface, size, 2)
       const start = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
       await expect(start).toBeEnabled()

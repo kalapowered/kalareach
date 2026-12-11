@@ -151,7 +151,8 @@ export interface TerminalViewing {
   /**
    * The promise of the newest close of a view of this hook, which settles when that close ends or fails, and a
    * settled one where no view was closed. The view's link may hold the session's input until its close ends, so a
-   * read of the launch surface on another link waits for it to know who holds the input.
+   * read of the launch surface on another link waits for it, for one cadence at most: the computer can still name
+   * the closed view as the holder for a short time.
    */
   readonly closed: () => Promise<void>
 }

@@ -1258,5 +1258,20 @@ mod tests {
         assert!(lease.request(3, true));
         assert_eq!(lease.owed(), Some(Owed::Acquire));
         assert_eq!(lease.expected_epoch(), None, "an immediate takeover");
+
+        // The same where the person's own immediate take came first: the read that shows a holder answers
+        // after it, and the take still goes.
+        let mut lease = Lease::default();
+        assert!(lease.request_if_free(1));
+        lease.owed();
+        lease.sent(Owed::ReadLease, RequestId::new(10));
+        assert!(lease.request(2, true));
+        assert_eq!(lease.owed(), Some(Owed::Acquire));
+        lease.sent(Owed::Acquire, RequestId::new(11));
+        assert!(!lease.answered(RequestId::new(10), snapshot(7, true)));
+        assert_eq!(lease.control().ended, None);
+        assert_eq!(lease.control().state, ControlState::Taking);
+        assert!(lease.answered(RequestId::new(11), acquired(8)));
+        assert_eq!(lease.control().state, ControlState::Controlling);
     }
 }

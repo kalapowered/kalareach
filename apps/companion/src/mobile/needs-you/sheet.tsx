@@ -443,8 +443,8 @@ export function AnswerSheet({
             disabled={facts === null}
             onClick={() => {
               onClose()
-              // The request is answered in the terminal, so where no conversation of the session was read the
-              // footer asks for the terminal; where one was, the session opens as every session does, on the
+              // The request is answered in the terminal, so where the session has no agent bound the footer asks
+              // for the terminal; where one is bound, the session opens as every session does, on the
               // conversation, which holds the way to the terminal.
               if (onOpenTerminal !== undefined && sessions.get(sessionId).agent.binding === null) {
                 onOpenTerminal(sessionId)

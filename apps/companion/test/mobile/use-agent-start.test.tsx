@@ -501,7 +501,7 @@ describe('the take is only where the lease was read free', () => {
     expect(view.calls.takeControl).toHaveBeenLastCalledWith(true)
   })
 
-  it('ends_the_start_with_no_launch_and_no_second_take_where_the_take_fails_on_its_condition', () => {
+  it('ends_the_start_with_no_launch_and_no_second_take_where_the_view_reports_the_take_refused_on_its_condition', () => {
     const view = screen()
     view.press()
     view.set({ pane: 'terminal', control: WATCHING })

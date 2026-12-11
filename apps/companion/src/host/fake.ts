@@ -4761,6 +4761,7 @@ export function fakeHost(
         created.length,
         stockShell
       )
+      // The listing says that an agent is busy; the session's worker holds none.
       created.push({ ...summary, application: 'Claude Code', application_state: 'agent_busy' })
       records.startShell(summary.session_id)
       return summary.session_id
@@ -5745,8 +5746,9 @@ function fakeTerminalView(
   let acquiring = false
   let endedWhy: string | null = null
   // The session's input lease as the host shows it to this view: whether another connection holds it, and
-  // its epoch, which every change of holder moves. A take that is only where the lease is free reads both
-  // when it is made and quotes the epoch it read, as native code does on the view's own link.
+  // its epoch. A change of holder that a test makes and a granted take move the epoch; a release, a loss and a
+  // close do not, so this is a limited model of the conditional take. A take that is only where the lease is
+  // free reads both when it is made and quotes the epoch it read, as native code does on the view's own link.
   let otherHolds = false
   let leaseEpoch = 1
   let quoted: number | null = null

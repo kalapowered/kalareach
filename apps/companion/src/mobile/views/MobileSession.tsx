@@ -283,7 +283,7 @@ export function MobileSession({
   // Whether the host serves this session's conversation, read while the screen is open. The view is
   // the person's press, else the route, else the conversation (`view.ts`): nothing the host says moves
   // it. What the conversation shows waits for this to settle: the opening, the host's answer, and the
-  // agent's first read of this visit (or the failure of either), inside one bound.
+  // agent's first read under this opening (or the failure of either), inside one bound.
   const bound = session.agent.binding !== null
   const served = useServed(
     sessionId,
@@ -1091,7 +1091,7 @@ export function MobileSession({
   // What a read answers belongs to the function that made it: `visit.number` makes a new function for each visit and
   // each return of contact, so no start is lit before that read's own answer has arrived. A read first waits for the
   // close of the terminal view, whose link may still hold the input: for one cadence of the palette's reading at most,
-  // and for each close once.
+  // and for each close once. The computer can still name the closed view as the holder for a short time.
   const [waitForClose] = useState(closeWaiter)
   const paletteRead = useMemo(
     () => async () => {

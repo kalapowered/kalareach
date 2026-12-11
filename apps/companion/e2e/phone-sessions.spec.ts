@@ -393,7 +393,7 @@ test('reaches the way into the output under the sentence of a share with no live
 })
 
 // A terminal that has ended, at the largest text: its words and the two ways on take more than the room above the
-// foot, and the last screen keeps its floor under them, so the ways on are reached by scrolling the view.
+// foot, so the ways on are reached by scrolling the view, with at least four rows of the last screen below.
 test('reaches both ways on under the words of an ended terminal at the largest text, by a scroll, with its last screen below', async ({
   page
 }) => {

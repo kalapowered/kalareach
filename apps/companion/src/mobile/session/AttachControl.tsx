@@ -8,8 +8,8 @@
  * returns with a file (the caller closes it); a pick that is cancelled leaves it open, and so does a
  * camera that was refused, whose notice is drawn inside it. Only a press on this control opens it.
  *
- * The control is not re-made when another session is shown, so the picker and its file fields stay in
- * the page while the system's picker is open. What it holds is the session that its sheet was opened for:
+ * The control is not re-made when another session is shown, and the file fields go with the sheet. What
+ * it holds is the session that its sheet was opened for:
  * the sheet is shut in the drawing that shows another session, and the focus does not go back to the
  * control that opened it, since that control now belongs to the next session. The session that asked is
  * known to whoever takes a file that returns, so that a file never goes to another session's draft.

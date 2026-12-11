@@ -4,8 +4,8 @@
  * A session opens on the conversation with the switch drawn. Each start is the row's own control. A press of a
  * start ends in the terminal with one take of control and one launch request for that start. Where no start can be
  * made, the surface's own reason says why, with the switch's `Terminal` where the person can cure it there; a host
- * that offers no agent says the one line. Every scene runs on the phone's two sizes at the ordinary text size and
- * at the largest, and keeps a picture of the palette in its state.
+ * that offers no agent says the one line. Each scene runs on the phone's two sizes at the ordinary text size and
+ * at the largest and keeps a picture of the palette in its state, except the scroll scenes, which run at one size.
  */
 
 import { expect, test, type Locator, type Page } from './page-errors'

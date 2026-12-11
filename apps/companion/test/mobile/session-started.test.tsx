@@ -5,9 +5,9 @@
  * runs the conversation holds the palette of starts, and a press of one is the one act that brings the
  * terminal: it arms that offer and shows the terminal; the terminal view reads the launch surface on its
  * own link, takes control only where that read says that nobody holds the input, and makes ONE launch on
- * that link. Every case opens the shell session of the stand-in, which runs no agent, and counts the takes
- * that the stand-in's views were asked for: a take that should not happen would end the control that
- * another holder has.
+ * that link. Every case opens the working session of the stand-in, which has no agent bound (its listing says
+ * that an agent is busy), and counts the takes that the stand-in's views were asked for: a take that should
+ * not happen would end the control that another holder has.
  */
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -108,7 +108,7 @@ function PassingCard(): ReactNode {
   return <Toast message={toast} onDismiss={dismissToast} leaves />
 }
 
-/** A shell session of the stand-in that runs no agent, and the screen on it. Answers the session's id. */
+/** The working session of the stand-in, which has no agent bound, and the screen on it. Answers the session's id. */
 function openShellSession(port: HostPort, controls: FakeHostControls): string {
   const sessionId = controls.addWorkingSession()
   render(
@@ -323,7 +323,7 @@ describe('the conversation of a session with no agent', () => {
     expect(controls.launches).toHaveLength(0)
   })
 
-  it('draws_no_palette_before_the_agents_read_of_the_visit_has_settled_also_where_the_conversation_is_served', async () => {
+  it('draws_no_palette_before_the_agents_read_under_the_opening_has_settled_also_where_the_conversation_is_served', async () => {
     const { port, controls } = fakeHost()
     const sessionId = controls.addWorkingSession()
     controls.records.setConversation(sessionId, 'served')
@@ -533,7 +533,7 @@ describe('the conversation of a session with no agent', () => {
     expect(document.activeElement).toBe(chat)
   })
 
-  it('opens_no_read_of_the_palette_while_the_terminal_views_close_is_held_and_draws_no_holder', async () => {
+  it('opens_no_read_of_the_palette_within_one_cadence_while_the_terminal_views_close_is_held_and_draws_no_holder', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const { held, palette, release } = withHeldClose(port)
@@ -611,7 +611,7 @@ describe('the conversation of a session with no agent', () => {
     release()
   })
 
-  it('reads_the_palette_at_once_where_no_view_stood_before_the_visit', async () => {
+  it('reads_the_palette_where_no_view_stood_before_the_visit', async () => {
     const { port, controls } = fakeHost()
     const { held, palette } = withHeldClose(port)
     openShellSession(held, controls)
