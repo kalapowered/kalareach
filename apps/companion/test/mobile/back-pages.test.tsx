@@ -280,6 +280,27 @@ describe('the account’s deletion flow', () => {
     expect(controls.appLeft.count).toBe(0)
   })
 
+  it('closes an unsettled deletion on the Back that comes after the look at it has ended, not before', () => {
+    const { port, controls } = fakeHost()
+    const unsettled = flowAt({ name: 'unsettled' })
+    const looking: DeletionFlow = { ...unsettled, checking: true }
+    const tree = (flow: DeletionFlow): ReactNode => (
+      <BackStackProvider source={port}>
+        <DeleteAccount flow={flow} surface="android" />
+      </BackStackProvider>
+    )
+    const shown = render(tree(looking))
+    // While a look is out the step can be neither closed nor left: this Back changes nothing, and is spent.
+    pressBack(controls)
+    expect(unsettled.spies.giveUp).not.toHaveBeenCalled()
+    expect(controls.appLeft.count).toBe(0)
+    // The look ends: the step is another screen, so the next Back is for it and not passed on.
+    shown.rerender(tree(unsettled))
+    pressBack(controls)
+    expect(unsettled.spies.giveUp).toHaveBeenCalledTimes(1)
+    expect(controls.appLeft.count).toBe(0)
+  })
+
   it('goes from the organisations back to the code, and the next Back cancels at the code', () => {
     const { port, controls } = fakeHost()
     const acknowledging = flowAt({ name: 'acknowledge', organisations: ORGANISATIONS })
