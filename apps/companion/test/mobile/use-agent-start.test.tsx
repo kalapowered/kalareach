@@ -223,7 +223,49 @@ describe('a start that cannot be made', () => {
   })
 
   it('says_what_unmade_words_say_for_the_newest_reading', () => {
-    expect(unmadeWords(reading('not_at_prompt'), true, true)).toBe(UNVERIFIED_WORDS.not_at_prompt)
+    expect(unmadeWords(reading('not_at_prompt'), true, true, false)).toBe(UNVERIFIED_WORDS.not_at_prompt)
+  })
+
+  it('says_nothing_at_the_deadline_where_this_starts_own_take_is_pending', () => {
+    const view = screen()
+    view.press()
+    // The view's read says that nobody holds the input: the start takes control, and the take is not answered.
+    view.set({ pane: 'terminal', control: WATCHING })
+    expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
+    view.set({ control: TAKING })
+    act(() => {
+      vi.advanceTimersByTime(ARMED_LIFE_MS)
+    })
+    expect(view.calls.say).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('says_nothing_at_the_deadline_where_control_is_already_held_and_the_row_has_not_come', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: CONTROLLING })
+    act(() => {
+      vi.advanceTimersByTime(ARMED_LIFE_MS)
+    })
+    expect(view.calls.say).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('says_the_reason_at_the_next_drawing_where_the_deadline_passed_and_the_timer_has_not_run', () => {
+    const view = screen()
+    view.press()
+    // The clock moves and no timer fires: only a drawing can find the deadline passed.
+    vi.setSystemTime(Date.now() + ARMED_LIFE_MS)
+    view.set({
+      pane: 'terminal',
+      control: TAKING,
+      chips: chipsOf(view.calls.start, false, reading('not_at_prompt'))
+    })
+    expect(view.calls.say).toHaveBeenCalledTimes(1)
+    expect(view.calls.say).toHaveBeenCalledWith(UNVERIFIED_WORDS.not_at_prompt, 'danger')
+    expect(view.hook.result.current.armed).toBeNull()
   })
 
   it('is_spent_where_the_person_goes_back_to_the_conversation', () => {
@@ -289,12 +331,12 @@ describe('a start that cannot be made', () => {
     expect(view.hook.result.current.armed).toBeNull()
   })
 
-  it('says_the_prompt_has_not_been_checked_only_where_no_reading_stands', () => {
-    expect(unmadeWords(null, true, true)).toBe(UNVERIFIED_WORDS.no_fence)
-    expect(unmadeWords(reading('verified_held_here'), true, true)).toBeNull()
+  it('says_the_prompt_has_not_been_checked_where_no_reading_stands_and_nothing_for_a_live_reading', () => {
+    expect(unmadeWords(null, true, true, false)).toBe(UNVERIFIED_WORDS.no_fence)
+    expect(unmadeWords(reading('verified_held_here'), true, true, false)).toBeNull()
   })
 
-  it('stays_armed_where_the_view_has_a_launch_in_flight_and_makes_it_after', () => {
+  it('stays_armed_where_the_rows_start_makes_no_launch_and_makes_it_after', () => {
     const view = screen()
     let free = false
     view.calls.start.mockImplementation(() => free)
@@ -306,6 +348,23 @@ describe('a start that cannot be made', () => {
     view.row(true)
     expect(view.calls.start).toHaveBeenCalledTimes(2)
     expect(view.hook.result.current.armed).toBeNull()
+  })
+
+  it('ends_with_no_words_and_makes_no_launch_where_a_launch_of_the_row_is_pending', () => {
+    const view = screen()
+    view.press()
+    view.set({ pane: 'terminal', control: CONTROLLING })
+    // The person's own launch, made from the row, is in flight: the armed start is spent by it.
+    view.set({ chips: { ...chipsOf(view.calls.start, false, reading('verified_held_here')), flying: true } })
+    expect(view.hook.result.current.armed).toBeNull()
+    expect(view.calls.say).not.toHaveBeenCalled()
+    // A second valid row before the deadline launches nothing more.
+    view.row(true)
+    act(() => {
+      vi.advanceTimersByTime(ARMED_LIFE_MS)
+    })
+    expect(view.calls.start).not.toHaveBeenCalled()
+    expect(view.calls.say).not.toHaveBeenCalled()
   })
 })
 
@@ -335,7 +394,20 @@ describe('the take waits for the terminal view’s own read', () => {
   })
 
   it('says_the_holder_whatever_the_editor_state_is', () => {
-    expect(unmadeWords(reading('launch_in_progress'), true, true)).toBe(SURFACE_WORDS.heldElsewhere)
+    expect(unmadeWords(reading('launch_in_progress'), true, true, false)).toBe(SURFACE_WORDS.heldElsewhere)
+  })
+
+  it('waits_with_no_take_and_no_words_where_the_read_says_the_input_is_held_here_and_control_is_watching', () => {
+    const view = screen()
+    view.press()
+    view.set({
+      pane: 'terminal',
+      control: WATCHING,
+      chips: chipsOf(view.calls.start, false, reading('verified_held_here'))
+    })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.say).not.toHaveBeenCalled()
+    expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
   })
 
   it('ends_the_start_where_the_read_says_the_surface_is_not_served', () => {

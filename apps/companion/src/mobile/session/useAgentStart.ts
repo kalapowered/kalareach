@@ -10,10 +10,11 @@
  * still offers the same agent with the same complete command. The palette's own read (the session link's,
  * made before the press) can be old and decides only whether a start is lit; it never decides a take.
  *
- * The take itself is not conditional on the lease: the one round trip between the terminal view's read
- * and the host's acquire is not closed, since the read carries no epoch for the take to quote. A holder
- * that comes in that interval loses its input to the take, as it does where the person turns the switch
- * on.
+ * The take itself is not conditional on the lease. The interval between the terminal view's read and the
+ * host's acquire is longer than one round trip, the read carries no epoch for the take to quote, and nothing
+ * tells a holder that lost its input. A holder that comes in that interval loses its input to the take, as it
+ * does where the person turns the switch on. A conditional take, made on the view's link with the epoch of
+ * the lease that the read saw (the host's snapshot carries it), is the way to close the interval.
  *
  * No view is kept open under the conversation, and no launch is made that needs no control. The offer is
  * armed for ten seconds; one that cannot be made in that time says the surface's reason, where it has
@@ -112,9 +113,11 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   }, [])
 
   // Says, in the surface's own words, that an armed offer made no launch, where the surface has words for it.
+  // The instruction to take control is left out where this start's own take is pending or control is held.
   const sayUnmade = useCallback(() => {
     const now = latest.current
-    const words = unmadeWords(now.chips.reading, now.canControl, now.connected)
+    const holding = took.current || now.control?.state === 'taking' || now.control?.state === 'controlling'
+    const words = unmadeWords(now.chips.reading, now.canControl, now.connected, holding)
     if (words !== null) say(words, 'danger')
   }, [say])
 
@@ -145,6 +148,9 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // The person's own input comes before the launch and is not to be followed by one they did not press.
       baseline.current ??= inputsSubmitted
       if (inputsSubmitted !== baseline.current) return 'spent'
+      // A launch that the row made while this start waited is the person's own: this start ends with no words and
+      // makes none, so one press gives at most one launch.
+      if (chips.flying) return 'spent'
       if (Date.now() >= armed.deadline) return 'unmade'
       if (!took.current) {
         if (control.state === 'controlling') {
@@ -166,7 +172,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
           return 'wait'
         }
       } else if (control.state === 'watching') {
-        // Control was asked for and is not held: it was refused or it ended, and the view says why.
+        // Control was asked for and is not held: it was refused or it ended, and the view says why where it has a reason.
         return 'spent'
       }
       if (control.state !== 'controlling' || chips.drawing.kind !== 'row' || !chips.lit) return 'wait'

@@ -112,9 +112,27 @@ describe('the palette states of the conversation', () => {
     expect(paletteOf({ ...NO_AGENT, bound: true, served: 'unknown' })).toEqual({ kind: 'none' })
   })
 
-  it('stands_under_an_earlier_conversation_where_the_agent_has_ended', () => {
+  it('draws_lit_starts_for_a_session_whose_agent_has_ended_after_a_served_conversation', () => {
+    // Where the starts stand on the page is the stream's case (`session-pane.test.tsx`); the rule gives the starts.
     const state = paletteOf({ ...NO_AGENT, served: 'served', bound: false })
-    expect(state.kind).toBe('starts')
+    expect(state).toMatchObject({ kind: 'starts', lit: true, words: null, act: false })
+  })
+
+  it('gives_no_share_line_and_no_palette_for_a_bound_agent_whose_conversation_is_served_or_not_yet_known', () => {
+    for (const served of ['served', 'unknown'] as const) {
+      expect(paletteOf({ ...NO_AGENT, bound: true, served, liveScreen: false })).toEqual({ kind: 'none' })
+    }
+    // So the empty conversation of that agent says its own line, which the share line would have hidden.
+    expect(
+      emptyWordsOf({
+        read: true,
+        refused: false,
+        over: false,
+        settled: true,
+        bound: true,
+        palette: paletteOf({ ...NO_AGENT, bound: true, served: 'served', liveScreen: false })
+      })
+    ).toBe(NO_MESSAGES_WORDS)
   })
 })
 
@@ -159,6 +177,19 @@ describe('where a start can be pressed', () => {
       lit: false,
       words: SURFACE_WORDS.notInContact
     })
+  })
+
+  it('says_the_contact_before_the_holder_and_offers_no_terminal_act_out_of_contact', () => {
+    // An old reading that names a holder, or an editor reason with the terminal act, says neither out of contact:
+    // the act could not reach the terminal.
+    for (const old of [reading('verified_held_elsewhere'), reading('not_at_prompt')]) {
+      expect(paletteOf({ ...NO_AGENT, reading: old, connected: false })).toMatchObject({
+        kind: 'starts',
+        lit: false,
+        words: SURFACE_WORDS.notInContact,
+        act: false
+      })
+    }
   })
 })
 
@@ -212,20 +243,34 @@ describe('the surfaces own reason where no start can be made now', () => {
 
 describe('the words for a start that was armed and could not be made', () => {
   it('say_the_surfaces_reason', () => {
-    expect(unmadeWords(reading('not_at_prompt'), true, true)).toBe(UNVERIFIED_WORDS.not_at_prompt)
-    expect(unmadeWords(reading('verified_held_elsewhere'), true, true)).toBe(SURFACE_WORDS.heldElsewhere)
+    expect(unmadeWords(reading('not_at_prompt'), true, true, false)).toBe(UNVERIFIED_WORDS.not_at_prompt)
+    expect(unmadeWords(reading('verified_held_elsewhere'), true, true, false)).toBe(SURFACE_WORDS.heldElsewhere)
   })
 
   it('say_that_the_host_is_out_of_contact_before_any_other_reason', () => {
-    expect(unmadeWords(reading('not_at_prompt'), true, false)).toBe(SURFACE_WORDS.notInContact)
+    expect(unmadeWords(reading('not_at_prompt'), true, false, false)).toBe(SURFACE_WORDS.notInContact)
   })
 
   it('say_the_one_line_where_the_host_offers_no_agent', () => {
-    expect(unmadeWords(reading('free_no_fence', { count: 0 }), true, true)).toBe(NO_OFFER_WORDS)
+    expect(unmadeWords(reading('free_no_fence', { count: 0 }), true, true, false)).toBe(NO_OFFER_WORDS)
   })
 
   it('say_that_the_prompt_was_not_checked_where_nothing_was_read', () => {
-    expect(unmadeWords(null, true, true)).toBe(UNVERIFIED_WORDS.no_fence)
+    expect(unmadeWords(null, true, true, false)).toBe(UNVERIFIED_WORDS.no_fence)
+  })
+
+  it('say_to_take_control_only_where_control_is_neither_being_taken_nor_held', () => {
+    // Both readings whose reason is to take control: a free input before any fence, and a verified editor with a free input.
+    for (const free of [reading('free_no_fence'), reading('verified_held_here', { input: 'free' })]) {
+      expect(unmadeWords(free, true, true, false)).toBe(SURFACE_WORDS.takeControl)
+      expect(unmadeWords(free, true, true, true)).toBeNull()
+    }
+  })
+
+  it('keep_every_other_reason_where_control_is_being_taken_or_held', () => {
+    expect(unmadeWords(reading('not_at_prompt'), true, true, true)).toBe(UNVERIFIED_WORDS.not_at_prompt)
+    expect(unmadeWords(reading('verified_held_elsewhere'), true, true, true)).toBe(SURFACE_WORDS.heldElsewhere)
+    expect(unmadeWords(reading('free_no_fence'), true, false, true)).toBe(SURFACE_WORDS.notInContact)
   })
 })
 
@@ -245,7 +290,10 @@ describe('what an empty conversation says', () => {
 
   it('says_it_is_being_read_until_the_opening_settles_and_makes_no_claim_that_no_agent_runs', () => {
     expect(emptyWordsOf({ ...EMPTY, settled: false })).toBe(READING_WORDS)
-    expect(emptyWordsOf({ ...EMPTY, palette: { kind: 'waiting' } })).toBe(READING_WORDS)
+  })
+
+  it('says_nothing_where_the_conversation_was_read_and_only_the_palette_waits', () => {
+    expect(emptyWordsOf({ ...EMPTY, palette: { kind: 'waiting' } })).toBeNull()
   })
 
   it('says_nothing_where_a_refusal_already_says_why', () => {

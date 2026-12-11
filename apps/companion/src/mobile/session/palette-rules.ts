@@ -130,9 +130,9 @@ export function reasonOf(drawn: LaunchDrawing): { readonly words: string; readon
 /**
  * Whether a press of a start can bring control with it, by what the palette's own read says. Where nobody
  * holds the input a press arms the offer; the take itself waits for the terminal view's read. Where another
- * holder has it a take would end that holder's control without a sign, so a press never takes it and arms
- * nothing there: the starts are dimmed, the holder is named, and the person takes control by the terminal's
- * own act.
+ * holder has it a take would end that holder's control without a sign, so a press never takes the input of a
+ * holder that a read shows and arms nothing there: the starts are dimmed, the holder is named, and the person
+ * takes control by the terminal's own act.
  */
 export function startable(drawn: LaunchDrawing): boolean {
   switch (drawn.kind) {
@@ -164,26 +164,37 @@ export function holderReason(
 /**
  * The words for an armed start that could not be made: the surface's reason, or null where the reading has
  * none (an offer that left the row or changed its command while the starts that stand say what is offered).
+ * `holding` is whether control is being taken for this start or is held: the instruction to take it applies to
+ * neither, so a reading that only says to take control gives no words then.
  */
 export function unmadeWords(
   reading: LaunchSurfaceReading | null,
   holdsRight: boolean,
-  connected: boolean
+  connected: boolean,
+  holding: boolean
 ): string | null {
   if (!connected) return SURFACE_WORDS.notInContact
   if (reading === null) return UNVERIFIED_WORDS.no_fence
   if (reading.state === 'served' && reading.surface.offers.length === 0) return NO_OFFER_WORDS
-  return (holderReason(reading, holdsRight) ?? reasonOf(drawing(reading, holdsRight)))?.words ?? null
+  const words = (holderReason(reading, holdsRight) ?? reasonOf(drawing(reading, holdsRight)))?.words ?? null
+  return holding && words === SURFACE_WORDS.takeControl ? null : words
 }
 
 /** Decides what the conversation draws for the palette. */
 export function paletteOf(input: PaletteInput): PaletteState {
   const { settled, over, liveScreen, bound, served, reading, unread, holdsRight, connected } = input
   if (!settled || over) return { kind: 'none' }
-  // A share without the live screen is told before the binding: where the terminal cannot be shown, no line
-  // sends the person to it.
-  if (liveScreen === false) return { kind: 'reason', words: NO_LIVE_SCREEN_WORDS, act: false }
-  if (bound) return served === 'absent' ? { kind: 'in-terminal' } : { kind: 'none' }
+  const noLiveScreen: PaletteState = { kind: 'reason', words: NO_LIVE_SCREEN_WORDS, act: false }
+  // A bound agent whose conversation is served says nothing here: its history stands, and a line under it
+  // would hide `No messages to show.` of an empty one. Only where nothing is served does the line tell where
+  // the agent shows: in the terminal, or, for a share without the live screen, that the terminal is not there.
+  if (bound) {
+    if (served !== 'absent') return { kind: 'none' }
+    return liveScreen === false ? noLiveScreen : { kind: 'in-terminal' }
+  }
+  // With no agent a share without the live screen is told before the reading: where the terminal cannot be
+  // shown, no line sends the person to it.
+  if (liveScreen === false) return noLiveScreen
   if (reading === null) {
     return unread === null
       ? { kind: 'waiting' }
@@ -192,16 +203,15 @@ export function paletteOf(input: PaletteInput): PaletteState {
   if (reading.state === 'not_served') return { kind: 'reason', words: SURFACE_WORDS.notServed, act: false }
   const { offers } = reading.surface
   if (offers.length === 0) return { kind: 'no-offer' }
-  // The holder is told before the editor's state, and the Terminal act is offered with it.
   const prompt = promptOf(reading)
+  // Contact is told before the holder and the editor's state: out of contact an old reading names a holder
+  // that may be gone, and the Terminal act it would offer cannot reach the terminal.
+  if (!connected) return { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false, prompt }
+  // The holder is told before the editor's state, and the Terminal act is offered with it.
   const holder = holderReason(reading, holdsRight)
   if (holder !== null) return { kind: 'starts', offers, lit: false, words: holder.words, act: holder.act, prompt }
   const drawn = drawing(reading, holdsRight)
-  if (startable(drawn)) {
-    return connected
-      ? { kind: 'starts', offers, lit: true, words: null, act: false, prompt }
-      : { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false, prompt }
-  }
+  if (startable(drawn)) return { kind: 'starts', offers, lit: true, words: null, act: false, prompt }
   const why = reasonOf(drawn)
   return {
     kind: 'starts',
@@ -227,7 +237,9 @@ export function emptyWordsOf(input: {
   const { read, refused, over, settled, bound, palette } = input
   if (read && refused) return null
   if (!read) return over ? NOT_READ_WORDS : READING_WORDS
-  if (!over && (!settled || palette.kind === 'waiting')) return READING_WORDS
+  // Where the conversation was read and only the palette waits for the launch surface, nothing is said: the
+  // conversation is not being read.
+  if (!over && !settled) return READING_WORDS
   if (palette.kind !== 'none') return null
   return bound ? NO_MESSAGES_WORDS : NO_CONVERSATION_WORDS
 }
