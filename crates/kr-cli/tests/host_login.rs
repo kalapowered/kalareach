@@ -48,9 +48,9 @@ shift
 case "$verb" in
   show)
     # The presence of this file makes the manager give no answer to the question whether it runs:
-    # the command waits, and the caller's bound ends it.
+    # the command waits on the named pipe, and the caller's bound ends it.
     case "$*" in *--property=Version*)
-      if [ -f "@UNANSWERED@" ]; then exec sleep 60; fi
+      if [ -f "@UNANSWERED@" ]; then read -r _ < "@GATE@"; fi
       echo 255; exit 0 ;;
     esac
     unit="$1"
@@ -365,7 +365,8 @@ impl World {
         self.host.environment().secrets_dir()
     }
 
-    /// The named pipe that a program started by the stand-in `loginctl` waits on, where it is there.
+    /// The named pipe that a program started by the stand-in `loginctl` waits on, and that the
+    /// stand-in `systemctl` waits on where the manager gives no answer, where it is there.
     fn gate(&self) -> PathBuf {
         self.host.root().join("gate")
     }
@@ -1182,7 +1183,13 @@ fn a_manager_that_was_asked_and_gave_no_answer_in_time_is_null_with_the_reason_a
         "{}",
         answered.said
     );
-    // The tool is asked and does not answer within its bound: null, with the reason beside it.
+    // The tool is asked and does not answer within its bound: null, with the reason beside it. The
+    // stand-in waits on the named pipe, which the case lets go of when it ends.
+    let mut make = Command::new("/usr/bin/mkfifo");
+    make.arg(world.gate());
+    let made = world.bounded(make);
+    assert!(made.success, "a named pipe is made: {}", made.said);
+    let _release = Release(world.gate());
     fs::write(world.unanswered(), "").expect("the marker");
     let silent = world.kr(&["host", "startup", "--json"], &[]);
     let said = compact(&silent.said);

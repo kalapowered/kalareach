@@ -5860,7 +5860,7 @@ fn the_power_step_leaves_a_setting_that_it_could_not_read_as_it_is_and_says_so()
         panic!("{:?}", outcome(&results, Step::Power));
     };
     let words = words.to_string();
-    assert!(words.contains("not known"), "{words}");
+    assert!(words.contains("nothing was changed"), "{words}");
     assert!(words.contains("kr host power"), "{words}");
     assert!(
         !stand.calls().contains(&Call::PowerMains),
@@ -6313,14 +6313,25 @@ fn a_read_that_failed_shows_what_it_wrote_on_its_errors_where_a_step_says_it_cou
     let world = World::new();
     let host = world.with_everything();
     // The shell's status, an agent's status and the pairing's own read after the start.
-    for (what, command, step) in [
-        ("the shell", "kr shell install", Step::Shell),
+    for (what, command, step, sentence) in [
+        (
+            "the shell",
+            "kr shell install",
+            Step::Shell,
+            "nothing was changed",
+        ),
         (
             "an agent",
             "kr skill install --agent claude-code --scope user",
             Step::Agents,
+            "nothing was changed",
         ),
-        ("the pairing", "kr device list", Step::Pair),
+        (
+            "the pairing",
+            "kr device list",
+            Step::Pair,
+            "no pairing was started",
+        ),
     ] {
         let stand = Stand::new().unreadable_saying(command, "kr: the read was refused\n");
         let results = execute(&host, &asking(), &stand, &mut Record::default());
@@ -6328,7 +6339,7 @@ fn a_read_that_failed_shows_what_it_wrote_on_its_errors_where_a_step_says_it_cou
             .detail()
             .expect("a detail")
             .to_string();
-        assert!(detail.contains("not known"), "{what}: {detail}");
+        assert!(detail.contains(sentence), "{what}: {detail}");
         let said = stand.said();
         assert_eq!(
             said.iter()
@@ -6351,7 +6362,7 @@ fn a_read_that_failed_shows_what_it_wrote_on_its_errors_where_a_step_says_it_cou
         .detail()
         .expect("a detail")
         .to_string();
-    assert!(detail.contains("not known"), "{detail}");
+    assert!(detail.contains("nothing was changed"), "{detail}");
     assert!(
         stand.said().iter().any(|line| line == "kr: no login item"),
         "{:?}",
