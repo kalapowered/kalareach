@@ -2891,6 +2891,27 @@ pub mod tests {
         );
     }
 
+    /// The words of a decision that settled an earlier choice are dropped once a later choice has
+    /// been made: they never replace the state of the later one, and nothing is told.
+    #[tokio::test]
+    async fn words_of_a_decision_that_settled_an_earlier_choice_are_dropped_after_a_later_one() {
+        const SAID: &str = "this phone could not read its list of computers";
+        let owner = ContactOwner::new();
+        let earlier = owner.choice();
+        let choice = owner.choose(&paired(1, 2), "reaching").value;
+        drop(owner.set_task(choice, tauri::async_runtime::spawn(async {})));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let revision = owner.revision();
+
+        owner.say_takeup(earlier, Some(SAID));
+        assert_ne!(
+            owner.snapshot().reason.as_deref(),
+            Some(SAID),
+            "the earlier decision's words are not said over the later choice"
+        );
+        assert_eq!(owner.revision(), revision, "and nothing is told");
+    }
+
     #[tokio::test]
     async fn a_rejected_writer_makes_no_event() {
         let owner = ContactOwner::new();

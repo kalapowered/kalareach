@@ -122,6 +122,48 @@ fn a_return_asks_through_one_entry() {
     );
 }
 
+/// The device's memory of the host in use has one setter, the settle step's own, and one caller of
+/// it: every other line that takes the memory only reads it.
+#[test]
+fn the_memory_of_the_host_in_use_has_one_setter_and_one_caller() {
+    let takes = lines_with("lock(&self.in_use)");
+    let setters: Vec<_> = takes
+        .iter()
+        .filter(|(_, line)| {
+            !line.contains("&*lock(&self.in_use)") && !line.contains("lock(&self.in_use).pairing()")
+        })
+        .collect();
+    assert_eq!(
+        setters.len(),
+        1,
+        "a line other than a read takes the memory: {setters:?}"
+    );
+    assert!(
+        setters[0]
+            .1
+            .contains("std::mem::replace(&mut *lock(&self.in_use), now.clone())"),
+        "the one setter is the replace in `publish`: {setters:?}"
+    );
+    let device = source("device/mod.rs");
+    let at = device
+        .find("std::mem::replace(&mut *lock(&self.in_use)")
+        .expect("the setter is in the device");
+    let signature = device[..at]
+        .rfind("\n    fn ")
+        .map(|start| &device[start..at])
+        .expect("the setter is in a function");
+    assert!(
+        signature.contains("fn publish(&self, now: InUse)"),
+        "the setter is the function `publish`: {signature}"
+    );
+    let callers = lines_with("self.publish(answer.");
+    assert_eq!(
+        callers.len(),
+        1,
+        "the settle step is the one caller of the setter: {callers:?}"
+    );
+}
+
 /// The older ways to take a host up are gone: a decision that is made from one event, from the newest
 /// record or from the first listed host is the fault that the decision from the records replaced.
 #[test]
