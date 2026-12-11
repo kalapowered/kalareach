@@ -310,18 +310,27 @@ pub struct SeedBundle {
 }
 
 impl SeedBundle {
-    /// The bundle compiled into this build.
+    /// The bundle compiled into this build: the tester bundle in a build with the feature
+    /// `tester-trust`, which is the only bundle that build compiles, and the development bundle in
+    /// every other. This is the one place that chooses.
     ///
     /// # Errors
     ///
     /// Returns [`CatalogueError::Integrity`] when what is compiled in is not what its lock names,
     /// which a build made from this repository's own bundle never is.
     pub fn embedded() -> CatalogueResult<Self> {
-        let files = crate::bundled_files::FILES
+        #[cfg(not(feature = "tester-trust"))]
+        let (lock, compiled) = (crate::bundled_files::LOCK, crate::bundled_files::FILES);
+        #[cfg(feature = "tester-trust")]
+        let (lock, compiled) = (
+            crate::bundled_files_tester::LOCK,
+            crate::bundled_files_tester::FILES,
+        );
+        let files = compiled
             .iter()
             .map(|(path, bytes)| ((*path).to_owned(), bytes.to_vec()))
             .collect();
-        Self::assemble(crate::bundled_files::LOCK, files, SeedTrust::compiled())
+        Self::assemble(lock, files, SeedTrust::compiled())
     }
 
     /// A bundle made of files a test supplies, trusting what the test names.

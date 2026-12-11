@@ -74,10 +74,12 @@ pub mod transport;
 pub mod trust;
 
 // The generated files are written by `scripts/sync-bundled-plugins.sh`, which `--verify` checks
-// them against, so the formatter leaves them as the script wrote them. The tester flavour's two
-// are compiled only where the build has the feature `tester-trust`: any other build holds neither
-// the tester root's key identifier nor the tester bundle.
-/// The generation compiled into the host.
+// them against, so the formatter leaves them as the script wrote them. A build with the feature
+// `tester-trust` compiles the tester flavour's two and not the development generation, and any
+// other build compiles the development generation and holds neither the tester root's key
+// identifier nor the tester bundle.
+/// The development generation compiled into the host.
+#[cfg(not(feature = "tester-trust"))]
 #[rustfmt::skip]
 mod bundled_files;
 /// The tester generation, compiled in where the build has the tester set.
