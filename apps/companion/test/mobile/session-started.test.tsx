@@ -233,16 +233,20 @@ describe('the conversation of a session that this phone has just started', () =>
     expect(paneShown()).toBe('terminal')
   })
 
-  it('takes_the_input_of_a_holder_while_the_mark_stands', async () => {
-    const person = userEvent.setup()
+  it('does_not_take_the_input_of_a_holder_even_while_the_mark_stands_and_asks_for_no_launch', async () => {
+    const spent = vi.fn()
     const { port, controls } = fakeHost()
     controls.computerHoldsInput(true)
-    show(port, <OnSession startedHere />)
-    await pressFirstStart(person)
-    await waitFor(() => {
-      expect(controls.launches).toHaveLength(1)
-    }, WAIT)
-    expect(takes(controls)).toBe(1)
+    show(port, <OnSession startedHere onStartSpent={spent} />)
+    const group = await screen.findByRole('group', { name: 'Start an agent' }, WAIT)
+    await screen.findByText("Another connection holds this terminal's input.", {}, WAIT)
+    expect(within(group).getAllByRole('button')[0]).toBeDisabled()
+    await quiet(SETTLE_MS + 100)
+    // Nothing is armed: no take of the input and no launch were asked, and the mark is not spent by a press that was not made.
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+    expect(controls.terminalViews).toHaveLength(0)
+    expect(spent).not.toHaveBeenCalled()
   })
 })
 
@@ -270,11 +274,17 @@ describe('a start pressed in a session that carries no mark', () => {
     await screen.findByText("Another connection holds this terminal's input.", {}, WAIT)
     expect(within(group).getAllByRole('button')[0]).toBeDisabled()
     await quiet()
+    // The press arms nothing: no take of the input and no launch were asked, and no terminal view was opened.
     expect(takes(controls)).toBe(0)
+    expect(controls.launches).toHaveLength(0)
+    expect(controls.terminalViews).toHaveLength(0)
+    // The one act that is offered shows the terminal; there the person takes control by the terminal's own act.
     await person.click(screen.getByRole('button', { name: 'Terminal' }))
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
     })
+    await quiet(300)
+    expect(takes(controls)).toBe(0)
     expect(controls.launches).toHaveLength(0)
   })
 

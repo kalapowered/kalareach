@@ -249,9 +249,9 @@ export function MobileSession({
    */
   readonly initialPane?: 'terminal'
   /**
-   * Whether this opening is the one that follows this phone's own applied start. The first press of
-   * an agent's start in the conversation may then take control from the holder the launch surface
-   * names (see `useAgentStart`). It is read at the first drawing only.
+   * Whether this opening is the one that follows this phone's own applied start. The mark is spent at
+   * the first press of an agent's start in the conversation, which takes control where nobody holds the
+   * input (see `useAgentStart`). It is read at the first drawing only.
    */
   readonly startedHere?: boolean
   /**
@@ -1088,8 +1088,7 @@ export function MobileSession({
     reading: paletteWanted ? paletteReads.reading : null,
     unread: paletteWanted ? paletteReads.unread : null,
     holdsRight: canControl,
-    connected: connected === true,
-    marked: start.marked
+    connected: connected === true
   })
 
   const send = useCallback(

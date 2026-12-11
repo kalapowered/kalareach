@@ -47,8 +47,7 @@ const NO_AGENT: PaletteInput = {
   reading: reading('free_no_fence', { count: 2 }),
   unread: null,
   holdsRight: true,
-  connected: true,
-  marked: false
+  connected: true
 }
 
 describe('the palette states of the conversation', () => {
@@ -129,19 +128,19 @@ describe('where a start can be pressed', () => {
     expect(paletteOf({ ...NO_AGENT, reading: reading('free_no_fence') })).toMatchObject({ kind: 'starts', lit: true })
   })
 
-  it('does_not_take_the_input_of_another_holder_without_the_mark', () => {
+  it('does_not_light_a_start_where_another_holds_the_input_and_names_the_holder_with_the_terminal_act', () => {
     const state = paletteOf({ ...NO_AGENT, reading: reading('verified_held_elsewhere') })
     expect(state).toMatchObject({ kind: 'starts', lit: false, words: SURFACE_WORDS.heldElsewhere, act: true })
   })
 
-  it('lets_the_mark_of_a_started_session_take_the_input_of_a_holder', () => {
-    const state = paletteOf({ ...NO_AGENT, reading: reading('verified_held_elsewhere'), marked: true })
-    expect(state).toMatchObject({ kind: 'starts', lit: true, words: null })
+  it('does_not_light_a_start_where_another_holds_the_input_and_the_prompt_is_not_verified', () => {
+    const held = reading('free_no_fence', { input: 'held_elsewhere' })
+    expect(paletteOf({ ...NO_AGENT, reading: held })).toMatchObject({ kind: 'starts', lit: false })
   })
 
-  it('does_not_light_a_start_where_the_input_is_withheld_whatever_the_mark', () => {
+  it('does_not_light_a_start_where_the_input_is_withheld', () => {
     const withheld = reading('verified_held_elsewhere', { input: 'withheld' })
-    expect(paletteOf({ ...NO_AGENT, reading: withheld, marked: true })).toMatchObject({
+    expect(paletteOf({ ...NO_AGENT, reading: withheld })).toMatchObject({
       kind: 'starts',
       lit: false,
       words: SURFACE_WORDS.cannotStart,

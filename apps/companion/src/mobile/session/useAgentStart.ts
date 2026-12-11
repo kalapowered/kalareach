@@ -10,10 +10,12 @@
  * that cannot be made in that time says the surface's reason and makes no launch. Leaving the terminal,
  * the end of the view or of the opening, a refused take and the person's own input disarm it.
  *
+ * A press never takes the input from another holder and arms nothing there: the palette dims its starts and
+ * names the holder, and the person takes control by the terminal's own act.
+ *
  * The mark of a session that this phone started (its one take of control at the opening) is spent at the
- * first press, so that opening on the conversation does not spend it. While it stands, that press may take
- * control from the holder that the surface names, which only a session this phone just started can have.
- * The mark ends too ten seconds after the first drawing and when the screen goes.
+ * first press, so that opening on the conversation does not spend it. The mark ends too ten seconds after
+ * the first drawing and when the screen goes.
  *
  * One hook owns the armed offer and the flight for the palette and the row: the flight itself is the row's
  * (`useLaunchChips`), which this hook is given, since two instances would each have a guard of their own.
@@ -63,8 +65,6 @@ export interface AgentStartInput {
 export interface AgentStart {
   /** The plugin of the offer that is armed, or null. */
   readonly armed: string | null
-  /** Whether the mark of a started session stands. */
-  readonly marked: boolean
   /** Presses a start of the palette. Whether it armed one: a press while one is armed arms none. */
   readonly press: (offer: LaunchOffer) => boolean
 }
@@ -81,11 +81,9 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
 
   // The mark: spent once, by the first press, by its time, or by the screen's going.
   const mark = useRef(startedHere)
-  const [marked, setMarked] = useState(startedHere)
   const spendMark = useCallback(() => {
     if (!mark.current) return
     mark.current = false
-    setMarked(false)
     onStartSpent?.()
   }, [onStartSpent])
   const screenOpen = useRef(false)
@@ -199,5 +197,5 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     disarm()
   })
 
-  return { armed: armed?.offer.plugin_id ?? null, marked, press }
+  return { armed: armed?.offer.plugin_id ?? null, press }
 }

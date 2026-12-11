@@ -304,17 +304,16 @@ describe('a start that cannot be made', () => {
 describe('the mark of a session that this phone started', () => {
   it('is_not_spent_by_opening_on_the_conversation', () => {
     const view = screen({ startedHere: true })
-    expect(view.hook.result.current.marked).toBe(true)
-    view.set({ pane: 'semantic' })
     expect(view.calls.spent).not.toHaveBeenCalled()
-    expect(view.hook.result.current.marked).toBe(true)
+    view.set({ pane: 'semantic' })
+    view.set({ pane: 'semantic', control: null })
+    expect(view.calls.spent).not.toHaveBeenCalled()
   })
 
   it('is_spent_once_at_the_first_press', () => {
     const view = screen({ startedHere: true })
     view.press(FIRST)
     expect(view.calls.spent).toHaveBeenCalledTimes(1)
-    expect(view.hook.result.current.marked).toBe(false)
     view.set({ pane: 'terminal', control: CONTROLLING })
     view.row(true)
     expect(view.calls.spent).toHaveBeenCalledTimes(1)
@@ -332,7 +331,6 @@ describe('the mark of a session that this phone started', () => {
       vi.advanceTimersByTime(ARMED_LIFE_MS)
     })
     expect(view.calls.spent).toHaveBeenCalledTimes(1)
-    expect(view.hook.result.current.marked).toBe(false)
   })
 
   it('is_spent_where_the_screen_goes', async () => {

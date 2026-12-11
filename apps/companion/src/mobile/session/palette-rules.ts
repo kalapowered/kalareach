@@ -71,8 +71,6 @@ export interface PaletteInput {
   readonly holdsRight: boolean
   /** Whether the host is in contact. */
   readonly connected: boolean
-  /** Whether the mark of a session that this phone started stands: its first press may take over a holder. */
-  readonly marked: boolean
 }
 
 /** What the conversation draws for the palette. */
@@ -121,16 +119,17 @@ export function reasonOf(drawn: LaunchDrawing): { readonly words: string; readon
 
 /**
  * Whether a press of a start can bring control with it. Where nobody holds the input the press takes it.
- * Where another holder has it a take would end that holder's control without a sign, so only the mark of
- * a session that this phone just started takes it over.
+ * Where another holder has it a take would end that holder's control without a sign, so a press never takes
+ * it and arms nothing there: the starts are dimmed, the holder is named, and the person takes control by the
+ * terminal's own act.
  */
-export function startable(drawn: LaunchDrawing, marked: boolean): boolean {
+export function startable(drawn: LaunchDrawing): boolean {
   switch (drawn.kind) {
     case 'live':
     case 'take_control':
       return true
     case 'not_held_here':
-      return drawn.input === 'free' || (marked && drawn.input === 'held_elsewhere')
+      return drawn.input === 'free'
     case 'not_served':
     case 'cannot_start':
     case 'instructions':
@@ -153,7 +152,7 @@ export function unmadeWords(
 
 /** Decides what the conversation draws for the palette. */
 export function paletteOf(input: PaletteInput): PaletteState {
-  const { settled, over, liveScreen, bound, served, reading, unread, holdsRight, connected, marked } = input
+  const { settled, over, liveScreen, bound, served, reading, unread, holdsRight, connected } = input
   if (!settled || over) return { kind: 'none' }
   if (bound) return served === 'absent' ? { kind: 'in-terminal' } : { kind: 'none' }
   if (liveScreen === false) return { kind: 'reason', words: NO_LIVE_SCREEN_WORDS, act: false }
@@ -166,7 +165,7 @@ export function paletteOf(input: PaletteInput): PaletteState {
   const { offers } = reading.surface
   if (offers.length === 0) return { kind: 'no-offer' }
   const drawn = drawing(reading, holdsRight)
-  if (startable(drawn, marked)) {
+  if (startable(drawn)) {
     return connected
       ? { kind: 'starts', offers, lit: true, words: null, act: false }
       : { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false }
