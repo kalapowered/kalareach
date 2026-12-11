@@ -350,8 +350,8 @@ export function SendControl({
     // A click that a pointer made (its `detail` is above zero) is the click of the press whose end the record holds,
     // whatever pointer the click names: the order of events ties them, since the click follows the release at once and
     // the record goes with it. Engines and libraries name a pointer's click in different ways, so the name decides
-    // nothing. A key's record is judged as itself. An activation with no pointer (a key, an assistive tool: `detail`
-    // zero) is the person's own: it begins at its own stamp and reads no pointer's record.
+    // nothing. A key with its own record is judged by that record. An activation with no pointer (a key, an
+    // assistive tool: `detail` zero) is the person's own: it begins at its own stamp and reads no pointer's record.
     const counted = held !== null && held.ended && (held.by === 'key' || event.detail > 0) ? held : null
     // A pointer's click with no press behind it commits nothing, and says nothing: a press that began while the
     // control was off recorded nothing, and where the control turns on before the release the click would send or

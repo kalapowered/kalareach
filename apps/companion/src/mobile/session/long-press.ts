@@ -130,8 +130,9 @@ export function useLongPress(options: LongPressOptions): LongPress {
   )
 
   // A long press that had something to open owns its click: the mark is set BEFORE the sheet opens, and
-  // it ends at the first click, at the next pointer's start and at the next key's start anywhere, and once the
-  // click wait has passed since the release, whichever is first. The click of the same release is the next
+  // it ends at the first click with `detail` above zero (a click with `detail` zero leaves it), at the next
+  // pointer's start and at the next key's start anywhere, and once the click wait has passed since the
+  // release, whichever is first. The click of the same release is the next
   // thing after it and takes the mark first (`swallowClick`), which clears the timer and the listeners in the
   // same call; the listeners are added during the release's own dispatch and hear no click.
   const own = useCallback(() => {
@@ -211,7 +212,8 @@ export function useLongPress(options: LongPressOptions): LongPress {
   const swallowClick = useCallback(
     (click: MouseEvent): boolean => {
       // A click with `detail` zero is a person's own activation (a key, an assistive tool), no click of the press: it
-      // is not taken, and the mark stays for the press's click, which may still come.
+      // is not taken and leaves the mark. A key's own key-down has ended the mark before its click comes, so only an
+      // activation that no key began (an assistive tool's) finds the mark standing.
       if (!owned.current || click.detail === 0) return false
       forgetMark()
       return true

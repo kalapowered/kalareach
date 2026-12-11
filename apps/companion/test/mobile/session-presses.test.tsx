@@ -1078,7 +1078,7 @@ describe("the phone's click of a press, known by the order of events", () => {
     expect(said(log)).toEqual([])
   })
 
-  it('commits nothing for a press that began beside Send, though its release and its click land on Send', () => {
+  it('commits nothing for a press that began and lifted on More, though a click then lands on Send', () => {
     const { log } = stood(false)
     fireEvent.pointerDown(screen.getByRole('button', MORE), FINGER)
     fireEvent.pointerUp(screen.getByRole('button', MORE), FINGER)
