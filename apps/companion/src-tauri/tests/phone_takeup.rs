@@ -4780,3 +4780,62 @@ async fn the_pairing_view_says_apart_a_list_not_read_a_choice_not_known_and_none
     );
     host.stop().await;
 }
+
+/// A reference that names a listed host, over a list that cannot be read now, is refused as a
+/// failure to read, and never as a host that this computer is not paired with: `hosts_use` and
+/// `hosts_forget` leave the list and the choice as they were, and the same reference names the host
+/// once the list is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reference_over_a_list_that_cannot_be_read_is_a_failed_read_and_not_an_unknown_host() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let none = UseState {
+        in_use: None,
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), none.to_bytes()).expect("the file is made");
+    let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let reference = reference_for(companion, &host);
+
+    let aside = spoil_the_list(&list);
+    for command in ["hosts_use", "hosts_forget"] {
+        let refused = companion
+            .call(command, json!({ "reference": reference }))
+            .expect_err("a list that cannot be read names no host");
+        assert_eq!(
+            refused["code"], "RESOURCE_UNAVAILABLE",
+            "{command}: an unread list is a failed read: {refused}"
+        );
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|words| !words.contains("not paired with that host")),
+            "{command}: an unread list does not say that the host is not paired: {refused}"
+        );
+    }
+    mend_the_list(&list, &aside);
+    assert_eq!(
+        listed_by(companion).len(),
+        1,
+        "the refused references forgot nothing"
+    );
+    assert_eq!(
+        in_use(companion),
+        None,
+        "the refused reference chose nothing"
+    );
+
+    companion
+        .call("hosts_use", json!({ "reference": reference }))
+        .expect("the same reference names the host once the list is read");
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host)),
+        "the host is the one in use"
+    );
+    host.stop().await;
+}
