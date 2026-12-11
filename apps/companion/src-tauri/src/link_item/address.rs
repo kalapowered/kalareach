@@ -18,8 +18,10 @@ use super::LinkRefusalKind;
 /// The host of this application's own callback address, which an installed application claims.
 const OWN_CALLBACK_HOST: &str = "reach.kala.to";
 
-/// The path the application claims on that host. An address that begins with it would return to
-/// this application and not to a browser.
+/// The exact path the application claims on that host, as the platform's own filter reads it: the
+/// path with its percent escapes decoded once. An address with this path would return to this
+/// application and not to a browser. A different path that only begins with the same letters is
+/// not claimed, so it is not refused.
 const OWN_CALLBACK_PATH: &str = "/app/oauth/callback";
 
 /// The most bytes of a path the page draws before the path is cut and the cut is marked.
@@ -139,7 +141,7 @@ pub fn read_link(address: &str) -> Result<ParsedLink, LinkRefusalKind> {
         });
     };
     check_labels(&host)?;
-    if host == OWN_CALLBACK_HOST && url.path().starts_with(OWN_CALLBACK_PATH) {
+    if host == OWN_CALLBACK_HOST && decoded_path(&url) == OWN_CALLBACK_PATH.as_bytes() {
         return Err(Kind::OwnCallback);
     }
     let domain = registrable_domain(&host)?;
@@ -156,6 +158,37 @@ pub fn read_link(address: &str) -> Result<ParsedLink, LinkRefusalKind> {
         domain,
         path,
     })
+}
+
+/// The path of `url` with each percent escape decoded once, as the platform reads the path of the
+/// link it is given: an escaped letter and an escaped slash are the letter and the slash. The parse
+/// has already removed dot segments, and every escape is whole, as the grammar's check asked.
+fn decoded_path(url: &Url) -> Vec<u8> {
+    let mut rest = url.path().as_bytes();
+    let mut decoded = Vec::with_capacity(rest.len());
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        if byte == b'%'
+            && let Some((&[high, low], tail)) = rest.split_first_chunk::<2>()
+            && let (Some(high), Some(low)) = (hex_value(high), hex_value(low))
+        {
+            decoded.push(high * 16 + low);
+            rest = tail;
+        } else {
+            decoded.push(byte);
+        }
+    }
+    decoded
+}
+
+/// The value of one hexadecimal digit, in either case.
+const fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Whether `rest`, the address after `https://`, is in RFC 3986's grammar: its authority, then its
@@ -480,8 +513,9 @@ mod tests {
         for address in [
             "https://reach.kala.to/app/oauth/callback",
             "https://reach.kala.to/app/oauth/callback?code=x&state=y",
-            "https://REACH.kala.to/app/oauth/callback/",
+            "https://REACH.kala.to/app/oauth/callback#f",
             "https://reach.kala.to:443/app/oauth/callback#f",
+            "https://reach.kala.to:8443/app/oauth/callback",
         ] {
             assert_eq!(kind(address), LinkRefusalKind::OwnCallback, "{address}");
         }
@@ -493,6 +527,47 @@ mod tests {
             read("https://docs.kala.to/app/oauth/callback").host(),
             "docs.kala.to"
         );
+    }
+
+    /// The platform reads the path of a link with its escapes decoded, so an escaped letter, an
+    /// escaped slash in either case, and a path that the parse brings back to the callback's are the
+    /// callback.
+    #[test]
+    fn the_callback_address_is_refused_in_every_spelling_of_its_path() {
+        for address in [
+            "https://reach.kala.to/app/oauth/%63allback",
+            "https://reach.kala.to/app/oauth/%63allback?code=x&state=y",
+            "https://reach.kala.to/app/oauth/call%62ack",
+            "https://reach.kala.to/%61pp/%6Fauth/callback",
+            "https://reach.kala.to/app%2Foauth%2Fcallback",
+            "https://reach.kala.to/app%2foauth%2fcallback",
+            "https://reach.kala.to/app%2Foauth/%63allback",
+            "https://reach.kala.to/app/oauth/./callback",
+            "https://reach.kala.to/app/oauth/other/../callback",
+        ] {
+            assert_eq!(kind(address), LinkRefusalKind::OwnCallback, "{address}");
+        }
+    }
+
+    /// Only the callback's own path is refused: a path that begins with the same letters, that goes
+    /// on after them, that differs in case, or that is escaped twice is another path, which the
+    /// platform's filter does not claim, so the address is read as any other.
+    #[test]
+    fn a_path_that_is_not_the_callbacks_is_not_refused() {
+        for address in [
+            "https://reach.kala.to/app/oauth/callback-help",
+            "https://reach.kala.to/app/oauth/callbacks",
+            "https://reach.kala.to/app/oauth/callback/",
+            "https://reach.kala.to/app/oauth/callback/more",
+            "https://reach.kala.to/app/oauth/Callback",
+            "https://reach.kala.to/app/oauth/%2563allback",
+            "https://reach.kala.to/app/oauth",
+            "https://reach.kala.to/app/oauth/",
+            "https://reach.kala.to/app/oauth/%63allback-help",
+            "https://reach.kala.to/app%2Foauth%2Fcallback%2Fmore",
+        ] {
+            assert_eq!(read(address).host(), "reach.kala.to", "{address}");
+        }
     }
 
     /// What the page draws and what the platform is given come from the one parse: the spellings
