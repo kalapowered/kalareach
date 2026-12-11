@@ -318,6 +318,12 @@ test('the switch row stands from the first drawing and nothing moves when the ho
 }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/harness.html?surface=ios&tab=attention')
+  // The motion on the switch row is watched from before the session is entered, so that its first drawing is watched too,
+  // and the host's answer to the read of the conversation is held until the assertions of the first state have ended.
+  await watchSwitchMotion(page)
+  await page.evaluate(() => {
+    ;(window as unknown as { krHeld?: { readonly count: number; release(): void } }).krHeld = window.krTestHost?.hold('sessionConversation')
+  })
   // A session in which no conversation is served and no agent is bound: it opens on its conversation with the switch row drawn.
   const working = await page.evaluate(() => {
     const added = window.krTestHost?.addWorkingSession() ?? ''
@@ -329,8 +335,19 @@ test('the switch row stands from the first drawing and nothing moves when the ho
   await page.locator(`.pl-row[data-session="${working}"]`).click()
   const row = page.getByRole('tablist', { name: 'Session view' })
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  // The read was made and the host has not answered it: the first state is the one of a host that is late.
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { krHeld?: { readonly count: number } }).krHeld?.count ?? 0), {
+      message: 'reads of the conversation that the host holds'
+    })
+    .toBeGreaterThan(0)
   await expect(row, 'the switch row stands before the host serves a conversation').toHaveCount(1)
   await expect(page.locator('.ms-switch > *'), 'the switch slot holds the row from the first drawing').toHaveCount(1)
+  // Nothing on the row moved from before the session was entered to the end of the first state.
+  const movedAtEntry = await page.evaluate(
+    () => (window as unknown as { krSwitchMotion?: string[] }).krSwitchMotion ?? ['not watched']
+  )
+  expect(movedAtEntry, 'no transition or animation starts on the switch row as the session is entered').toEqual([])
   // The person chooses the terminal; it stays where it was while the host's answers come.
   await page.getByRole('tab', { name: 'Terminal' }).click()
   await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
@@ -339,11 +356,16 @@ test('the switch row stands from the first drawing and nothing moves when the ho
   await framesDrawn(page, 2)
   for (const [name, control] of footOf(page)) await expect(control, `${name} stands before the answer`).toBeVisible()
   const before = await terminalAtRest(page, 'the terminal and the grid told to the host are at rest before the answer')
-  await watchSwitchMotion(page)
+  // From here the watch counts what the page does when the host answers, and not the person's own press of the tab.
+  await page.evaluate(() => {
+    ;(window as unknown as { krSwitchMotion?: string[] }).krSwitchMotion?.splice(0)
+  })
 
-  // The host's next answer to the read of the conversation says it serves one: the row stays, and the terminal stays chosen.
+  // The host's answer to the read of the conversation, let go now, says it serves one: the row stays, and the terminal
+  // stays chosen.
   await page.evaluate((session) => {
     window.krTestHost?.records.setConversation(session, 'served')
+    ;(window as unknown as { krHeld?: { release(): void } }).krHeld?.release()
   }, working)
   await expect(row, 'the switch row stays once the host serves a conversation').toHaveCount(1)
   await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')

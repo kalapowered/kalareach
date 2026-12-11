@@ -389,6 +389,12 @@ for (const surface of ['ios', 'android'] as const) {
       )
       expect(takes, 'control was taken once, by the press').toBe(1)
       await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      // The focus goes where the person turns to the program next, once the row of starts has left.
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-program-keyboard') === true), {
+          message: "the focus is on the program's keyboard after the launch"
+        })
+        .toBe(true)
     })
 
     test(`launches once from a start pressed from the keyboard, ${size.name}, ${surface}`, async ({ page }) => {
@@ -400,6 +406,12 @@ for (const surface of ['ios', 'android'] as const) {
       await page.keyboard.press('Enter')
       await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
       await expect.poll(() => page.evaluate(() => window.krTestHost?.launches.length ?? 0)).toBe(1)
+      // A start that was pressed from the keyboard leaves the focus where a press does: on the program's keyboard.
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement?.hasAttribute('data-program-keyboard') === true), {
+          message: "the focus is on the program's keyboard after the launch"
+        })
+        .toBe(true)
     })
   }
 

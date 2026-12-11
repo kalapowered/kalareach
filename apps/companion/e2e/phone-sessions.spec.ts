@@ -343,10 +343,16 @@ test('reaches the way into the output under the sentence of a share with no live
     }
   })
   const said = JSON.stringify(seen)
-  // The way is not wholly in sight (the switch row now stands above the view in every session, so a sliver of the
-  // way's top edge can show), so the scroll below proves something.
+  // The way is not in sight: its top edge is at most 2 px above the view's bottom edge (the switch row now stands above
+  // the view in every session, so a sliver of the way can show), so the scroll below proves something.
   expect(seen.scroll, `the view holds more than it shows: ${said}`).toBeGreaterThan(seen.client)
-  await expect(way).not.toBeInViewport({ ratio: 1 })
+  const viewBox = await view.boundingBox()
+  const wayBox = await way.boundingBox()
+  if (viewBox === null || wayBox === null) throw new Error('the view or the way has no box')
+  expect(
+    viewBox.y + viewBox.height - wayBox.y,
+    `how far the way's top edge is above the view's bottom edge, in pixels: ${said}`
+  ).toBeLessThanOrEqual(2)
   // A finger scrolls the view (a touch there is the view's own to take), and the way follows the sentence.
   expect(seen.overflowY, `the view scrolls: ${said}`).toBe('auto')
   expect(seen.touchAction, `a finger may pan the view up and down: ${said}`).toBe('pan-y')
