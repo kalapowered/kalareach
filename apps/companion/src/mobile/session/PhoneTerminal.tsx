@@ -128,7 +128,7 @@ export function PhoneTerminal({
   readonly programWheel: TerminalWheel | null
   /** Turns the program's wheel `turns` times at the session's cell `at`. */
   readonly onProgramWheel: (at: TerminalCell, turns: number) => void
-  /** A tap (a press and release within a few pixels) while the view controls the program: it shows or hides the keyboard. It sends nothing and asks for nothing. */
+  /** A tap (a press and release within a few pixels) while the view controls the program: it shows or hides the keyboard. It sends nothing and asks for nothing, and moves no window. */
   readonly onTap: () => void
   /**
    * Brings the window back to the live screen, or null where this control does not stand on the
@@ -392,6 +392,9 @@ export function PhoneTerminal({
         }
         const held = dragging.current
         if (held === null || held.pointer !== event.pointerId) return
+        // In control mode a touch that is still a tap moves no window: the drag counts from where it
+        // began, so the cells it crossed go once it has left the tap's reach.
+        if (mode === 'control' && tapping.current?.pointer === event.pointerId) return
         const room = roomNow()
         if (room === null) return
         const at = { x: event.clientX, y: event.clientY }
