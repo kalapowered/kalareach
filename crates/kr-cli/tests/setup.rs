@@ -5047,11 +5047,11 @@ fn the_run_takes_exactly_the_steps_that_the_opening_lists_under_each_skip() {
         // A start line covers the choice of how the host starts; the choice has a line of its own
         // only where the list has no start line.
         let start_line = listed("start KalaReach");
+        // The path's line names only the half that the run does: the search path, the shell's
+        // entry, or both, so each half is judged by its own words.
         let work = [
-            (
-                "search path",
-                calls.contains(&Call::ShellInstall) || world.zshrc().exists(),
-            ),
+            ("on your search path", world.zshrc().exists()),
+            ("into your shell", calls.contains(&Call::ShellInstall)),
             (
                 "let KalaReach start on its own",
                 calls.contains(&Call::StartupStandalone) && !start_line,
