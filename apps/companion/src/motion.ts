@@ -11,9 +11,9 @@
  * be caught and reversed at any instant, which means the animation must always start from the value
  * that is on screen rather than from where the last animation thought it was.
  *
- * A critically damped spring gives all four: it has no overshoot to look wrong on a sheet, it takes
- * the release velocity as its initial condition, and retargeting it mid-flight is just a new target
- * with the current position and velocity.
+ * A critically damped spring gives all four: from rest it has no overshoot to look wrong on a sheet,
+ * it takes the release velocity as its initial condition, and a reversal in mid-flight is a new
+ * spring from the position and the velocity that this one has.
  */
 
 /** Whether the person asked for less motion. */
@@ -117,19 +117,23 @@ export function settled(state: SpringState, target: number): boolean {
 
 /** A handle on a running animation. */
 export interface Animation {
-  /** Retargets from wherever the value is now, keeping the velocity it has. */
-  retarget(target: number): void
   /** The value on screen at this instant. */
   readonly value: number
   /** Stops it where it is. */
   stop(): void
 }
 
+/** How long, in milliseconds, a spring may run before it is ended at its target. */
+function timeLimit(spring: Spring): number {
+  return Math.round(spring.response * 4000)
+}
+
 /**
- * Runs a spring toward a target, calling back with each frame's value.
+ * Runs a spring toward a target, calling back with each frame's value and velocity.
  *
- * `onDone` fires only when the spring settles, never when it is stopped or retargeted, so a caller
- * can use it to decide that a sheet is now closed.
+ * `onDone` fires once, when the spring settles or when its time limit ends it at the target, and
+ * never when it is stopped, so a caller can use it to decide that a sheet is now closed. The limit
+ * is four times the spring's response, counted from the call; it assumes a damping near 1.
  */
 export function animateSpring(options: {
   from: number
@@ -159,45 +163,55 @@ export function animateSpring(options: {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle)
       else clearTimeout(handle)
     })
+  const wait =
+    options.wait ??
+    ((run: () => void, delay: number) => {
+      const timer = setTimeout(run, delay)
+      return () => {
+        clearTimeout(timer)
+      }
+    })
 
   let state: SpringState = { value: options.from, velocity: options.velocity }
-  let target = options.to
+  const target = options.to
   let last = options.now?.() ?? null
   let handle: number | null = null
+  let cancelWait: (() => void) | null = null
   let running = true
+
+  /** The one end of a spring, for the settle and for the limit. */
+  const end = () => {
+    if (!running) return
+    running = false
+    if (handle !== null) cancel(handle)
+    handle = null
+    cancelWait?.()
+    cancelWait = null
+    state = { value: target, velocity: 0 }
+    options.onFrame(state.value, state.velocity)
+    options.onDone?.()
+  }
 
   const frame = (time: number) => {
     if (!running) return
+    handle = null
     const previous = last ?? time
     last = time
-    // A tab that was hidden produces one enormous delta. Clamping it keeps the motion continuous
-    // instead of teleporting the surface.
-    const delta = Math.min(0.064, Math.max(0, (time - previous) / 1000))
-    state = stepSpring(state, target, spring, delta)
+    // The spring keeps wall time: a step is as long as the time since the last frame, and the
+    // closed form takes a step of any length.
+    state = stepSpring(state, target, spring, Math.max(0, (time - previous) / 1000))
     if (settled(state, target)) {
-      state = { value: target, velocity: 0 }
-      running = false
-      options.onFrame(state.value, state.velocity)
-      options.onDone?.()
+      end()
       return
     }
     options.onFrame(state.value, state.velocity)
     handle = schedule(frame)
   }
 
+  cancelWait = wait(end, timeLimit(spring))
   handle = schedule(frame)
 
   return {
-    retarget(next: number) {
-      // From the presentation value, with the velocity it already has. Restarting from the logical
-      // value is what makes a reversed gesture jump.
-      target = next
-      if (!running) {
-        running = true
-        last = null
-        handle = schedule(frame)
-      }
-    },
     get value() {
       return state.value
     },
@@ -205,6 +219,8 @@ export function animateSpring(options: {
       running = false
       if (handle !== null) cancel(handle)
       handle = null
+      cancelWait?.()
+      cancelWait = null
     }
   }
 }
