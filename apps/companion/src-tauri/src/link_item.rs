@@ -104,10 +104,6 @@ pub struct LinkFacts {
     /// The address line as it is drawn: the host, the port when there is one, and `path`. [`open`]
     /// takes it back unchanged.
     pub drawn: String,
-    /// Whether the platform took an open of this item on this phone. The item then never opens
-    /// again from here, whatever became of its end, and the page draws it with Dismiss alone, also
-    /// where the person closed the sheet and opened it anew.
-    pub consumed: bool,
 }
 
 impl fmt::Debug for LinkFacts {
@@ -201,6 +197,11 @@ pub enum LinkItemView {
         /// What the page draws.
         facts: LinkFacts,
     },
+    /// The platform took an open of this item on this phone, and its end was not confirmed. The item
+    /// never opens again from here. The answer is this outcome alone: it holds no facts and so no
+    /// address, and the page draws the item with Dismiss alone, also in a sheet that is mounted
+    /// anew.
+    Consumed,
     /// It is not.
     Refused {
         /// Why.
@@ -490,8 +491,8 @@ async fn one_question(
     Ok(question)
 }
 
-/// Gives the facts of one item, or the reason this phone does not offer it. What is offered is kept,
-/// parsed, for [`open`].
+/// Gives the facts of one item, or says that its open was taken, or gives the reason this phone does
+/// not offer it. What is offered is kept, parsed, for [`open`].
 pub async fn view(
     state: &AppState,
     links: &WorkerLinks,
@@ -520,7 +521,7 @@ pub async fn view(
         return refused(LinkRefusalKind::Unreachable);
     };
     let domain = parsed.domain();
-    let mut facts = LinkFacts {
+    let facts = LinkFacts {
         session_id: question.session_id,
         environment_id,
         question_id: question.question_id,
@@ -532,7 +533,6 @@ pub async fn view(
         port: parsed.port(),
         path: parsed.path().to_owned(),
         drawn: parsed.drawn(),
-        consumed: false,
     };
     let kept = state.link_items().keep(
         question.question_id,
@@ -546,10 +546,8 @@ pub async fn view(
         },
     );
     match kept {
-        Ok(taken) => {
-            facts.consumed = taken == Taken::Consumed;
-            LinkItemView::Facts { facts }
-        }
+        Ok(Taken::Consumed) => LinkItemView::Consumed,
+        Ok(Taken::Idle | Taken::Running) => LinkItemView::Facts { facts },
         Err(kind) => refused(kind),
     }
 }
@@ -687,7 +685,6 @@ mod tests {
             port: Some(8443),
             path: "/sentinelpath".to_owned(),
             drawn: "sentinelhost.example.com:8443/sentinelpath".to_owned(),
-            consumed: false,
         }
     }
 
@@ -739,6 +736,50 @@ mod tests {
                 "a printed form holds a word of the address: {text}"
             );
         }
+    }
+
+    /// The view is told to the page in the one form that the page reads: the facts hold exactly the
+    /// members of the page's type and none that says whether the open was taken, and an item whose
+    /// open was taken is the outcome `consumed` alone, with no facts.
+    #[test]
+    fn the_view_is_told_as_facts_or_consumed_or_a_refusal_in_the_form_the_page_reads() {
+        let facts = serde_json::to_value(LinkItemView::Facts { facts: facts() })
+            .expect("the facts are told");
+        assert_eq!(facts["outcome"], "facts");
+        let mut members: Vec<&str> = facts["facts"]
+            .as_object()
+            .expect("the facts are an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        members.sort_unstable();
+        assert_eq!(
+            members,
+            [
+                "domain_end",
+                "domain_start",
+                "drawn",
+                "environment_id",
+                "expires_at_ms",
+                "host",
+                "path",
+                "port",
+                "question_id",
+                "revision",
+                "session_id"
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(LinkItemView::Consumed).expect("the outcome is told"),
+            serde_json::json!({ "outcome": "consumed" })
+        );
+        assert_eq!(
+            serde_json::to_value(LinkItemView::Refused {
+                refusal: LinkRefusal::of(LinkRefusalKind::Busy)
+            })
+            .expect("the refusal is told"),
+            serde_json::json!({ "outcome": "refused", "refusal": { "kind": "busy" } })
+        );
     }
 
     /// The latest an entry ends in the cases of the desk's bound: far enough ahead that the clock

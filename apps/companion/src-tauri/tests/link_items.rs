@@ -224,9 +224,9 @@ async fn a_pending_item_with_an_offered_address_is_told_to_the_page_as_facts() {
     assert_eq!(facts["domain_start"], 0);
     assert_eq!(facts["domain_end"], 11);
     assert_eq!(facts["drawn"], DRAWN);
-    assert_eq!(
-        facts["consumed"], false,
-        "an item that was never opened here is not told as taken: {told}"
+    assert!(
+        facts.get("consumed").is_none(),
+        "the facts say nothing of an open that was taken: {told}"
     );
     assert!(
         !told.to_string().contains("https://"),
@@ -418,9 +418,10 @@ async fn a_lost_answer_to_the_end_never_opens_again() {
     );
 }
 
-/// A view that comes after an open the platform took, whose end was not confirmed, says the open was
-/// taken: the page draws such an item with Dismiss alone, also in a sheet that is mounted anew. The
-/// view keeps what the desk holds, so it never makes the item idle again.
+/// A view that comes after an open the platform took, whose end was not confirmed, is the outcome
+/// `consumed` and nothing else: no facts and no address, so the page draws such an item with Dismiss
+/// alone, also in a sheet that is mounted anew. The view keeps what the desk holds, so it never makes
+/// the item idle again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_view_of_an_item_whose_open_was_taken_says_so() {
     let mut worker = ScriptedWorker::start(Challenge::Answered);
@@ -428,7 +429,7 @@ async fn a_new_view_of_an_item_whose_open_was_taken_says_so() {
     let opened = opener(&page, HandOff::Taken);
     let listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
     let (mut link, first_told) = first_view(&mut worker, &page, 2, listed.clone()).await;
-    assert_eq!(first_told["facts"]["consumed"], false, "{first_told}");
+    assert_eq!(first_told["outcome"], "facts", "{first_told}");
     let asked = press(&page, &worker, &mut link, 2, DRAWN, listed.clone()).await;
     let end = the_end_arrives(&worker, &mut link, 2).await;
     link.refuse(&end, "the item cannot be ended").await;
@@ -439,8 +440,11 @@ async fn a_new_view_of_an_item_whose_open_was_taken_says_so() {
     let call = link.expect(Method::QuestionRead).await;
     link.answer(&call, &read_of(listed)).await;
     let told = answered(again).await.expect("the facts or a refusal");
-    assert_eq!(told["outcome"], "facts", "{told}");
-    assert_eq!(told["facts"]["consumed"], true, "{told}");
+    assert_eq!(
+        told,
+        json!({ "outcome": "consumed" }),
+        "an item whose open was taken is told as that outcome alone"
+    );
     let second = answered(page.call("link_item_open", open_params(&worker, 2, DRAWN)))
         .await
         .expect("the open's answer");
