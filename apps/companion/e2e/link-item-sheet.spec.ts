@@ -270,7 +270,7 @@ test('the block that commits is never left over the lines of a host that the she
       const line = document.querySelector('[data-testid="link-host"]')
       if (sheet === null || body === null || block === null || line === null) throw new Error('the sheet is not drawn')
       sheet.scrollTop = 0
-      // The bottom of the host's last line as a person sees it, not the bottom of the box that holds the lines.
+      // The bottom of the host's last line as a person sees it, not the bottom of the element that holds the lines.
       const lines = document.createRange()
       lines.selectNodeContents(line)
       const lineBottom = Math.max(...Array.from(lines.getClientRects(), (each) => each.bottom))
