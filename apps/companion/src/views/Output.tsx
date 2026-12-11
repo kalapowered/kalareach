@@ -145,8 +145,9 @@ export function RetainedOutput({
   // The window as the reads below see it, which is the store's own: a read that answers after
   // another changed it builds on what is there now.
   const now = useCallback(() => sessions.get(sessionId).output, [sessions, sessionId])
-  // Where the reader was before pages came or went, restored once they have been laid out.
-  const keep = useRef<{ readonly from: string; readonly offset: number } | null>(null)
+  // The character the reader was at before pages came or went, put back where it was once they have
+  // been laid out.
+  const keep = useRef<Mark | null>(null)
   // One read at a time under an opening: the opening that made it, while one is on its way, and the
   // promise that ends when it has.
   const reading = useRef<{ readonly under: string | undefined; done: Promise<void> } | null>(null)
@@ -338,12 +339,13 @@ export function RetainedOutput({
           if (fill !== undefined) fill.over = true
           return
         }
-        const scroll = scroller.current
-        const anchor = scroll === null ? null : anchorOf(scroll)
-        // At the live end the reader stays there as older pages are read to fill the view.
-        if (anchor !== null && !(fill !== undefined && now().following)) keep.current = anchor
         const joins = BigInt(answer.page.next) === upTo
         const fits = fill === undefined || roomForOlder(now(), answer.page.bytes.length, windowBytes)
+        const scroll = scroller.current
+        const mark = scroll === null ? null : markOf(scroll)
+        // The reader keeps their place as the page comes in above; at the live end they stay there as
+        // older pages are read to fill the view. A page that does not come in changes no place.
+        if (mark !== null && joins && fits && !(fill !== undefined && now().following)) keep.current = mark
         if (
           fill !== undefined &&
           (!joins ||
@@ -411,8 +413,8 @@ export function RetainedOutput({
         const answer = await page(from, BigInt(pageBytes))
         if (!current()) return
         const scroll = scroller.current
-        const anchor = scroll === null ? null : anchorOf(scroll)
-        if (anchor !== null && !now().following) keep.current = anchor
+        const mark = scroll === null ? null : markOf(scroll)
+        if (mark !== null && !now().following) keep.current = mark
         change((held) =>
           withNewer(
             held,
@@ -461,8 +463,10 @@ export function RetainedOutput({
     const held = keep.current
     if (held !== null) {
       keep.current = null
-      const block = element.querySelector<HTMLElement>(`[data-from="${held.from}"]`)
-      if (block !== null) own.current = placeAt(element, block.offsetTop - held.offset)
+      // Where the character is now, against where it was: the text has been laid out again, so a
+      // line that a page edge joins may have wrapped anew, and only the character itself says.
+      const now = placeOfMark(element, held)
+      if (now !== null) own.current = placeAt(element, element.scrollTop + now - held.top)
       return
     }
     if (output.following) own.current = placeAt(element, element.scrollHeight)
@@ -601,6 +605,73 @@ function reachedStart(window: OutputWindow): boolean {
   if (first === undefined) return true
   if (BigInt(first.from) === 0n) return true
   return window.gap !== null && BigInt(first.from) <= BigInt(window.gap.to_cursor)
+}
+
+/**
+ * A character of the text that the reader sees, found again after pages come or go: by its page and
+ * its distance from the end of that page's text, which a page above it does not change.
+ */
+interface Mark {
+  readonly from: string
+  readonly back: number
+  readonly character: string
+  /** How far its top was from the top of the view. */
+  readonly top: number
+}
+
+/** Where the text that is scrolled under the view ends: the top of what the reader sees. */
+const viewTop = (element: HTMLElement): number => element.getBoundingClientRect().top + element.clientTop
+
+/** The box of the character at `index` of `node`, or null where it has none, as a line end may not. */
+function boxOf(node: Text, range: Range, index: number): DOMRect | null {
+  range.setStart(node, index)
+  range.setEnd(node, index + 1)
+  const box = range.getClientRects().item(0)
+  return box === null || (box.width === 0 && box.height === 0) ? null : box
+}
+
+/** The first character at or under the top of the view, with the place it is at. */
+function markOf(element: HTMLElement): Mark | null {
+  const range = document.createRange()
+  const top = viewTop(element)
+  for (const block of element.querySelectorAll<HTMLElement>('[data-from]')) {
+    const node = block.firstChild
+    const from = block.dataset.from
+    if (!(node instanceof Text) || from === undefined || block.getBoundingClientRect().bottom <= top) continue
+    // The characters go down the view in order, so the first one whose foot is under its top is found
+    // by halving; one that has no box is passed over for the next that has.
+    let found: { readonly index: number; readonly box: DOMRect } | null = null
+    let low = 0
+    let high = node.length
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2)
+      let index = middle
+      let box = boxOf(node, range, index)
+      while (box === null && index + 1 < high) {
+        index += 1
+        box = boxOf(node, range, index)
+      }
+      if (box === null) high = middle
+      else if (box.bottom > top) {
+        found = { index, box }
+        high = index
+      } else low = index + 1
+    }
+    if (found !== null) {
+      return { from, back: node.length - found.index, character: node.data.charAt(found.index), top: found.box.top - top }
+    }
+  }
+  return null
+}
+
+/** How far from the top of the view the marked character is now, or null where it is not to be found. */
+function placeOfMark(element: HTMLElement, mark: Mark): number | null {
+  const node = element.querySelector<HTMLElement>(`[data-from="${mark.from}"]`)?.firstChild
+  if (!(node instanceof Text)) return null
+  const index = node.length - mark.back
+  if (index < 0 || node.data.charAt(index) !== mark.character) return null
+  const box = boxOf(node, document.createRange(), index)
+  return box === null ? null : box.top - viewTop(element)
 }
 
 /** Moves the scroller to `top` and says where it stands, which is not `top` where the browser clamped it. */
