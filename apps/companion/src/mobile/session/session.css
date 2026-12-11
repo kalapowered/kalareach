@@ -1,7 +1,8 @@
 /*
  * The session screen's own controls: the notices, the composer's attach control and Send, and what
  * stands under the terminal. Tokens only; a token the new look may add comes with a fallback.
- * Every transition is between 120 and 200 ms, and with reduced motion each one is a cross-fade.
+ * Every transition is between 120 and 200 ms, and with reduced motion the global rule of the styles stops each one,
+ * so a part that changes state (the tray, a key's press) changes at once and does not fade.
  */
 
 /* ---- The notices ----------------------------------------------------------------------------- */

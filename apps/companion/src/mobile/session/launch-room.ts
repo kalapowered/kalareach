@@ -5,6 +5,13 @@
  * the session is in its low-room state, with no keyboard over it, it is not drawn either, before any
  * control of the composer gives way. With neither it gives way only where the window is a phone's
  * made short and the terminal with the row would keep fewer rows than it must.
+ *
+ * The low-room state is the composer's (too low for the whole composer, counted in lines of its field's
+ * text). A shell at its prompt that the host serves no conversation has no composer field, so it has no
+ * low-room state at any size; the row of agent starts is what a person came to that screen for. With no
+ * keyboard it stays there while the terminal keeps its floor, and the cases hold that both agents are
+ * reached at the largest text at 320 by 568; with a keyboard up it gives way; in a short window this
+ * file's own measure weighs it.
  */
 
 /**

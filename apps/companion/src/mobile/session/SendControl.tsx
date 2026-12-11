@@ -8,10 +8,13 @@
  * draws a control for an action it was not given.
  *
  * Send and Stop stand in one place, and the host's answer to a send changes which of them is there.
- * A press is the control's own only if it began on the control that stands there at the release, and,
- * for Stop, only if it began a moment after Stop took the place: a second tap that was meant for Send
- * can land on Stop and end the turn, and one meant for Stop can land on Send and send a draft that
- * nobody meant to send. Such a press commits nothing, and the screen says so where it moves and covers no control.
+ * A press is the control's own only if it began on the control that stands there at the release, and
+ * only if it began a moment (the settle time, for Send as for Stop) after the control took the place: a
+ * second tap that was meant for Send can land on Stop and end the turn, and one meant for Stop can land
+ * on Send and send a draft that nobody meant to send. Such a press commits nothing, and the screen says
+ * so where it moves and covers no control. A click that a pointer made commits only with the press that
+ * it ends; an activation with no pointer (a key, an assistive tool) is the person's own and begins when
+ * it comes.
  */
 
 import {

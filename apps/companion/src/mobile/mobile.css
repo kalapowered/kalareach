@@ -832,7 +832,9 @@
  * status line, the files, the reasons, the state of the newest send: one scroll, see session.css) and the foot
  * (the field's line, the keys, the program's place). The foot takes what its rows need, the group what its words
  * need, and the body all that is left. Where the room is short the parts give way in one order, with a keyboard
- * up or without: the air between the parts (below), the terminal's rows down to one, the group down to one
+ * up or without: the row of agent starts first (with a keyboard up it is not drawn; with none it stays while the
+ * terminal keeps its floor, and gives way only in a window that is a phone's made short, by its own measure, or
+ * in the composer's low-room state), then the air between the parts (below), the terminal's rows down to one, the group down to one
  * target (it scrolls), and last the body's floor, the switch row and the one row: the body is given less than
  * its floor, down to nothing, and what it holds is reached by scrolling it or by lowering the keyboard. The
  * field's line, the key row, the program's place and the group's one target keep their height, never overlap,

@@ -269,7 +269,7 @@ export function MobileSession({
   readonly onStartSpent?: () => void
   /** Opens the list of kept drafts, where the shell has one. */
   readonly onOpenKept?: () => void
-  /** Goes back to the list of sessions. */
+  /** Goes back to the place the session was opened from; a session opened by its address or started here leads to Sessions. */
   readonly onBack: () => void
   /** Whether the host is in contact, or null before the shell's first answer. */
   readonly connected: boolean | null
@@ -400,7 +400,11 @@ export function MobileSession({
   const keysHelpId = useId()
   // Whether a software keyboard hides part of the session.
   const [keyboardUp, setKeyboardUp] = useState(false)
-  // Whether the window is too low, with no keyboard over it, for the whole composer under the conversation.
+  // Whether the window is too low, with no keyboard over it, for the whole composer. The low-room state is the
+  // composer's: it is counted in lines of the composer field's text, so a session with no composer field (a shell at
+  // its prompt that the host serves no conversation) has none, at any size. There the row of agent starts, which is what
+  // a person came to that screen for, stays while the terminal keeps its floor; with a keyboard up it gives way, and in a
+  // short window its own measure weighs it (`session/launch-room.ts`).
   const [lowRoom, setLowRoom] = useState(false)
   // In the terminal view the composer stands in its short form until the person opens its whole form; whether its
   // field has the focus decides, with a keyboard up, whether the field or the keys stand.
@@ -2250,7 +2254,7 @@ export function MobileSession({
       ) : null}
 
       <div className="m-composer ms-composer">
-        {/* One child, so a composer taller than the room it has scrolls with its bottom in view. */}
+        {/* The foot's body holds the row of agent starts (where it follows control) and the composer; one box, so a foot taller than the room it has scrolls with its bottom in view. */}
         <div className="m-composer-body">
           <LaunchChips
             launch={launch}
