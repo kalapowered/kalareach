@@ -437,16 +437,26 @@ pub fn boot_report(environment: &EnvironmentPaths) -> Option<crate::output::Docu
     // Whether a user manager answers: one bounded question to the manager itself, since having
     // the program proves only that it is installed. It is asked only where the choice is offered:
     // a command that selects or reads the start of a host that cannot take the choice runs no
-    // service manager tool.
+    // service manager tool. The member has three states: true or false where the tool answered or
+    // is not installed, and null where it was asked and gave no answer in time, with the reason in
+    // `manager_unread` beside it.
     #[cfg(target_os = "linux")]
-    let manager = refusal.is_none().then(|| platform::available().is_ok());
+    let (manager, manager_unread): (Option<bool>, Option<Shown>) = if refusal.is_none() {
+        match platform::answers() {
+            Ok(answered) => (Some(answered), None),
+            Err(why) => (None, Some(why)),
+        }
+    } else {
+        (None, None)
+    };
     #[cfg(not(target_os = "linux"))]
-    let manager: Option<bool> = None;
+    let (manager, manager_unread): (Option<bool>, Option<Shown>) = (None, None);
     Some(
         crate::output::Document::new()
             .with("keys", keys.word())
             .with("offered", refusal.is_none())
             .with("manager", manager)
+            .with("manager_unread", manager_unread)
             .with("reason", refusal),
     )
 }
@@ -722,6 +732,22 @@ impl State {
             Self::Earlier => "earlier",
             Self::Unrecorded => "unrecorded",
         }
+    }
+
+    /// The state that a wire word names, where it names one of the seven.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        [
+            Self::Matches,
+            Self::Missing,
+            Self::Changed,
+            Self::Foreign,
+            Self::Outdated,
+            Self::Earlier,
+            Self::Unrecorded,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == word)
     }
 
     /// What is wrong with the definition a sentence names as `path`, and what a person does about
@@ -1013,9 +1039,10 @@ pub struct Inspection {
     /// Only asked where the boot choice is recorded: a record alone says what was chosen, not what
     /// the manager holds. A manager that did not answer is no "not enabled".
     pub boot_enabled: std::result::Result<bool, Shown>,
-    /// Whether the host's keys record, read now, no longer names the owner-only directory: a later
-    /// first start chose the keyring. A boot unit then cannot open the keys before someone signs
-    /// in. Only asked where the boot choice is recorded.
+    /// Whether the host's keys record, read now, names another place than the owner-only directory:
+    /// a later first start chose the keyring. A boot unit then cannot open the keys before someone
+    /// signs in. Only asked where the boot choice is recorded, and true only where the record was
+    /// read: a record that cannot be read says nothing of where the keys are.
     pub boot_keys_moved: bool,
 }
 
@@ -1147,7 +1174,7 @@ pub fn inspect(
         boot: record.as_ref().is_some_and(Record::boots),
         boot_enabled,
         boot_keys_moved: record.as_ref().is_some_and(Record::boots)
-            && Keys::of(environment) != Keys::Directory,
+            && Keys::of(environment) == Keys::Keyring,
     }))
 }
 
@@ -2679,6 +2706,21 @@ mod platform {
                 why
             ))
         })
+    }
+
+    /// Whether a user manager answers a property query, told in three ways: `Ok(true)` where it
+    /// answered, `Ok(false)` where the tool ended with a failure or is not installed, and the reason
+    /// where it was asked and gave no answer within its bound, which says nothing of whether a
+    /// manager runs.
+    pub(super) fn answers() -> std::result::Result<bool, Shown> {
+        match systemctl_telling(
+            &["show", "--property=Version", "--value"],
+            &Shown::said("systemctl --user show --property=Version --value"),
+        ) {
+            Ok(output) => Ok(output.status.success()),
+            Err(unanswered) if unanswered.timed_out => Err(unanswered.why),
+            Err(_) => Ok(false),
+        }
     }
 
     /// The user manager has no domains to choose between.

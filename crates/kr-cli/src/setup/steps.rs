@@ -499,6 +499,16 @@ pub(super) fn unread_because(call: &Call, why: &Unread, surface: &dyn Surface) -
     unread(call)
 }
 
+/// Like [`unread_because`], for a read that failed after another part of the same step's work was
+/// changed in this run: the words say that nothing FURTHER was changed.
+pub(super) fn unread_further(call: &Call, why: &Unread, surface: &dyn Surface) -> Outcome {
+    why.show(surface);
+    Outcome::CouldNotRead(shown!(
+        "what is already done is not known, so nothing further was changed. Run `{}` to see why",
+        call.shows()
+    ))
+}
+
 /// The one short line of a step that changed something. A step that found its work done, or had
 /// none, says nothing. The boot start, with lingering that it needs, is one line: it is said where
 /// the lingering step ends, and not before.
@@ -1095,9 +1105,8 @@ struct DeviceList {
 #[derive(Deserialize)]
 struct DeviceOne {
     revoked: bool,
-    /// The device's access has ended; the list always says so, and a list that does not is read as
-    /// one whose devices' access stands.
-    #[serde(default)]
+    /// The device's access has ended. The list always says so, and an entry that does not makes the
+    /// list unreadable: a list that omits it is no evidence that the access stands.
     grant_expired: bool,
 }
 

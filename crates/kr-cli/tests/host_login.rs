@@ -47,7 +47,12 @@ verb="$1"
 shift
 case "$verb" in
   show)
-    case "$*" in *--property=Version*) echo 255; exit 0 ;; esac
+    # The presence of this file makes the manager give no answer to the question whether it runs:
+    # the command waits, and the caller's bound ends it.
+    case "$*" in *--property=Version*)
+      if [ -f "@UNANSWERED@" ]; then exec sleep 60; fi
+      echo 255; exit 0 ;;
+    esac
     unit="$1"
     file="@UNITS@/$unit"
     if [ ! -f "$file" ]; then echo "LoadState=not-found"; exit 0; fi
@@ -168,7 +173,8 @@ impl World {
                 .replace("@HALF@", &world.half.display().to_string())
                 .replace("@GATE@", &world.gate().display().to_string())
                 .replace("@NOTENABLED@", &world.not_enabled().display().to_string())
-                .replace("@UNASKED@", &world.unasked().display().to_string());
+                .replace("@UNASKED@", &world.unasked().display().to_string())
+                .replace("@UNANSWERED@", &world.unanswered().display().to_string());
             let file = world.tools.join(name);
             fs::write(&file, text).expect("a stand-in");
             fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("a mode");
@@ -366,6 +372,14 @@ impl World {
     /// The file whose presence makes the stand-in manager give no answer to `is-enabled`.
     fn unasked(&self) -> PathBuf {
         self.host.root().join("manager-gives-no-answer")
+    }
+
+    /// The file whose presence makes the stand-in manager give no answer to the question whether
+    /// it runs.
+    fn unanswered(&self) -> PathBuf {
+        self.host
+            .root()
+            .join("manager-does-not-answer-the-question")
     }
 
     fn marker(&self) -> PathBuf {
@@ -1101,6 +1115,39 @@ fn the_inspection_reports_what_the_manager_says_of_the_enable_not_what_the_recor
         world.called("systemctl is-enabled") >= 2,
         "{:?}",
         world.calls()
+    );
+}
+
+#[test]
+fn a_manager_that_was_asked_and_gave_no_answer_in_time_is_null_with_the_reason_and_never_false() {
+    let world = World::new();
+    let _daemon = world.first_start();
+    if !chose_the_directory(&world) {
+        return;
+    }
+    let compact = |text: &str| text.replace([' ', '\n'], "");
+    // The manager answers: the member is true, and no reason stands beside it.
+    let answered = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&answered.said);
+    assert!(said.contains("\"manager\":true"), "{}", answered.said);
+    assert!(
+        said.contains("\"manager_unread\":null"),
+        "{}",
+        answered.said
+    );
+    // The tool is asked and does not answer within its bound: null, with the reason beside it.
+    fs::write(world.unanswered(), "").expect("the marker");
+    let silent = world.kr(&["host", "startup", "--json"], &[]);
+    let said = compact(&silent.said);
+    assert!(
+        said.contains("\"manager\":null"),
+        "a tool that gave no answer is not \"no manager\": {}",
+        silent.said
+    );
+    assert!(
+        said.contains("\"manager_unread\":\"") && said.contains("didnotanswerwithin"),
+        "the reason stands beside the null: {}",
+        silent.said
     );
 }
 

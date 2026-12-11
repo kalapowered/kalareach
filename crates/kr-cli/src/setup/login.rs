@@ -14,9 +14,10 @@ use super::course::Go;
 use super::plan::{Outcome, Step};
 use super::steps::{
     Call, Environment, Ran, Setting, Surface, Unread, act, left_off, run_action, unread,
-    unread_because, without_the_host,
+    unread_because, unread_further, without_the_host,
 };
 use crate::linger::End;
+use crate::service_manager::State;
 
 /// The `login-item status` answer.
 #[derive(Deserialize)]
@@ -42,14 +43,21 @@ struct StartupBody {
 #[derive(Deserialize)]
 struct BootInfo {
     keys: String,
-    /// Whether a user service manager answers here; the command asks only where the boot choice is
-    /// offered, and says nothing otherwise, which is taken as yes.
+    /// Whether a user service manager answers here. The command asks only where the boot choice is
+    /// offered and says nothing otherwise, which is taken as yes; it says null, with
+    /// `manager_unread` beside it, where the tool was asked and gave no answer in time.
     #[serde(default)]
     manager: Option<bool>,
+    /// Why the tool gave no answer, where it gave none.
+    #[serde(default)]
+    manager_unread: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct DefinitionInfo {
+    /// What the definition's file is, in the writer's own word: one of the seven of
+    /// `service_manager::State`.
+    state: String,
     #[serde(default)]
     boot: bool,
     /// Whether the manager says that the unit is enabled; null where the manager could not be read.
@@ -58,8 +66,9 @@ struct DefinitionInfo {
     /// Why the manager could not be read, where it could not.
     #[serde(default)]
     boot_enabled_unread: Option<String>,
-    /// Whether the host's keys no longer sit in the owner-only directory, so that the boot unit
-    /// cannot open them.
+    /// Whether the keys' record was read and names another place than the owner-only directory, so
+    /// that the boot unit cannot open them. A record that could not be read is never this: it reads
+    /// as `unreadable` in the boot start's `keys`.
     #[serde(default)]
     boot_keys_moved: bool,
 }
@@ -94,14 +103,49 @@ struct Boot {
     chosen: bool,
     /// The manager, asked now, says the unit is enabled.
     enabled: bool,
-    /// The host's keys moved out of the owner-only directory since the boot choice.
+    /// The host's keys record names another place than the owner-only directory.
     keys_moved: bool,
+    /// What the definition's file is, where a definition is there.
+    definition: Option<State>,
 }
 
 impl Boot {
-    /// Whether the boot start stands: chosen, and enabled in the manager.
-    const fn stands(&self) -> bool {
-        self.chosen && self.enabled
+    /// Whether the boot start stands: chosen, enabled in the manager, and its file is what this
+    /// installation writes.
+    fn stands(&self) -> bool {
+        self.chosen && self.enabled && self.definition == Some(State::Matches)
+    }
+
+    /// Whether the boot start is chosen and enabled, and its file needs the install and nothing else
+    /// (the writer's remedy for `outdated`, `earlier` and `unrecorded`).
+    fn to_cure(&self) -> bool {
+        self.chosen
+            && self.enabled
+            && matches!(
+                self.definition,
+                Some(State::Outdated | State::Earlier | State::Unrecorded)
+            )
+    }
+
+    /// Whether the work of the boot start is absent: the record's choice is gone, the manager does
+    /// not enable the unit, or the file is missing. A file that needs the person's hand or the
+    /// install alone is not absent.
+    fn absent(&self) -> bool {
+        !self.stands() && !self.to_cure()
+    }
+}
+
+/// What a definition's file in the states that the writer cures only by the person's hand needs,
+/// by the writer's own words (`service_manager::State::trouble`).
+const fn by_hand(state: State) -> Option<&'static str> {
+    match state {
+        State::Changed => Some(
+            "the boot start's service definition was changed after kr wrote it; restore it or remove it, then run `kr host startup --set service --boot`",
+        ),
+        State::Foreign => Some(
+            "a service definition that kr did not write stands where the boot start's belongs; remove it, then run `kr host startup --set service --boot`",
+        ),
+        _ => None,
     }
 }
 
@@ -120,30 +164,64 @@ fn read_boot(surface: &dyn Surface) -> Result<Boot, Unread> {
     if let Some(reason) = body.definition_unestablished {
         return Err(Unread::saying(&reason));
     }
+    if let Some(info) = &body.boot_start {
+        // A key record that could not be read is no moved one: it ends here, before any other
+        // branch.
+        if info.keys == "unreadable" {
+            return Err(Unread::saying(
+                "the record of where the host keeps its keys cannot be read",
+            ));
+        }
+        // The tool was asked and gave no answer in time: that says nothing of a manager.
+        if info.manager.is_none()
+            && let Some(reason) = &info.manager_unread
+        {
+            return Err(Unread::saying(reason));
+        }
+    }
     let manager = body
         .boot_start
         .as_ref()
         .is_none_or(|info| info.manager.unwrap_or(true));
     let keys = body.boot_start.map(|info| info.keys);
-    let (chosen, enabled, keys_moved) =
-        match body.definition {
-            Some(definition) if definition.boot => {
-                let enabled =
-                    definition.boot_enabled.ok_or_else(|| {
-                        Unread::saying(definition.boot_enabled_unread.as_deref().unwrap_or(
-                            "the service manager did not say whether the unit is enabled",
-                        ))
-                    })?;
-                (true, enabled, definition.boot_keys_moved)
-            }
-            _ => (false, false, false),
-        };
+    let Some(definition) = body.definition else {
+        return Ok(Boot {
+            keys,
+            manager,
+            chosen: false,
+            enabled: false,
+            keys_moved: false,
+            definition: None,
+        });
+    };
+    let state = State::from_word(&definition.state).ok_or_else(|| {
+        Unread::saying("the service definition's state is a word that this kr does not know")
+    })?;
+    if !definition.boot {
+        return Ok(Boot {
+            keys,
+            manager,
+            chosen: false,
+            enabled: false,
+            keys_moved: false,
+            definition: Some(state),
+        });
+    }
+    let enabled = definition.boot_enabled.ok_or_else(|| {
+        Unread::saying(
+            definition
+                .boot_enabled_unread
+                .as_deref()
+                .unwrap_or("the service manager did not say whether the unit is enabled"),
+        )
+    })?;
     Ok(Boot {
         keys,
         manager,
-        chosen,
+        chosen: true,
         enabled,
-        keys_moved,
+        keys_moved: definition.boot_keys_moved,
+        definition: Some(state),
     })
 }
 
@@ -276,23 +354,50 @@ pub(super) fn boot_start(at: &Setting<'_>, go: Go) -> Outcome {
     if !boot.manager {
         return Outcome::NotNeeded;
     }
-    // The record is history, and the read of this step is the evidence.
-    if at.before.holds(Step::Boot) && !boot.stands() {
+    // A boot unit whose keys moved cannot open them when the system starts, whatever else stands or
+    // is absent: no install runs that cannot cure it.
+    if boot.keys_moved {
+        return Outcome::Pending(shown!(
+            "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
+            "kr host startup --set service"
+        ));
+    }
+    // A file that only the person's hand cures gets no install.
+    if let Some(sentence) = boot.definition.and_then(by_hand) {
+        return Outcome::Pending(shown!(
+            "{}; `{}` says more",
+            sentence,
+            Call::StartupShow.shows()
+        ));
+    }
+    // The pair is one decision on two reads, both made before either half changes: a read that
+    // failed ends the pair, and nothing was changed.
+    let pair_applies = boot.chosen
+        || boot.keys.as_deref() == Some("directory")
+        || at.before.holds(Step::Boot)
+        || at.before.holds(Step::Linger);
+    let linger = if pair_applies {
+        match linger_read(surface) {
+            Ok(state) => Some(state),
+            Err(why) => return unread_because(&Call::LingerStatus, &why, surface),
+        }
+    } else {
+        None
+    };
+    // The record is history, and the reads of this step are the evidence.
+    if at.before.holds(Step::Boot) && boot.absent() {
         return left_off(Call::StartupBoot.retry());
     }
-    if at.before.holds(Step::Linger) && matches!(linger_read(surface), Ok(Lingering::Off)) {
+    if at.before.holds(Step::Linger) && linger == Some(Lingering::Off) {
         return left_off(Call::LingerEnable.retry());
     }
     if boot.stands() {
-        // A unit that is enabled and cannot open the keys is not a boot start that works: no install
-        // runs that cannot cure it.
-        if boot.keys_moved {
-            return Outcome::Pending(shown!(
-                "the record of where the host keeps its keys no longer names the owner-only directory, so the unit cannot open the keys when the system starts; `{}` takes the boot start back",
-                "kr host startup --set service"
-            ));
-        }
         return Outcome::AlreadyDone;
+    }
+    // The writer's remedy for a file that is missing, outdated, an earlier release's or unrecorded
+    // is the install alone.
+    if boot.to_cure() || (boot.definition == Some(State::Missing) && boot.chosen) {
+        return act(surface, &Call::StartupBoot, go);
     }
     match boot.keys.as_deref() {
         Some("directory") => act(surface, &Call::StartupBoot, go),
@@ -321,9 +426,15 @@ pub(super) fn lingering(at: &Setting<'_>, go: Go) -> Outcome {
         Some(Outcome::LeftOff(words)) => return Outcome::LeftOff(words.clone()),
         _ => return Outcome::NotNeeded,
     }
+    // Each half has its own result and its own line: where the boot start was made in this run, a
+    // read that fails here says that nothing FURTHER was changed.
+    let boot_was_made = matches!(boot, Some(Outcome::Done));
     match linger_read(surface) {
         Ok(Lingering::On) => return Outcome::AlreadyDone,
         Ok(Lingering::Off) => {}
+        Err(why) if boot_was_made => {
+            return unread_further(&Call::LingerStatus, &why, surface);
+        }
         Err(why) => return unread_because(&Call::LingerStatus, &why, surface),
     }
     let uid = host.machine.uid;

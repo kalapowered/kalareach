@@ -504,10 +504,10 @@ impl Surface for Stand {
                         format!(r#","boot_start":{{"keys":"{word}"{manager}}}"#)
                     });
                 let definition = if done("boot") {
-                    r#","definition":{"boot":true,"boot_enabled":true}"#
+                    r#","definition":{"state":"matches","boot":true,"boot_enabled":true}"#
                 } else if done("boot-unenabled") {
                     // The record has the choice and the manager does not say the unit is enabled.
-                    r#","definition":{"boot":true,"boot_enabled":false}"#
+                    r#","definition":{"state":"matches","boot":true,"boot_enabled":false}"#
                 } else {
                     ""
                 };
@@ -545,9 +545,9 @@ impl Surface for Stand {
             // The paired devices: one that is not revoked where the world holds `paired`.
             Call::DeviceList => self.answer(
                 if done("paired") {
-                    r#"{"ok":true,"devices":[{"revoked":true},{"revoked":false}]}"#
+                    r#"{"ok":true,"devices":[{"revoked":true,"grant_expired":false},{"revoked":false,"grant_expired":false}]}"#
                 } else {
-                    r#"{"ok":true,"devices":[{"revoked":true}]}"#
+                    r#"{"ok":true,"devices":[{"revoked":true,"grant_expired":false}]}"#
                 }
                 .to_owned(),
             ),
@@ -2321,7 +2321,7 @@ fn a_boot_start_that_the_manager_does_not_say_is_enabled_is_made_again() {
             .holding("keys-directory")
             .holding("boot-unenabled")
     };
-    // The boot command runs again, and lingering is not read before it.
+    // The boot command runs again, after both reads of the pair.
     let stand = held();
     let results = execute(
         &host,
@@ -6333,6 +6333,8 @@ fn a_device_list_document_that_is_not_the_successful_list_starts_no_pairing() {
         r#"{"ok":true}"#,
         r#"{"ok":true,"items":[]}"#,
         r#"{"ok":true,"devices":[{}]}"#,
+        // An entry that omits `grant_expired` is no evidence that the access stands.
+        r#"{"ok":true,"devices":[{"revoked":false}]}"#,
         r#"{"ok":false,"devices":[]}"#,
         "[]",
         // The writer prints an object with entries that are objects: a sequence in place of the
@@ -6544,16 +6546,40 @@ fn lingering_unknown_and_a_null_boot_definition_are_unread_and_never_left_off() 
         &stand,
         &mut record_of(&["boot", "linger"]),
     );
+    // The pair is one decision on two reads: the read that failed ends the pair, and neither half
+    // changes.
     assert_eq!(
-        outcome(&results, Step::Linger).word(),
+        outcome(&results, Step::Boot).word(),
         "could not read",
         "{:?}",
-        outcome(&results, Step::Linger)
+        outcome(&results, Step::Boot)
     );
-    assert_ne!(outcome(&results, Step::Boot).word(), "left off");
+    assert_ne!(outcome(&results, Step::Linger).word(), "left off");
     assert!(
         !stand.calls().contains(&Call::LingerEnable) && !stand.calls().contains(&Call::StartupBoot),
         "{:?}",
+        typed(&stand.calls())
+    );
+    // The boot half is not made yet: an unread lingering changes nothing of it either.
+    let stand = Stand::new().holding("keys-directory").replying(
+        "kr host linger --enable",
+        r#"{"ok":true,"linger":"unknown","recorded":false}"#,
+    );
+    let results = execute(
+        &host,
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut Record::default(),
+    );
+    assert_eq!(
+        outcome(&results, Step::Boot).word(),
+        "could not read",
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(
+        !stand.calls().contains(&Call::StartupBoot) && !stand.calls().contains(&Call::LingerEnable),
+        "an unread lingering leaves the boot half unmade: {:?}",
         typed(&stand.calls())
     );
     // A boot definition that is null, with the reason that it could not be established.
@@ -6589,7 +6615,7 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
     // The service manager did not answer: `boot_enabled` is null, and the reason stands beside it.
     let stand = Stand::new().holding("keys-directory").replying(
         "kr host startup --set standalone",
-        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"directory"},"definition":{"boot":true,"boot_enabled":null,"boot_enabled_unread":"systemctl did not answer"}}}"#,
+        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"directory"},"definition":{"state":"matches","boot":true,"boot_enabled":null,"boot_enabled_unread":"systemctl did not answer"}}}"#,
     );
     let results = execute(
         &host,
@@ -6607,7 +6633,7 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
     // The record of the host's keys no longer names the owner-only directory.
     let stand = Stand::new().holding("keys-directory").replying(
         "kr host startup --set standalone",
-        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"keyring"},"definition":{"boot":true,"boot_enabled":true,"boot_keys_moved":true}}}"#,
+        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"keyring"},"definition":{"state":"matches","boot":true,"boot_enabled":true,"boot_keys_moved":true}}}"#,
     );
     let results = execute(
         &host,
@@ -6882,6 +6908,164 @@ fn a_start_that_the_person_chose_while_the_prompt_waited_is_not_replaced() {
     );
     assert!(stand.identity_reads() >= 1, "the step reads the identity");
     assert!(!run.took_a_step, "the step found its work done");
+}
+
+/// `kr host startup --json` of a host whose boot start is recorded and enabled, with the keys in
+/// the owner-only directory, and the definition's file in the writer's word `state`.
+fn startup_with_the_definition_in(state: &str) -> &'static str {
+    Box::leak(
+        format!(
+            r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{{"keys":"directory"}},"definition":{{"state":"{state}","boot":true,"boot_enabled":true}}}}}}"#
+        )
+        .into_boxed_str(),
+    )
+}
+
+#[test]
+fn the_boot_start_reader_does_what_the_writers_remedy_says_for_each_of_its_seven_words() {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let run = |state: &str, earlier: &[&str]| {
+        let stand = Stand::new().holding("keys-directory").replying(
+            "kr host startup --set standalone",
+            startup_with_the_definition_in(state),
+        );
+        let results = execute(
+            &host,
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut record_of(earlier),
+        );
+        (results, stand)
+    };
+    // `matches`: the boot start stands.
+    let (results, stand) = run("matches", &[]);
+    assert!(matches!(
+        outcome(&results, Step::Boot),
+        Outcome::AlreadyDone
+    ));
+    assert!(!stand.calls().contains(&Call::StartupBoot));
+    // The remedy is the install alone: setup runs it, whether or not an earlier setup made the
+    // boot start, except for a file that is missing where an earlier setup made it.
+    for state in ["missing", "outdated", "earlier", "unrecorded"] {
+        let (results, stand) = run(state, &[]);
+        assert!(
+            matches!(outcome(&results, Step::Boot), Outcome::Done),
+            "{state}: {:?}",
+            outcome(&results, Step::Boot)
+        );
+        assert!(stand.calls().contains(&Call::StartupBoot), "{state}");
+    }
+    for state in ["outdated", "earlier", "unrecorded"] {
+        let (results, stand) = run(state, &["boot"]);
+        assert!(
+            matches!(outcome(&results, Step::Boot), Outcome::Done),
+            "{state} after an earlier setup: {:?}",
+            outcome(&results, Step::Boot)
+        );
+        assert!(stand.calls().contains(&Call::StartupBoot), "{state}");
+    }
+    let (results, stand) = run("missing", &["boot"]);
+    assert!(
+        matches!(outcome(&results, Step::Boot), Outcome::LeftOff(_)),
+        "{:?}",
+        outcome(&results, Step::Boot)
+    );
+    assert!(!stand.calls().contains(&Call::StartupBoot));
+    // The remedy needs the person's hand first: not done yet, with `kr host startup`, and no
+    // install that cannot cure it.
+    for state in ["changed", "foreign"] {
+        for earlier in [&[][..], &["boot"][..]] {
+            let (results, stand) = run(state, earlier);
+            let Outcome::Pending(words) = outcome(&results, Step::Boot) else {
+                panic!("{state}: {:?}", outcome(&results, Step::Boot));
+            };
+            assert!(words.to_string().contains("`kr host startup`"), "{words}");
+            assert!(!stand.calls().contains(&Call::StartupBoot), "{state}");
+        }
+    }
+    // A word that setup does not know is a read that could not be made.
+    let (results, stand) = run("unheard-of", &[]);
+    assert_eq!(outcome(&results, Step::Boot).word(), "could not read");
+    assert!(!stand.calls().contains(&Call::StartupBoot));
+}
+
+#[test]
+fn a_manager_that_was_asked_and_gave_no_answer_is_unread_and_the_key_record_that_is_unread_is_never_moved()
+ {
+    let world = World::new();
+    let host = linux(&world, false, false);
+    let startup = |boot_start: &'static str, definition: &'static str| -> &'static str {
+        Box::leak(
+            format!(
+                r#"{{"ok":true,"environment_id":"x","startup":{{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{boot_start},"definition":{definition}}}}}"#
+            )
+            .into_boxed_str(),
+        )
+    };
+    let run = |document: &'static str, earlier: &[&str]| {
+        let stand = Stand::new()
+            .holding("keys-directory")
+            .replying("kr host startup --set standalone", document);
+        let results = execute(
+            &host,
+            &only(&[Step::Boot, Step::Linger], false),
+            &stand,
+            &mut record_of(earlier),
+        );
+        (results, stand)
+    };
+    // The tool did not answer: `manager` is null with `manager_unread` beside it. It reads as
+    // 'could not read', says nothing was changed and makes no boot start.
+    let (results, stand) = run(
+        startup(
+            r#"{"keys":"directory","manager":null,"manager_unread":"systemctl did not answer within 10 seconds"}"#,
+            "null",
+        ),
+        &[],
+    );
+    assert_eq!(outcome(&results, Step::Boot).word(), "could not read");
+    assert!(
+        !stand.calls().contains(&Call::StartupBoot) && !stand.calls().contains(&Call::LingerEnable),
+        "{:?}",
+        typed(&stand.calls())
+    );
+    // A key record that could not be read ends 'could not read' before any other branch, a moved
+    // flag that the document carries included.
+    let (results, stand) = run(
+        startup(
+            r#"{"keys":"unreadable"}"#,
+            r#"{"state":"matches","boot":true,"boot_enabled":true,"boot_keys_moved":true}"#,
+        ),
+        &["boot", "linger"],
+    );
+    assert_eq!(outcome(&results, Step::Boot).word(), "could not read");
+    assert!(!stand.calls().contains(&Call::StartupBoot));
+    // Moved keys end 'not done yet' in every order of the branches: standing, not enabled, a file
+    // that is missing, and a pair that an earlier setup made.
+    for (definition, earlier) in [
+        (
+            r#"{"state":"matches","boot":true,"boot_enabled":true,"boot_keys_moved":true}"#,
+            &[][..],
+        ),
+        (
+            r#"{"state":"matches","boot":true,"boot_enabled":false,"boot_keys_moved":true}"#,
+            &["boot"][..],
+        ),
+        (
+            r#"{"state":"missing","boot":true,"boot_enabled":true,"boot_keys_moved":true}"#,
+            &["boot", "linger"][..],
+        ),
+    ] {
+        let (results, stand) = run(startup(r#"{"keys":"keyring"}"#, definition), earlier);
+        assert_eq!(
+            outcome(&results, Step::Boot).word(),
+            "not done yet",
+            "{definition}: {:?}",
+            outcome(&results, Step::Boot)
+        );
+        assert!(!stand.calls().contains(&Call::StartupBoot), "{definition}");
+    }
 }
 
 #[test]
