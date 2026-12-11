@@ -208,6 +208,11 @@ pub trait SignIn: Send + Sync {
     /// it, during the request of another caller.
     fn statuses(&self) -> watch::Receiver<AccountStatus>;
 
+    /// A count that rises each time the service acknowledges an ending that the host owed it and
+    /// the queue lets that ending go. It is a signal of its own, and the account's state is not
+    /// published again with it.
+    fn settled(&self) -> watch::Receiver<u64>;
+
     /// The token that lists this computer, with the account and the sign-in it was read under.
     fn token<'a>(&'a self, origin: &'a str) -> ServiceFuture<'a, TokenOfAccount>;
 
@@ -229,6 +234,10 @@ impl SignIn for HostAccount {
 
     fn statuses(&self) -> watch::Receiver<AccountStatus> {
         Self::statuses(self)
+    }
+
+    fn settled(&self) -> watch::Receiver<u64> {
+        self.settlements()
     }
 
     fn token<'a>(&'a self, origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {

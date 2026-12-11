@@ -154,6 +154,11 @@ struct Account {
     settling: Mutex<Option<Arc<TokenGate>>>,
     /// What the account publishes of the sign-in, which a refresh of another caller changes.
     statuses: watch::Sender<AccountStatus>,
+    /// How many endings the service has taken, which the queue counts.
+    settled: watch::Sender<u64>,
+    /// Whether the read of the endings that are owed publishes the account's state again and then
+    /// fails, as a recovery does that cannot write what it settled.
+    cannot_read_the_endings: AtomicBool,
 }
 
 /// Where a token, a request or a read waits until the case lets it go.
@@ -184,7 +189,38 @@ impl Account {
             gate: Mutex::default(),
             settling: Mutex::default(),
             statuses: watch::channel(AccountStatus::SignedOut).0,
+            settled: watch::channel(0).0,
+            cannot_read_the_endings: AtomicBool::new(false),
         }
+    }
+
+    /// From now on a read of the endings that are owed publishes the account's state again, with
+    /// the value it has, and then fails.
+    fn cannot_read_the_endings(&self) {
+        self.cannot_read_the_endings.store(true, Ordering::SeqCst);
+    }
+
+    /// The service takes the ending of the sign-in named `sign_in`, and the queue counts it. The
+    /// account's state is not published.
+    fn takes_the_ending_of(&self, sign_in: &str) {
+        self.owed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|owed| owed != sign_in);
+        self.settled.send_modify(|settled| *settled += 1);
+    }
+
+    /// The account reads the address of the sign-in the host holds, as it does some time after
+    /// the sign-in was kept: the sign-in and its scopes are the same, and the state is published.
+    fn reads_the_address_of_the_sign_in(&self, sign_in: &str) {
+        *self.mark.lock().unwrap_or_else(PoisonError::into_inner) =
+            GrantMark::of_sign_in_with_address(sign_in, &[], "someone@example.test");
+        self.statuses.send_replace(AccountStatus::SignedIn {
+            email: Some("someone@example.test".to_owned()),
+            name: None,
+            scopes: Vec::new(),
+            generation: sign_in.to_owned(),
+        });
     }
 
     /// The next read of the endings that are owed waits while what an earlier run left is settled,
@@ -254,6 +290,10 @@ impl SignIn for Account {
         self.statuses.subscribe()
     }
 
+    fn settled(&self) -> watch::Receiver<u64> {
+        self.settled.subscribe()
+    }
+
     fn token<'a>(&'a self, _origin: &'a str) -> ServiceFuture<'a, TokenOfAccount> {
         Box::pin(async move {
             self.tokens.fetch_add(1, Ordering::SeqCst);
@@ -291,6 +331,10 @@ impl SignIn for Account {
 
     fn held(&self) -> ServiceFuture<'_, Vec<String>> {
         Box::pin(async move {
+            if self.cannot_read_the_endings.load(Ordering::SeqCst) {
+                self.statuses.send_modify(|_| {});
+                return Err(cut());
+            }
             let settling = self
                 .settling
                 .lock()
@@ -1022,6 +1066,95 @@ async fn a_sign_in_that_the_service_ends_during_another_callers_refresh_wakes_th
         rig.keeper.row_of("one").expect("reads"),
         None,
         "the sign-in is neither held nor owed an ending"
+    );
+    assert!(rig.timer.asked_for().is_empty());
+}
+
+/// What a case lets the keeper do before it reads that nothing more happened: the keeper's task
+/// and the case share one thread, so each yield gives the keeper every turn it can take.
+const YIELDS: usize = 200;
+
+async fn the_keeper_has_every_turn_it_can_take() {
+    for _ in 0..YIELDS {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_look_that_cannot_read_the_held_sign_ins_does_not_start_the_next_one_at_once() {
+    let account = Account::holding(GrantMark::of_sign_in("one"));
+    account.cannot_read_the_endings();
+    let rig = rig_over(account, vec![Err(cut())]);
+    let looks = rig.keeper.looks();
+    rig.run();
+    rig.waits(1).await;
+
+    // The look read nothing and published the account's state with the value it had. That is not
+    // a change of what a listing depends on, so no other look follows.
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(
+        *looks.borrow(),
+        1,
+        "a look that failed to read what is held started the next look at once"
+    );
+
+    // The gap after the failed try ends: one look and one more try, and then the same quiet.
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(*looks.borrow(), 2, "one look for the gap, and no more");
+    assert_eq!(rig.account.tokens(), 2);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_gains_its_address_after_its_listing_is_not_listed_again() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+    assert_eq!(rig.service.publishes(), 1);
+
+    // The sign-in and its scopes are the same; the account has read the address and publishes the
+    // state. Nothing a listing says depends on the address, so the keeper asks for no gap.
+    rig.account.reads_the_address_of_the_sign_in("one");
+    the_keeper_has_every_turn_it_can_take().await;
+    assert!(
+        rig.timer.asked_for().is_empty(),
+        "the keeper waits for a second try: {:?}",
+        rig.timer.asked_for()
+    );
+    assert_eq!(rig.service.publishes(), 1);
+}
+
+#[tokio::test]
+async fn a_row_goes_when_the_service_takes_an_ending_after_the_keeper_looked() {
+    let rig = rig(vec![Ok(PublishState::Listed)]);
+    rig.run();
+    rig.waits(1).await;
+
+    // Another caller's refresh found the sign-in ended and queued the token it could not refresh
+    // with: the account publishes the state, and the service has not taken the ending.
+    rig.account.owes_an_ending_for("one");
+    rig.account.is_ended_by_the_service();
+    rig.waits(2).await;
+    assert!(rig.keeper.row_of("one").expect("reads").is_some());
+    assert!(
+        rig.keeper
+            .doctor_check(rig.timer.unix_ms())
+            .detail()
+            .contains("The service is not told of the last sign-out yet.")
+    );
+
+    // The service takes the ending. The queue counts it, and the account's state is not published.
+    rig.account.takes_the_ending_of("one");
+    rig.waits(3).await;
+    assert_eq!(rig.keeper.row_of("one").expect("reads"), None);
+    assert!(
+        !rig.keeper
+            .doctor_check(rig.timer.unix_ms())
+            .detail()
+            .contains("not told"),
+        "{}",
+        rig.keeper.doctor_check(rig.timer.unix_ms()).detail()
     );
     assert!(rig.timer.asked_for().is_empty());
 }

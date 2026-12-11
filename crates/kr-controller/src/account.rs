@@ -692,6 +692,33 @@ impl GrantMark {
         }
     }
 
+    /// What a listing depends on in the grant the mark is of: the name of the sign-in and its
+    /// scopes. None when no sign-in stands (signed out, ended, or a store that cannot be read). The
+    /// address and the name on the account are left out: they arrive later for the same sign-in,
+    /// and nothing a listing says depends on them.
+    #[must_use]
+    pub fn standing(&self) -> Option<(&str, &[String])> {
+        match &self.0 {
+            Some(AccountStatus::SignedIn {
+                generation, scopes, ..
+            }) => Some((generation, scopes)),
+            _ => None,
+        }
+    }
+
+    /// The mark of the sign-in named `generation` with `scopes`, once the address on the account
+    /// has been read, for a suite that stands the account in.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn of_sign_in_with_address(generation: &str, scopes: &[&str], email: &str) -> Self {
+        Self(Some(AccountStatus::SignedIn {
+            email: Some(email.to_owned()),
+            name: None,
+            scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            generation: generation.to_owned(),
+        }))
+    }
+
     /// The mark of a host that is signed out, for a suite that stands the account in.
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
@@ -1135,6 +1162,18 @@ impl HostAccount {
         match &self.inner.held {
             Some(held) => held.signed_in.subscribe(),
             None => watch::channel(AccountStatus::SignedOut).1,
+        }
+    }
+
+    /// A count that rises by one each time the service acknowledges an ending that this host owed
+    /// it and the host's queue lets that ending go. It is a signal of its own: the account's state
+    /// is not published again with it. A host that signs in nowhere owes no ending, so its count
+    /// never rises.
+    #[must_use]
+    pub fn settlements(&self) -> watch::Receiver<u64> {
+        match &self.inner.held {
+            Some(held) => held.signed_in.settled(),
+            None => watch::channel(0).1,
         }
     }
 

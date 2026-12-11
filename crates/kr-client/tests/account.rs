@@ -4669,6 +4669,46 @@ async fn a_sign_out_with_the_service_unreachable_signs_out_here_and_sends_later(
     assert_eq!(stub.revoked(), ["grant-a"]);
 }
 
+/// The queue counts each ending the service takes, by a signal of its own: an ending that the
+/// service has not taken is not counted, and the account's status is not published again with it.
+#[tokio::test]
+async fn the_queue_counts_each_ending_the_service_takes() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::new());
+    let store = Arc::new(MemoryStore::new());
+    let signed_in = account(&stub, &store);
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-a", &["openid"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("a sign-in");
+    let settled = signed_in.settled();
+    stub.revoke_works.store(false, Ordering::SeqCst);
+    let out = signed_in
+        .sign_out(|| Ok::<(), ()>(()))
+        .await
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert!(!out.service_told);
+    assert_eq!(*settled.borrow(), 0, "an ending the service has not taken");
+
+    stub.revoke_works.store(true, Ordering::SeqCst);
+    let mut statuses = signed_in.subscribe();
+    statuses.borrow_and_update();
+    assert_eq!(signed_in.send_pending().await.expect("a send"), 0);
+    assert_eq!(*settled.borrow(), 1, "the ending the service took");
+    assert!(
+        !statuses.has_changed().expect("the account lives"),
+        "the status is not published again with the count"
+    );
+    assert_eq!(signed_in.send_pending().await.expect("a send"), 0);
+    assert_eq!(*settled.borrow(), 1, "nothing is taken twice");
+}
+
 /// The scoped source: a grant without a scope is never presented for it.
 #[tokio::test]
 async fn a_token_for_a_scope_the_grant_lacks_is_refused() {
