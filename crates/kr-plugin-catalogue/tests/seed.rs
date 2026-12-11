@@ -2395,6 +2395,251 @@ async fn the_two_agents_seed_with_no_grant_named_trust() {
     }
 }
 
+/// The tester bundle that the repository commits, the one a build with the feature compiles in, is
+/// seeded under the trust that this build commits: the tester root's own key and the pin made from
+/// the bundle's index. It holds the two agents and no other package; each is installed, enabled,
+/// with an empty grant, and what is effective for it is the three capabilities that the default
+/// ceiling holds and that it asks for, and nothing else; the capability for an upstream action, which
+/// both ask for and the ceiling does not hold, is not effective, after the seed, after a restart and
+/// after the refused grants. A later grant of the launch is refused as the install's rule, and the
+/// owner's confirmed install does grant it.
+#[cfg(feature = "tester-trust")]
+#[tokio::test]
+async fn the_committed_tester_bundle_seeds_both_agents_with_no_grant() {
+    let (lock, files) = support::committed_tester_bundle();
+    let trust = SeedTrust::compiled();
+    assert!(
+        trust.tester().is_some(),
+        "a build with the feature knows the tester set"
+    );
+    let bundle = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+        .expect("the committed tester bundle is whole");
+    let mut held: Vec<String> = bundle
+        .packages()
+        .iter()
+        .map(|package| package.plugin_id.to_string())
+        .collect();
+    held.sort();
+    let mut named: Vec<String> = AGENT_IDS.iter().map(|id| (*id).to_owned()).collect();
+    named.sort();
+    assert_eq!(
+        held, named,
+        "the bundle holds the two agents and no other package"
+    );
+
+    let agents: Vec<PluginId> = AGENT_IDS
+        .iter()
+        .map(|id| PluginId::new(*id).expect("a valid plugin identifier"))
+        .collect();
+    // The complete set that is effective for either package with an empty grant: what it asks for
+    // that the default ceiling holds. It is written here and not read from the product.
+    let by_the_ceiling = BTreeSet::from([
+        PluginCapability::MetadataMatch,
+        PluginCapability::DeclarativePresentation,
+        PluginCapability::BrokerSemanticEvents,
+    ]);
+    let upstream = PluginCapability::UpstreamAction;
+    let none_is_granted = |catalogue: &Catalogue, when: &str| {
+        for agent in &agents {
+            let installation = catalogue
+                .installation(environment(), agent)
+                .expect("readable records")
+                .unwrap_or_else(|| panic!("{agent} is installed {when}"));
+            assert!(installation.enabled, "{agent} is enabled {when}");
+            assert!(
+                installation.grant.capabilities().is_empty(),
+                "the grant of {agent} is empty {when}"
+            );
+            let effective = catalogue
+                .effective_capabilities(environment(), agent)
+                .expect("effective capabilities");
+            assert_eq!(
+                effective, by_the_ceiling,
+                "the complete set that is effective for {agent} {when}"
+            );
+            for capability in &effective {
+                assert!(
+                    capability.within_default_ceiling(),
+                    "{capability} is effective for {agent} {when} and is outside the default ceiling"
+                );
+            }
+            assert!(
+                installation
+                    .requested
+                    .iter()
+                    .any(|request| request.capability == upstream),
+                "{agent} asks for {upstream}"
+            );
+            assert!(
+                !effective.contains(&upstream),
+                "{upstream} is not effective for {agent} {when}"
+            );
+        }
+    };
+
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    assert!(
+        catalogue
+            .is_tester_enrolment(&seeded_record(&catalogue).0)
+            .expect("records"),
+        "the seed went through the tester root"
+    );
+    none_is_granted(&catalogue, "after the seed");
+    drop(catalogue);
+
+    let mut restarted = offline(home.path());
+    restarted.trust_as(trust.clone());
+    let outcome = restarted.seed(&bundle, environment(), budgets()).await;
+    assert!(outcome.failure.is_none(), "{}", outcome.report());
+    none_is_granted(&restarted, "after a restart");
+
+    // Adding the launch to what a seeded installation holds is the install's, with the owner's
+    // confirmation of the statement: a later grant is refused, whoever confirms it.
+    for agent in &agents {
+        let installation = restarted
+            .installation(environment(), agent)
+            .expect("readable records")
+            .expect("installed");
+        let error = restarted
+            .set_grant_with(
+                environment(),
+                agent,
+                installation.package_digest,
+                InstallationGrant::with([PluginCapability::CommandIntegrationLaunch]),
+                &mut Change::new(&Owner::confirming()),
+            )
+            .expect_err("a later grant of the launch is refused");
+        // The refusal says why: the install's rule. The same error is given where a package does
+        // not ask for the capability at all, so the detail is what tells the two apart.
+        match &error {
+            CatalogueError::GrantRequired {
+                capability,
+                requirement,
+            } => {
+                assert_eq!(
+                    *capability,
+                    PluginCapability::CommandIntegrationLaunch,
+                    "{error}"
+                );
+                assert!(
+                    requirement.starts_with(&format!(
+                        "plugin.install of the installed release: {agent} asks for "
+                    )),
+                    "{error}"
+                );
+                assert!(!requirement.contains("does not request"), "{error}");
+            }
+            other => panic!("a later grant of the launch is refused as required, not as {other}"),
+        }
+    }
+    none_is_granted(&restarted, "after the refused grants");
+
+    // The positive control: the owner's confirmed install is the act that does grant the launch,
+    // so the refusal above is the install's rule and not a block that nothing lifts.
+    let id = restarted.repositories().expect("records")[0].id.clone();
+    for agent in &agents {
+        let installation = restarted
+            .installation(environment(), agent)
+            .expect("readable records")
+            .expect("installed");
+        restarted
+            .install_with(
+                &id,
+                environment(),
+                agent,
+                &installation.version,
+                installation.package_digest,
+                InstallationGrant::with(
+                    installation
+                        .requested
+                        .iter()
+                        .map(|request| request.capability),
+                ),
+                None,
+                &mut Change::new(&Owner::confirming()),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("the confirmed install of {agent} is made: {error}"));
+        let launch = PluginCapability::CommandIntegrationLaunch;
+        let after = restarted
+            .installation(environment(), agent)
+            .expect("readable records")
+            .expect("installed");
+        assert!(
+            after.grant.holds(launch),
+            "{launch} is granted to {agent} by the confirmed install"
+        );
+        assert!(
+            restarted
+                .effective_capabilities(environment(), agent)
+                .expect("effective capabilities")
+                .contains(&launch),
+            "{launch} is effective for {agent} after the confirmed install"
+        );
+    }
+}
+
+/// A build without the feature compiles no tester key, so the tester bundle that the repository
+/// commits is not trusted: seeded under the trust this build commits, nothing is committed, no
+/// repository is enrolled, no record is written and neither agent is installed.
+#[cfg(not(feature = "tester-trust"))]
+#[tokio::test]
+async fn a_build_without_the_feature_seeds_nothing_from_the_tester_bundle() {
+    let (lock, files) = support::committed_tester_bundle();
+    let trust = SeedTrust::compiled();
+    assert!(
+        trust.tester().is_none(),
+        "a build without the feature knows no tester set"
+    );
+    let bundle = SeedBundle::from_files(lock.as_bytes(), files, trust.clone())
+        .expect("the committed tester bundle is whole");
+    assert_eq!(
+        bundle.packages().len(),
+        AGENT_IDS.len(),
+        "the bundle holds the two agents"
+    );
+
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let mut catalogue = offline(home.path());
+    catalogue.trust_as(trust.clone());
+    let outcome = catalogue.seed(&bundle, environment(), budgets()).await;
+    assert!(
+        outcome.failure.is_none(),
+        "a bundle this build does not trust is declined, and it is no failure"
+    );
+    assert!(!outcome.committed, "nothing is committed");
+    assert!(
+        outcome.installed.is_empty(),
+        "no package of the tester bundle is installed"
+    );
+    assert!(
+        outcome
+            .notes
+            .iter()
+            .any(|note| note.starts_with("did not seed: ")),
+        "the seed says that it did not seed"
+    );
+    assert!(
+        catalogue.repositories().expect("records").is_empty(),
+        "no repository is enrolled"
+    );
+    assert!(records(&catalogue).is_empty(), "no seed record is written");
+    for id in AGENT_IDS {
+        let agent = PluginId::new(id).expect("a valid plugin identifier");
+        assert!(
+            catalogue
+                .installation(environment(), &agent)
+                .expect("readable records")
+                .is_none(),
+            "{agent} is not installed"
+        );
+    }
+}
+
 /// A package that asks for what an agent's does of the approval and the terminal, and for no
 /// native bridge and no launch: the owner's confirmation is then asked for what it holds beyond its
 /// repository's ceiling and for nothing that every release has to confirm again.
