@@ -187,6 +187,16 @@ describe('where a start can be pressed', () => {
     )
   })
 
+  it('waits_and_says_nothing_of_the_contact_where_no_reading_stands_and_the_contact_is_not_known_yet', () => {
+    // Before the shell's first answer the contact is not known: it is not read as no contact.
+    expect(paletteOf({ ...NO_AGENT, reading: null, connected: null })).toEqual({ kind: 'waiting' })
+    expect(paletteOf({ ...NO_AGENT, reading: null, unread: 'The host did not answer.', connected: null })).toEqual({
+      kind: 'reason',
+      words: SURFACE_WORDS.unread('The host did not answer.'),
+      act: false
+    })
+  })
+
   it('says_the_contact_before_the_holder_and_offers_no_terminal_act_out_of_contact', () => {
     // An old reading that names a holder, or an editor reason with the terminal act, says neither out of contact:
     // the act could not reach the terminal.

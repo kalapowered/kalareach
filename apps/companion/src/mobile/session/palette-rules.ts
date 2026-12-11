@@ -68,8 +68,8 @@ export interface PaletteInput {
   readonly unread: string | null
   /** Whether this device holds the right to type. */
   readonly holdsRight: boolean
-  /** Whether the host is in contact. */
-  readonly connected: boolean
+  /** Whether the host is in contact: null before the shell's first answer, when it is not known. */
+  readonly connected: boolean | null
 }
 
 /** What the conversation draws for the palette. */
@@ -196,8 +196,9 @@ export function paletteOf(input: PaletteInput): PaletteState {
   // shown, no line sends the person to it.
   if (liveScreen === false) return noLiveScreen
   if (reading === null) {
-    // Out of contact nothing can be read: the contact is told, whatever the failed read said.
-    if (!connected) return { kind: 'reason', words: SURFACE_WORDS.notInContact, act: false }
+    // Out of contact nothing can be read: the contact is told, whatever the failed read said. Where the contact is not
+    // known yet (before the shell's first answer) nothing is told of it: the palette waits as it did.
+    if (connected === false) return { kind: 'reason', words: SURFACE_WORDS.notInContact, act: false }
     return unread === null
       ? { kind: 'waiting' }
       : { kind: 'reason', words: SURFACE_WORDS.unread(unread), act: false }

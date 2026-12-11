@@ -1128,7 +1128,7 @@ export function MobileSession({
     reading: paletteWanted ? paletteReads.reading : null,
     unread: paletteWanted ? paletteReads.unread : null,
     holdsRight: canControl,
-    connected: connected === true
+    connected
   })
 
   const send = useCallback(
