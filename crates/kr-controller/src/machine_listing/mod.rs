@@ -550,15 +550,19 @@ impl Keeper {
     #[must_use]
     pub fn doctor_check(&self, now_ms: u64) -> kr_protocol::hostinfo::DoctorCheck {
         let mark = self.shared.account.mark();
+        // A mark that cannot be read says neither that no sign-in stands nor that an ending waits.
+        if mark.is_unread() {
+            return check::unread_check();
+        }
         let present = mark.sign_in();
         // A record that cannot be read gives no row, and the check then has no answer to report.
         let row = present.and_then(|sign_in| self.shared.record.row_of(sign_in).ok().flatten());
-        // The service is not told of an ending when, at the last look, which was made while no
-        // sign-in stood, the host still owed the service an ending. A look made while a sign-in
-        // stood, a look that could not read what is held, and the time before the first look leave
-        // nothing owed, and the check says nothing of it. It also says nothing once no row of the
-        // record remains, since nothing then stays on the account's list. Between the service's
-        // answer and the look that the queue's count starts, it still says it.
+        // A sign-out is not settled with the service when the mark says no sign-in stands and the
+        // last look that was made while no sign-in stood read an ending that the host still owes.
+        // So the check speaks from the last look, which is at most one pace old. A look made while
+        // a sign-in stood, a look that could not read what is held or the mark, and the time before
+        // the first look leave nothing owed, and the check says nothing of it. It also says nothing
+        // once no row of the record remains, since nothing then stays on the account's list.
         let ending_waits = present.is_none()
             && !self
                 .shared

@@ -29,13 +29,16 @@ const NO_SERVICE: &str = "This computer reaches no account service, so it does n
 /// A host that holds no sign-in.
 const NOT_SIGNED_IN: &str = "This computer is not signed in, so it does not list itself.";
 
+/// A host whose store of the sign-in could not be read, so that the check cannot judge either way.
+const UNREAD: &str = "This computer's sign-in could not be read.";
+
 /// Said after [`NOT_SIGNED_IN`] only while a row of the record remains and the keeper's last look,
-/// which was made while no sign-in stood, read an ending that the host still owes the service. It is
-/// worded as it is because the ending is settled, not only told: the service may have taken it
-/// where this computer could not record that. Between the service's answer and the next look it can
-/// still say this; the count that the queue raises starts that look.
-const ENDING_NOT_SETTLED: &str = "The last sign-out is not settled with the service yet. Until then \
-                                  this computer can stay on your account's list.";
+/// which was made while no sign-in stood, read an ending that the host still owes the service. It
+/// speaks from that look, which is at most one pace old. It says "a sign-out" because an older
+/// ending can be the one that is owed, and "settled" because the service may have taken the ending
+/// where this computer could not record that.
+const ENDING_NOT_SETTLED: &str = "A sign-out is not settled with the service yet. Until then this \
+                                  computer can stay on your account's list.";
 
 /// A service whose offered list does not name the scope that lists computers.
 const NOT_OFFERED: &str = "The account service does not offer a list of computers, so this \
@@ -122,6 +125,12 @@ pub fn check(
 #[must_use]
 pub fn unconfigured_check() -> DoctorCheck {
     not_applicable(NO_SERVICE)
+}
+
+/// The check for a host whose sign-in could not be read: it judges nothing, and says so.
+#[must_use]
+pub fn unread_check() -> DoctorCheck {
+    not_applicable(UNREAD)
 }
 
 /// What the record says of the sign-in held now, for a run that has no answer of its own yet.
@@ -388,14 +397,23 @@ mod tests {
     }
 
     #[test]
-    fn a_host_with_no_sign_in_that_owes_an_ending_says_the_last_sign_out_is_not_settled() {
+    fn a_host_with_no_sign_in_that_owes_an_ending_says_a_sign_out_is_not_settled() {
         let check = super::check(None, &seen("earlier", Answer::Listed), None, true, NOW);
         says(
             &check,
             DoctorStatus::NotApplicable,
-            "This computer is not signed in, so it does not list itself. The last sign-out is \
-             not settled with the service yet. Until then this computer can stay on your \
-             account's list.",
+            "This computer is not signed in, so it does not list itself. A sign-out is not \
+             settled with the service yet. Until then this computer can stay on your account's \
+             list.",
+        );
+    }
+
+    #[test]
+    fn a_host_whose_sign_in_could_not_be_read_says_so_and_judges_nothing() {
+        says(
+            &unread_check(),
+            DoctorStatus::NotApplicable,
+            "This computer's sign-in could not be read.",
         );
     }
 
