@@ -164,11 +164,7 @@ impl Service {
         Self {
             origin: origin.as_str().to_owned(),
             scopes,
-            account: Arc::new(ManagedAccountService::at_origin(
-                origin.as_str(),
-                transport,
-                Client::Desktop,
-            )),
+            account: Arc::new(ManagedAccountService::at_origin(origin.as_str(), transport)),
             closed,
             closed_by_document: false,
         }

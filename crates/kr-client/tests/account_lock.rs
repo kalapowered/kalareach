@@ -67,11 +67,7 @@ fn account(directory: &Path, origin: &str, clock: fn() -> u64, shared: bool) -> 
         ResponseLimits::default(),
     )
     .expect("a transport");
-    let service = ManagedAccountService::at_origin(
-        origin,
-        Arc::new(http) as Arc<dyn AccountHttp>,
-        Client::Desktop,
-    );
+    let service = ManagedAccountService::at_origin(origin, Arc::new(http) as Arc<dyn AccountHttp>);
     let account = SignedInAccount::at_origin(
         origin,
         Arc::new(service) as Arc<dyn AccountService>,

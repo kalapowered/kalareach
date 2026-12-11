@@ -565,8 +565,8 @@ fn granted(client: Client, redirect: Redirect) -> AuthorisationGrant {
     }
 }
 
-fn service(http: &Arc<Scripted>, client: Client) -> ManagedAccountService {
-    ManagedAccountService::new(Arc::clone(http) as Arc<dyn AccountHttp>, client).with_clock(now)
+fn service(http: &Arc<Scripted>) -> ManagedAccountService {
+    ManagedAccountService::new(Arc::clone(http) as Arc<dyn AccountHttp>).with_clock(now)
 }
 
 fn form_fields(body: &[u8]) -> BTreeMap<String, String> {
@@ -584,10 +584,7 @@ async fn a_good_exchange_is_issued_and_sends_the_form_the_service_redeems() {
     ] {
         let grant = granted(client, redirect);
         let http = Scripted::answering(vec![(200, token_answer(&claims(client, grant.nonce())))]);
-        let Exchanged::Issued(issued) = service(&http, client)
-            .exchange(&grant)
-            .await
-            .expect("an answer")
+        let Exchanged::Issued(issued) = service(&http).exchange(&grant).await.expect("an answer")
         else {
             panic!("a good answer is issued");
         };
@@ -706,10 +703,7 @@ async fn an_exchange_answer_failing_a_check_is_refused_and_hands_back_its_refres
             answer["id_token"] = serde_json::json!(id_token(&claims));
         }
         let http = Scripted::answering(vec![(200, answer)]);
-        let outcome = service(&http, client)
-            .exchange(&grant)
-            .await
-            .expect("an answer");
+        let outcome = service(&http).exchange(&grant).await.expect("an answer");
         let Exchanged::Refused { leftover } = outcome else {
             panic!("{what}: refused");
         };
@@ -727,10 +721,7 @@ async fn an_exchange_answer_failing_a_check_is_refused_and_hands_back_its_refres
     claims["azp"] = serde_json::json!(client.id());
     let http = Scripted::answering(vec![(200, token_answer(&claims))]);
     assert!(matches!(
-        service(&http, client)
-            .exchange(&grant)
-            .await
-            .expect("an answer"),
+        service(&http).exchange(&grant).await.expect("an answer"),
         Exchanged::Issued(_)
     ));
 }
@@ -766,10 +757,7 @@ async fn a_token_answer_that_names_its_access_token_twice_is_refused() {
     );
 
     let http = answering_text(200, &repeated);
-    let outcome = service(&http, client)
-        .exchange(&grant)
-        .await
-        .expect("an answer");
+    let outcome = service(&http).exchange(&grant).await.expect("an answer");
     assert!(
         matches!(outcome, Exchanged::Refused { leftover: None }),
         "{outcome:?}"
@@ -777,10 +765,7 @@ async fn a_token_answer_that_names_its_access_token_twice_is_refused() {
 
     // The control: the same answer naming it once is issued.
     let http = answering_text(200, &answer);
-    let Exchanged::Issued(issued) = service(&http, client)
-        .exchange(&grant)
-        .await
-        .expect("an answer")
+    let Exchanged::Issued(issued) = service(&http).exchange(&grant).await.expect("an answer")
     else {
         panic!("the answer naming its token once is issued");
     };
@@ -817,10 +802,7 @@ async fn an_id_token_that_names_its_subject_twice_is_refused_and_hands_back_its_
     let mut answer = token_answer(&claims);
     answer["id_token"] = serde_json::json!(token(&repeated));
     let http = Scripted::answering(vec![(200, answer)]);
-    let Exchanged::Refused { leftover } = service(&http, client)
-        .exchange(&grant)
-        .await
-        .expect("an answer")
+    let Exchanged::Refused { leftover } = service(&http).exchange(&grant).await.expect("an answer")
     else {
         panic!("an ID token naming its subject twice is refused");
     };
@@ -833,10 +815,7 @@ async fn an_id_token_that_names_its_subject_twice_is_refused_and_hands_back_its_
     let mut answer = token_answer(&claims);
     answer["id_token"] = serde_json::json!(token(&payload));
     let http = Scripted::answering(vec![(200, answer)]);
-    let Exchanged::Issued(issued) = service(&http, client)
-        .exchange(&grant)
-        .await
-        .expect("an answer")
+    let Exchanged::Issued(issued) = service(&http).exchange(&grant).await.expect("an answer")
     else {
         panic!("an ID token naming its subject once is issued");
     };
@@ -848,19 +827,11 @@ async fn a_refused_code_is_refused_and_a_failing_service_is_an_error() {
     let grant = granted(Client::Desktop, Redirect::Loopback);
     let http = Scripted::answering(vec![(400, serde_json::json!({"error": "invalid_grant"}))]);
     assert!(matches!(
-        service(&http, Client::Desktop)
-            .exchange(&grant)
-            .await
-            .expect("an answer"),
+        service(&http).exchange(&grant).await.expect("an answer"),
         Exchanged::Refused { leftover: None }
     ));
     let http = Scripted::answering(vec![(503, serde_json::json!({}))]);
-    assert!(
-        service(&http, Client::Desktop)
-            .exchange(&grant)
-            .await
-            .is_err()
-    );
+    assert!(service(&http).exchange(&grant).await.is_err());
 }
 
 fn stored(client: Client) -> StoredGrant {
@@ -914,7 +885,7 @@ async fn a_refresh_answer_is_checked_against_the_stored_grant() {
     ];
     for (what, answer) in good {
         let http = Scripted::answering(vec![(200, answer)]);
-        let outcome = service(&http, client)
+        let outcome = service(&http)
             .refresh(&stored(client))
             .await
             .expect("an answer");
@@ -946,7 +917,7 @@ async fn a_refresh_answer_is_checked_against_the_stored_grant() {
     ];
     for (what, answer, carries_refresh) in refused {
         let http = Scripted::answering(vec![(200, answer)]);
-        let outcome = service(&http, client)
+        let outcome = service(&http)
             .refresh(&stored(client))
             .await
             .expect("an answer");
@@ -957,21 +928,16 @@ async fn a_refresh_answer_is_checked_against_the_stored_grant() {
     }
     let http = Scripted::answering(vec![(400, serde_json::json!({"error": "invalid_grant"}))]);
     assert!(matches!(
-        service(&http, client)
+        service(&http)
             .refresh(&stored(client))
             .await
             .expect("an answer"),
         Refreshed::Ended
     ));
     let http = Scripted::answering(vec![(503, serde_json::json!({}))]);
-    assert!(
-        service(&http, client)
-            .refresh(&stored(client))
-            .await
-            .is_err()
-    );
+    assert!(service(&http).refresh(&stored(client)).await.is_err());
     let seen = Scripted::answering(vec![(200, refresh_answer(None))]);
-    let _ = service(&seen, client).refresh(&stored(client)).await;
+    let _ = service(&seen).refresh(&stored(client)).await;
     let fields = form_fields(&seen.seen()[0].2);
     assert_eq!(fields["grant_type"], "refresh_token");
     assert_eq!(fields["refresh_token"], "a-refresh-token");
@@ -1053,7 +1019,7 @@ async fn usage_is_read_from_the_summary_inside_the_services_envelope() {
     ]);
     let http = Scripted::answering(vec![(200, billing_summary(allowances.clone()))]);
     let access = AccountToken::new("an-access-token").expect("a token");
-    let usage = service(&http, Client::Desktop)
+    let usage = service(&http)
         .usage(&access)
         .await
         .expect("the summary reads");
@@ -1089,13 +1055,7 @@ async fn usage_is_read_from_the_summary_inside_the_services_envelope() {
         }),
     ] {
         let http = Scripted::answering(vec![(200, body.clone())]);
-        assert!(
-            service(&http, Client::Desktop)
-                .usage(&access)
-                .await
-                .is_err(),
-            "{body}"
-        );
+        assert!(service(&http).usage(&access).await.is_err(), "{body}");
     }
 }
 
@@ -1327,7 +1287,7 @@ async fn a_kept_grant_holds_the_client_of_its_request_and_refreshes_as_it() {
             (200, token_answer(&claims(requested, grant.nonce()))),
             (200, refresh_answer(None)),
         ]);
-        let managed = Arc::new(service(&http, by_default));
+        let managed = Arc::new(service(&http));
         let Exchanged::Issued(issued) = managed.exchange(&grant).await.expect("an answer") else {
             panic!("a good answer is issued");
         };
@@ -1360,18 +1320,13 @@ async fn a_kept_grant_holds_the_client_of_its_request_and_refreshes_as_it() {
     }
 }
 
-/// A revocation names the client it is given, whichever client the service object was made for.
+/// A revocation names the client it is given: the service object holds no client of its own.
 #[tokio::test]
 async fn a_revocation_names_the_client_it_is_given() {
     let token = RefreshToken::new("a-refresh-token").expect("a token");
-    for (by_default, given) in [
-        (Client::Desktop, Client::Host),
-        (Client::Host, Client::Desktop),
-        (Client::Desktop, Client::Mobile),
-        (Client::Mobile, Client::Mobile),
-    ] {
+    for given in [Client::Host, Client::Desktop, Client::Mobile] {
         let http = Scripted::answering(vec![(200, serde_json::json!({}))]);
-        service(&http, by_default)
+        service(&http)
             .revoke(&token, given)
             .await
             .expect("a revocation");
@@ -4650,12 +4605,8 @@ fn granted_at(origin: &str) -> AuthorisationGrant {
 
 /// The account service at `origin`, over the scripted exchange.
 fn service_at(http: &Arc<Scripted>, origin: &str) -> ManagedAccountService {
-    ManagedAccountService::at_origin(
-        origin,
-        Arc::clone(http) as Arc<dyn AccountHttp>,
-        Client::Desktop,
-    )
-    .with_clock(now)
+    ManagedAccountService::at_origin(origin, Arc::clone(http) as Arc<dyn AccountHttp>)
+        .with_clock(now)
 }
 
 /// KR-REQ-20.19: a request at a service the owner runs goes to that service's own authorisation

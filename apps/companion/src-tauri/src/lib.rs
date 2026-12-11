@@ -383,8 +383,7 @@ fn build_account(
     .map_err(|error| error.to_string())?;
     let http = Arc::new(http);
     let service: Arc<dyn AccountService> = Arc::new(ManagedAccountService::new(
-        Arc::clone(&http) as Arc<dyn AccountHttp>,
-        client,
+        Arc::clone(&http) as Arc<dyn AccountHttp>
     ));
     let store = companion_platform::secrets::open(app).map_err(|error| error.to_string())?;
     // A queue an earlier release kept names no client: the application's requests went out as its

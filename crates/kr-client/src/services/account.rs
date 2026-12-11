@@ -1197,7 +1197,6 @@ pub struct ManagedAccountService {
     origin: String,
     issuer: String,
     http: Arc<dyn AccountHttp>,
-    client: Client,
     clock: fn() -> u64,
 }
 
@@ -1206,7 +1205,6 @@ impl fmt::Debug for ManagedAccountService {
         formatter
             .debug_struct("ManagedAccountService")
             .field("origin", &Shown::address(&self.origin))
-            .field("client", &self.client)
             .finish_non_exhaustive()
     }
 }
@@ -1219,10 +1217,11 @@ struct Expected<'a> {
 }
 
 impl ManagedAccountService {
-    /// The managed service on its fixed origin, for one client.
+    /// The managed service on its fixed origin. Every request it makes names the client of the
+    /// request or of the grant it is about: it holds no client of its own.
     #[must_use]
-    pub fn new(http: Arc<dyn AccountHttp>, client: Client) -> Self {
-        Self::at_origin(ACCOUNT_ORIGIN, http, client)
+    pub fn new(http: Arc<dyn AccountHttp>) -> Self {
+        Self::at_origin(ACCOUNT_ORIGIN, http)
     }
 
     /// The account service at another origin: a service the owner runs, or a test server. The
@@ -1231,17 +1230,12 @@ impl ManagedAccountService {
     /// another issuer is not exchanged at it, and a stored grant that names another is not
     /// refreshed at it.
     #[must_use]
-    pub fn at_origin(
-        origin: impl Into<String>,
-        http: Arc<dyn AccountHttp>,
-        client: Client,
-    ) -> Self {
+    pub fn at_origin(origin: impl Into<String>, http: Arc<dyn AccountHttp>) -> Self {
         let origin = origin.into();
         Self {
             issuer: issuer_of(&origin),
             origin,
             http,
-            client,
             clock: system_seconds,
         }
     }
@@ -3723,10 +3717,7 @@ mod tests {
                 "exp": now + 3600,
             })),
         })));
-        let service = Arc::new(ManagedAccountService::new(
-            endpoint as Arc<dyn AccountHttp>,
-            Client::Desktop,
-        ));
+        let service = Arc::new(ManagedAccountService::new(endpoint as Arc<dyn AccountHttp>));
         let Exchanged::Issued(issued) = service.exchange(&grant).await.expect("an answer") else {
             panic!("the exchange is issued");
         };
@@ -3898,10 +3889,7 @@ mod tests {
                 "exp": now + 3600,
             })),
         })));
-        let service = Arc::new(ManagedAccountService::new(
-            endpoint as Arc<dyn AccountHttp>,
-            client,
-        ));
+        let service = Arc::new(ManagedAccountService::new(endpoint as Arc<dyn AccountHttp>));
         let Exchanged::Issued(issued) = service.exchange(&grant).await.expect("an answer") else {
             panic!("the exchange is issued");
         };
@@ -4017,10 +4005,7 @@ mod tests {
 
     /// The account service behind a gateway that answers with `status` and `body`.
     fn behind(status: u16, body: &'static [u8]) -> ManagedAccountService {
-        ManagedAccountService::new(
-            Arc::new(Gateway { status, body }) as Arc<dyn AccountHttp>,
-            Client::Desktop,
-        )
+        ManagedAccountService::new(Arc::new(Gateway { status, body }) as Arc<dyn AccountHttp>)
     }
 
     /// A code the browser handed back for a fresh request, ready to exchange.

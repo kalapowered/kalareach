@@ -598,10 +598,7 @@ async fn the_offered_scopes_are_read_by_a_get_with_no_header() {
     let vectors = vectors();
     let accepted = &vectors["scopes"]["accepted"][0];
     let standin = Standin::answering(&[(200, text_of(accepted, "text"))]);
-    let service = ManagedAccountService::new(
-        Arc::clone(&standin) as Arc<dyn AccountHttp>,
-        Client::Desktop,
-    );
+    let service = ManagedAccountService::new(Arc::clone(&standin) as Arc<dyn AccountHttp>);
     let offered = service.offered_scopes().await.expect("the offered scopes");
     assert!(offered.offers(MACHINE_LIST_SCOPE));
     assert!(offered.offers(MACHINE_PUBLISH_SCOPE));
@@ -621,10 +618,7 @@ async fn the_offered_scopes_are_read_by_a_get_with_no_header() {
         (200, "not json"),
     ] {
         let standin = Standin::answering(&[(status, body)]);
-        let service = ManagedAccountService::new(
-            Arc::clone(&standin) as Arc<dyn AccountHttp>,
-            Client::Desktop,
-        );
+        let service = ManagedAccountService::new(Arc::clone(&standin) as Arc<dyn AccountHttp>);
         service
             .offered_scopes()
             .await
@@ -772,12 +766,9 @@ async fn a_failed_read_of_the_offered_scopes_is_a_failure_and_not_an_unoffered_s
     for account in [&with, &without] {
         for (status, body) in [(503, ""), (404, ""), (200, "not json")] {
             let metadata = Standin::answering(&[(status, body)]);
-            let failed = ManagedAccountService::new(
-                Arc::clone(&metadata) as Arc<dyn AccountHttp>,
-                Client::Desktop,
-            )
-            .offered_scopes()
-            .await;
+            let failed = ManagedAccountService::new(Arc::clone(&metadata) as Arc<dyn AccountHttp>)
+                .offered_scopes()
+                .await;
             let read = account.machines(&service, failed).await;
             assert!(
                 read.is_err(),
