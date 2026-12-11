@@ -75,6 +75,7 @@ function linkWorld() {
   const read = port.attentionRead.bind(port)
   const gate = { held: null as Promise<void> | null }
   const dismissalGate = { held: null as Promise<void> | null }
+  const viewGate = { held: null as Promise<void> | null }
   const calls = { open: 0, dismiss: 0 }
   const wrapped: HostPort = {
     ...port,
@@ -92,9 +93,13 @@ function linkWorld() {
       calls.dismiss += 1
       if (dismissalGate.held !== null) await dismissalGate.held
       return port.linkItemDismiss(params, opening)
+    },
+    linkItemView: async (params, opening) => {
+      if (viewGate.held !== null) await viewGate.held
+      return port.linkItemView(params, opening)
     }
   }
-  return { port: wrapped, controls, questionId, gate, dismissalGate, calls }
+  return { port: wrapped, controls, questionId, gate, dismissalGate, viewGate, calls }
 }
 
 function start(port: HostPort, storage: Storage | null = null): void {
@@ -167,6 +172,20 @@ describe('the card and the sheet of a link item', () => {
     ).toBeNull()
     // No word names a program or an agent: the item comes from the session's own helper.
     expect(sheet.textContent ?? '').not.toMatch(/claude|agent|asked by/i)
+  })
+
+  it('draws_no_name_of_the_program_that_asked_though_the_item_carries_one', async () => {
+    const world = linkWorld()
+    // The item names a program, as any program of the session can, and nothing verified the name.
+    world.controls.questions.callItself(world.questionId, 'Aurora Agent')
+    start(world.port)
+    const card = await screen.findByRole('button', { name: CARD })
+    expect(document.body.textContent ?? '', 'the card names no program').not.toContain('Aurora Agent')
+    await userEvent.click(card)
+    await screen.findByTestId('link-host')
+    expect(screen.getByTestId('sheet'), 'the head names the session and the computer').toHaveTextContent(/Session \d+/)
+    expect(document.body.textContent ?? '', 'the sheet names no program').not.toContain('Aurora Agent')
+    expect(screen.getByTestId('sheet').textContent ?? '').not.toMatch(/asked by/i)
   })
 
   it('shows_a_port_beside_the_host_and_marks_the_span_the_facts_give', async () => {
@@ -678,5 +697,80 @@ describe('the clock of Open on a clock in hand', () => {
     tap(openControl())
     await flush()
     expect(world.controls.linkItems.opened, 'after the time it opens once').toHaveLength(1)
+  })
+
+  /** The application comes back to the foreground, on the case's clock. */
+  async function comeBack(): Promise<void> {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await flush()
+  }
+
+  it('opens_nothing_for_a_press_inside_the_time_after_new_facts_of_the_same_size_arrive_at_the_same_revision', async () => {
+    const world = linkWorld()
+    start(world.port)
+    await openSheet()
+    await stoodStill()
+    await standStillOnTheCaseClock()
+    // The facts are asked for again at the return and held back: the line that stands is the old one, and it
+    // takes a press, for the return's own time is over.
+    let release: () => void = () => undefined
+    world.viewGate.held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await comeBack()
+    pass(600)
+    const sheet = screen.getByTestId('needs-you-sheet')
+    expect(sheet, 'the time that the return started is over').toHaveAttribute('data-settled', 'true')
+    // The facts arrive: a host of the same length, at the same revision, so Open stays drawn and no frame moves.
+    world.controls.linkItems.script(world.questionId, {
+      outcome: 'facts',
+      facts: factsOf(world.questionId, { host: 'mail.example.com', drawn: 'mail.example.com/inbox' })
+    })
+    await act(async () => {
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.getByTestId('link-host'), 'the new line is drawn').toHaveTextContent('mail.example.com')
+    expect(sheet, 'the arrival starts the time again').toHaveAttribute('data-settled', 'false')
+    tap(openControl())
+    await flush()
+    expect(world.controls.linkItems.opened, 'a press at once after the arrival opens nothing').toEqual([])
+    pass(ANSWERS_SETTLE_MS)
+    tap(openControl())
+    await flush()
+    expect(world.controls.linkItems.opened, 'a press 500 ms later opens the new line').toEqual([
+      {
+        session_id: SESSION_MAIN,
+        question_id: world.questionId,
+        expected_revision: '2',
+        drawn: 'mail.example.com/inbox'
+      }
+    ])
+  })
+
+  it('opens_nothing_for_a_press_just_inside_the_time_after_a_return_while_no_facts_arrive', async () => {
+    const world = linkWorld()
+    start(world.port)
+    await openSheet()
+    await stoodStill()
+    await standStillOnTheCaseClock()
+    // The facts that the return asks for are held back for the whole case: nothing but the return starts the time.
+    let release: () => void = () => undefined
+    world.viewGate.held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await comeBack()
+    expect(screen.getByTestId('needs-you-sheet'), 'the return starts the time again').toHaveAttribute('data-settled', 'false')
+    pass(ANSWERS_SETTLE_MS - 1)
+    tap(openControl())
+    await flush()
+    expect(world.controls.linkItems.opened, 'a press 499 ms after the return opens nothing').toEqual([])
+    await act(async () => {
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+    })
   })
 })

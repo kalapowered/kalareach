@@ -337,9 +337,19 @@ test('an open, a dismissal and a view store nothing of the address', async ({ pa
   const stored = () =>
     page.evaluate(() => JSON.stringify([Object.entries(window.localStorage), Object.entries(window.sessionStorage)]))
   expect(await stored(), 'a view stores nothing of the address').not.toMatch(/shop\.example\.com|\/inbox/)
+  // The computer's end of the item is not confirmed, so the card stays and the dismissal can be pressed.
+  await page.evaluate(() => {
+    const host = window.krTestHost
+    if (host === undefined) throw new Error('the host is not held')
+    host.linkItems.answerNextOpen({ outcome: 'opened', ended: false })
+  })
   expect(await press(page, page.getByTestId('link-open'))).toBe(true)
   await expect.poll(() => opened(page)).toBe(1)
   expect(await stored(), 'an open stores nothing of the address').not.toMatch(/shop\.example\.com|\/inbox/)
+  await page.getByTestId('link-dismiss').click()
+  await expect(page.getByTestId('needs-you-ended')).toContainText('Dismissed.')
+  expect(await dismissed(page), 'the dismissal ended the item').toBe(1)
+  expect(await stored(), 'a dismissal stores nothing of the address').not.toMatch(/shop\.example\.com|\/inbox/)
 })
 
 test('at 320 points wide and the largest text the foot’s controls are whole and reached', async ({ page }) => {
