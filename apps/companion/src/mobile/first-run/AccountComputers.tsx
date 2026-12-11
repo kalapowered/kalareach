@@ -12,6 +12,7 @@ import { type ReactNode } from 'react'
 
 import { useApp } from '../../app/state'
 import { useAccount } from '../../components/AccountPanel'
+import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { useListedComputers } from '../../components/useListedComputers'
 import { Button } from '../../components/ui'
 import {
@@ -66,6 +67,8 @@ export function AccountComputers({
   const listed = useListedComputers(port, NOT_PAIRED)
   const { view } = account
   const target = minimumTarget(surface)
+  // The platform's Back is the page's own Back control, in every state of the screen.
+  useBackItem(BACK_LAYER.page, true, back)
 
   const backControl = (
     <Button tone="quiet" data-testid="account-computers-back" onClick={back}>

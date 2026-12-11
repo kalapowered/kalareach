@@ -14,6 +14,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { markNote } from '../mobile/places/model'
 import { LISTED_REMOVE_FAILED, LISTED_REMOVE_QUESTION, type ListedComputer } from '../model/account'
+import { BACK_LAYER, useBackItem } from './back-stack'
 import type { ListedHandle } from './useListedComputers'
 import { Button } from './ui'
 
@@ -91,6 +92,16 @@ export function RemoveListed({
     }
   }, [asking])
 
+  // Keeping it closes the question and nothing else: no remove is out while the question is open,
+  // since the question closes as Remove is confirmed.
+  const keepIt = (): void => {
+    restore.current = true
+    setAsking(false)
+  }
+  // The platform's Back answers the question as Keep it does. The desktop has no stack, so there it
+  // stands in none.
+  useBackItem(BACK_LAYER.page, asking, keepIt)
+
   if (asking) {
     return (
       <div
@@ -105,10 +116,7 @@ export function RemoveListed({
             ref={keep}
             data-testid="keep-listed"
             style={size}
-            onClick={() => {
-              restore.current = true
-              setAsking(false)
-            }}
+            onClick={keepIt}
           >
             Keep it
           </Button>
