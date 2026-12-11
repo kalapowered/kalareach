@@ -46,7 +46,8 @@ enum LinkShown: String {
   /// The system's Safari view was presented.
   case taken
   /// The address is not `https`, or the screen cannot show a Safari view now: there is none, its
-  /// view is not in a window, it is being presented or dismissed, or a Safari view is already up.
+  /// view is not in a window, it is being presented or dismissed, a Safari view is already up, or
+  /// the presenter did not take the view when it was presented.
   case refused
 }
 
@@ -362,31 +363,55 @@ class PlatformPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
     }
   }
 
+  /// One request to show a web address, answered once. It holds the call only until its first
+  /// answer, so a second answer has nothing to answer with.
+  private final class LinkRequest {
+    private var invoke: Invoke?
+
+    init(_ invoke: Invoke) { self.invoke = invoke }
+
+    /// Answers the request with `shown` and returns true, or returns false where it has been
+    /// answered already.
+    @discardableResult
+    func answer(_ shown: LinkShown) -> Bool {
+      guard let waiting = invoke else { return false }
+      invoke = nil
+      waiting.resolve(["result": shown.rawValue])
+      return true
+    }
+  }
+
   /// Shows a web address in the system's Safari view inside this application, from the address the
   /// application retained and approved. An installed application that claims the address's domain
   /// does not take it. The answer is one fixed kind of `LinkShown`; it holds no address and no error
-  /// text. Every path answers: a refusal from the checks before the presentation, or `taken` when
-  /// the system says the view is on the screen.
+  /// text. It is given once, by the first of: a refusal from the checks before the presentation; a
+  /// refusal at once after the call that presents, where the presenter does not hold the view as
+  /// the one it presents; `taken`, when the presentation's completion runs. A completion that runs
+  /// after a refusal takes the view down and answers nothing. There is no timer: a presenter that
+  /// holds the view and never runs the completion leaves the request unanswered.
   @objc public func openLink(_ invoke: Invoke) throws {
     let arguments = try invoke.parseArgs(LinkArguments.self)
     DispatchQueue.main.async {
+      let request = LinkRequest(invoke)
       guard let url = URL(string: arguments.href), url.scheme?.lowercased() == "https",
         let presenter = self.presenterForLink()
       else {
-        invoke.resolve(["result": LinkShown.refused.rawValue])
+        request.answer(.refused)
         return
       }
-      presenter.present(SFSafariViewController(url: url), animated: true) {
-        invoke.resolve(["result": LinkShown.taken.rawValue])
+      let safari = SFSafariViewController(url: url)
+      presenter.present(safari, animated: true) {
+        if !request.answer(.taken) { safari.dismiss(animated: false) }
       }
+      if presenter.presentedViewController !== safari { request.answer(.refused) }
     }
   }
 
   /// The view controller to show the Safari view over, or nil when it cannot show one now. UIKit
-  /// drops a presentation without calling its completion when the presenter's view is not in a
-  /// window, and while the presenter is being presented or dismissed: the open would never be
-  /// answered. A Safari view that is the top of the stack is one that is shown, entering or
-  /// leaving, so a second is refused: the views are shown one at a time.
+  /// drops a presentation when the presenter's view is not in a window, and while the presenter is
+  /// being presented or dismissed: the view would not be shown. A Safari view that is the top of
+  /// the stack is one that is shown, entering or leaving, so a second is refused: the views are
+  /// shown one at a time.
   private func presenterForLink() -> UIViewController? {
     guard let presenter = topViewController() else { return nil }
     guard presenter.viewIfLoaded?.window != nil,
