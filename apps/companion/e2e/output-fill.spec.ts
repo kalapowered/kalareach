@@ -175,7 +175,7 @@ test.describe("a session's retained output of returns and erases with nothing pr
     await page.addStyleTag({ content: '.output-text { inline-size: 40.5ch; }' })
     // The older page ends with a line of 79 characters, which is a row and 39 characters over; the
     // page at the end begins with the rest of that line, a row of 40 characters. Joined, the 40
-    // take the one place left in the row of 39 and then a row of 39: the line is a row longer.
+    // take the one place left in the row of 39 and then a row of 39.
     const before = `${`${'z'.repeat(39)}\n`.repeat(1700)}${'A'.repeat(79)}`
     const end = `${'B'.repeat(40)}\nMARKER\n${`${'f'.repeat(39)}\n`.repeat(1637)}${'f'.repeat(8)}`
     expect(before.length).toBe(68_079)
@@ -200,9 +200,16 @@ test.describe("a session's retained output of returns and erases with nothing pr
         }
         return null
       })
-    /** The rows that the page at the end takes: the fragments of its text. */
+    /**
+     * The rows that the page at the end takes: the fragments of its text. It is the last page that
+     * the view holds, whatever cursor the host gave it, since the host's output starts where what it
+     * held before this case went.
+     */
     const rows = () =>
-      scroll.evaluate((element) => element.querySelector<HTMLElement>('[data-from="68079"]')?.getClientRects().length ?? 0)
+      scroll.evaluate((element) => {
+        const pages = element.querySelectorAll<HTMLElement>('[data-from]')
+        return pages.item(pages.length - 1).getClientRects().length
+      })
 
     // The read that the scroll asks for is held until the line's place has been measured.
     await holdReads(page)
@@ -215,9 +222,12 @@ test.describe("a session's retained output of returns and erases with nothing pr
     const rowsBefore = await rows()
     await releaseReads(page)
     await expect(scroll.locator('[data-from]')).toHaveCount(2)
-    // The line the edge joins is a row longer, as the case is built to make it, and the line being
+    // The line the edge joins is wrapped anew, as the case is built to make it. The window did not
+    // begin at the start of the output, so the page at the end showed the text after its first line
+    // and the line of 40 characters was not there; joined to the 79 before it, it takes two
+    // fragments of the page, one character in the row of 39 and then a row of 39. The line being
     // read has not moved.
-    await expect.poll(rows).toBe(rowsBefore + 1)
+    await expect.poll(rows).toBe(rowsBefore + 2)
     const after = await place()
     expect(Math.abs((after ?? Number.POSITIVE_INFINITY) - (placed ?? 0))).toBeLessThanOrEqual(1)
     await page.screenshot({ path: screenshotPath(`scrollback-output-place-${test.info().project.name}`) })
