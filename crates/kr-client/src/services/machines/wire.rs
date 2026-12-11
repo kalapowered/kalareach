@@ -38,8 +38,8 @@ pub const PUBLISH_METHOD: &str = "machine.publish";
 pub const LIST_METHOD: &str = "machine.list";
 pub const REMOVE_METHOD: &str = "machine.remove";
 
-/// The domain a publish's body is signed under.
-pub const PUBLISH_DOMAIN: &str = "kr-machine-publish/1";
+/// The domain a publish's body is signed under: the text the service checks a publish against.
+pub const PUBLISH_DOMAIN: &str = "kr-relay-machine-publish/1";
 
 /// The most entries an account lists.
 pub const MAX_MACHINES: usize = 32;
@@ -301,4 +301,72 @@ pub(super) fn read_offered(document: &Value) -> Result<Vec<String>> {
         scopes.push(text.to_owned());
     }
     Ok(scopes)
+}
+
+#[cfg(test)]
+mod tests {
+    use kr_cbor::sha256;
+
+    use super::*;
+
+    /// The vector file the integration cases read, with the service's two vectors of a publish.
+    const VECTORS: &str = include_str!("../../../tests/vectors/machines.json");
+
+    /// The text of a vector member.
+    fn text(value: &Value, member: &str) -> String {
+        value[member]
+            .as_str()
+            .unwrap_or_else(|| panic!("the vector names {member}"))
+            .to_owned()
+    }
+
+    fn unhex(digits: &str) -> Vec<u8> {
+        (0..digits.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&digits[at..at + 2], 16).expect("hexadecimal"))
+            .collect()
+    }
+
+    /// For each of the service's two vectors, the bytes this client signs a publish's body as, and
+    /// the SHA-256 of them, are the vector's bytes and digest, byte for byte.
+    #[test]
+    fn the_signing_input_and_digest_of_each_publish_vector_are_the_services() {
+        let vectors: Value = serde_json::from_str(VECTORS).expect("the vector file");
+        let cases = vectors["publish_request"]["cases"]
+            .as_array()
+            .expect("the publish vectors");
+        assert_eq!(cases.len(), 2, "the service's two vectors");
+        for case in cases {
+            let id = text(case, "id");
+            assert_eq!(
+                text(case, "domain"),
+                PUBLISH_DOMAIN,
+                "{id}: the domain text"
+            );
+            let body = &case["json"];
+            let endpoint: [u8; 32] = from_base64url(&text(body, "endpoint_id"))
+                .expect("a key text")
+                .try_into()
+                .expect("32 bytes");
+            let request = PublishRequest::new(
+                &text(body, "account_id"),
+                EndpointKey::from_bytes(endpoint),
+                &text(body, "os"),
+            )
+            .expect("a request");
+            let input = PublishBody::of(&request)
+                .signing_input()
+                .expect("a signing input");
+            assert_eq!(
+                input,
+                unhex(&text(case, "signing_input_hex")),
+                "{id}: the signing input"
+            );
+            assert_eq!(
+                sha256(&input).to_vec(),
+                unhex(&text(case, "sha256")),
+                "{id}: the digest"
+            );
+        }
+    }
 }

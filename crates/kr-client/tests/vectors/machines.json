@@ -86,16 +86,33 @@
     ]
   },
   "publish_request": {
-    "about": "The body of a publish and the canonical bytes its digest is taken over: the array of the domain text and the body as a map with the keys in canonical order (shorter first).",
+    "about": "The two vectors of a publish as the service checks them: the domain text, the body's three members (json), the signing input (hexadecimal) over which the digest is taken, and its SHA-256 (hexadecimal). The signing input is the array of the domain text and the body as a map with the keys in canonical order (shorter first).",
     "method": "machine.publish",
-    "domain": "kr-machine-publish/1",
     "path": "/api/machines/publish",
-    "account_id": "acct-1",
-    "endpoint_id": "two",
-    "os": "linux",
-    "body": { "account_id": "acct-1", "endpoint_id": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI", "os": "linux" },
-    "signing_input_hex": "82746b722d6d616368696e652d7075626c6973682f31a3626f73656c696e75786a6163636f756e745f696466616363742d316b656e64706f696e745f696458200202020202020202020202020202020202020202020202020202020202020202",
-    "sha256_hex": "d4158dc9b751cdb0904513ba237c739c8914679504af268e2c07b47a670ddfd0"
+    "cases": [
+      {
+        "id": "machine_publish_macos",
+        "domain": "kr-relay-machine-publish/1",
+        "json": {
+          "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10",
+          "endpoint_id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+          "os": "macos"
+        },
+        "signing_input_hex": "82781a6b722d72656c61792d6d616368696e652d7075626c6973682f31a3626f73656d61636f736a6163636f756e745f6964782430643361316635322d376131632d346130392d396432622d3366366632643362316131306b656e64706f696e745f696458200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        "sha256": "1d8df2bd17de9d8a8685dfc755897ec6bd77ad92b1534337a653b94ab74a4849"
+      },
+      {
+        "id": "machine_publish_linux",
+        "domain": "kr-relay-machine-publish/1",
+        "json": {
+          "account_id": "0d3a1f52-7a1c-4a09-9d2b-3f6f2d3b1a10",
+          "endpoint_id": "yMnKy8zNzs_Q0dLT1NXW19jZ2tvc3d7f4OHi4-Tl5uc",
+          "os": "linux"
+        },
+        "signing_input_hex": "82781a6b722d72656c61792d6d616368696e652d7075626c6973682f31a3626f73656c696e75786a6163636f756e745f6964782430643361316635322d376131632d346130392d396432622d3366366632643362316131306b656e64706f696e745f69645820c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7",
+        "sha256": "6fefb6adc3de717664db56bb6c054f8244cc1acf45b9ade0e8cc0b8824e5e2c4"
+      }
+    ]
   },
   "remove_request": {
     "path": "/api/machines/remove",

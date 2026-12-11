@@ -27,7 +27,9 @@ use kr_crypto::keys::AuthorisationKeyPair;
 use kr_crypto::sign::{SigningTranscript, sign};
 use kr_crypto::store::{MemoryStore, SecretStore};
 use kr_protocol::error::ErrorCode;
-use kr_protocol::scalars::{AuthorisationKey, EndpointKey, Signature64, to_base64url};
+use kr_protocol::scalars::{
+    AuthorisationKey, EndpointKey, Signature64, from_base64url, to_base64url,
+};
 use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
 
 /// The contract's vectors: the answers of each route as the service writes them, and the forms of
@@ -424,29 +426,71 @@ async fn a_remove_names_the_listing_and_its_answer_is_an_empty_object() {
 
 /* ---- The publish ----------------------------------------------------------------------------- */
 
-fn publish_request(vectors: &serde_json::Value) -> PublishRequest {
-    let case = &vectors["publish_request"];
+/// The request that one of the publish vectors holds the body of.
+fn publish_request(case: &serde_json::Value) -> PublishRequest {
+    let body = &case["json"];
+    let endpoint: [u8; 32] = from_base64url(text_of(body, "endpoint_id"))
+        .expect("a key text")
+        .try_into()
+        .expect("32 bytes");
     PublishRequest::new(
-        text_of(case, "account_id"),
-        EndpointKey::from_bytes(key_bytes(text_of(case, "endpoint_id"))),
-        text_of(case, "os"),
+        text_of(body, "account_id"),
+        EndpointKey::from_bytes(endpoint),
+        text_of(body, "os"),
     )
     .expect("a request")
 }
 
-/// A publish is a signed relay request of the method the vectors name, over the body and the
-/// canonical bytes the vectors give, and carries the account's token beside the credential. Each
-/// state the vectors accept is read, and every other answer is refused.
+/// A publish is a signed relay request of the method the vectors name, whose body is the vector's
+/// and whose digest is the service's for that body, and it carries the account's token beside
+/// the credential. Each state the vectors accept is read, and every other answer is refused.
 #[tokio::test]
 async fn a_publish_is_signed_over_the_vectors_bytes_and_its_answer_is_one_of_three_states() {
     let vectors = vectors();
-    let case = &vectors["publish_request"];
-    assert_eq!(text_of(case, "method"), PUBLISH_METHOD);
-    assert_eq!(text_of(case, "domain"), PUBLISH_DOMAIN);
+    let section = &vectors["publish_request"];
+    assert_eq!(text_of(section, "method"), PUBLISH_METHOD);
+    let cases = section["cases"].as_array().expect("the publish vectors");
+    assert_eq!(cases.len(), 2, "the service's two vectors");
 
     let standin = Standin::answering(&[]);
     let service = service_over(&standin);
-    let request = publish_request(&vectors);
+    for case in cases {
+        assert_eq!(text_of(case, "domain"), PUBLISH_DOMAIN);
+        standin.push(200, &envelope(r#"{"state":"listed"}"#));
+        service
+            .publish(&token(), &publish_request(case))
+            .await
+            .unwrap_or_else(|error| panic!("{}: {error}", text_of(case, "id")));
+    }
+    let sent = standin.sent();
+    assert_eq!(sent.len(), cases.len());
+    for (case, request) in cases.iter().zip(&sent) {
+        let id = text_of(case, "id");
+        assert_eq!(request.method, "POST", "{id}");
+        assert_eq!(
+            request.url,
+            format!("https://reach.kala.to{}", text_of(section, "path")),
+            "{id}"
+        );
+        assert_eq!(request.headers, bearer(), "{id}");
+        let signed: serde_json::Value = serde_json::from_slice(&request.body).expect("a JSON body");
+        assert_eq!(
+            signed["body"], case["json"],
+            "{id}: the body, member for member"
+        );
+        assert_eq!(signed["signature"]["signer"], "host", "{id}");
+        assert_eq!(
+            signed["signature"]["payload"]["method"], PUBLISH_METHOD,
+            "{id}"
+        );
+        assert_eq!(
+            signed["signature"]["payload"]["body_digest"],
+            to_base64url(&unhex(text_of(case, "sha256"))),
+            "{id}: the service's digest for the body"
+        );
+    }
+
+    let request = publish_request(&cases[0]);
     for answer in vectors["publish"]["accepted"].as_array().expect("accepted") {
         standin.push(200, &envelope(text_of(answer, "data")));
         let state = service
@@ -461,24 +505,6 @@ async fn a_publish_is_signed_over_the_vectors_bytes_and_its_answer_is_one_of_thr
         };
         assert_eq!(state, expected, "{}", text_of(answer, "name"));
     }
-
-    let sent = standin.sent();
-    let first = &sent[0];
-    assert_eq!(first.method, "POST");
-    assert_eq!(
-        first.url,
-        format!("https://reach.kala.to{}", text_of(case, "path"))
-    );
-    assert_eq!(first.headers, bearer());
-    let signed: serde_json::Value = serde_json::from_slice(&first.body).expect("a JSON body");
-    assert_eq!(signed["body"], case["body"], "the body, member for member");
-    assert_eq!(signed["signature"]["signer"], "host");
-    assert_eq!(signed["signature"]["payload"]["method"], PUBLISH_METHOD);
-    assert_eq!(
-        signed["signature"]["payload"]["body_digest"],
-        to_base64url(&unhex(text_of(case, "sha256_hex"))),
-        "the digest of the vector's canonical bytes"
-    );
 
     for answer in vectors["publish"]["refused"].as_array().expect("refused") {
         let name = text_of(answer, "name");
