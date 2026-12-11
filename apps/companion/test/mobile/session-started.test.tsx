@@ -11,7 +11,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 
@@ -719,12 +719,24 @@ async function pass(ms: number): Promise<void> {
   })
 }
 
-/** Moves the page's time on in steps of 50 ms until `done`, and fails with `what` where `limit` ms have passed first. */
+/** The step of `passUntil`, in ms of the page's time: the surface's wake gap, so a wait of seconds is a few steps. */
+const STEP_MS = 250
+
+/** Moves the page's time on in steps of `STEP_MS` until `done`, and fails with `what` where `limit` ms have passed first. */
 async function passUntil(what: string, done: () => boolean, limit = 10_000): Promise<void> {
-  for (let spent = 0; !done(); spent += 50) {
+  for (let spent = 0; !done(); spent += STEP_MS) {
     if (spent >= limit) throw new Error(`Not within ${String(limit)} ms of the page's time: ${what}`)
-    await pass(50)
+    await pass(STEP_MS)
   }
+}
+
+/**
+ * A press of a control by its click alone, which ends at once. A `userEvent` click ends with a `setTimeout(0)` of
+ * testing-library's own, which a faked clock never fires and this case's clock moves only where the case moves it, so
+ * nothing here awaits a library call that stands on a timer.
+ */
+function press(control: HTMLElement): void {
+  fireEvent.click(control)
 }
 
 describe('the palette read of a session whose terminal view holds the input, on a clock that the case moves', () => {
@@ -737,33 +749,31 @@ describe('the palette read of a session whose terminal view holds the input, on 
   })
 
   it('opens_no_read_before_one_cadence_names_the_holder_from_it_on_and_waits_no_second_time_for_a_close_that_then_fails', async () => {
-    const person = userEvent.setup({ delay: null })
     const { port, controls } = fakeHost()
     controls.holdTerminalControl()
     controls.namesViewAsHolder(true)
     const { held, palette, release } = withHeldClose(port, true)
     openShellSession(held, controls)
+    // The assertions below read by role and name; the waits read the page's own nodes, which costs a few ms of real time.
     const group = () => screen.queryByRole('group', { name: 'Start an agent' })
-    const switchOf = (checked: boolean) => screen.queryByRole('switch', { ...SWITCH, checked })
-    await passUntil('the palette stands with its starts lit', () => {
-      const first = within(group() ?? document.body).queryAllByRole('button')[0]
-      return group() !== null && first !== undefined && !first.hasAttribute('disabled')
-    })
+    const startOne = () => document.querySelector<HTMLButtonElement>('.m-palette [role="group"] button')
+    const take = () => document.querySelector<HTMLButtonElement>('button[role="switch"]')
+    await passUntil('the palette stands with its starts lit', () => startOne()?.disabled === false)
     await pass(SETTLE_MS + 100)
-    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    press(screen.getByRole('tab', { name: 'Terminal' }))
     await passUntil('the terminal view is open', () => controls.terminalViews.length === 1)
-    await passUntil('the switch can be pressed', () => switchOf(false)?.hasAttribute('disabled') === false)
+    await passUntil('the switch can be pressed', () => take()?.getAttribute('aria-checked') === 'false' && take()?.disabled === false)
     // The view takes control before the person returns to the conversation.
-    await person.click(screen.getByRole('switch', { ...SWITCH, checked: false }))
+    press(screen.getByRole('switch', { ...SWITCH, checked: false }))
     await passUntil('the view is asked to take control', () => takes(controls) === 1)
     act(() => {
       controls.terminalViews[0]?.grantControl()
     })
-    await passUntil('the view holds the input', () => switchOf(true) !== null)
+    await passUntil('the view holds the input', () => take()?.getAttribute('aria-checked') === 'true')
     await pass(300)
     const before = palette.reads
     // The close of that view is held, and its link still holds the input: a read of the session's link names the holder.
-    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    press(screen.getByRole('tab', { name: 'Chat' }))
     await pass(0)
     expect(paneShown(), 'the conversation is shown').toBe('semantic')
 
