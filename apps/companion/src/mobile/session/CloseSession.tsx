@@ -23,6 +23,7 @@ import { useApp } from '../../app/state'
 import { Button, Sheet } from '../../components/ui'
 import { cameThroughBoundary, failureMessage, failureWords } from '../../host/port'
 import { answeredState, leavesOutcomeUnknown, outcomeMessage, type Answer } from '../../model/receipts'
+import { ask } from '../model/call'
 import './close-session.css'
 
 /** The room a control has, in points, at the least. */
@@ -247,11 +248,14 @@ function SessionActions({ sessionId, holdsClose, target, onClosed }: CloseSessio
         }
         const subject = { sessionId, sessionEpoch: read.session.session_epoch }
         const number = read.session.display_number
-        // The request leaves with the call, and not before: a throw while the subject is made left nothing.
-        attempt.sent = true
-        return port
-          .sessionClose({ session_id: sessionId }, subject, opening)
-          .then((result) => ({ result, number }))
+        // The request leaves with the call, and not before: the mark is set where the call is made, once it
+        // has returned its promise. A throw on the way to it (while the subject is made, or in the code
+        // that stands before the host) left nothing.
+        return ask(() => {
+          const answering = port.sessionClose({ session_id: sessionId }, subject, opening)
+          attempt.sent = true
+          return answering
+        }).then((result) => ({ result, number }))
       })
       .then(
         (answered) => {

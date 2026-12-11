@@ -134,6 +134,8 @@ function draw(
     readonly grantId?: string | null
     /** Whether the call that reaches the host leaves out the opening the control gave it. */
     readonly leavesOpeningOut?: boolean
+    /** A throw of the page's own code that stands before the host: the close's call throws before it returns. */
+    readonly throwsBeforeSending?: Error
   } = {}
 ): {
   readonly host: Host
@@ -151,23 +153,29 @@ function draw(
   const sent: (string | undefined)[] = []
   const gates: { read: Promise<void> | null; close: Promise<void> | null } = { read: null, close: null }
   const onClosed = vi.fn()
+  const thrown = given.throwsBeforeSending
   const port: Port = {
     ...host.port,
     sessionRead: async (params) => {
       if (gates.read !== null) await gates.read
       return (given.read ?? host.port.sessionRead)(params)
     },
-    sessionClose: async (params, subject, opening) => {
-      closes.push(params)
-      sent.push(opening)
-      if (gates.close !== null) await gates.close
-      const done = await (given.close ?? host.port.sessionClose)(
-        params,
-        subject,
-        given.leavesOpeningOut === true ? undefined : opening
-      )
-      return given.answer === undefined ? done : given.answer(done)
-    }
+    sessionClose:
+      thrown === undefined
+        ? async (params, subject, opening) => {
+            closes.push(params)
+            sent.push(opening)
+            if (gates.close !== null) await gates.close
+            const done = await (given.close ?? host.port.sessionClose)(
+              params,
+              subject,
+              given.leavesOpeningOut === true ? undefined : opening
+            )
+            return given.answer === undefined ? done : given.answer(done)
+          }
+        : () => {
+            throw thrown
+          }
   }
   render(
     <AppProvider port={port}>
@@ -1099,6 +1107,20 @@ describe('a close that left and of which nobody knows what became', () => {
     const reason = await screen.findByTestId('close-session-refusal')
     expect(reads, 'one read as the sheet opened, one for the close').toBe(2)
     // The sheet's own words for a close that was not done, and not the engine's ("Cannot read properties of undefined").
+    expect(reason.textContent).toBe('Not closed. Try again.')
+    expect(closes).toHaveLength(0)
+    await saidNothing()
+    expect(screen.getByTestId('sheet')).toHaveAttribute('data-open', 'true')
+    expect(screen.getByTestId('close-session-confirm')).toBeEnabled()
+    expect(onClosed).not.toHaveBeenCalled()
+  })
+
+  it('says the sheet’s own words where the page’s code throws before the call returns, and not an unknown outcome', async () => {
+    const { closes, onClosed } = draw({ throwsBeforeSending: new Error('the port threw before it sent') })
+    await ask()
+    fireEvent.click(screen.getByTestId('close-session-confirm'))
+    const reason = await screen.findByTestId('close-session-refusal')
+    // Nothing left: the close is offered again, in the sheet's own words and not the throw's.
     expect(reason.textContent).toBe('Not closed. Try again.')
     expect(closes).toHaveLength(0)
     await saidNothing()
