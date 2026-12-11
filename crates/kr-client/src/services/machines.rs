@@ -130,7 +130,10 @@ impl fmt::Debug for PublishRequest {
 /// What a publish came to, in the three words the service has for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublishState {
-    /// The host's entry stands.
+    /// The service answers `listed`. That is the service's word about the entry of the endpoint
+    /// that the publish named, and it does not prove that the entry of this publish's own sign-in
+    /// stands: a publish that a later sign-in has superseded can be answered `listed` and change
+    /// nothing. A read of the list shows what is listed, and even that is only the service's word.
     Listed,
     /// The account lists as many computers as it keeps, and the host's is not among them.
     Full,
@@ -203,7 +206,10 @@ pub enum MachinesRead {
     Listed(ListedMachines),
     /// This sign-in was not granted the scope that lists the computers.
     NoScope,
-    /// The service does not offer the scope, so it keeps no list.
+    /// The scopes the caller holds as offered do not name the scope that lists the computers. That
+    /// is a statement about those scopes, not about the service: [`OfferedScopes::default`] offers
+    /// nothing, so a caller whose read of the service's metadata failed must show a failure (try
+    /// again) and not "this service lists no computers".
     NotOffered,
 }
 

@@ -55,9 +55,12 @@
 //!
 //! # The credential
 //!
-//! Every managed-service method is proven by one credential: a signature over the gateway
-//! origin, the method, a fresh nonce, the time and the digest of the canonical body. It is the
-//! credential [`kr_protocol::service`] defines, field for field and domain for domain. The payload
+//! A managed-service request of a host or an installation is proven by one credential: a signature
+//! over the gateway origin, the method, a fresh nonce, the time and the digest of the canonical
+//! body. Two requests of an account's own carry none: the list of the account's computers and the
+//! removal of one of them carry the account's bearer token alone ([`super::machines`]; a publish
+//! of a computer carries the credential and the token). The credential is the one
+//! [`kr_protocol::service`] defines, field for field and domain for domain. The payload
 //! is built here rather than with [`kr_protocol::service::ServiceRequestPayload`] for one reason:
 //! that type carries a [`kr_protocol::method::Method`], and the two relay methods are not entries
 //! in that registry yet. When they are, delete [`RelayRequestPayload`] and build the payload with
@@ -282,9 +285,9 @@ pub trait ServiceHttp: Send + Sync + std::fmt::Debug {
 
     /// Reads a document and returns what came back.
     ///
-    /// One managed-service read has no body: what a call is doing, asked of the service that holds
-    /// it. An implementation sends a `GET` with `headers` and treats them and the answer exactly as
-    /// [`Self::post_json`] does.
+    /// Two managed-service reads have no body: what a call is doing, asked of the service that
+    /// holds it, and the list of an account's computers. An implementation sends a `GET` with
+    /// `headers` and treats them and the answer exactly as [`Self::post_json`] does.
     ///
     /// A transport that only posts keeps this default. It sends nothing and says so, so a caller
     /// that needed a read is told this transport cannot make one.
@@ -1164,6 +1167,10 @@ impl RelayLeaseService for ManagedRelayLeaseService {
 /// mistake either: it is a proxy's error page, a truncated answer, or something that is not this
 /// service. [`unreadable`] is what those become, classified by the status that carried them, and a
 /// text that names one member twice anywhere is one of them ([`super::json::read`]).
+///
+/// This reader names the members it takes and ignores any other, and it takes the refusal's own
+/// message into its error. The routes of the account's list of computers do neither: they read
+/// their envelope whole and show none of the service's words, in [`super::machines`].
 pub(crate) fn data_of(answer: &ServiceHttpAnswer, method: &str) -> Result<serde_json::Value> {
     #[derive(Deserialize)]
     struct Envelope {
