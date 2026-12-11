@@ -1112,9 +1112,11 @@ the stored grant, and a refresh that the service refuses with a token left over 
 that token needs the queue. The computer's host settles the queue once in a run of the daemon, and
 again at the next request for a token, sign-in that is finishing, sign-out or look at the sign-ins
 held if that failed, so on a computer each of those fails until the queue can be read. Once it has
-been settled, a request for a token does not settle it again in that run. The queue itself is still
-read by each sign-out, by a sign-in that replaces another, and by a refresh that the service refuses
-with a token left over.
+been settled, a request for a token does not settle it again in that run, and neither does a look at
+the sign-ins held; a commit whose outcome the store could not say settles it again. The queue
+itself is not that settlement: it is sent again by each sign-out, by a sign-in that replaces
+another, by a refresh that the service refuses with a token left over and by a sign-in that was
+turned away, and it is read at each look at the sign-ins held.
 
 `SignedInAccount` signs in as one of three clients, `Mobile`, `Desktop` and `Host`, and revokes a
 grant as the client the grant was issued to. While a sign-out has asked for the account's lock and

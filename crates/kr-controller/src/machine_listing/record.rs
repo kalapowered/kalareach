@@ -473,7 +473,9 @@ mod tests {
         // The match has no wildcard arm, so a new kind of answer stops this case compiling until
         // someone gives it a place in the walk. A kind whose word is in the list of words but that
         // the walk does not reach leaves the list longer than the walk, which the comparison below
-        // reports. A kind that the walk reaches is held against the list and the schema.
+        // reports. A kind that the walk reaches is held against the list and the schema. A kind
+        // that is given an arm but no place in the chain, and whose word is not in the list, is not
+        // seen by this case.
         fn after(answer: Option<Confirmed>) -> Option<Confirmed> {
             match answer {
                 None => Some(Confirmed::Listed),
