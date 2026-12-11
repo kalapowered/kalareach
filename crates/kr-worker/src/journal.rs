@@ -3858,9 +3858,12 @@ impl Journal {
         reason: Option<RejectionReason>,
         now_ms: TimestampMs,
     ) -> Result<usize> {
+        // The write lock is asked for at the begin, where the connection waits for another
+        // writer's. A deferred begin would read the rows first and ask at the first write, which
+        // a connection that holds a read is refused at once, with no wait, while a writer works.
         let transaction = self
             .connection
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| faulted(&self.health, error))?;
         // The rows are read *inside* the transaction that moves them. Reading them outside would
         // let a second pass select what the first had already moved and then write an event for
@@ -6404,6 +6407,45 @@ mod tests {
             .expect("present");
         assert_eq!(receipt.state, ReceiptState::Unknown);
         assert_eq!(receipt.revision.get(), 3);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    /// The recovery asks for the write lock when it begins, under the connection's wait, so a
+    /// writer that holds the file for a moment is waited for. A recovery that read first and asked
+    /// for the lock at its first write was refused at once, with no wait, by the same writer.
+    #[test]
+    fn the_recovery_waits_for_a_writer_that_holds_the_file_and_is_not_refused() {
+        const HELD_FOR: std::time::Duration = std::time::Duration::from_millis(300);
+        let (path, directory) = a_journal_file();
+        let mut journal = Journal::open(&path).expect("opens");
+        journal.accept(&submission(9, 1)).expect("accepts");
+        journal
+            .mark_dispatching(actor(), action_id_from([9; 16]), TimestampMs::new(1_100))
+            .expect("marks");
+        let (held, holding) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let connection = holding_the_write_lock(&path);
+                held.send(()).expect("the case waits for the signal");
+                std::thread::sleep(HELD_FOR);
+                connection
+                    .execute_batch("COMMIT")
+                    .expect("the write lock is let go");
+            }
+        });
+        let signalled = holding.recv_timeout(std::time::Duration::from_secs(10));
+        let recovered = signalled
+            .is_ok()
+            .then(|| journal.resolve_unfinished_dispatches(TimestampMs::new(2_000)));
+        let ended = holder.join();
+        assert!(signalled.is_ok(), "the holder took the write lock");
+        assert!(ended.is_ok(), "the holder let the write lock go");
+        assert!(
+            matches!(recovered, Some(Ok(1))),
+            "the recovery waits for the writer and moves its one receipt: {recovered:?}"
+        );
+        drop(journal);
         std::fs::remove_dir_all(&directory).ok();
     }
 
