@@ -37,12 +37,12 @@ import {
   type ReadKey,
   type Watch
 } from '../../host/port'
-import { ATTENTION_READ_CADENCE_MS, count, readWholeInbox } from '../../model/attention'
+import { actionableItems, ATTENTION_READ_CADENCE_MS, count, readWholeInbox } from '../../model/attention'
 import { applicationName } from '../../model/describe'
 import { useConfirmations } from '../../pairing/Confirmations'
 import type { WorkingSession } from '../needs-you/cards'
 import { ask } from './call'
-import { useWaitingInvitations } from './held'
+import { useWaitingInvitationKeys, useWaitingInvitations } from './held'
 import { OtherHostsContext, useReadOtherHosts, type OtherHosts } from './hosts-inbox'
 
 /** The largest page of the inbox one read asks for. */
@@ -81,6 +81,12 @@ export interface NeedsYouRead {
   readonly again: () => void
   /** Every item that a person can act on, across the host in use and the other computers. */
   readonly actionable: number
+  /**
+   * The identity of each of those items, under the host it came from, in the order they were read,
+   * or null while the host in use has no read that holds: a first read, a failed read and a read
+   * after the connection changed are not a state that a change can be told from.
+   */
+  readonly waitingKeys: readonly string[] | null
 }
 
 const Reader = createContext<NeedsYouRead | null>(null)
@@ -243,9 +249,21 @@ function useRead(): NeedsYouRead {
     return total
   }, [here, hosts])
 
+  const waitingKeys = useMemo(() => {
+    if (here === null) return null
+    const keys = actionableItems(here.result).map(
+      (item) => `${here.key.host?.kind === 'paired' ? `host:${here.key.host.reference}` : 'host:local'}|${item.key}`
+    )
+    for (const visit of hosts ?? []) {
+      if (visit.result === null) continue
+      for (const item of actionableItems(visit.result)) keys.push(`host:${visit.reference}|${item.key}`)
+    }
+    return keys
+  }, [here, hosts])
+
   return useMemo(
-    () => ({ here, numbered, working, error, nowMs, tick, others, again, actionable }),
-    [here, numbered, working, error, nowMs, tick, others, again, actionable]
+    () => ({ here, numbered, working, error, nowMs, tick, others, again, actionable, waitingKeys }),
+    [here, numbered, working, error, nowMs, tick, others, again, actionable, waitingKeys]
   )
 }
 
@@ -279,4 +297,23 @@ export function useNeedsYouCount(): number {
   const invitations = useWaitingInvitations()
   const owed = useConfirmations()?.requests.length ?? 0
   return actionable + invitations + owed
+}
+
+/**
+ * The identity of each thing that the count counts: the inbox of every host, the invitations and the
+ * confirmations that are owed, each under the host or kind it came from. It is null while the inbox
+ * of the host in use holds no read, so that a first read and a read after a failure or a change of
+ * connection are not taken for a change in what waits.
+ */
+export function useNeedsYouKeys(): readonly string[] | null {
+  const { waitingKeys } = useNeedsYouRead()
+  const invitations = useWaitingInvitationKeys()
+  const owed = useConfirmations()?.requests
+  return useMemo(
+    () =>
+      waitingKeys === null
+        ? null
+        : [...waitingKeys, ...invitations, ...(owed ?? []).map((request) => `confirmation|${request.reference}`)],
+    [waitingKeys, invitations, owed]
+  )
 }

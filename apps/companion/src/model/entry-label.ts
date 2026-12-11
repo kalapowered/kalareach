@@ -14,7 +14,9 @@ const ENTRY_LABELS: ReadonlyMap<string, string> = new Map([
   ['thread.started', 'Conversation started'],
   ['thread.continued', 'Conversation continued'],
   ['thread.ended', 'Conversation ended'],
+  ['turn.started', 'Turn started'],
   ['turn.ended', 'Turn ended'],
+  ['turn.dropped', 'Turn dropped'],
   ['tool.finished', 'Tool finished'],
   ['tool.failed', 'Tool failed'],
   ['notification', 'Notice']

@@ -70,6 +70,11 @@ export interface Lifecycle {
    * before they rely on it. The drafts say the same of themselves, through the window's book.
    */
   readonly durable: boolean
+  /**
+   * True when this run began after an earlier one: the marker that a run writes at its start was
+   * there. It says what the marker says and no more: that the person's earlier sends are not all here.
+   */
+  readonly earlierRun: boolean
 }
 
 /** Holds the durable state across a suspension, a termination, a network change and a restart. */
@@ -89,6 +94,8 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
   const [resumption, setResumption] = useState<Resumption>(() =>
     store.read(RUN_MARKER) === null ? 'cold_start' : 'restarted'
   )
+  // Read before the effect below writes the marker for this run.
+  const [earlierRun] = useState(() => store.read(RUN_MARKER) !== null)
   const [state, setState] = useState<DurableState>(() => {
     const restored = restore(store)
     return restored.submissions.length === 0 ? EMPTY_DURABLE_STATE : restored
@@ -176,7 +183,8 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
     acknowledge: () => {
       setDismissed(true)
     },
-    durable
+    durable,
+    earlierRun
   }
 }
 
