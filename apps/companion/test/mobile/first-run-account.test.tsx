@@ -54,15 +54,19 @@ function listing(rows: readonly ListedComputer[]): MachinesView {
   return { state: 'listed', generation: 'grant-1', rows }
 }
 
-/** A phone with no host paired, at its first screen, with the account as given. */
+/**
+ * A phone with no host paired, at its first screen, with the account as given. A read of the
+ * account's computers answers `machines` where a case gives one, and what the stand-in gives
+ * otherwise (an empty list for a signed-in account).
+ */
 function start(
   account: AccountView,
-  machines: MachinesView = { state: 'signed_out' }
+  machines?: MachinesView
 ): { port: HostPort; controls: FakeHostControls } {
   const { port, controls } = fakeHost()
   controls.setPairing({ sources: { camera: true, photo: true } })
   controls.account.set(account)
-  controls.account.setMachines(machines)
+  if (machines !== undefined) controls.account.setMachines(machines)
   render(
     <AppProvider port={port}>
       <FirstRun surface="ios">
@@ -187,13 +191,41 @@ describe('every state of the screen has one line and one way on, and Back', () =
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
   })
 
-  it('(4) asks a sign-in from before the feature to sign in again, and never shows an empty list', async () => {
+  it('(4) asks a sign-in from before the feature to sign in again while the read has not answered, and never shows an empty list', async () => {
+    const { controls } = start({ ...SIGNED_IN, machines_readable: false })
+    controls.account.holdMachines()
+    await open()
+    await heading("Sign in again to see your account's computers.")
+    await waitFor(() => {
+      expect(controls.account.machineReads).toBe(1)
+    })
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
+    expect(screen.queryByTestId('account-computers-loading')).toBeNull()
+    expect(screen.queryByText('No computers are listed yet.')).toBeNull()
+    expect(screen.queryByTestId('listed-cards')).toBeNull()
+  })
+
+  it('(4) asks a sign-in from before the feature to sign in again when the service says it has no scope', async () => {
     start({ ...SIGNED_IN, machines_readable: false }, { state: 'no_scope' })
     await open()
     await heading("Sign in again to see your account's computers.")
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument()
-    expect(screen.queryByText('No computers are listed yet.')).toBeNull()
-    expect(screen.queryByTestId('listed-cards')).toBeNull()
+  })
+
+  it('(5) says the service lists no computers when it has answered so, whatever the sign-in’s flag says', async () => {
+    start({ ...SIGNED_IN, machines_readable: false }, { state: 'not_offered' })
+    await open()
+    await heading('This service does not list computers.')
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+  })
+
+  it('(6) says a read failed, with Try again, when it has answered so, whatever the sign-in’s flag says', async () => {
+    start({ ...SIGNED_IN, machines_readable: false }, { state: 'could_not_read' })
+    await open()
+    await heading("Could not read your account's computers.")
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
   })
 
   it('(4) follows the service when it says the sign-in has no scope', async () => {

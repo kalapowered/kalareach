@@ -112,14 +112,9 @@ export function AccountComputers({
       case 'signed_in': {
         note = view.outcome
         const read = listed.read
-        if (!view.machines_readable || read?.state === 'no_scope') {
-          shown = {
-            key: 'no-scope',
-            title: "Sign in again to see your account's computers.",
-            action: signIn,
-            account: true
-          }
-        } else if (read?.state === 'not_offered') {
+        // A read that has answered is what the screen says, whatever the sign-in's flag says; the
+        // flag speaks only while the read has not answered, and for an answer of no scope.
+        if (read?.state === 'not_offered') {
           shown = {
             key: 'not-offered',
             title: 'This service does not list computers.',
@@ -134,6 +129,13 @@ export function AccountComputers({
                 Try again
               </Button>
             ),
+            account: true
+          }
+        } else if (!view.machines_readable || read?.state === 'no_scope') {
+          shown = {
+            key: 'no-scope',
+            title: "Sign in again to see your account's computers.",
+            action: signIn,
             account: true
           }
         } else if (read?.state === 'listed' && read.rows.length === 0) {
