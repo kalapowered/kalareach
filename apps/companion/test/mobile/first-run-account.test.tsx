@@ -114,7 +114,7 @@ describe('the first screen', () => {
 })
 
 describe('every state of the screen has one line and one way on, and Back', () => {
-  it('(1) draws nothing and says it is busy while the list is read', async () => {
+  it('(1) says it is busy while the list is read, with no heading and with Back', async () => {
     const { controls } = start(SIGNED_IN)
     controls.account.holdMachines()
     await open()

@@ -405,7 +405,9 @@ for (const surface of ['ios', 'android'] as const) {
         })
 
         for (const state of ACCOUNT_STATES) {
-          test(`shows ${state.name} with every line and control whole`, async ({ page }) => {
+          test(`shows ${state.name}: its heading takes the focus, each line and control is whole on the screen, each control is a finger tall, and no sentence runs past an edge`, async ({
+            page
+          }) => {
             await arrange(page, state.scene)
             await page.getByRole('button', { name: "See your account's computers", exact: true }).click()
             const title = page.getByRole('heading', { name: state.heading })
@@ -469,7 +471,9 @@ for (const surface of ['ios', 'android'] as const) {
           await expect(page.getByTestId('listed-card')).toHaveCount(2)
         })
 
-        test('gives the screen to an invitation that arrives while the account shows', async ({ page }) => {
+        test('gives the screen to a pairing that waits for approval when it starts while the account shows', async ({
+          page
+        }) => {
           await arrange(page, {
             account: SIGNED_IN,
             machines: { state: 'listed', generation: 'grant-1', rows: [listedComputer(1, 'macOS')] }

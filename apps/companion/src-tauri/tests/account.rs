@@ -588,10 +588,12 @@ impl Offering for Held {
     }
 }
 
-/// The sign-in shows its first state, 'Signing in' with Cancel, before it asks the service anything:
-/// a service that is slow to describe itself holds neither back.
+/// The sign-in shows its first state, 'Signing in' with Cancel, before the read of the service's
+/// description ends: a service that is slow to describe itself does not hold the state back, and
+/// the sign-in itself does not end while the description is held. The case shows no order against
+/// the request that follows the description.
 #[test]
-fn a_sign_in_shows_its_first_state_before_the_service_is_asked_anything() {
+fn a_sign_in_shows_its_first_state_before_the_read_of_the_services_description_ends() {
     let held = Arc::new(Held::default());
     let let_go = Arc::new(tokio::sync::Notify::new());
     let exchanges = Arc::new(Exchanges::default());
