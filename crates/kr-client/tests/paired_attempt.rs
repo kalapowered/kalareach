@@ -617,6 +617,20 @@ fn marked(forgotten: &PairedHost, kept: &PairedHost) -> (tempfile::TempDir, Pair
     (directory, records)
 }
 
+/// A new attempt whose file cannot be written leaves the marks: they end only after the write.
+#[test]
+fn a_new_attempt_whose_file_cannot_be_written_leaves_the_marks() {
+    let (forgotten, kept) = (host(1), host(5));
+    let (_directory, records) = marked(&forgotten, &kept);
+    std::fs::remove_file(attempt_file(&records)).expect("the file that cannot be read goes");
+    std::fs::create_dir(attempt_file(&records))
+        .expect("a folder stands at the attempt file's path");
+
+    let refused = records.keep_attempt(&waiting(&host(9), 2, AttemptMode::Direct));
+    assert!(refused.is_err(), "the attempt's rename fails");
+    assert_eq!(marks(&records), vec![id_of(&forgotten)], "the mark stays");
+}
+
 /// The bytes of the file that keeps `pending`, as a store writes them.
 fn attempt_bytes(pending: &PendingAttempt) -> Vec<u8> {
     let (_directory, scratch) = store();

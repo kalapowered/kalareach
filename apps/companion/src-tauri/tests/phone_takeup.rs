@@ -1957,7 +1957,9 @@ async fn a_launch_ends_the_attempt_of_a_computer_that_was_forgotten_unread_and_d
     );
 
     held.release();
-    tokio::time::sleep(QUIET).await;
+    companion
+        .call("pairing_stop", json!({}))
+        .expect("the stop ends the first attempt");
     assert!(
         listed_by(companion).is_empty(),
         "the task that was held records nothing once it goes on"
