@@ -102,9 +102,14 @@ struct Stand {
     linger_unread_after_the_first: bool,
     /// How many times lingering was read.
     linger_reads: Cell<usize>,
-    /// The status commands, by the same name, that answer one document to each read and the last
-    /// one for every read after it: `None` is a read that fails.
+    /// The status commands, by the same name, that answer one document to each read: `None` is a
+    /// read that fails. A read after the last answer fails and is noted in `past_the_answers`,
+    /// unless the command is in `repeating`, which answers its last document again.
     in_turn: RefCell<BTreeMap<&'static str, VecDeque<Option<&'static str>>>>,
+    /// The commands of `in_turn` that answer their last document for every read after it.
+    repeating: BTreeSet<&'static str>,
+    /// The commands of `in_turn` that were read after their last answer, one entry for each read.
+    past_the_answers: RefCell<Vec<&'static str>>,
 }
 
 /// What `kr account show --json` writes where the sign-in stands as `name` says. Each document is a
@@ -187,15 +192,34 @@ impl Stand {
             linger_unread_after_the_first: false,
             linger_reads: Cell::new(0),
             in_turn: RefCell::new(BTreeMap::new()),
+            repeating: BTreeSet::new(),
+            past_the_answers: RefCell::new(Vec::new()),
         }
     }
 
-    /// A stand-in whose status command for `retry` answers these, one to each read.
+    /// A stand-in whose status command for `retry` answers these, one to each read. A read after
+    /// the last answer fails, and the case that holds the stand-in asserts `past_the_answers` is
+    /// empty.
     fn answering_in_turn(self, retry: &'static str, answers: &[Option<&'static str>]) -> Self {
         self.in_turn
             .borrow_mut()
             .insert(retry, answers.iter().copied().collect());
         self
+    }
+
+    /// Like `answering_in_turn`, and the last answer is given again for every read after it.
+    fn answering_then_repeating(
+        mut self,
+        retry: &'static str,
+        answers: &[Option<&'static str>],
+    ) -> Self {
+        self.repeating.insert(retry);
+        self.answering_in_turn(retry, answers)
+    }
+
+    /// The status commands that were read after their last answer.
+    fn past_the_answers(&self) -> Vec<&'static str> {
+        self.past_the_answers.borrow().clone()
     }
 
     /// A stand-in whose read of lingering fails from the second read on.
@@ -492,12 +516,19 @@ impl Surface for Stand {
             }
         }
         if status && let Some(answers) = self.in_turn.borrow_mut().get_mut(call.retry()) {
-            let next = if answers.len() > 1 {
-                answers.pop_front()
-            } else {
+            let next = if answers.len() == 1 && self.repeating.contains(call.retry()) {
                 answers.front().copied()
+            } else {
+                answers.pop_front()
             };
-            return match next.flatten() {
+            let Some(next) = next else {
+                self.past_the_answers.borrow_mut().push(call.retry());
+                return Ran {
+                    errors: b"the system did not answer".to_vec(),
+                    ..Ran::default()
+                };
+            };
+            return match next {
                 Some(document) => self.answer(document.to_owned()),
                 None => Ran {
                     errors: b"the system did not answer".to_vec(),
@@ -4137,13 +4168,19 @@ fn an_unfinished_account_step_adds_its_next_command_once_to_the_closing_list() {
                 .filter(|line| line.ends_with(text) && line.starts_with(Step::Account.title()))
                 .count()
         };
-        // The no-address sentence is the step's detail only: in the whole output it stands once.
+        // The no-address sentence is the step's detail only: it stands once on the step's own line,
+        // and the closing does not hold it.
         if name == "failed-command-then-waiting" {
-            let occurrences = words
+            let sentence = "a sign-in is open, but setup has no address for it";
+            let on_step_lines = step_lines[name]
                 .iter()
-                .filter(|line| line.contains("a sign-in is open, but setup has no address for it"))
+                .filter(|line| line.contains(sentence))
                 .count();
-            assert_eq!(occurrences, 1, "{name}: {words:?}");
+            assert_eq!(on_step_lines, 1, "{name}: {:?}", step_lines[name]);
+            assert!(
+                words.iter().all(|line| !line.contains(sentence)),
+                "{name}: {words:?}"
+            );
         }
         // The printed list is the list of the outcomes' own commands, line for line.
         let expected = &lists[name];
@@ -4318,14 +4355,14 @@ fn closing_rows(world: &World) -> Vec<ClosingRow> {
         Stand::new(),
         vec!["kr setup"],
     ));
-    // A startup file that cannot be written: the same command.
+    // A startup file that is over the size that setup reads: the same command.
     let mut bash = world.with_everything();
     bash.shell = Some("bash".to_owned());
     let full = world.home().join(".bash_profile");
     let size = usize::try_from(path::READ_LIMIT).expect("a size") - 1;
     fs::write(&full, vec![b'#'; size]).expect("a file");
     rows.push((
-        "a startup file that cannot be written: the setup again",
+        "a startup file over the size that setup reads: the setup again",
         bash,
         only(&[Step::Path], false),
         Stand::new(),
@@ -4809,6 +4846,45 @@ fn a_path_failure_that_a_second_run_can_cure_names_the_run_in_its_words_and_one_
     let words = found.words().expect("words").said();
     assert!(!words.contains("kr setup"), "{words}");
     assert!(next_commands(&results).is_empty(), "{results:?}");
+}
+
+#[test]
+fn a_startup_file_that_holds_another_blocks_marks_beside_a_folder_that_a_line_cannot_hold_ends_by_hand()
+ {
+    let world = World::new();
+    let profile = format!("{ORIGINAL}{}\necho hello\n{}\n", path::BEGIN, path::END);
+    fs::write(world.zshrc(), &profile).expect("a profile");
+    let mut host = world.with_everything();
+    host.kr_directory = PathBuf::from("/opt/kr:bin");
+    let stand = Stand::new();
+    let results = execute(
+        &host,
+        &only(&[Step::Path], false),
+        &stand,
+        &mut Record::default(),
+    );
+    let found = outcome(&results, Step::Path);
+    assert!(
+        matches!(found, Outcome::ByHand(_)) && !found.unfinished() && !found.fails(),
+        "{found:?}"
+    );
+    assert_eq!(found.word(), "by hand");
+    let words = found.words().expect("words").said();
+    assert!(!words.contains("kr setup"), "{words}");
+    assert!(next_commands(&results).is_empty(), "{results:?}");
+    assert!(
+        stand
+            .said()
+            .iter()
+            .any(|line| line.starts_with("to do it yourself, put ")),
+        "{:?}",
+        stand.said()
+    );
+    assert_eq!(
+        fs::read_to_string(world.zshrc()).expect("the profile"),
+        profile,
+        "the file is as it was"
+    );
 }
 
 #[test]
@@ -7161,10 +7237,22 @@ fn lingering_unknown_and_a_null_boot_definition_are_unread_and_never_left_off() 
 fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_done() {
     let world = World::new();
     let host = linux(&world, false, false);
+    let enabled = r#""boot_enabled":true,"boot_enabled_unread":null"#;
+    let unread = r#""boot_enabled":null,"boot_enabled_unread":"systemctl did not answer""#;
+    let moved = (r#""boot_keys_moved":false"#, r#""boot_keys_moved":true"#);
     // The service manager did not answer: `boot_enabled` is null, and the reason stands beside it.
     let stand = Stand::new().holding("keys-directory").replying(
         "kr host startup --set standalone",
-        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"directory"},"definition":{"state":"matches","boot":true,"boot_enabled":null,"boot_enabled_unread":"systemctl did not answer"}}}"#,
+        with_the_member(
+            written_startup(
+                "standalone",
+                Some(("directory", Manager::Answers)),
+                "matches",
+                true,
+            ),
+            enabled,
+            unread,
+        ),
     );
     let results = execute(
         &host,
@@ -7180,9 +7268,15 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
     );
     assert!(!stand.calls().contains(&Call::StartupBoot));
     // The record of the host's keys no longer names the owner-only directory.
+    let keyring = written_startup(
+        "standalone",
+        Some(("keyring", Manager::NotAsked)),
+        "matches",
+        true,
+    );
     let stand = Stand::new().holding("keys-directory").replying(
         "kr host startup --set standalone",
-        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"keyring"},"definition":{"state":"matches","boot":true,"boot_enabled":true,"boot_keys_moved":true}}}"#,
+        with_the_member(keyring, moved.0, moved.1),
     );
     let results = execute(
         &host,
@@ -7204,7 +7298,7 @@ fn a_boot_start_that_the_manager_was_not_asked_about_or_whose_keys_moved_is_not_
     // them into 'could not read'.
     let stand = Stand::new().holding("keys-directory").replying(
         "kr host startup --set standalone",
-        r#"{"ok":true,"environment_id":"x","startup":{"controller":"standalone","source":"host_configuration","document":"/x","document_state":"loaded","revision":"1","boot_start":{"keys":"keyring"},"definition":{"state":"matches","boot":true,"boot_enabled":null,"boot_enabled_unread":"systemctl did not answer","boot_keys_moved":true}}}"#,
+        with_the_member(with_the_member(keyring, enabled, unread), moved.0, moved.1),
     );
     let results = execute(
         &host,
@@ -7612,6 +7706,23 @@ fn written_startup(
     )
 }
 
+/// `document` with its first `from` written as `to`; a document that holds no `from` stops the case.
+fn with_the_member(document: &str, from: &str, to: &str) -> &'static str {
+    assert!(document.contains(from), "{document} holds no {from}");
+    Box::leak(document.replacen(from, to, 1).into_boxed_str())
+}
+
+/// `kr host startup --json` where a service start is chosen and the definition's file is missing
+/// with no record of it: the writer prints `missing` beside `recorded` false there, with no boot
+/// section.
+fn written_startup_missing_with_no_record(boot_start: Option<(&str, Manager)>) -> &'static str {
+    with_the_member(
+        written_startup("service", boot_start, "missing", false),
+        r#""recorded":true"#,
+        r#""recorded":false"#,
+    )
+}
+
 /// `kr host startup --json` where the person chose a service start whose definition's file is in
 /// the writer's word `state`: on Linux with the keys in `keys` (the manager answers where they are
 /// in the owner-only directory), and on a Mac, which has no boot choice, with none.
@@ -7771,11 +7882,13 @@ fn a_definition_that_no_step_reports_is_a_mark_that_ends_the_run_not_ready_with_
             [Some(enabled), Some(enabled)],
             [Some(on), Some(on)],
             false,
+            true,
         ),
         (
             "the unit is disabled between the two reads",
             [Some(enabled), Some(disabled)],
             [Some(on), Some(on)],
+            true,
             true,
         ),
         (
@@ -7783,15 +7896,17 @@ fn a_definition_that_no_step_reports_is_a_mark_that_ends_the_run_not_ready_with_
             [Some(enabled), Some(enabled)],
             [Some(on), Some(off)],
             true,
+            false,
         ),
         (
             "the boot step cannot read lingering",
             [Some(enabled), Some(enabled)],
             [Some(on), None],
             true,
+            false,
         ),
     ];
-    for (name, start, linger, stands) in scenes {
+    for (name, start, linger, stands, says) in scenes {
         let stand = Stand::new()
             .answering_in_turn("kr host startup --set standalone", &start)
             .answering_in_turn("kr host linger --enable", &linger);
@@ -7808,11 +7923,14 @@ fn a_definition_that_no_step_reports_is_a_mark_that_ends_the_run_not_ready_with_
             "{name}: {:?}",
             stand.actions()
         );
-        assert_eq!(
-            outcome(&results, Step::Boot).tells_the_definition(),
-            !stands,
-            "{name}: {results:?}"
-        );
+        assert!(stand.past_the_answers().is_empty(), "{name}");
+        // The boot step says the file's words on a line of its own, by hand or left off: the case
+        // reads the line.
+        let boot_says_the_file = stand.said().iter().any(|line| {
+            line.starts_with(&format!("{}: ", Step::Boot.title()))
+                && line.contains("service definition")
+        });
+        assert_eq!(boot_says_the_file, says, "{name}: {:?}", stand.said());
         assert_eq!(definition_unreported(&results), stands, "{name}");
         let list = next_commands(&results);
         let startup = list.iter().filter(|one| *one == "kr host startup").count();
@@ -7838,8 +7956,8 @@ fn a_start_choice_that_cannot_read_lingering_reports_the_definition_itself() {
         ("neither step can read it", [None, None], false),
     ] {
         let stand = Stand::new()
-            .answering_in_turn("kr host startup --set standalone", &[Some(outdated)])
-            .answering_in_turn("kr host linger --enable", &linger);
+            .answering_then_repeating("kr host startup --set standalone", &[Some(outdated)])
+            .answering_then_repeating("kr host linger --enable", &linger);
         let results = execute(
             &linux(&world, false, false),
             &only(&[Step::Startup, Step::Boot, Step::Linger], false),
@@ -7899,6 +8017,7 @@ fn lingering_that_was_turned_off_after_the_boot_step_read_it_is_left_off_and_not
             matches!(outcome(&results, Step::Boot), Outcome::AlreadyDone),
             "{name}: {results:?}"
         );
+        assert!(stand.past_the_answers().is_empty(), "{name}");
         assert_eq!(
             stand.actions().contains(&Call::LingerEnable),
             enabled,
@@ -8025,17 +8144,26 @@ fn a_boot_start_that_is_on_beside_each_file_word_and_each_record_is_reported_by_
                     "{name}: {:?}",
                     stand.actions()
                 );
-                let reports = |found: &Outcome| {
-                    found.detail().map(ToString::to_string).as_deref()
-                        == Some(
+                // A step reports the definition where a line of its own says so: the case reads
+                // the lines, and the install is the report of a file that it cures.
+                let said = stand.said();
+                let start_says = said.iter().any(|line| {
+                    line.starts_with(&format!("{}: ", Step::Startup.title()))
+                        && line.ends_with(
                             "the service definition needs a fix. Run `kr host startup` to see why",
                         )
-                };
+                });
+                let boot_says = said.iter().any(|line| {
+                    line.starts_with(&format!("{}: ", Step::Boot.title()))
+                        && line.contains("service definition")
+                });
+                assert_eq!(boot_says, by_hand, "{name}: {said:?}");
                 assert_eq!(
-                    usize::from(reports(start)) + usize::from(boot.tells_the_definition()),
+                    usize::from(start_says) + usize::from(boot_says) + usize::from(cured),
                     1,
-                    "{name}: {results:?}"
+                    "{name}: {said:?}"
                 );
+                assert_eq!(start_says, matches!(start, Outcome::Pending(_)), "{name}");
                 assert!(!definition_unreported(&results), "{name}");
                 assert_eq!(
                     next_commands(&results).is_empty(),
@@ -8044,6 +8172,219 @@ fn a_boot_start_that_is_on_beside_each_file_word_and_each_record_is_reported_by_
                 );
             }
         }
+    }
+}
+
+/// The words that the boot step says of a file that only the person's hand cures, where the keys
+/// are in the owner-only directory and no boot start is chosen.
+fn by_hand_sentence(word: &str) -> String {
+    let install = "`kr host startup --set service --boot`";
+    let show = "`kr host startup`";
+    match word {
+        "changed" => format!(
+            "the service definition was changed after kr wrote it; restore it or remove it, then run {install}; {show} says more"
+        ),
+        "foreign" => format!(
+            "a file that kr did not write stands where the service definition belongs; remove it, then run {install}; {show} says more"
+        ),
+        "unrecorded" => format!(
+            "the service definition is what kr writes, and kr has no record of writing it; remove it, then run {install}; {show} says more"
+        ),
+        other => panic!("no by-hand words for {other}"),
+    }
+}
+
+#[test]
+fn a_left_off_boot_start_beside_a_file_that_needs_the_persons_hand_says_the_files_words_and_lists_the_startup_command_once()
+ {
+    let world = World::new();
+    let directory = Some(("directory", Manager::Answers));
+    let on = written_startup("service", directory, "matches", true);
+    let outdated = written_startup("service", directory, "outdated", true);
+    for word in ["changed", "foreign", "unrecorded"] {
+        // The file is wrong and the unit is gone at the boot step's read.
+        let wrong = written_startup("service", directory, word, false);
+        for (scene, start, marked) in [
+            ("no mark from the start choice", on, false),
+            ("a mark from the start choice", outdated, true),
+        ] {
+            let name = format!("{word}: {scene}");
+            let stand = Stand::new().answering_in_turn(
+                "kr host startup --set standalone",
+                &[Some(start), Some(wrong)],
+            );
+            let results = execute(
+                &linux(&world, false, false),
+                &only(&[Step::Startup, Step::Boot, Step::Linger], false),
+                &stand,
+                &mut record_of(&["boot"]),
+            );
+            let found = outcome(&results, Step::Startup);
+            assert_eq!(
+                matches!(found, Outcome::LeftToBoot),
+                marked,
+                "{name}: {found:?}"
+            );
+            assert_eq!(definition_unreported(&results), marked, "{name}");
+            let boot = outcome(&results, Step::Boot);
+            assert!(matches!(boot, Outcome::LeftOff(_)), "{name}: {boot:?}");
+            let line = format!(
+                "{}: left off: {}",
+                Step::Boot.title(),
+                by_hand_sentence(word)
+            );
+            let said = stand.said();
+            assert_eq!(
+                said.iter().filter(|one| **one == line).count(),
+                1,
+                "{name}: {said:?}"
+            );
+            // The boot command stands only after the repair.
+            let repair = line.find("remove it, then run").expect("the repair");
+            assert!(
+                repair < line.find("--boot").expect("the boot command"),
+                "{name}"
+            );
+            // Lingering copies the boot step's words and says nothing of its own.
+            let linger = format!("{}: ", Step::Linger.title());
+            assert!(
+                said.iter().all(|one| !one.starts_with(&linger)),
+                "{name}: {said:?}"
+            );
+            assert!(
+                !stand.actions().contains(&Call::StartupBoot),
+                "{name}: {:?}",
+                stand.actions()
+            );
+            assert!(stand.past_the_answers().is_empty(), "{name}");
+            // Not ready, and the one command of the closing is the plain one.
+            assert_eq!(next_commands(&results), ["kr host startup"], "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_boot_start_installed_in_this_run_is_said_beside_lingerings_own_left_off_line() {
+    let world = World::new();
+    let on = r#"{"ok":true,"linger":"on","recorded":true}"#;
+    let off = r#"{"ok":true,"linger":"off","recorded":true}"#;
+    let outdated = written_startup(
+        "service",
+        Some(("directory", Manager::Answers)),
+        "outdated",
+        true,
+    );
+    let stand = Stand::new()
+        .replying("kr host startup --set standalone", outdated)
+        .answering_in_turn("kr host linger --enable", &[Some(on), Some(off)]);
+    let results = execute(
+        &linux(&world, false, false),
+        &only(&[Step::Boot, Step::Linger], false),
+        &stand,
+        &mut record_of(&["boot", "linger"]),
+    );
+    let boot = outcome(&results, Step::Boot);
+    assert!(matches!(boot, Outcome::Done), "{boot:?}");
+    let linger = outcome(&results, Step::Linger);
+    assert!(matches!(linger, Outcome::LeftOff(_)), "{linger:?}");
+    assert!(stand.past_the_answers().is_empty());
+    assert!(stand.actions().contains(&Call::StartupBoot));
+    assert!(!stand.actions().contains(&Call::LingerEnable));
+    let said = stand.said();
+    let installed = said
+        .iter()
+        .position(|line| line == "The boot start is installed.")
+        .unwrap_or_else(|| panic!("the install is said: {said:?}"));
+    let left_off = said
+        .iter()
+        .position(|line| line.starts_with(&format!("{}: left off", Step::Linger.title())))
+        .unwrap_or_else(|| panic!("lingering's own line is said: {said:?}"));
+    assert!(installed < left_off, "{said:?}");
+    assert_eq!(
+        said.iter()
+            .filter(|line| *line == "The boot start is installed.")
+            .count(),
+        1,
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_mark_stays_beside_a_failed_host_start_a_failed_read_moved_keys_and_a_boot_section_that_is_gone()
+ {
+    let world = World::new();
+    let directory = Some(("directory", Manager::Answers));
+    let outdated = written_startup("service", directory, "outdated", true);
+    let moved = with_the_member(
+        written_startup(
+            "service",
+            Some(("keyring", Manager::NotAsked)),
+            "outdated",
+            true,
+        ),
+        r#""boot_keys_moved":false"#,
+        r#""boot_keys_moved":true"#,
+    );
+    let missing = written_startup_missing_with_no_record(directory);
+    let scenes = [
+        (
+            "a host start that failed",
+            vec![Step::Startup, Step::Start, Step::Boot, Step::Linger],
+            true,
+            vec![Some(outdated)],
+            vec![],
+        ),
+        (
+            "a failed read of the startup document at the boot step",
+            vec![Step::Startup, Step::Boot, Step::Linger],
+            false,
+            vec![Some(outdated), None],
+            vec![],
+        ),
+        (
+            "keys that moved between the two reads",
+            vec![Step::Startup, Step::Boot, Step::Linger],
+            false,
+            vec![Some(outdated), Some(moved)],
+            vec![],
+        ),
+        (
+            "no boot section beside an earlier record",
+            vec![Step::Startup, Step::Boot, Step::Linger],
+            false,
+            vec![Some(outdated), Some(missing)],
+            vec!["boot"],
+        ),
+    ];
+    for (name, steps, restart_fails, answers, earlier) in scenes {
+        let mut stand =
+            Stand::new().answering_in_turn("kr host startup --set standalone", &answers);
+        if restart_fails {
+            stand = stand.failing("kr host restart");
+        }
+        let results = execute(
+            &linux(&world, false, false),
+            &only(&steps, false),
+            &stand,
+            &mut record_of(&earlier),
+        );
+        let found = outcome(&results, Step::Startup);
+        assert!(matches!(found, Outcome::LeftToBoot), "{name}: {found:?}");
+        assert!(definition_unreported(&results), "{name}: {results:?}");
+        assert!(stand.past_the_answers().is_empty(), "{name}");
+        assert!(
+            !stand.actions().contains(&Call::StartupBoot),
+            "{name}: {:?}",
+            stand.actions()
+        );
+        // Not ready, with the one command once.
+        let list = next_commands(&results);
+        assert!(!list.is_empty(), "{name}");
+        assert_eq!(
+            list.iter().filter(|one| *one == "kr host startup").count(),
+            1,
+            "{name}: {list:?}"
+        );
     }
 }
 
@@ -8109,8 +8450,8 @@ impl StartRow {
     }
 
     /// Whether the boot step says what the person does by hand: not where the record says that
-    /// setup set the boot start up before, since a boot start that is off is left off whatever the
-    /// definition's word is, and the start choice then reports the word.
+    /// setup set the boot start up before, since a boot start that is off is left off, and the
+    /// start choice then reports the word.
     fn says_by_hand(&self) -> bool {
         self.boot_reads_it() && self.by_hand() && !self.left_off
     }
@@ -8281,30 +8622,43 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
         let (host, plan, stand, mut record) = start_run(row, &world);
         let results = execute(&host, &plan, &stand, &mut record);
         // The start choice reports the definition where it gives its own line; the boot step
-        // reports it where it cures it or says what to do by hand. Exactly one of them does.
+        // reports it where it cures it or says what to do by hand. The case reads the said lines:
+        // exactly one of them reports it, and a boot step that is left off beside a file that only
+        // the person's hand cures says the file's words too, beside the start choice's line.
         let start = outcome(&results, Step::Startup);
-        let start_reports = matches!(start, Outcome::Pending(_))
-            && start.detail().map(ToString::to_string).as_deref()
-                == Some("the service definition needs a fix. Run `kr host startup` to see why");
-        let boot = outcome(&results, Step::Boot);
-        let boot_reports = boot.tells_the_definition();
-        assert_eq!(
-            usize::from(start_reports) + usize::from(boot_reports),
-            1,
-            "{name}: exactly one step reports the definition: {results:?}"
-        );
-        assert_eq!(
-            boot_reports,
-            row.installs() || row.says_by_hand(),
-            "{name}: {boot:?}"
-        );
-        if !start_reports {
-            assert!(matches!(start, Outcome::LeftToBoot), "{name}: {start:?}");
-        }
+        let said = stand.said();
+        let start_says = said.iter().any(|line| {
+            line.starts_with(&format!("{}: ", Step::Startup.title()))
+                && line.ends_with(
+                    "the service definition needs a fix. Run `kr host startup` to see why",
+                )
+        });
+        let boot_says = said.iter().any(|line| {
+            line.starts_with(&format!("{}: ", Step::Boot.title()))
+                && line.contains("service definition")
+        });
+        let says_left_off =
+            row.boot_reads_it() && row.keys == "directory" && row.by_hand() && row.left_off;
         // The install runs only where the writer accepts it: keys in the directory, and a file
         // that the install cures.
         let installed = stand.calls().contains(&Call::StartupBoot);
         assert_eq!(installed, row.installs(), "{name}: {:?}", stand.calls());
+        assert_eq!(
+            usize::from(start_says)
+                + usize::from(boot_says && !says_left_off)
+                + usize::from(installed),
+            1,
+            "{name}: exactly one step reports the definition: {said:?}"
+        );
+        assert_eq!(
+            boot_says,
+            row.says_by_hand() || says_left_off,
+            "{name}: {said:?}"
+        );
+        assert_eq!(start_says, matches!(start, Outcome::Pending(_)), "{name}");
+        if !start_says {
+            assert!(matches!(start, Outcome::LeftToBoot), "{name}: {start:?}");
+        }
         assert!(
             !installed || (row.keys == "directory" && !BY_HAND.contains(&row.word)),
             "{name}: the writer refuses this install"
@@ -8314,16 +8668,35 @@ fn a_service_start_whose_definition_is_not_right_is_reported_by_exactly_one_step
             "{name}: {:?}",
             stand.actions()
         );
-        // No remedy that setup lists or says as one names the boot install where the keys are not
-        // in the directory: the writer refuses it there.
-        if row.keys != "directory" {
+        // Where the writer refuses the boot install (the keys are not in the directory, or the file
+        // is one that only the person's hand cures), a said line names the boot command only
+        // inside the by-hand words of the file's state, which name the repair before it. The case
+        // reads every said line and every step's words.
+        let refused = row.keys != "directory" || row.by_hand();
+        if refused {
+            let by_hand_words = row.keys == "directory" && row.by_hand();
+            let names_it_after_the_repair = |line: &str| {
+                by_hand_words
+                    && line
+                        .find("remove it, then run")
+                        .zip(line.find("--boot"))
+                        .is_some_and(|(repair, boot)| repair < boot)
+            };
             for (step, found) in &results {
                 let words = found.detail().map(ToString::to_string).unwrap_or_default();
-                assert!(!words.contains("--boot"), "{name}: {step:?}: {words}");
+                assert!(
+                    !words.contains("--boot") || names_it_after_the_repair(&words),
+                    "{name}: {step:?}: {words}"
+                );
             }
-            for line in stand.said() {
-                assert!(!line.contains("--boot"), "{name}: {line}");
+            for line in &said {
+                assert!(
+                    !line.contains("--boot") || names_it_after_the_repair(line),
+                    "{name}: {line}"
+                );
             }
+        }
+        if row.keys != "directory" {
             assert!(
                 next_commands(&results)
                     .iter()

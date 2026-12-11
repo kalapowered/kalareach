@@ -1151,6 +1151,52 @@ mod closing {
         }
     }
 
+    /// The closing leaves out the instruction to type `kr` after a path that is by hand, and keeps
+    /// it after a path that is done.
+    #[test]
+    fn the_closing_has_no_instruction_to_type_kr_after_a_path_by_hand_and_has_it_after_a_done_path()
+    {
+        let by_hand = said(&[
+            (Step::Check, Outcome::Done),
+            (
+                Step::Path,
+                Outcome::ByHand(Words::plain(Shown::said("put it on your path yourself"))),
+            ),
+        ]);
+        assert_eq!(by_hand, ["", "KalaReach is ready."]);
+        for path in [Outcome::Done, Outcome::AlreadyDone] {
+            let said = said(&[(Step::Check, Outcome::Done), (Step::Path, path)]);
+            assert_eq!(
+                said,
+                ["", "KalaReach is ready. Type kr to start a session."]
+            );
+        }
+    }
+
+    /// A left-off line that says what is wrong with the service definition's file takes ready away
+    /// and lists `kr host startup` once, with the mark of the start choice and without it.
+    #[test]
+    fn a_left_off_line_that_says_the_definition_takes_ready_away_and_lists_the_startup_command_once()
+     {
+        let says_it =
+            || Outcome::LeftOff(Words::plain(Shown::said("changed")).about_the_definition());
+        for start in [Outcome::AlreadyDone, Outcome::LeftToBoot] {
+            let said = said(&[
+                (Step::Check, Outcome::Done),
+                (Step::Startup, start),
+                (Step::Boot, says_it()),
+                (Step::Linger, says_it()),
+            ]);
+            assert_eq!(said, ["", "Not done yet. Run:", "kr host startup"]);
+        }
+        let silent = Outcome::LeftOff(Words::plain(Shown::said("off")));
+        let said = said(&[(Step::Check, Outcome::Done), (Step::Boot, silent)]);
+        assert_eq!(
+            said,
+            ["", "KalaReach is ready. Type kr to start a session."]
+        );
+    }
+
     /// A run that has a step that failed, or that could not finish, says what is left and does not
     /// say that it is ready.
     #[test]
