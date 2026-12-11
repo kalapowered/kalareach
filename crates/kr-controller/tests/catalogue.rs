@@ -6990,7 +6990,7 @@ mod native_bridges {
         let site = Site::new();
         let host = host(&site);
         let digest = synchronised(&host).await;
-        let _: wire::PluginInstallResult = ok(install(&host, &digest, true).await);
+        let _: wire::PluginInstallResult = installed_and_enabled(&host, &digest).await;
         let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         let whole = host
             .module
