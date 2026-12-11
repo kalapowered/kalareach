@@ -1523,6 +1523,69 @@ mod tests {
             waiting.await.expect("the task took the gate");
         }
     }
+
+    /// A decision tells its words inside the hold of the choice gate that holds its step, and no
+    /// other writer of the words comes between the step and the words: a forget, a choice and the
+    /// settle step that are asked meanwhile wait for the gate, so the words stand while they wait,
+    /// and the forget, which comes after, takes them away.
+    #[test]
+    fn the_words_of_a_decision_are_told_in_its_hold_and_the_writers_that_wait_come_after_them() {
+        use std::time::Duration;
+
+        const SAID: &str = "this phone could not choose a computer and will try again by itself.";
+        let state = Arc::new(AppState::new());
+        let standing = state.contact_owner().snapshot().reason.clone();
+        let host = kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+        let mut waiting = Vec::new();
+        let decided = state.decide_host(
+            || None,
+            |_| {
+                assert!(
+                    state.choice_gate.try_lock().is_err(),
+                    "the words are told while the gate is held"
+                );
+                state.contact_owner().say_takeup(Some(SAID));
+                waiting.push(std::thread::spawn({
+                    let state = Arc::clone(&state);
+                    move || drop(state.forget_host(host, "forgotten", || Ok(None)))
+                }));
+                waiting.push(std::thread::spawn({
+                    let state = Arc::clone(&state);
+                    move || state.settle()
+                }));
+                waiting.push(std::thread::spawn({
+                    let state = Arc::clone(&state);
+                    move || {
+                        drop(state.choose_host("reaching", || {
+                            Err(CommandError::local_failure("the choice is not made"))
+                        }));
+                    }
+                }));
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(
+                    state.contact_owner().snapshot().reason.as_deref(),
+                    Some(SAID),
+                    "no writer that waits for the gate took the words before the decision's hold ended"
+                );
+                assert!(
+                    waiting.iter().all(|writer| !writer.is_finished()),
+                    "a forget, a settle and a choice asked in the hold wait for it"
+                );
+            },
+        );
+        assert!(
+            decided.act.is_ok_and(|made| !made),
+            "the decision chose nothing"
+        );
+        for writer in waiting {
+            writer.join().expect("the writer that waited went on");
+        }
+        assert_eq!(
+            state.contact_owner().snapshot().reason,
+            standing,
+            "the forget came after the words and took them away"
+        );
+    }
 }
 
 /// Refuses a command whose mark is not the account's, on a host whose grant answers to an

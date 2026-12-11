@@ -19,6 +19,7 @@ use std::time::Duration;
 use companion_tauri::device::usefile::{Mark, UseState};
 use companion_tauri::device::{HOSTS_DIRECTORY, Holding, UseRead};
 use companion_tauri::state::testing::{ChoicePoint, Hold};
+use companion_tauri::voice::{AppReach, Choice, HostReach};
 use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
 use kr_client::pairing::checkpoint::PairingId;
 use kr_client::pairing::paired::{
@@ -4557,4 +4558,225 @@ async fn a_stop_sees_the_pairing_it_marked_and_the_pairing_of_the_attempt_that_r
     );
     first.stop().await;
     second.stop().await;
+}
+
+/// The words of a decision are told inside the hold of the choice gate that holds its step, and a
+/// choice by hand that is asked meanwhile comes after them. The decision holds the gate and tells
+/// that the file is damaged while the choice stands before the gate: the words stand until the choice
+/// is made, and they are gone once it is, so no sentence outlives the choice that came after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_words_of_a_decision_stand_until_the_choice_that_comes_after_them_takes_them_away() {
+    const DAMAGED: &str = "saved choice of computer is damaged";
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let none = UseState {
+        in_use: None,
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), none.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let state = companion.app.state::<companion_tauri::AppState>();
+    assert!(
+        !reason_of(companion).contains(DAMAGED),
+        "nothing is owed, so no sentence stands: {}",
+        reason_of(companion)
+    );
+
+    // The file is damaged, and the decision holds the gate before it reads anything.
+    std::fs::write(phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    let mut inside = state.hold_the_choice_at(ChoicePoint::BeforeStart);
+    let deciding = tokio::spawn({
+        let handle = companion.app.handle().clone();
+        async move { companion_tauri::hosts::take_up_now(&handle).await }
+    });
+    tokio::time::timeout(TAKEN_WITHIN, inside.reached())
+        .await
+        .expect("the decision holds the gate");
+
+    // A choice by hand is asked and stands before the gate, which the decision holds.
+    let reference = reference_for(companion, &host);
+    let mut at_the_gate = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let choosing = companion.start_call("hosts_use", json!({ "reference": reference }));
+    tokio::time::timeout(TAKEN_WITHIN, at_the_gate.reached())
+        .await
+        .expect("the choice stands before the gate");
+    assert!(
+        !reason_of(companion).contains(DAMAGED),
+        "the decision has read nothing, so it has told nothing: {}",
+        reason_of(companion)
+    );
+
+    inside.release();
+    tokio::time::timeout(TAKEN_WITHIN, deciding)
+        .await
+        .expect("the decision ends")
+        .expect("the decision's waiter ran");
+    assert!(
+        until_told(companion, DAMAGED, TAKEN_WITHIN).await.is_some(),
+        "the decision told that the file is damaged: {}",
+        reason_of(companion)
+    );
+    assert!(
+        !choosing.is_finished(),
+        "the choice by hand has not been made while it stands before the gate"
+    );
+
+    at_the_gate.release();
+    let chosen = tokio::time::timeout(TAKEN_WITHIN, choosing)
+        .await
+        .expect("the choice is told")
+        .expect("the choice's task ran");
+    assert!(chosen.is_ok(), "the choice is kept: {chosen:?}");
+    until_no_choice_is_under_way(companion).await;
+    assert!(
+        !reason_of(companion).contains(DAMAGED),
+        "the choice came after the words and took them away: {}",
+        reason_of(companion)
+    );
+    assert_eq!(
+        in_use(companion),
+        Some(declared_by(&host)),
+        "the choice by hand stands"
+    );
+    host.stop().await;
+}
+
+/// The voice call's reader of the choice answers 'another' only where the choice names another
+/// host, 'not another' where it names the call's own host or none, and 'not known' where the choice
+/// cannot be read: a call is ended by 'another' alone, so 'not known' ends none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_voice_reader_tells_a_choice_that_is_not_known_from_none_and_from_another_host() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let studio = Host::start(&owner).await;
+    let desk = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record_studio = list_without_an_application(data.path(), &studio, "Studio");
+    let record_desk = list_without_an_application(data.path(), &desk, "Desk");
+    let file = UseState {
+        in_use: Some(Mark::of(&PairingId::of(&record_studio))),
+        seen: marks_of(&[record_studio.clone(), record_desk.clone()]),
+    };
+    std::fs::write(data.path().join("command-host"), file.to_bytes()).expect("the file is made");
+    let phone = phone_on(data, &studio).await;
+    let companion = &phone.companion;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&studio)),
+        "the first host is the one in use"
+    );
+    let reach = AppReach::new(companion.app.handle().clone());
+
+    assert_eq!(
+        reach.another_host_in_use(&record_desk),
+        Choice::Another,
+        "a call of the second host is another host's while the first is in use"
+    );
+    assert_eq!(
+        reach.another_host_in_use(&record_studio),
+        Choice::NotAnother,
+        "a call of the host in use is not another's"
+    );
+
+    companion
+        .call(
+            "hosts_forget",
+            json!({ "reference": reference_for(companion, &studio) }),
+        )
+        .expect("the host in use is forgotten");
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(None)),
+        "no host is in use and that is known"
+    );
+    assert_eq!(
+        reach.another_host_in_use(&record_desk),
+        Choice::NotAnother,
+        "none in use is not another host and is not 'not known'"
+    );
+
+    std::fs::write(phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    assert!(
+        companion.device().host_in_use().is_err(),
+        "the choice is not known while the file is damaged"
+    );
+    assert_eq!(
+        reach.another_host_in_use(&record_desk),
+        Choice::Unknown,
+        "a choice that cannot be read is neither another host nor none"
+    );
+    studio.stop().await;
+    desk.stop().await;
+}
+
+/// The pairing view says apart a list of hosts that was not read, a choice that is not known and a
+/// choice that is none: each is a member of the view, and an unread list gives no row while an
+/// unknown choice marks none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pairing_view_says_apart_a_list_not_read_a_choice_not_known_and_none() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let data = tempfile::tempdir().expect("a directory");
+    let record = list_without_an_application(data.path(), &host, "Studio");
+    let none = UseState {
+        in_use: None,
+        seen: marks_of(&[record]),
+    };
+    std::fs::write(data.path().join("command-host"), none.to_bytes()).expect("the file is made");
+    let list = data.path().join(HOSTS_DIRECTORY).join("hosts.json");
+    let phone = phone_on(data, &host).await;
+    let companion = &phone.companion;
+    let view = || {
+        companion
+            .call("pairing_view", json!({}))
+            .expect("the pairing screen")
+    };
+    assert!(
+        matches!(companion.device().host_in_use(), Ok(None)),
+        "the choice is known to be none"
+    );
+
+    let whole = view();
+    assert_eq!(whole["hosts_known"], true, "{whole}");
+    assert_eq!(whole["in_use_known"], true, "none in use is known: {whole}");
+    assert_eq!(whole["hosts"].as_array().map(Vec::len), Some(1), "{whole}");
+    assert_eq!(whole["hosts"][0]["in_use"], false, "{whole}");
+
+    let aside = spoil_the_list(&list);
+    let unread = view();
+    assert_eq!(unread["hosts_known"], false, "{unread}");
+    assert_eq!(
+        unread["hosts"].as_array().map(Vec::len),
+        Some(0),
+        "an unread list gives no row: {unread}"
+    );
+    assert_eq!(
+        unread["in_use_known"], true,
+        "an unread list does not make the choice unknown: {unread}"
+    );
+    mend_the_list(&list, &aside);
+
+    std::fs::write(phone.data.path().join("command-host"), "not a host")
+        .expect("the file is damaged");
+    companion_tauri::hosts::take_up_now(companion.app.handle()).await;
+    let unknown = view();
+    assert_eq!(unknown["in_use_known"], false, "{unknown}");
+    assert_eq!(
+        unknown["hosts_known"], true,
+        "an unknown choice does not make the list unread: {unknown}"
+    );
+    assert_eq!(
+        unknown["hosts"].as_array().map(Vec::len),
+        Some(1),
+        "{unknown}"
+    );
+    assert_eq!(
+        unknown["hosts"][0]["in_use"], false,
+        "no row is marked in use while the choice is not known: {unknown}"
+    );
+    host.stop().await;
 }
