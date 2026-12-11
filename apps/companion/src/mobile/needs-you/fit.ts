@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
+import { frameOfElement } from '../../components/resting'
 import { LINK_HOST } from './press'
 import { fitRoom, hasLayout, TOLERANCE } from './room'
 
@@ -47,8 +48,10 @@ function floorOf(sheet: HTMLElement): number {
  * scroll: the grip, the head, the body's padding and whatever the body holds above it (the count line of a
  * request among several, with its gap), all as drawn when the sheet takes its form, so it follows the text
  * size and the size of the head. For an approval or a question that is the request's first line. For a link
- * it is the last line of the host, where its registrable domain stands: the lines of the host are seen only
- * above the block (`roomOfPart`), so the form that leaves the block over them is not chosen. For that to
+ * it is the bottom of the host's frame, where the last line and its registrable domain end, read as the
+ * press guard reads it (`frameOfElement`): the host is seen only above the block (`roomOfPart`), so the form
+ * that leaves the block over it is not chosen, and the fit never takes a form at a height where the guard
+ * finds the host under the block. For that to
  * stand whole above the block when the sheet opens, the room must hold this and the block. Null where the
  * body draws no request (it has ended, or nothing is held): `floorOf` is the least it keeps then.
  */
@@ -62,7 +65,7 @@ function shownEnd(sheet: HTMLElement): number | null {
   const lines = Array.from(range.getClientRects())
   const first = lines[0]
   if (first === undefined) return null
-  const end = heading.matches(LINK_HOST) ? Math.max(...lines.map((each) => each.bottom)) : first.bottom
+  const end = heading.matches(LINK_HOST) ? frameOfElement(heading).bottom : first.bottom
   return end - (sheet.getBoundingClientRect().top - sheet.scrollTop)
 }
 
