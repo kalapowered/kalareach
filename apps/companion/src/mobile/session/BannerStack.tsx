@@ -140,8 +140,11 @@ export function BannerStack({
         ? (outer.querySelector('.ms-banners-toggle')?.getBoundingClientRect().height ?? 0)
         : inner.getBoundingClientRect().height - gapUnder()
       const room = shows && height >= Math.max(row, TOLERANCE)
-      inner.toggleAttribute('inert', shows && !room)
-      setOverflows(shows && needs() - outer.clientHeight > TOLERANCE)
+      // While the drawn count is zero the box is the empty box of one pixel (mobile.css): it says nothing of room, and
+      // there is nothing in it to hide. A count above zero is read at the drawing that holds it, by the effect on `count` below.
+      const empty = outer.getAttribute('data-count') === '0'
+      inner.toggleAttribute('inert', shows && !empty && !room)
+      setOverflows(shows && !empty && needs() - outer.clientHeight > TOLERANCE)
       const range = room && outer.hasAttribute('data-open') ? outer.scrollHeight - outer.clientHeight : 0
       const region = range > TOLERANCE
       // The open form that scrolls is reached by the keyboard and has a name; the closed row never scrolls, a box
@@ -256,10 +259,12 @@ export function BannerStack({
     }
   }, [fallback])
 
-  // A change of form is a change of what the box holds, which no observer of the box has seen yet.
+  // A change of form, and a change of the drawn count, is a change of what the box holds, which no observer of the box has
+  // seen yet: the count lags the notices that the marking found, so this is the first reading of the box that holds it.
+  const count = listed + (standing ? 1 : 0)
   useLayoutEffect(() => {
     settle.current?.()
-  }, [whole])
+  }, [whole, count])
 
   // A change of form hides controls, and a change of the notices removes them: after each commit the stack looks again
   // whether the focus went with one.
@@ -272,7 +277,7 @@ export function BannerStack({
       className="ms-banners"
       ref={box}
       data-open={whole ? '' : undefined}
-      data-count={listed + (standing ? 1 : 0)}
+      data-count={count}
       data-listed={listed > 0 ? '' : undefined}
     >
       <AnnouncementScope>

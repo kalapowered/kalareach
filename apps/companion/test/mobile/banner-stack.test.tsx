@@ -12,7 +12,7 @@
  * closed row hides included, and a standing notice's words are said from outside what the row hides.
  */
 
-import { createRef, type ReactNode, type RefObject } from 'react'
+import { createRef, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -235,13 +235,15 @@ describe('the closed row draws the first notice alone, and the control shows onl
  * The geometry that a page with no layout lacks, for the stack alone: the height of its box, how tall the notices
  * are, and how tall one closed row is. The control is that tall and adds it to the stack's scroll height while it
  * stands, and the box that draws the notices is that tall where the stack is closed. A box with a height is drawn; a
- * page without layout has no box to read.
+ * page without layout has no box to read. While the stack's drawn count is zero its box is one pixel tall, as the style
+ * file draws it.
  */
 function lay(height: number, content: number, row = 0): void {
   const stack = (element: Element): boolean => element.classList.contains('ms-banners')
+  const boxHeight = (element: Element): number => (element.getAttribute('data-count') === '0' ? 1 : height)
   const rect = (element: Element): DOMRect => {
     const own = stack(element)
-      ? height
+      ? boxHeight(element)
       : element.classList.contains('ms-banners-list')
         ? content
         : element.classList.contains('ms-banners-toggle') || element.classList.contains('ms-banners-notices')
@@ -256,7 +258,7 @@ function lay(height: number, content: number, row = 0): void {
     return (stack(this) ? [rect(this)] : []) as unknown as DOMRectList
   })
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-    return stack(this) ? height : 0
+    return stack(this) ? boxHeight(this) : 0
   })
   vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
     return stack(this) ? content + (this.querySelector('.ms-banners-toggle') === null ? 0 : row) : 0
@@ -696,6 +698,52 @@ describe('the form follows the count, and the focus moves where a change takes t
         expect(document.activeElement).toBe(first)
       })
       expect(document.activeElement).not.toBe(outside.current)
+    })
+
+    /** A notice that takes the focus in the commit that draws it, as the standing banner does where the control it was on went off. */
+    function Arrives({ shown }: { readonly shown: boolean }): ReactNode {
+      const own = useRef<HTMLDivElement | null>(null)
+      useLayoutEffect(() => {
+        if (shown) own.current?.focus()
+      }, [shown])
+      return shown ? (
+        <div ref={own} tabIndex={-1} data-testid="arrived">
+          <Banner tone="warning" title="Arrived" detail="It takes the focus as it is drawn." />
+        </div>
+      ) : null
+    }
+
+    it('keeps the focus on a notice that takes it in the drawing that brings it, and reads no room from the empty box', async () => {
+      // Each write of the notices' inert mark, with the count that the stack's box was drawn with.
+      const marks: string[] = []
+      const toggle = Object.getOwnPropertyDescriptor(Element.prototype, 'toggleAttribute')?.value as Element['toggleAttribute']
+      vi.spyOn(Element.prototype, 'toggleAttribute').mockImplementation(function (this: Element, name: string, force?: boolean) {
+        if (name === 'inert') marks.push(`${String(force)} at ${this.closest('.ms-banners')?.getAttribute('data-count') ?? 'none'}`)
+        return toggle.call(this, name, force)
+      })
+      lay(100, 80, 44)
+      function Arrival({ arrives }: { readonly arrives: boolean }): ReactNode {
+        return (
+          <>
+            <div ref={outside} tabIndex={-1} data-testid="outside" />
+            <BannerStack fallback={outside}>
+              <Arrives shown={arrives} />
+            </BannerStack>
+          </>
+        )
+      }
+      const { rerender } = render(<Arrival arrives={false} />)
+      expect(stack().getAttribute('data-count')).toBe('0')
+      rerender(<Arrival arrives />)
+      const arrived = screen.getByTestId('arrived')
+      expect(document.activeElement).toBe(arrived)
+      await waitFor(() => {
+        expect(stack().getAttribute('data-count')).toBe('1')
+      })
+      // The stack's first marking of the arrival reads the empty box, one pixel tall, against a closed row of 44.
+      expect(marks.filter((mark) => mark === 'true at 0')).toEqual([])
+      expect(document.activeElement).toBe(arrived)
+      expect(document.querySelector('.ms-banners-notices')?.hasAttribute('inert')).toBe(false)
     })
   })
 })
