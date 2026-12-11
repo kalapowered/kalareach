@@ -2145,16 +2145,16 @@ async fn ends<T>(task: tokio::task::JoinHandle<T>, what: &str) -> T {
     }
 }
 
-/// Cuts a task that waits for the lock, as a caller that gives up does, and returns once the task
-/// has been dropped.
-async fn cut<T>(task: tokio::task::JoinHandle<T>, what: &str) {
-    assert!(!task.is_finished(), "{what} waits for the lock");
-    task.abort();
-    match tokio::time::timeout(SIGNAL_BOUND, task).await {
-        Ok(Err(error)) if error.is_cancelled() => {}
-        Ok(_) => panic!("{what} ended without being cut"),
-        Err(_) => panic!("{what} is not dropped"),
-    }
+/// Polls a call once, where it stands, and says whether it waits. A call that waits for the lock
+/// has then taken what it takes before the wait and has its place behind the lock's holder; a case
+/// that drops it afterwards cuts a caller that is waiting, and not one that has not yet begun.
+async fn waits_for_the_lock(call: &mut (impl std::future::Future + Unpin)) -> bool {
+    std::future::poll_fn(|context| {
+        std::task::Poll::Ready(
+            std::future::Future::poll(std::pin::Pin::new(&mut *call), context).is_pending(),
+        )
+    })
+    .await
 }
 
 /// Lets the tasks of a case run until `reached` holds, with a bound: where the signal is wrong the
@@ -2390,9 +2390,13 @@ async fn a_sign_out_that_is_cut_while_it_waits_takes_its_signal_back() {
     let stub = Arc::new(Stub::holding());
     let store = Arc::new(MemoryStore::new());
     let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
-    let signing_out = signing_out_unless(&signed_in, None);
-    settle().await;
-    cut(signing_out, "the sign-out").await;
+    let mut signing_out = Box::pin(signed_in.sign_out(|| Ok::<(), ()>(())));
+    assert!(
+        waits_for_the_lock(&mut signing_out).await,
+        "the sign-out waits for the lock behind the refresh"
+    );
+    // The caller gives up: the sign-out is dropped at its wait.
+    drop(signing_out);
     let asking = renewing(&signed_in);
     settle().await;
     stub.release();
@@ -2418,17 +2422,25 @@ async fn a_caller_that_is_cut_while_it_waits_to_renew_leaves_the_sign_out_its_tu
     let stub = Arc::new(Stub::holding());
     let store = Arc::new(MemoryStore::new());
     let (signed_in, refreshing) = with_a_refresh_under_way(&stub, &store).await;
-    let asking = renewing(&signed_in);
-    settle().await;
-    let signing_out = signing_out_unless(&signed_in, None);
-    settle().await;
-    cut(asking, "the caller that would renew").await;
+    let mut asking = signed_in.token_of_account("voice", true);
+    assert!(
+        waits_for_the_lock(&mut asking).await,
+        "the caller that would renew waits for the lock behind the refresh"
+    );
+    let mut signing_out = Box::pin(signed_in.sign_out(|| Ok::<(), ()>(())));
+    assert!(
+        waits_for_the_lock(&mut signing_out).await,
+        "the sign-out waits for the lock behind the caller"
+    );
+    // The caller gives up: its request is dropped at its wait.
+    drop(asking);
     stub.release();
     ends(refreshing, "the refresh that began")
         .await
         .expect("the refresh finished first");
-    let signed_out = ends(signing_out, "the sign-out")
+    let signed_out = tokio::time::timeout(SIGNAL_BOUND, signing_out)
         .await
+        .unwrap_or_else(|_| panic!("the sign-out does not end"))
         .expect("a sign-out")
         .expect("nothing refuses it");
     assert!(signed_out.was_signed_in);
