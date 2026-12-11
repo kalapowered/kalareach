@@ -823,8 +823,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "2c0046c113d33d0eded56bb56e4f0700ce1ec6dd3d539c900cbb1fcb697901f0",
-                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge, the desktop checks or a program started outside a session; no text of `kr_cli` names one of the six, and none sets an application instance.",
+                now: "d5d07d007c950b5cca39ca776b74ed57fe734b99037518d5220ce58de12475ee",
+                why: "Builds or carries the request of a `kr` command for sessions, grants, shares, pairing, transfers, a bridge, the desktop checks or a program started outside a session; no text of `kr_cli` names one of the six, and none sets an application instance. `kr host power --json` reads the configuration and asks the host for its information only, then writes one document.",
             },
             Account {
                 krate: "kr_cli",
