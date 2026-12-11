@@ -21,6 +21,7 @@ import { SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffer } from '../../src/mod
 import { unmadeWords } from '../../src/mobile/session/palette-rules'
 import { ARMED_LIFE_MS, useAgentStart, type AgentStartInput } from '../../src/mobile/session/useAgentStart'
 import type { LaunchChipsState } from '../../src/mobile/session/useLaunchChips'
+import nativeInput from '../../src-tauri/src/terminal/input.rs?raw'
 
 const OFFERS = (recorded.verified_held_here as unknown as { offers: LaunchOffer[] }).offers
 const FIRST = OFFERS[0]
@@ -549,6 +550,12 @@ describe('the stand-in host honours the condition of a take', () => {
     // Nothing was asked of the host: a grant has nothing to answer.
     host.grantControl()
     expect(host.control.state).toBe('watching')
+  })
+
+  it('says_in_the_native_take_the_words_that_the_palette_says_for_a_holder', () => {
+    // The native side's words for a read that shows a holder are a constant of its source file, and the page's words are
+    // the palette's: the two are one text, so a change of either cannot pass unseen.
+    expect(nativeInput).toContain(`const HELD_ELSEWHERE: &str = ${JSON.stringify(SURFACE_WORDS.heldElsewhere)};`)
   })
 
   it('refuses_the_take_at_the_host_where_a_holder_came_in_between_the_read_and_the_take', async () => {
