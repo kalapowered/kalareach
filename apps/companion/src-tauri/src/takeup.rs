@@ -997,7 +997,20 @@ mod tests {
             .expect("the decision that began after the call answers it");
     }
 
+    /// Whether the slot holds a wake that nobody has taken, read by one poll that waits for nothing.
+    /// It takes the wake it finds.
+    async fn holds_a_wake(slot: &Slot) -> bool {
+        let notified = slot.wake.notified();
+        tokio::pin!(notified);
+        std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(notified.as_mut(), cx).is_ready())
+        })
+        .await
+    }
+
     /// A keeper's task that ends, is aborted or panics wakes the slot, so the decision looks again.
+    /// A task's handle answers only after the task's own values are dropped, so each wake is held by
+    /// the time the end is known.
     #[tokio::test(start_paused = true)]
     async fn a_keeper_that_ends_is_aborted_or_panics_wakes_the_slot() {
         let slot = Arc::new(Slot::new());
@@ -1008,12 +1021,7 @@ mod tests {
         })
         .await
         .expect("the task ends");
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
-                .await
-                .is_ok(),
-            "an end wakes the slot"
-        );
+        assert!(holds_a_wake(&slot).await, "an end wakes the slot");
 
         let aborted = Arc::clone(&slot);
         let keeper = tokio::spawn(async move {
@@ -1023,12 +1031,7 @@ mod tests {
         tokio::task::yield_now().await;
         keeper.abort();
         assert!(keeper.await.is_err(), "the task was aborted");
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
-                .await
-                .is_ok(),
-            "an abort wakes the slot"
-        );
+        assert!(holds_a_wake(&slot).await, "an abort wakes the slot");
 
         let panicked = Arc::clone(&slot);
         let keeper = tokio::spawn(async move {
@@ -1036,11 +1039,6 @@ mod tests {
             panic!("a keeper that panics");
         });
         assert!(keeper.await.is_err(), "the task panicked");
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1), slot.wake.notified())
-                .await
-                .is_ok(),
-            "a panic wakes the slot"
-        );
+        assert!(holds_a_wake(&slot).await, "a panic wakes the slot");
     }
 }
