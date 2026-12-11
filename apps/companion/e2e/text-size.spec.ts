@@ -143,16 +143,16 @@ test.describe('the page follows the system text size', () => {
 
   test('grows a line of the conversation with it, from the first frame', async ({ page }) => {
     const line = (): ReturnType<Page['getByText']> =>
-      page.getByText('Find why the reconnect test is flaky.')
+      page.getByText('Looking into why the reconnect test is flaky.')
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const normal = (await line().boundingBox())?.height ?? 0
     expect(normal).toBeGreaterThan(0)
 
     await withSystemTextScale(page, LARGEST)
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-    await page.getByRole('tab', { name: 'Conversation' }).click()
+    await page.getByRole('tab', { name: 'Chat' }).click()
     const large = (await line().boundingBox())?.height ?? 0
     expect(large, 'a line of the conversation at the largest size').toBeGreaterThan(normal * 1.3)
     expect(await rootSize(page)).toBeCloseTo(16 * LARGEST, 1)
@@ -353,14 +353,14 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       'a session’s conversation',
       `&session=${SESSION}`,
       async (page) => {
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
       }
     ],
     [
       'a session after an action nobody knows the end of',
       `&session=${SESSION}`,
       async (page) => {
-        await page.getByRole('tab', { name: 'Conversation' }).click()
+        await page.getByRole('tab', { name: 'Chat' }).click()
         await page.evaluate(() => {
           window.krTestHost?.leaveNextSendUnconfirmed()
         })
@@ -439,6 +439,20 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 40)
+          // A link in the words that a cut hides lies below the box that cuts: a person does not see it, and reaches it through
+          // the row's 'Show more', which is on this list. The link is passed over only where the row has that control.
+          const hidden = await control.evaluate((node) => {
+            const clip = node.closest('.m-clip')
+            if (clip === null) return null
+            const own = node.getBoundingClientRect()
+            if ((own.top + own.bottom) / 2 < clip.getBoundingClientRect().bottom) return null
+            return (node.closest('.m-node')?.querySelector('.m-clip-controls .m-more') ?? null) !== null
+          })
+          if (hidden === true) continue
+          if (hidden === false) {
+            unreachable.push(`${label || 'a control with no name'}: hidden by a cut that the row offers no way to open`)
+            continue
+          }
           try {
             await control.click({ trial: true, timeout: PRESENTATION_DEADLINE })
           } catch (failure) {
@@ -496,7 +510,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.leaveNextSendUnconfirmed()
       })
@@ -789,7 +803,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await page.evaluate(() => {
         window.krTestHost?.leaveNextSendUnconfirmed()
       })
@@ -869,7 +883,7 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const field = page.getByLabel('Message this session')
       await field.fill('hello there')
       const send = page.getByRole('button', { name: 'Send', exact: true })
@@ -1167,7 +1181,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles(FILE)
@@ -1220,7 +1234,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       await expect(page.locator('.m-shell')).toBeVisible()
       await page.clock.install()
       const opened = page.waitForEvent('filechooser')
@@ -1252,7 +1266,7 @@ test.describe('a passing message', () => {
       await withSystemTextScale(page, LARGEST)
       await page.setViewportSize({ width: 320, height: 720 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
+      await page.getByRole('tab', { name: 'Chat' }).click()
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1419,15 +1433,20 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
         ['default', 1],
         ['largest', LARGEST]
       ] as const) {
-        test(`clears the tab bar and the keyboard on ${surface}, ${width} px wide at the ${size} text size`, async ({
+        test(`clears the foot of the screen and the keyboard on ${surface}, ${width} px wide at the ${size} text size`, async ({
           page
         }) => {
           await withSystemTextScale(page, ratio)
           await withWideFace(page)
           await page.setViewportSize({ width, height })
           await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-          await page.getByRole('tab', { name: 'Conversation' }).click()
-          await expect(page.locator('.m-tabbar')).toBeVisible()
+          await page.getByRole('tab', { name: 'Chat' }).click()
+          // A session has no tab bar: its foot carries the platform's inset, which a phone holds from the first
+          // frame (a home indicator, as a device in landscape has it), so the first reading is made against it.
+          await expect(page.locator('.m-tabbar')).toHaveCount(0)
+          await page.evaluate(() => {
+            document.documentElement.style.setProperty('--safe-bottom', '21px')
+          })
           const opened = page.waitForEvent('filechooser')
           await chooseFiles(page)
           await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1439,13 +1458,14 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             page.evaluate(() => {
               const toast = document.querySelector('.toast')
               const message = toast?.getBoundingClientRect()
-              const bar = document.querySelector('.m-tabbar')?.getBoundingClientRect()
-              return message === undefined || bar === undefined
+              // The lowest the message may reach: the window's foot less the platform's inset.
+              const inset = Number.parseFloat(document.documentElement.style.getPropertyValue('--safe-bottom')) || 0
+              return message === undefined
                 ? null
                 : {
                     bottom: message.bottom,
                     top: message.top,
-                    bar: bar.top,
+                    bar: window.innerHeight - inset,
                     window: window.innerHeight,
                     topBar: document.querySelector('.m-topbar')?.getBoundingClientRect().bottom ?? 0,
                     composer: document.querySelector('.m-session > .m-composer')?.getBoundingClientRect().top ?? null,
@@ -1458,12 +1478,12 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .poll(async () => {
               const now = await where()
               return now !== null && now.bottom <= now.bar + 0.5
-            }, 'the message ends above the tab bar')
+            }, 'the message ends above the foot of the screen')
             .toBe(true)
           await toast.getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: PRESENTATION_DEADLINE })
 
-          // The platform's inset under the bar grows (a device turned, a home indicator): the bar is
-          // taller by it, and the message stays above the bar.
+          // The platform's inset under the foot grows (a device turned upright, a home indicator): the foot is
+          // taller by the difference, and the message stays above it.
           await page.evaluate(() => {
             document.documentElement.style.setProperty('--safe-bottom', '34px')
           })
@@ -1471,7 +1491,7 @@ test.describe('a passing message on the phone, above the bar and the keyboard', 
             .poll(async () => {
               const now = await where()
               return now !== null && now.bottom <= now.bar + 0.5
-            }, 'the message stays above the bar when the inset under it grows')
+            }, 'the message stays above the foot when the inset under it grows')
             .toBe(true)
           await page.evaluate(() => {
             document.documentElement.style.removeProperty('--safe-bottom')
@@ -1550,8 +1570,8 @@ test.describe('a passing message on a short phone with a keyboard up', () => {
       await withWideFace(page)
       await page.setViewportSize({ width: 320, height: 568 })
       await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1615,8 +1635,8 @@ test.describe('a held message over the composer, with a keyboard up', () => {
       await withWideFace(page)
       await page.setViewportSize({ width, height })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })
@@ -1912,8 +1932,8 @@ test.describe('a passing message and reduced motion', () => {
       })
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
-      await page.getByRole('tab', { name: 'Conversation' }).click()
-      await expect(page.locator('.m-tabbar')).toBeVisible()
+      await page.getByRole('tab', { name: 'Chat' }).click()
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
       const opened = page.waitForEvent('filechooser')
       await chooseFiles(page)
       await (await opened).setFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('a picked file') })

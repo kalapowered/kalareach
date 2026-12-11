@@ -303,16 +303,21 @@ for (const surface of ['ios', 'android'] as const) {
       await page.getByRole('button', { name: 'Start' }).click()
 
       // Nothing is pressed after Start: the terminal shows, the switch says the phone has control,
-      // and the row of agents stands at the ready prompt.
+      // and the row of agents stands at the ready prompt, except in the session's low-room state (the
+      // largest text at 320 by 568), where the row is the first part of the foot to go.
       await expect(page.locator('[data-pane]').first()).toHaveAttribute('data-pane', 'terminal')
       await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
       const row = page.getByRole('group', { name: 'Start an agent' })
-      await expect(row).toBeVisible()
-      await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
-      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
-        const control = row.getByRole('button', { name })
-        await control.scrollIntoViewIfNeeded()
-        await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
+      if (size.scale === null) {
+        await expect(row).toBeVisible()
+        await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+        for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+          const control = row.getByRole('button', { name })
+          await control.scrollIntoViewIfNeeded()
+          await expect.poll(() => reached(control), { message: `a touch at the centre of ${name}` }).toBe(true)
+        }
+      } else {
+        await expect(row).toHaveCount(0)
       }
       const takes = await page.evaluate(
         () => window.krTestHost?.terminalViews.flatMap((view) => view.inputs).filter((input) => input.kind === 'take').length

@@ -20,7 +20,7 @@ async function openSession(page: Page, surface: 'ios' | 'android', width = 390):
   await page.setViewportSize({ width, height: 844 })
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
   // A session opened with no pane named shows its terminal first.
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeVisible()
 }
 
@@ -369,13 +369,13 @@ async function busyAtPointerUp(page: Page, milliseconds: number, where: 'before'
 async function pressPage(
   page: Page,
   surface: 'ios' | 'android',
-  options: { shipped?: boolean; extra?: readonly string[]; only?: readonly string[]; scale?: number; width?: number; style?: string } = {}
+  options: { shipped?: boolean; extra?: readonly string[]; only?: readonly string[]; scale?: number; width?: number; style?: string; sideways?: boolean } = {}
 ): Promise<void> {
   if (options.scale !== undefined) await withTextScale(page, options.scale)
   await openSession(page, surface, options.width)
   // A style that moves a line's words is in the page before the messages, as the harness page has its own: the page measures
   // the room of a link where its words lie when it is shown, and a case that moves them afterwards leaves the room stale.
-  if (options.style !== undefined) await page.addStyleTag({ content: options.style })
+  await page.addStyleTag({ content: [UNCUT, options.sideways === true ? SIDEWAYS : '', options.style ?? ''].join(' ') })
   await page.evaluate(
     ({ messages, session, shipped }) => {
       for (const message of messages) window.krTestHost?.records.appendEntry(session, 'message', message)
@@ -598,6 +598,11 @@ test.afterEach(({ page }, info) => {
 })
 
 const openedLinks = (page: Page): Promise<string[]> => page.evaluate(() => window.krTestHost?.openedLinks.slice() ?? [])
+/** Makes the stand-in host hold every import of an image for the rest of the case: the page's controls for them stay. */
+const holdImageImports = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    window.krTestHost?.holdImageImports()
+  })
 const pressedLooks = (page: Page): Promise<number> => page.evaluate(() => document.querySelectorAll('.md-link[data-pressed]').length)
 
 /**
@@ -616,6 +621,25 @@ async function pointOnTextAfter(page: Page, href: string): Promise<{ x: number; 
 async function pointOnWords(page: Page, href: string): Promise<{ x: number; y: number }> {
   const words = await wordsOf(page, href)
   return { x: words.x, y: words.y }
+}
+
+interface BoxEdges {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** A link's box as the page draws it, with the room it takes, and the box of its words, read where the page stands (no scroll). */
+async function linkBoxes(page: Page, href: string): Promise<{ box: BoxEdges; words: BoxEdges }> {
+  return page.evaluate((target) => {
+    const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${target}"]`)
+    if (!link) throw new Error(`the page shows no link ${target}`)
+    const range = document.createRange()
+    range.selectNodeContents(link.querySelector('.md-link-label') ?? link)
+    const edges = (rect: DOMRect): BoxEdges => ({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
+    return { box: edges(link.getBoundingClientRect()), words: edges(range.getBoundingClientRect()) }
+  }, href)
 }
 
 const SURFACES = ['ios', 'android'] as const
@@ -674,16 +698,37 @@ test.describe('the links and the controls of a message in the pane', () => {
         page
       }) => {
         await pressPage(page, surface, { scale: ratio })
+        // A press on the control loads its image and the control goes: the host holds the loading, so that every press
+        // of the case is a press on the control.
+        await holdImageImports(page)
         const control = page.getByRole('button', { name: 'Load this image' }).nth(1)
         await control.scrollIntoViewIfNeeded()
+        // A larger text size moves the layout; it does not break the control's words: the label stands on one line for each word at most.
+        const label = await control.evaluate((element) => {
+          const range = document.createRange()
+          range.selectNodeContents(element)
+          const rect = element.getBoundingClientRect()
+          return { lines: new Set(Array.from(range.getClientRects(), (line) => Math.round(line.top))).size, width: rect.width, height: rect.height }
+        })
+        const drawn = `${String(label.lines)} lines, ${label.width.toFixed(1)} x ${label.height.toFixed(1)} px`
+        test.info().annotations.push({ type: 'control', description: drawn })
+        console.log(`load control ${surface} ${size}: ${drawn}`)
+        expect(label.lines, `lines of the label of "Load this image" (${drawn})`).toBeLessThanOrEqual(3)
         for (const inside of [1, 2, 3]) {
           const box = await control.boundingBox()
           if (!box) throw new Error('the control has no box')
           const before = (await clicksSeen(page)).length
-          await tap(page, box.x + box.width / 2, box.y + box.height - inside)
+          const at = [box.x + box.width / 2, box.y + box.height - inside] as const
+          // What the page puts at the point, and the pane's box, are said with the failure: a press that misses the control names the text.
+          const hit = await page.evaluate(([x, y]) => {
+            const found = document.elementFromPoint(x, y)
+            const pane = document.querySelector('.m-pane')?.getBoundingClientRect()
+            return `${found?.tagName ?? '-'}.${found?.className ?? ''} in ${found?.parentElement?.tagName ?? '-'}.${found?.parentElement?.className ?? ''}; pane ${String(pane?.top)} to ${String(pane?.bottom)}`
+          }, at)
+          await tap(page, at[0], at[1])
           await expect.poll(async () => (await clicksSeen(page)).length, `clicks of a press ${String(inside)} px inside`).toBeGreaterThan(before)
           const made = (await clicksSeen(page)).slice(before)
-          expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the edge`).toEqual(['control Load this image'])
+          expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the edge (the control ${JSON.stringify(box)}; the page's hit: ${hit})`).toEqual(['control Load this image'])
           expect(handlers(made), `clicks that the page added ${String(inside)} px inside the edge`).toEqual([])
         }
         // A press that starts on the control gives the pressed look to no link, though a link's words are near.
@@ -702,45 +747,96 @@ test.describe('the links and the controls of a message in the pane', () => {
         page
       }) => {
         await pressPage(page, surface, { scale: ratio, only: [SHORT_BESIDE_CONTROL] })
+        // A press on the control loads its image and the control goes: the host holds the loading, so that every press
+        // of the case is a press on the control.
+        await holdImageImports(page)
         const control = page.getByRole('button', { name: 'Load this image' })
         await control.scrollIntoViewIfNeeded()
         const first = await control.boundingBox()
-        const pane = await paneBox(page)
+        // The paragraphs start where the words of the row start, which is not where its box does.
+        const start = await page.evaluate(() => document.querySelector('.m-node p')?.getBoundingClientRect().left ?? 0)
         if (!first) throw new Error('the control has no box')
         // The short links lie over and under the control's own width, with no gap between the paragraphs: their boxes reach the control's.
+        // Where the address beside the control is taller than the control, the control stands a few px inside the line's frame, and a link's box
+        // (half of what its line lacks of the least size) ends short of it by about as much: the paragraph of the control is drawn 6 px into
+        // those of the links, so that their boxes reach the control with room to spare.
         await page.addStyleTag({
-          content: `.m-node p { margin-block: 0; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - pane.left + 6))}px; }`
+          content: `.m-node p { margin-block: 0; } .m-node p:has(.md-image-placeholder) { margin-block: -6px; } .m-node p:has(.md-link[title*='short-']) { padding-inline-start: ${String(Math.round(first.x - start + 6))}px; }`
         })
         const short = ['https://example.org/short-above', 'https://example.org/short-below']
-        await expect
-          .poll(
-            () =>
-              page.evaluate(
-                ({ hrefs, label }) => {
-                  const box = Array.from(document.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent?.trim() === label)?.getBoundingClientRect()
-                  return hrefs.map((href) => {
-                    const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${href}"]`)
-                    const rect = link?.getBoundingClientRect()
-                    const style = link?.style
-                    const room = (parseFloat(style?.getPropertyValue('--md-link-left') ?? '') || 0) + (parseFloat(style?.getPropertyValue('--md-link-right') ?? '') || 0)
-                    // The link takes room, and its box reaches the control's both across and down.
-                    return room > 0 && rect !== undefined && box !== undefined && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top
-                  })
-                },
-                { hrefs: short, label: 'Load this image' }
-              ),
-            'the short links take room beside their words and their boxes reach the control: the case is vacuous where they do not'
-          )
-          .toEqual([true, true])
+        try {
+          await expect
+            .poll(
+              () =>
+                page.evaluate(
+                  ({ hrefs, label }) => {
+                    const box = Array.from(document.querySelectorAll<HTMLElement>('button')).find((each) => each.textContent?.trim() === label)?.getBoundingClientRect()
+                    return hrefs.map((href) => {
+                      const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${href}"]`)
+                      const rect = link?.getBoundingClientRect()
+                      const style = link?.style
+                      const room = (parseFloat(style?.getPropertyValue('--md-link-left') ?? '') || 0) + (parseFloat(style?.getPropertyValue('--md-link-right') ?? '') || 0)
+                      // The link takes room, and its box reaches the control's both across and down.
+                      return room > 0 && rect !== undefined && box !== undefined && rect.left < box.right && rect.right > box.left && rect.top < box.bottom && rect.bottom > box.top
+                    })
+                  },
+                  { hrefs: short, label: 'Load this image' }
+                ),
+              'the short links take room beside their words and their boxes reach the control: the case is vacuous where they do not'
+            )
+            .toEqual([true, true])
+        } catch (error) {
+          // Where each box lies, so that a premise that fails says why.
+          const where = await page.evaluate(() => {
+            const at = (element: Element | null | undefined): string => {
+              if (!element) return '-'
+              const rect = element.getBoundingClientRect()
+              return `${rect.left.toFixed(1)},${rect.top.toFixed(1)} ${rect.width.toFixed(1)}x${rect.height.toFixed(1)}`
+            }
+            const placeholder = document.querySelector('.md-image-placeholder')
+            const faint = placeholder?.querySelector('.faint')
+            const range = document.createRange()
+            if (faint) range.selectNodeContents(faint)
+            const lines = faint ? new Set(Array.from(range.getClientRects(), (line) => Math.round(line.top))).size : 0
+            const links = Array.from(document.querySelectorAll<HTMLElement>('.m-node .md-link[title*="short-"]'))
+            const room = (link: HTMLElement): string => `${link.style.getPropertyValue('--md-link-left') || '0'}/${link.style.getPropertyValue('--md-link-right') || '0'}`
+            return `placeholder ${at(placeholder)}; faint ${at(faint)} on ${String(lines)} lines; control ${at(placeholder?.querySelector('button'))}; links ${links.map((link) => `${at(link)} room ${room(link)}`).join(' | ')}`
+          })
+          console.log(`short links ${surface} ${size}: ${where}`)
+          throw error
+        }
         for (const side of ['top', 'bottom'] as const) {
+          // The link over the control's top edge is the one above it, and the link under its bottom edge is the one below it.
+          const href = short[side === 'top' ? 0 : 1]
+          if (href === undefined) throw new Error('the case names no short link for this edge')
           for (const inside of [1, 2, 3]) {
             const box = await control.boundingBox()
             if (!box) throw new Error('the control has no box')
+            const link = await linkBoxes(page, href)
+            const y = side === 'top' ? box.y + inside : box.y + box.height - inside
+            // The press lies in the overlap of the link's box and the control's box, in the room beside the link's words (a press on the words is the link's own).
+            const across = [Math.max(link.box.left, box.x), Math.min(link.box.right, box.x + box.width)] as const
+            const stretches: Array<readonly [number, number]> = [
+              [across[0], Math.min(across[1], link.words.left)],
+              [Math.max(across[0], link.words.right), across[1]]
+            ]
+            const widest = stretches.filter(([from, to]) => to - from >= 4).sort((a, b) => b[1] - b[0] - (a[1] - a[0]))[0]
+            const where = `the link ${href} box ${JSON.stringify(link.box)}, its words ${JSON.stringify(link.words)}; the control ${JSON.stringify(box)}`
+            if (widest === undefined) throw new Error(`no stretch of the control's width, 4 px wide or more, lies in the link's box beside its words: the case would press where no link is (${where})`)
+            const x = (widest[0] + widest[1]) / 2
+            expect(
+              x >= link.box.left && x <= link.box.right && y >= link.box.top && y <= link.box.bottom,
+              `the press at ${x.toFixed(1)}, ${y.toFixed(1)} (${String(inside)} px inside the ${side} edge) lies in the link's box: else it presses where no link is and proves nothing (${where})`
+            ).toBe(true)
+            expect(
+              x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height,
+              `the press at ${x.toFixed(1)}, ${y.toFixed(1)} lies in the control's box (${where})`
+            ).toBe(true)
             const before = (await clicksSeen(page)).length
-            await tap(page, box.x + box.width / 2, side === 'top' ? box.y + inside : box.y + box.height - inside)
+            await tap(page, x, y)
             await expect.poll(async () => (await clicksSeen(page)).length, `clicks of a press ${String(inside)} px inside the ${side}`).toBeGreaterThan(before)
             const made = (await clicksSeen(page)).slice(before)
-            expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the ${side} edge`).toEqual(['control Load this image'])
+            expect(browsers(made).map((click) => click.named), `what the click named ${String(inside)} px inside the ${side} edge (${where})`).toEqual(['control Load this image'])
             expect(handlers(made), `clicks that the page added ${String(inside)} px inside the ${side} edge`).toEqual([])
           }
         }
@@ -1102,8 +1198,9 @@ test.describe('the box of a link in a message', () => {
     test(`opens the link whose words end at the pane's right edge, from its middle and from 2 px inside its end, on ${surface}`, async ({ page }) => {
       await pressPage(page, surface, { only: [...EDGES[1][2]], style: justifiedAt(AT_END) })
       const words = await wordsOf(page, AT_END)
-      const pane = await paneBox(page)
-      expect(pane.right - words.right, 'the gap between the words’ end and the pane’s right edge').toBeLessThan(1)
+      const row = await rowBox(page)
+      // The row's box takes the bubble's padding, so its edge lies a little past the words and nearer than half the least size.
+      expect(row.right - words.right, 'the gap between the words’ end and the row’s right edge').toBeLessThan(FINGER[surface] / 2)
       for (const [where, x] of [
         ['the middle', words.x],
         ['2 px inside the end', words.right - 2]
@@ -1220,7 +1317,9 @@ test.describe('a tap on the plain text near a link of a message', () => {
         // Farther than the reach beside the words and what the pane's edge gave back (the link starts the line, so the area
         // keeps the least size on its right): the browser's click on the text, and nothing more.
         const past = FINGER[surface] + 12
-        const far = await tapAndRead(page, words.right + past, words.y)
+        // The words of the link are read again: the pane was scrolled to the link below them, which moved them.
+        const now = await wordsNow(page, DOCS)
+        const far = await tapAndRead(page, now.right + past, now.y)
         expect(far.opened, `links opened by a tap ${String(past)} px after the words`).toEqual([])
         expect(handlers(far.clicks), `clicks that the page added ${String(past)} px after the words`).toEqual([])
       })
@@ -1430,7 +1529,7 @@ test.describe('a tap on the plain text near a link of a message', () => {
       // A next press outside the pane ends a held press, and the pane's record with it.
       await pen('mousePressed', after.y)
       expect(await pressedLooks(page), 'the pressed look of a second pen press').toBe(1)
-      const pane = await paneBox(page)
+      const pane = await rowBox(page)
       await page.mouse.move(pane.left + 10, pane.top / 2)
       await page.mouse.down()
       expect(await pressedLooks(page), 'the pressed look after a next press outside the pane').toBe(0)
@@ -1560,7 +1659,7 @@ test.describe('a tap on the plain text near a link of a message', () => {
       await wordsOf(page, LAST)
       await endWithRoom(page, LAST, EDGE_ROOM)
       const words = await wordsNow(page, LAST)
-      const pane = await paneBox(page)
+      const pane = await rowBox(page)
       // Points below the pane's bottom edge at which the page's hit test names something outside the pane: the grid's gap between
       // the pane and the row below it.
       const gap: number[] = []
@@ -1778,6 +1877,18 @@ async function selectAt(page: Page, href: string, as: 'range' | 'caret' | 'none'
   )
 }
 
+/** The page's selection and the pane's scroll, as words for the message of a failed case. */
+const selectionState = (page: Page): Promise<string> =>
+  page.evaluate(() => {
+    const selection = window.getSelection()
+    return JSON.stringify({
+      type: selection?.type,
+      collapsed: selection?.isCollapsed,
+      ranges: selection?.rangeCount,
+      paneScroll: document.querySelector('.m-pane')?.scrollTop
+    })
+  })
+
 /** Scrolls the pane by `by` px and returns once the page has heard the scroll. */
 async function scrollPaneBy(page: Page, by: number): Promise<void> {
   await page.evaluate(
@@ -1877,10 +1988,11 @@ test.describe('a touch’s or a pen’s press while the page’s selection is no
       await scrollPaneBy(page, 3)
       expect(await pressedLooks(page), 'the pressed look after a scroll of 3 px').toBe(1)
       await scrollPaneBy(page, -3)
+      expect(await pressedLooks(page), `the pressed look after the scroll back by 3 px (${await selectionState(page)})`).toBe(1)
       await selectAt(page, OTHER, 'caret')
-      expect(await pressedLooks(page), 'the pressed look after the selection became a caret').toBe(1)
+      expect(await pressedLooks(page), `the pressed look after the selection became a caret (${await selectionState(page)})`).toBe(1)
       await selectAt(page, OTHER, 'none')
-      expect(await pressedLooks(page), 'the pressed look after the selection went').toBe(1)
+      expect(await pressedLooks(page), `the pressed look after the selection went (${await selectionState(page)})`).toBe(1)
       await selectAt(page, OTHER, 'range')
       expect(await pressedLooks(page), 'the pressed look after a range came').toBe(0)
       await scrollPaneBy(page, 3)
@@ -2016,6 +2128,36 @@ async function paneBox(page: Page): Promise<{ left: number; top: number; right: 
     return { left, top, right: left + pane.clientWidth, bottom: top + pane.clientHeight }
   })
 }
+
+/**
+ * The box a link's area is weighed in: the pane's top and bottom, and the sides of the box that cuts a message. That box takes the
+ * bubble's own padding, and a link's view in the row ends at its sides. A bubble's border and padding lie between the pane's edge and
+ * the words, so the pane's own sides are not the edge of a row.
+ */
+async function rowBox(page: Page): Promise<{ left: number; top: number; right: number; bottom: number }> {
+  const pane = await paneBox(page)
+  const row = await page.evaluate(() => {
+    const box = document.querySelector('.m-pane .m-node[data-row="message"] .m-clip')?.getBoundingClientRect()
+    return box === undefined ? null : { left: box.left, right: box.right }
+  })
+  return { ...pane, ...(row ?? {}) }
+}
+
+/**
+ * The cut of a long message at twelve lines belongs to the conversation and has its own cases: the link cases keep every message
+ * whole, so that the words they scroll to are in the page at every text size.
+ */
+const UNCUT = ".m-node[data-row='message'] .m-clip { max-block-size: none; }"
+/**
+ * The row without the bubble's padding at its sides, as the pane laid a message out before the bubble: the words reach the edge of the
+ * row, where the edge cuts the area of a link on one side, and a line has the width of the pane.
+ */
+const FLUSH = ".m-node[data-row='message'] { padding-inline: 0; } .m-node[data-row='message'] .m-clip { margin-inline: 0; padding-inline: 0; }"
+/**
+ * A pane that scrolls sideways, as a run of characters with no place to break makes it, or a table or a box wider than the pane.
+ * The conversation breaks such a run and clips it, so the case lets the run stand, to weigh a link whose words the scroll took away.
+ */
+const SIDEWAYS = ".m-node[data-row='message'] { overflow-wrap: normal; } .m-node[data-row='message'] .m-clip { overflow: visible; }"
 
 /**
  * The corners and the middles of the sides of the square of the least size about a link's words, one
@@ -2186,7 +2328,7 @@ const extentsOf = (area: Area): string => `row ${String(area.width)} px, column 
  * click names an element the browser decides, and the look at the click is that link or none.
  */
 async function areaOf(page: Page, href: string, words: Words, size: number): Promise<Area> {
-  const pane = await paneBox(page)
+  const pane = await rowBox(page)
   const different: string[] = []
   const unlike: string[] = []
   const conflicts: string[] = []
@@ -2433,7 +2575,7 @@ async function areaOf(page: Page, href: string, words: Words, size: number): Pro
  * opened unlike each other, as text. Every point gets a tap and every tap gets the browser's click: none is left out.
  */
 async function missedInRing(page: Page, words: Words, size: number, href: string): Promise<string[]> {
-  const pane = await paneBox(page)
+  const pane = await rowBox(page)
   const missed: string[] = []
   for (const point of ringPoints(words, pane, size)) {
     const made = await tapAndRead(page, point.x, point.y)
@@ -2472,23 +2614,25 @@ test.describe('the area in which a tap opens a link', () => {
         const area = await areaOf(page, MIDDLE_LINK, words, FINGER[surface])
         test.info().annotations.push({ type: 'area', description: `middle ${surface} ${size}: ${extentsOf(area)} (least ${String(FINGER[surface])}), ${String(area.taps)} taps` })
         expect.soft(Math.min(area.width, area.height), `the area’s least side, measured by taps that open (taps near the ends: ${area.edges.join(' ')})`).toBeGreaterThanOrEqual(FINGER[surface])
-        expectReach(area, words, await paneBox(page), FINGER[surface])
+        expectReach(area, words, await rowBox(page), FINGER[surface])
         expectArea(area)
       })
 
       for (const [where, href, markdown] of EDGES) {
         test(`is the least size for a link ${where}, where the pane's edge cuts one side, on ${surface} at ${size} text size`, async ({ page }) => {
           // Every line of the paragraph of a link at the end runs to the pane's right edge, as a full line does: the link's words end at the edge.
+          // The bubble's padding keeps the words more than half the least size from the edge of the row: the case takes it off, so that the edge is near.
           await pressPage(page, surface, {
             scale: ratio,
             only: [PLAIN, PLAIN, ...markdown, PLAIN, PLAIN],
-            ...(where === 'at the end of a line' ? { style: justifiedAt(href) } : {})
+            style: [FLUSH, where === 'at the end of a line' ? justifiedAt(href) : ''].join(' ')
           })
           const words = await wordsOf(page, href)
-          const pane = await paneBox(page)
+          const pane = await rowBox(page)
           const size = FINGER[surface]
           const room = where === 'at the end of a line' ? pane.right - words.right : words.left - pane.left
-          expect(room, `the room the pane gives beside the words ${where}`).toBeLessThan(2)
+          // The row's box takes the bubble's padding: the words lie nearer to its edge than half the least size, so the edge cuts one side.
+          expect(room, `the room the row gives beside the words ${where} (words ${String(words.left)} to ${String(words.right)}, row ${String(pane.left)} to ${String(pane.right)})`).toBeLessThan(size / 2)
           const missed = await missedInRing(page, words, size, href)
           expect(missed, 'points of the least size, held inside the pane, that opened no link').toEqual([])
           const area = await areaOf(page, href, words, size)
@@ -2517,7 +2661,7 @@ test.describe('the area in which a tap opens a link', () => {
         const words = await wordsOf(page, LAST)
         await endWithRoom(page, LAST, EDGE_ROOM)
         const settled = await wordsNow(page, LAST)
-        const pane = await paneBox(page)
+        const pane = await rowBox(page)
         const size = FINGER[surface]
         expect(settled.top, 'the last line has not moved up when the pane is scrolled to its end and back by the room below it').toBeGreaterThanOrEqual(words.top - 1)
         // Where the area reaches below the words (the words are shorter than the least size) the pane's bottom cuts it.
@@ -2560,7 +2704,7 @@ test.describe('the area in which a tap opens a link', () => {
         }, apart / 2)
         const first = await wordsNow(page, 'https://example.org/close-1', -1)
         const second = await wordsNow(page, 'https://example.org/close-2')
-        const pane = await paneBox(page)
+        const pane = await rowBox(page)
         expect(first.top, 'the first link’s words stand in the pane').toBeGreaterThanOrEqual(pane.top)
         expect(second.bottom, 'the second link’s words stand in the pane').toBeLessThanOrEqual(pane.bottom)
         const wrong: string[] = []
@@ -2600,7 +2744,8 @@ test.describe('the area in which a tap opens a link', () => {
         // One line with two links and a plain run between their words: hair spaces joined by word joiners, so that no break opens in the run.
         // The run's length is measured: the case sets the count of hair spaces that makes the gap between the words 36 px to twice the reach less 4 px
         // (40 on iOS, 44 on Android): at those gaps at least two taps on each side of the middle lie past both engines' search and inside both targets.
-        await pressPage(page, surface, { scale: ratio, only: [PLAIN, PLAIN, ...ORDER, PLAIN, PLAIN] })
+        // The two links and the run must lie on one line at the largest text: the case gives the line the width that the pane gave it.
+        await pressPage(page, surface, { scale: ratio, only: [PLAIN, PLAIN, ...ORDER, PLAIN, PLAIN], style: FLUSH })
         await wordsOf(page, ORDER_ONE)
         const fitted = await page.evaluate(
           ({ one, two, unit, most }) => {
@@ -2836,7 +2981,8 @@ test.describe('a link that the scroll has taken out of view or cut', () => {
       for (const edge of ['top', 'bottom'] as const) {
         for (const outside of [10, 30]) {
           test(`has no area when its words are ${String(outside)} px beyond the pane's ${edge} on ${surface} at ${size} text size`, async ({ page }) => {
-            await pressPage(page, surface, { scale: ratio, only: HIDING })
+            // The link's words lie on one line, as the pane gave them: on two lines one line can stay in view where the other is out of it.
+            await pressPage(page, surface, { scale: ratio, only: HIDING, style: FLUSH })
             // The bottom edge is the one the keyboard moves: the pane is made short.
             if (edge === 'bottom') await page.setViewportSize({ width: 390, height: 540 })
             const { edge: at, words } = await wordsOutside(page, LEAD, edge, outside)
@@ -2881,7 +3027,7 @@ test.describe('a link that the scroll has taken out of view or cut', () => {
     // text, a link whose label has no break) is wider than the pane, and the lines after it start at its left.
     for (const outside of [10, 30]) {
       test(`has no area when its words are ${String(outside)} px beyond the pane's left edge, where the pane scrolls sideways, on ${surface}`, async ({ page }) => {
-        await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN] })
+        await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN], sideways: true })
         const room = await page.evaluate(() => {
           const pane = document.querySelector<HTMLElement>('.m-pane') as HTMLElement
           return { scroll: pane.scrollWidth, client: pane.clientWidth }
@@ -2900,7 +3046,7 @@ test.describe('a link that the scroll has taken out of view or cut', () => {
     }
 
     test(`keeps what is in view of a link whose line the pane's left edge cuts through, and gives nothing back past the edge, on ${surface}`, async ({ page }) => {
-      await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN] })
+      await pressPage(page, surface, { only: [PLAIN, WIDE, PLAIN], sideways: true })
       const { edge: at, words } = await wordsOutside(page, SIDE, 'left', 0)
       const width = words.right - words.left
       const reach = (width + FINGER[surface]) / 2
@@ -2961,7 +3107,21 @@ async function wordsInBox(page: Page, href: string, outside: number): Promise<{ 
     },
     { target: href, beyond: outside, room: BOX_ROOM }
   )
+  // The paragraph is one line now, where it was several: the line the words lie on moved up with what was above it, so the pane is
+  // scrolled again, down its length only, to put the words where the box can be tapped (the box's own scroll stays as it is).
+  await page.evaluate((target) => {
+    const link = document.querySelector<HTMLElement>(`.m-node .md-link[title="${target}"]`)
+    const pane = document.querySelector<HTMLElement>('.m-pane')
+    if (!link || !pane) throw new Error('the page shows no such link')
+    const own = link.getBoundingClientRect()
+    const view = pane.getBoundingClientRect()
+    pane.scrollTop += (own.top + own.bottom) / 2 - (view.top + view.bottom) / 2
+    // Where the page itself scrolls (at a large text size the pane may lie partly or wholly out of the screen), the box is
+    // brought into the screen too, by the least scroll of every box above it: the box's own scroll is not touched.
+    link.closest('p')?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, href)
   const words = await wordsNow(page, href)
+  expect(words.y, `the words lie in the screen: the point to tap is on it (${JSON.stringify(words)})`).toBeGreaterThan(0)
   const gap = outside === 0 ? (words.left + words.right) / 2 - edge.left : edge.left - words.right
   expect(Math.abs(gap - outside), `where the scroll left the words of the link against the box’s left edge (${JSON.stringify({ edge, words })})`).toBeLessThan(1.5)
   return { edge: edge.left, words, scroll: edge.scrolled }

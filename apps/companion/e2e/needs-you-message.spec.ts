@@ -9,7 +9,6 @@
  * is first brought into view by scrolling the box that holds it, as a finger or the focus does.
  */
 
-import { Buffer } from 'node:buffer'
 import { platform } from 'node:os'
 
 import { expect, test, type Locator, type Page } from './page-errors'
@@ -297,14 +296,10 @@ function atRest(page: Page): Promise<void> {
  * read. `watchedWay` stops the reading and returns the worst reach and every element of `same` whose
  * rectangle took more than one value, so that the message's whole way, from the first frame of its
  * coming to the last frame of its going, is held to one bound and not only the moment it rests.
- *
- * A box that holds rows of its own which change by their own cause (the composer holds the draft's upload
- * row, whose line the host's finish changes) is read with the height of the elements that match `rows`
- * inside it taken out: what the message pushes still shows, and what the row does with its own words does not.
  */
-function watchWay(page: Page, under: string, same: readonly string[] = [], rows: string | null = null): Promise<void> {
+function watchWay(page: Page, under: string, same: readonly string[] = []): Promise<void> {
   return page.evaluate(
-    ({ selector, fixed, own }) => {
+    ({ selector, fixed }) => {
       const seen = { worst: Number.NEGATIVE_INFINITY, frames: 0, stop: false, boxes: {} as Record<string, string[]> }
       ;(window as unknown as { krWay?: typeof seen }).krWay = seen
       const frame = () => {
@@ -330,9 +325,6 @@ function watchWay(page: Page, under: string, same: readonly string[] = [], rows:
             height = drawn.height / (matrix.d === 0 ? 1 : matrix.d)
             left = drawn.x + drawn.width / 2 - matrix.e - width / 2
             top = drawn.y + drawn.height / 2 - matrix.f - height / 2
-            if (own !== null) {
-              for (const row of Array.from(element.querySelectorAll(own))) height -= row.getBoundingClientRect().height
-            }
           }
           // The layout works in sixty-fourths of a pixel: the values are put on that grid, so that the division
           // that takes a scale off cannot tip a value over a rounding edge.
@@ -347,7 +339,7 @@ function watchWay(page: Page, under: string, same: readonly string[] = [], rows:
       }
       requestAnimationFrame(frame)
     },
-    { selector: under, fixed: same, own: rows }
+    { selector: under, fixed: same }
   )
 }
 
@@ -601,7 +593,7 @@ async function openSessionConversation(
   await withSystemTextScale(page, scale)
   await page.setViewportSize(screen)
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-  await page.getByRole('tab', { name: 'Conversation' }).click()
+  await page.getByRole('tab', { name: 'Chat' }).click()
   await expect(page.getByLabel('Message this session')).toBeVisible()
   await settle(page)
 }
@@ -637,6 +629,47 @@ function gridsTold(page: Page): Promise<string[]> {
   )
 }
 
+// The session's foot is the same node in both views, so a message that is held while the view changes
+// still rests above it and covers none of its controls.
+test('a message held across a change of view covers no control of the foot, on ios at the first screen', async ({
+  page
+}) => {
+  await openSessionConversation(page, 'ios', SESSION_SCREENS[0].screen, 1)
+  await fillTooLong(page)
+  await raiseOnSession(page)
+  const reading = (): Promise<{ gap: number; covered: string[] }> =>
+    page.evaluate(() => {
+      const toast = document.querySelector('.m-shell > .toast')
+      const foot = document.querySelector('.m-session > .m-composer')
+      if (toast === null || foot === null) throw new Error('the message or the foot is not drawn')
+      const covered: string[] = []
+      const inside = foot.getBoundingClientRect()
+      for (const control of Array.from(foot.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+        const box = control.getBoundingClientRect()
+        if (box.width === 0 && box.height === 0) continue
+        const x = box.left + box.width / 2
+        const y = box.top + box.height / 2
+        if (y < inside.top || y > inside.bottom) continue
+        const at = document.elementFromPoint(x, y)
+        if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
+      }
+      return { gap: foot.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+    })
+  const before = await reading()
+  expect(before.gap, 'the message rests above the foot of the chat, in pixels').toBeGreaterThanOrEqual(-0.5)
+  expect(before.covered, 'controls of the chat’s foot with the message at their centre').toEqual([])
+
+  // The view changes by the keyboard, so the pointer stays on the message and the message stays held.
+  await page.getByRole('tab', { name: 'Chat' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.locator('.m-shell > .toast'), 'the message is held across the change').toContainText(TOO_LONG)
+  await settle(page)
+  const after = await reading()
+  expect(after.gap, 'the message rests above the foot of the terminal, in pixels').toBeGreaterThanOrEqual(-0.5)
+  expect(after.covered, 'controls of the terminal’s foot with the message at their centre').toEqual([])
+})
+
 for (const place of SESSION_SCREENS) {
   test(`the conversation keeps its layout while a message comes, stands and goes, and the message rests above the composer, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
     page
@@ -652,7 +685,7 @@ for (const place of SESSION_SCREENS) {
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
     // A selector that matches nothing is read as one value, 'none', all through the watch: each element is
     // found before the watch starts.
-    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session > .m-pane']
+    const watched = ['.m-session > .m-composer', '[data-watch="send"]', '.m-session .ms-body > .m-pane']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
@@ -691,81 +724,46 @@ for (const place of SESSION_SCREENS) {
   })
 }
 
-/** What a phone paired with a host may do: see the session, send files and prompts, and type into the terminal. */
-const PAIRED_RIGHTS = ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] as const
-
-// The terminal view has no field and no Send, so a prompt too long to send raises no message there. A
-// message arises on it from the host: a file that the phone sent while the conversation showed ends its
-// way to the draft once the person has turned to the terminal. The terminal tells the host its size, and
-// a new size would reflow the program's screen: the message that stands over the terminal tells it none.
+// The terminal view draws the composer's short form above its keys wherever the host offers a send, so a
+// prompt too long to send raises the message there as it does on the conversation. The terminal tells the
+// host its size, and a new size would reflow the program's screen: the message that stands over the terminal
+// tells it none. The draft holds only the long prompt, so that nothing but the message changes. (A message
+// that comes with the end of a file's way to the draft also takes that draft's reason line out of the foot,
+// which moves the foot and the terminal by its own cause, and the host is told the new size.)
 for (const place of SESSION_SCREENS) {
-  test(`the terminal view keeps its layout while a message from the host comes, stands and goes, and the message rests above the dock, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
+  test(`the terminal view keeps its layout while a message comes, stands and goes, and the message rests above the foot, on ${place.surface} at ${String(place.screen.width)} by ${String(place.screen.height)} with ${place.text}`, async ({
     page
   }) => {
-    await withSystemTextScale(page, place.scale)
-    await page.setViewportSize(place.screen)
-    await page.goto(`/harness.html?surface=${place.surface}`)
-    await expect(page.locator('.m-shell')).toBeVisible()
-    await page.evaluate((rights) => {
-      window.krTestHost?.reachAsPhone({ rights: [...rights] })
-    }, PAIRED_RIGHTS)
-    await page.getByRole('button', { name: /^Sessions/ }).click()
-    await page.getByRole('button', { name: /Session 1/ }).click()
-    await page.getByRole('tab', { name: 'Conversation' }).click()
-    // A file is picked on the conversation and waits on the host.
-    await page.getByRole('button', { name: 'Attach a photo or file' }).click()
-    await expect(page.getByRole('group', { name: 'Add an attachment' })).toBeVisible()
-    await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
-      name: 'notes.png',
-      mimeType: 'image/png',
-      buffer: Buffer.from('a picked file')
-    })
-    await expect(page.getByTestId('upload-line')).toBeVisible()
-    const key = await page.evaluate(async () => {
-      for (let waited = 0; waited < 5000; waited += 20) {
-        const started = window.krTestHost?.pairedUploads.started[0]?.key
-        if (started !== undefined) return started
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-      throw new Error('the upload was not started')
-    })
-    await expect(page.getByRole('dialog'), 'the sheet that the pick came from has left').toHaveCount(0)
+    await openSessionConversation(page, place.surface, place.screen, place.scale)
     await page.getByRole('tab', { name: 'Terminal' }).click()
     await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
+    await fillTooLong(page)
+    // The foot scrolls the page where it holds more than its room (a large text), and a press on Send scrolls
+    // Send into view: Send is brought into view before the reading starts, so that what is read is the
+    // message's way and not the press's scroll.
+    await page.getByRole('button', { name: 'Send', exact: true }).scrollIntoViewIfNeeded()
     await settle(page)
     const before = await gridsTold(page)
     expect(before.length, 'the terminal told the host its size once it was shown').toBeGreaterThan(0)
     // The motion is made slow, so that the page is read on many frames of the way in and of the way out.
     await page.addStyleTag({ content: '.m-shell > .toast { transition-duration: 4s !important; }' })
-    // The terminal's own place, the composer's place under it and the dock in that place: each is found
-    // before the watch starts, since a selector that matches nothing reads as one value all through it.
-    // The composer also holds the draft's upload row under the dock, and the host's finish changes that
-    // row's own line: the composer is read with the row's height taken out (the last argument).
-    const watched = ['.m-session > .m-composer', '.m-session > .m-pane', '.m-session > .m-composer .ms-dock']
+    // The terminal's own place, the foot under it and the dock in the foot: each is found before the watch
+    // starts, since a selector that matches nothing reads as one value all through it.
+    const watched = ['.m-session > .m-composer', '.m-session .ms-body > .m-pane', '.m-session > .m-composer .ms-dock']
     for (const selector of watched) {
       await expect(page.locator(selector), `the watched element ${selector} is drawn once`).toHaveCount(1)
     }
-    await watchWay(page, '.m-session > .m-composer', watched, '[data-testid="m-upload"]')
-    // The host ends the file's way to the draft: the message comes over the terminal view.
-    await page.evaluate((id) => {
-      window.krTestHost?.pairedUploads.finish(id)
-    }, key)
-    const over = page.locator('.m-shell > .toast')
-    await expect(over, 'the message stands over the session').toContainText('notes.png')
-    await atRest(page)
-    // The pointer is on its words, so that it stands until the case sends it away.
-    const words = await over.locator('.toast-text').boundingBox()
-    if (words === null) throw new Error('the message has no words drawn')
-    await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
+    await watchWay(page, '.m-session > .m-composer', watched)
+    const over = await raiseOnSession(page)
 
-    // At rest it lies above the dock, and no control of the dock has the message at its centre.
+    // At rest it lies above the foot, and no control of the foot has the message at its centre.
     const rest = await page.evaluate(() => {
       const toast = document.querySelector('.m-shell > .toast')
-      const dock = document.querySelector('.m-session > .m-composer')
-      if (toast === null || dock === null) throw new Error('the message or the dock is not drawn')
+      const foot = document.querySelector('.m-session > .m-composer')
+      if (toast === null || foot === null) throw new Error('the message or the foot is not drawn')
       const covered: string[] = []
-      const inside = dock.getBoundingClientRect()
-      for (const control of Array.from(dock.querySelectorAll<HTMLElement>('button, textarea, input'))) {
+      const inside = foot.getBoundingClientRect()
+      for (const control of Array.from(foot.querySelectorAll<HTMLElement>('button, textarea, input'))) {
         const box = control.getBoundingClientRect()
         if (box.width === 0 && box.height === 0) continue
         const x = box.left + box.width / 2
@@ -774,17 +772,17 @@ for (const place of SESSION_SCREENS) {
         const at = document.elementFromPoint(x, y)
         if (at !== null && toast.contains(at)) covered.push(control.getAttribute('aria-label') ?? control.textContent ?? control.tagName)
       }
-      return { gap: dock.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
+      return { gap: foot.getBoundingClientRect().top - toast.getBoundingClientRect().bottom, covered }
     })
-    expect(rest.gap, 'the message rests above the dock, in pixels').toBeGreaterThanOrEqual(-0.5)
-    expect(rest.covered, 'controls of the dock with the message at their centre').toEqual([])
+    expect(rest.gap, 'the message rests above the foot, in pixels').toBeGreaterThanOrEqual(-0.5)
+    expect(rest.covered, 'controls of the foot with the message at their centre').toEqual([])
 
     await over.getByRole('button', { name: 'Dismiss' }).click()
     await expect(over, 'the message is gone').toHaveCount(0, { timeout: 10_000 })
     const way = await watchedWay(page)
     expect(way.frames, 'frames read over the way in, the rest and the way out').toBeGreaterThan(60)
-    expect(way.moved, 'the terminal and the dock keep their rectangles').toEqual([])
-    expect(way.worst, "the message's foot against the top of the dock, at its worst, in pixels").toBeLessThanOrEqual(0.5)
+    expect(way.moved, 'the terminal, the foot and the dock keep their rectangles').toEqual([])
+    expect(way.worst, "the message's foot against the top of the foot, at its worst, in pixels").toBeLessThanOrEqual(0.5)
     expect(await gridsTold(page), 'the terminal tells the host no new size for the message').toEqual(before)
   })
 }
@@ -983,26 +981,38 @@ test('the message stays clear of the composer when the place has no scroll room 
   )
 })
 
-test('with no composer drawn the message on the session rests above the tab bar', async ({ page }) => {
+test('with no composer drawn the message on the session rests above the platform inset', async ({ page }) => {
   await openSessionConversation(page, 'ios', SCREENS[0], 1)
   await fillTooLong(page)
   await raiseOnSession(page)
+  // A session has no tab bar: with a home indicator under the screen, what stands at its foot is the inset.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-bottom', '34px')
+  })
   const readings = () =>
     page.evaluate(() => {
       const toast = document.querySelector('.m-shell > .toast')
-      const bar = document.querySelector('.m-tabbar')
       const composer = document.querySelector('.m-session > .m-composer')
-      if (toast === null || bar === null || composer === null) throw new Error('the message, the tab bar or the composer is not drawn')
+      if (toast === null || composer === null) throw new Error('the message or the composer is not drawn')
+      const inset = Number.parseFloat(document.documentElement.style.getPropertyValue('--safe-bottom')) || 0
       return {
-        aboveBar: bar.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
+        aboveBar: window.innerHeight - inset - toast.getBoundingClientRect().bottom,
         aboveComposer: composer.getBoundingClientRect().top - toast.getBoundingClientRect().bottom,
         published: document.documentElement.style.getPropertyValue('--toast-composer-room'),
         rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
       }
     })
-  const drawn = await readings()
-  expect(drawn.published, 'the room above the composer is published while a composer is drawn').not.toBe('')
-  expect(drawn.aboveComposer, 'the message rests above the composer').toBeGreaterThanOrEqual(-0.5)
+  expect(
+    (await readings()).published,
+    'the room above the composer is published while a composer is drawn'
+  ).not.toBe('')
+  // The composer's foot grows by the inset when the page next lays out, and the message then measures its new reach.
+  await expect
+    .poll(async () => (await readings()).aboveComposer, {
+      message: 'the message rests above the composer',
+      timeout: 500
+    })
+    .toBeGreaterThanOrEqual(-0.5)
 
   // The composer stops being drawn: the message goes on resting above what stands at the screen's foot.
   await page.addStyleTag({ content: '.m-session > .m-composer { display: none !important; }' })
@@ -1010,8 +1020,8 @@ test('with no composer drawn the message on the session rests above the tab bar'
     .poll(async () => (await readings()).published, { message: 'the room above the composer is no longer published' })
     .toBe('')
   const none = await readings()
-  expect(none.aboveBar, 'the message lies above the tab bar').toBeGreaterThanOrEqual(-0.5)
-  expect(none.aboveBar, 'the message rests directly above the tab bar').toBeLessThanOrEqual(1.5 * none.rem)
+  expect(none.aboveBar, 'the message lies above the inset').toBeGreaterThanOrEqual(-0.5)
+  expect(none.aboveBar, 'the message rests directly above the inset').toBeLessThanOrEqual(1.5 * none.rem)
 })
 
 for (const scheme of ['light', 'dark'] as const) {

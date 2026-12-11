@@ -1,0 +1,1064 @@
+/**
+ * The terminal view of the session screen on a phone: what the program's screen shows and where.
+ * Chromium and WebKit, with the stand-in host's terminal; waits are by condition, the focus is set
+ * by script where a case needs it (a press does not give a button the focus in WebKit), and a place is
+ * read after the layout and the frame the host returned have settled.
+ */
+
+import { expect, test, type Page } from './page-errors'
+
+import { bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
+import { expectGivingWay, roomSums } from './layout'
+import { LARGEST, SCREENS, withSystemTextScale } from './phone-sizes'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+/** Opens the session on its terminal and waits for the program's first line. */
+async function openTerminal(page: Page, width: number, height: number): Promise<void> {
+  await page.setViewportSize({ width, height })
+  await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+  // The host serves the session's conversation, so the session opens on Chat: the terminal is one tap away.
+  await page.getByRole('tab', { name: 'Terminal' }).click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+}
+
+/** Has the stand-in host's view publish its frame again with `cursor` in it. */
+async function placeCursor(
+  page: Page,
+  cursor: { column: number; line: number; visible: boolean; style: number }
+): Promise<void> {
+  await page.evaluate((placed) => {
+    window.krTestHost?.terminalViews.at(-1)?.show({ cursor: placed })
+  }, cursor)
+}
+
+/** What a person sees of the cursor: its cell in the grid and whether it lies inside the surface and above the keyboard. */
+function seeCursor(page: Page) {
+  return page.evaluate(() => {
+    const cursor = document.querySelector('[data-testid="terminal-cursor"]')
+    const surface = document.querySelector('[data-testid="mobile-terminal"]')
+    const grid = document.querySelector('.m-terminal-grid')
+    const body = surface?.closest('.ms-body') ?? null
+    if (cursor === null || surface === null || grid === null || body === null) return null
+    const box = cursor.getBoundingClientRect()
+    // What of the frame a person sees: the view's body clips the frame, so the frame's own box may reach past it.
+    const whole = surface.getBoundingClientRect()
+    const clip = body.getBoundingClientRect()
+    const frame = {
+      top: Math.max(whole.top, clip.top),
+      bottom: Math.min(whole.bottom, clip.bottom),
+      left: Math.max(whole.left, clip.left),
+      right: Math.min(whole.right, clip.right)
+    }
+    const style = getComputedStyle(grid)
+    const viewport = window.visualViewport
+    const bottom = viewport === null ? window.innerHeight : viewport.offsetTop + viewport.height
+    return {
+      line: cursor.getAttribute('data-line'),
+      column: cursor.getAttribute('data-column'),
+      shape: cursor.getAttribute('data-shape'),
+      width: box.width,
+      height: box.height,
+      // From the grid's first cell, in pixels.
+      across: box.left - grid.getBoundingClientRect().left - parseFloat(style.paddingLeft),
+      down: box.top - grid.getBoundingClientRect().top - parseFloat(style.paddingTop),
+      inSurface: box.top >= frame.top - 0.5 && box.bottom <= frame.bottom + 0.5 && box.left >= frame.left - 0.5 && box.right <= frame.right + 0.5,
+      aboveKeyboard: box.bottom <= bottom + 0.5
+    }
+  })
+}
+
+test.describe('the cursor', () => {
+  test('is drawn on the cell the frame names, in the frame’s own shape', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await placeCursor(page, { column: 3, line: 1, visible: true, style: 3 })
+    const cursor = page.getByTestId('terminal-cursor')
+    await expect(cursor).toHaveCount(1)
+    await expect(cursor).toHaveAttribute('data-shape', 'underline')
+    const seen = await seeCursor(page)
+    expect(seen?.line).toBe('1')
+    expect(seen?.column).toBe('3')
+    // Three columns across and one line down, of the cell the grid is measured in.
+    const cell = await page.evaluate(() => {
+      const grid = document.querySelector('.m-terminal-grid')
+      const probe = grid?.firstElementChild
+      const pitch = grid === null ? 0 : parseFloat(getComputedStyle(grid).lineHeight)
+      return { width: (probe?.getBoundingClientRect().width ?? 0) / 10, pitch }
+    })
+    expect(Math.abs((seen?.across ?? 0) - 3 * cell.width)).toBeLessThan(1)
+    expect(Math.abs((seen?.down ?? 0) - cell.pitch)).toBeLessThan(1)
+    expect(Math.abs((seen?.height ?? 0) - cell.pitch)).toBeLessThan(1)
+    await placeCursor(page, { column: 3, line: 1, visible: true, style: 5 })
+    await expect(cursor).toHaveAttribute('data-shape', 'bar')
+    await placeCursor(page, { column: 3, line: 1, visible: true, style: 1 })
+    await expect(cursor).toHaveAttribute('data-shape', 'block')
+  })
+
+  test('is not drawn where the frame hides it or places it outside its window', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await placeCursor(page, { column: 3, line: 1, visible: true, style: 1 })
+    await expect(page.getByTestId('terminal-cursor')).toHaveCount(1)
+    await placeCursor(page, { column: 3, line: 1, visible: false, style: 1 })
+    await expect(page.getByTestId('terminal-cursor')).toHaveCount(0)
+    await placeCursor(page, { column: 3, line: 500, visible: true, style: 1 })
+    await expect(page.getByTestId('terminal-cursor')).toHaveCount(0)
+    await placeCursor(page, { column: 500, line: 1, visible: true, style: 1 })
+    await expect(page.getByTestId('terminal-cursor')).toHaveCount(0)
+  })
+
+  for (const screen of SCREENS) {
+    test(`stays in view above a keyboard and when the phone is turned, ${screen.name}`, async ({ page }) => {
+      await openTerminal(page, screen.width, screen.height)
+      await placeCursor(page, { column: 2, line: 1, visible: true, style: 1 })
+      await expect.poll(() => seeCursor(page).then((seen) => seen?.inSurface), { message: 'the cursor lies in the surface' }).toBe(true)
+
+      // A keyboard stands only for a text field: the program's field has the focus once the person has taken control.
+      await page.getByRole('switch', { name: 'Take control' }).click()
+      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      await page.getByLabel('Type to the program').focus()
+      await expect(page.getByLabel('Type to the program')).toBeFocused()
+      await keyboard(page, 260)
+      await expect
+        .poll(() => seeCursor(page).then((seen) => (seen === null ? null : seen.inSurface && seen.aboveKeyboard)), {
+          message: 'the cursor lies in the surface above the keyboard'
+        })
+        .toBe(true)
+      await keyboard(page, 0)
+      await expectKeyboardDown(page, 'the keyboard goes')
+
+      // The phone on its side: the room under the switch row and above the foot can be the terminal's floor of one
+      // row, whose window holds line 0 only, and the host draws a cursor only where its window holds the line.
+      await page.setViewportSize({ width: screen.height, height: screen.width })
+      await placeCursor(page, { column: 2, line: 0, visible: true, style: 1 })
+      await expect.poll(() => seeCursor(page).then((seen) => seen?.inSurface), { message: 'the cursor lies in the surface on its side' }).toBe(true)
+    })
+  }
+
+  test('follows a change of text size that leaves the surface as it was: the grid told to the host and the cursor’s cell', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    await placeCursor(page, { column: 3, line: 1, visible: true, style: 1 })
+    await expect(page.getByTestId('terminal-cursor')).toHaveCount(1)
+    // The surface is held at the size it has, so that only the text changes: a surface that was resized would
+    // tell the host its grid whatever the text did.
+    await page.evaluate(() => {
+      const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+      if (surface === null) return
+      const box = surface.getBoundingClientRect()
+      surface.style.flex = 'none'
+      surface.style.width = `${String(box.width)}px`
+      surface.style.height = `${String(box.height)}px`
+    })
+    /** The grid that the surface and the text give, the grid that the host was last told, and the surface's own size. */
+    const readGrid = () =>
+      page.evaluate(() => {
+        const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+        const grid = document.querySelector<HTMLElement>('.m-terminal-grid')
+        const probe = grid?.firstElementChild
+        const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
+        if (!surface || !grid || !probe || told === undefined) return null
+        const style = getComputedStyle(grid)
+        const cell = probe.getBoundingClientRect().width / 10
+        const across = surface.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        const down = surface.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        return {
+          fits: { columns: Math.floor(across / cell), rows: Math.floor(down / parseFloat(style.lineHeight)) },
+          told: { columns: told.columns, rows: told.rows },
+          room: { width: surface.clientWidth, height: surface.clientHeight }
+        }
+      })
+    await expect.poll(() => readGrid().then((seen) => seen !== null && seen.told.columns === seen.fits.columns)).toBe(true)
+    const before = await readGrid()
+    expect(before).not.toBeNull()
+
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--text-scale', '1.5')
+    })
+    const after = await readGrid()
+    expect(after?.room, 'the surface is as it was').toEqual(before?.room)
+    expect(after?.fits.columns ?? 1000, 'the text did grow').toBeLessThan(before?.fits.columns ?? 0)
+    await expect
+      .poll(() => readGrid().then((seen) => (seen === null ? null : seen.told)), { message: 'the grid told to the host after the text grew' })
+      .toEqual(after?.fits)
+
+    // The cursor is on the cell of the new text: three columns across and one line down.
+    await expect
+      .poll(async () => {
+        const seen = await seeCursor(page)
+        const cell = await page.evaluate(() => {
+          const grid = document.querySelector('.m-terminal-grid')
+          const probe = grid?.firstElementChild
+          return { width: (probe?.getBoundingClientRect().width ?? 0) / 10, pitch: grid === null ? 0 : parseFloat(getComputedStyle(grid).lineHeight) }
+        })
+        return seen !== null && Math.abs(seen.across - 3 * cell.width) < 1 && Math.abs(seen.down - cell.pitch) < 1 && Math.abs(seen.height - cell.pitch) < 1
+      })
+      .toBe(true)
+  })
+})
+
+/** How many inputs the stand-in host's view has been sent, and what kind each one is. */
+function inputs(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window.krTestHost?.terminalViews.at(-1)?.inputs ?? []).slice(0, 200).map((input) => input.kind))
+}
+
+/**
+ * What the program has been sent: the host's log also holds the requests for control and for its return, which
+ * are not the program's input and which a view in the states asking, refused and revoked has made.
+ */
+async function programInputs(page: Page): Promise<string[]> {
+  return (await inputs(page)).filter((kind) => kind !== 'take' && kind !== 'release')
+}
+
+/** Lets the page run the tasks that follow an event: a send one task later is in the host's log by then. */
+function afterTasks(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        setTimeout(() => {
+          setTimeout(done, 0)
+        }, 0)
+      })
+  )
+}
+
+/** Waits for `count` frames of the page (at most 10), so that a change that comes late shows. */
+function nextFrames(page: Page, count: number): Promise<void> {
+  return page.evaluate(
+    (frames) =>
+      new Promise<void>((done) => {
+        let left = Math.min(Math.max(frames, 1), 10)
+        const step = () => {
+          left -= 1
+          if (left <= 0) done()
+          else requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      }),
+    count
+  )
+}
+
+/** Takes control through the switch, as a person does, and waits until the host has granted it. */
+async function takeControl(page: Page): Promise<void> {
+  await page.getByRole('switch', { name: 'Take control' }).click()
+  await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+}
+
+test.describe('what reaches the program', () => {
+  // A mutant that lets one input through without control puts one input in the stand-in's log, and each
+  // case reads that log with a bound of 200 entries.
+  for (const state of ['watched', 'asking', 'refused', 'revoked', 'ended'] as const) {
+    test(`nothing is sent without control, by a key of the row or of the tray, ${state}`, async ({ page }) => {
+      await openTerminal(page, 390, 844)
+      if (state === 'asking' || state === 'refused') {
+        // The stand-in holds the take of the views opened after this, so the view that the conversation's tab and the
+        // terminal's tab open again waits for the host's answer.
+        await page.getByRole('tab', { name: 'Chat' }).click()
+        await page.evaluate(() => {
+          window.krTestHost?.holdTerminalControl()
+        })
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+        await page.getByRole('switch', { name: 'Take control' }).click()
+        await expect(page.getByRole('switch', { name: 'Take control' })).toHaveAttribute('aria-busy', 'true')
+        if (state === 'refused') {
+          await page.evaluate(() => {
+            window.krTestHost?.terminalViews.at(-1)?.refuseControl('Another person holds the control.')
+          })
+          await expect(page.getByRole('switch', { name: 'Take control', checked: false })).not.toHaveAttribute('aria-busy', 'true')
+        }
+      }
+      if (state === 'revoked') {
+        await takeControl(page)
+        await page.evaluate(() => {
+          window.krTestHost?.terminalViews.at(-1)?.loseControl()
+        })
+        await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+      }
+      if (state === 'ended') {
+        await page.evaluate(() => {
+          window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
+        })
+        await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+      }
+      const before = await programInputs(page)
+      expect(before.length, 'what the program had been sent before any press').toBe(0)
+      if (state !== 'ended') await page.getByRole('button', { name: 'More keys and options' }).click()
+      const keys = page.locator('.ms-key:not(.ms-key-more)')
+      const count = Math.min(await keys.count(), 30)
+      expect(count, 'the keys that are drawn').toBeGreaterThan(0)
+      for (let each = 0; each < count; each += 1) {
+        const key = keys.nth(each)
+        await expect(key).toBeDisabled()
+        await key.dispatchEvent('click')
+      }
+      await afterTasks(page)
+      expect((await programInputs(page)).length, 'what the program was sent by the keys').toBe(0)
+    })
+  }
+
+  test('nothing is sent by a press whose control ends before its release', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const key = page.getByRole('button', { name: 'Escape' })
+    const box = await key.boundingBox()
+    expect(box).not.toBeNull()
+    await page.mouse.move((box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2)
+    await page.mouse.down()
+    await page.evaluate(() => {
+      window.krTestHost?.terminalViews.at(-1)?.loseControl()
+    })
+    await expect(page.getByRole('switch', { name: 'Take control', checked: false })).toBeVisible()
+    await page.mouse.up()
+    await afterTasks(page)
+    expect((await inputs(page)).filter((kind) => kind === 'key').length, 'the keys the host was sent').toBe(0)
+  })
+
+  test('no tap, no focus change and no change of layout asks for control', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const asked = () =>
+      page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state ?? 'no view')
+    expect(await asked()).toBe('watching')
+    const surface = page.getByTestId('mobile-terminal')
+    await surface.click()
+    await page.getByRole('button', { name: 'Escape' }).focus()
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await page.keyboard.press('Escape')
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await afterTasks(page)
+    expect(await asked(), 'what the view says of control after taps, a focus change and two turns').toBe('watching')
+  })
+
+  test('a one-finger drag with control still turns the program’s wheel', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const box = await page.getByTestId('mobile-terminal').boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const top = (box?.y ?? 0) + 60
+    await page.mouse.move(x, top)
+    await page.mouse.down()
+    for (let step = 1; step <= 6; step += 1) await page.mouse.move(x, top + step * 30)
+    await page.mouse.up()
+    await expect.poll(() => inputs(page).then((kinds) => kinds.filter((kind) => kind === 'wheel').length)).toBeGreaterThan(0)
+  })
+
+  test('a composition that ends and is left in one task sends nothing, and one that ends in the field sends once', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    await field.focus()
+    await expect(field).toBeFocused()
+    // The end of a composition, then the blur, in one task: nothing is sent.
+    await field.evaluate((node) => {
+      node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+      node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'left' }))
+      ;(node as HTMLElement).blur()
+    })
+    await afterTasks(page)
+    expect((await inputs(page)).filter((kind) => kind === 'text').length, 'text sent for a composition that was left').toBe(0)
+    // A composition that ends in the field that has the focus: sent once.
+    await field.focus()
+    await expect(field).toBeFocused()
+    await field.evaluate((node) => {
+      node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+      node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'kept' }))
+    })
+    await expect.poll(() => inputs(page).then((kinds) => kinds.filter((kind) => kind === 'text').length)).toBe(1)
+  })
+
+  test('the size told to the host is the size that fits the room, and the lines drawn are not more than it', async ({
+    page
+  }) => {
+    await openTerminal(page, 320, 568)
+    // The stand-in host's main screen has 8 rows: the window of the size told holds the lesser of the two, and the frame
+    // the host returns for it has that many lines, so a page that draws fewer has dropped some of what it was sent.
+    const screenRows = 8
+    const read = () =>
+      page.evaluate((rowsOfScreen) => {
+        const surface = document.querySelector<HTMLElement>('[data-testid="mobile-terminal"]')
+        const grid = document.querySelector<HTMLElement>('.m-terminal-grid')
+        const told = window.krTestHost?.terminalViews.at(-1)?.grids.at(-1)
+        if (surface === null || grid === null || told === undefined) return null
+        const style = getComputedStyle(grid)
+        const pitch = parseFloat(style.lineHeight)
+        const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+        const room = surface.clientHeight
+        const takes = (rows: number): number => rows * pitch + padding
+        return {
+          fits: takes(told.rows) <= room + 1 && takes(told.rows + 1) > room,
+          told: told.rows,
+          expected: Math.min(told.rows, rowsOfScreen),
+          drawn: document.querySelectorAll('[data-testid="mobile-terminal-line"]').length
+        }
+      }, screenRows)
+    await expect.poll(() => read().then((seen) => seen?.fits)).toBe(true)
+    // The frame for the size told is the one that is drawn, whole: not fewer lines than it holds, and not more than the size told.
+    await expect
+      .poll(() => read().then((seen) => (seen === null ? null : seen.drawn - seen.expected)), {
+        message: 'the lines drawn, less the lines the frame for the size told holds'
+      })
+      .toBe(0)
+    const seen = await read()
+    expect(seen?.told ?? 0, 'the rows told').toBeGreaterThan(0)
+    expect(seen?.drawn ?? -1, 'the lines drawn against the rows told and the screen').toBe(seen?.expected ?? -2)
+  })
+})
+
+test.describe('a finger’s tap on the program’s screen, with control', () => {
+  test.use({ hasTouch: true })
+
+  // A touch's tap sends its `mousedown` after the `pointerup`: where that press is left alone the focus goes to
+  // the pane and the keyboard goes down again, so the tap that raised it would lower it.
+  test('raises the program’s keyboard and a second tap lowers it, sending nothing', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    await field.evaluate((node) => {
+      ;(node as HTMLElement).blur()
+    })
+    const box = await page.getByTestId('mobile-terminal').boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + 60
+    // What the page saw of the tap, in order, so that a field that is not focused is read against it.
+    await page.evaluate(() => {
+      const seen: string[] = []
+      ;(window as unknown as { tapEvents: string[] }).tapEvents = seen
+      const name = (node: EventTarget | null): string =>
+        node instanceof Element ? `${node.tagName.toLowerCase()}${node.className === '' ? '' : `.${String(node.className).split(' ')[0]}`}` : 'none'
+      for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'mousedown', 'mouseup', 'click', 'focusin', 'focusout']) {
+        document.addEventListener(type, (event) => seen.push(`${type} ${name(event.target)}${event.defaultPrevented ? ' prevented' : ''}`))
+      }
+    })
+    await page.touchscreen.tap(x, y)
+    await afterTasks(page)
+    const events = await page.evaluate(() => (window as unknown as { tapEvents: string[] }).tapEvents.join(', '))
+    await expect(field, `the field after one tap; the page saw: ${events}`).toBeFocused()
+    await page.touchscreen.tap(x, y)
+    await afterTasks(page)
+    await expect(field, 'the field after a second tap').not.toBeFocused()
+    expect(await programInputs(page), 'what the program was sent by two taps').toEqual([])
+  })
+})
+
+test.describe("the composer's short form in the terminal view", () => {
+  test('stands above the keys with the draft of the conversation, and opens into its whole form', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const field = page.getByLabel('Message this session')
+    await expect(field).toHaveCount(1)
+    const places = () =>
+      page.evaluate(() => {
+        const box = (selector: string) => document.querySelector(selector)?.getBoundingClientRect() ?? null
+        return { field: box('.ms-compose textarea'), keys: box('.ms-keyrow'), terminal: box('[data-testid="mobile-terminal"]') }
+      })
+    const placed = await places()
+    expect(placed.field !== null && placed.keys !== null && placed.terminal !== null).toBe(true)
+    expect((placed.field?.bottom ?? 1e6) <= (placed.keys?.top ?? 0) + 1, 'the field stands above the keys').toBe(true)
+    expect((placed.terminal?.bottom ?? 1e6) <= (placed.field?.top ?? 0) + 1, 'the terminal stands above the field').toBe(true)
+    // One line in its short form, whatever the draft holds.
+    await field.fill('one\ntwo\nthree')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+    const oneLine = await field.evaluate((node) => node.getBoundingClientRect().height)
+    // The same draft is on the conversation.
+    await page.getByRole('tab', { name: 'Chat' }).click()
+    await expect(page.getByLabel('Message this session')).toHaveValue('one\ntwo\nthree')
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    const opener = page.getByRole('button', { name: 'Show all of the composer' })
+    await expect(opener).toHaveAttribute('aria-expanded', 'false')
+    await opener.click()
+    await expect(page.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
+    const whole = await page.getByLabel('Message this session').evaluate((node) => node.getBoundingClientRect().height)
+    expect(whole, 'the whole form shows more of the draft than one line').toBeGreaterThan(oneLine)
+  })
+
+  // The short form holds one line of the draft. The mark that says there is more of it opens the whole form, so a press
+  // on it shows more lines, with the keyboard up or down.
+  for (const keyboardUp of [false, true]) {
+    test(`the mark of more lines opens the whole form and shows more of the draft, with the keyboard ${keyboardUp ? 'up' : 'down'}`, async ({
+      page
+    }) => {
+      await openTerminal(page, 390, 844)
+      const field = page.getByLabel('Message this session')
+      if (keyboardUp) {
+        await field.focus()
+        await keyboard(page, 336)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'composer')
+      }
+      await field.fill('one\ntwo\nthree\nfour')
+      await expect(page.locator('.m-session')).toHaveAttribute('data-composer', 'line')
+      const oneLine = await field.evaluate((node) => node.getBoundingClientRect().height)
+      const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+      await expect(mark).toBeVisible()
+      await expect(mark).toHaveAccessibleDescription('Closes the keyboard and opens the whole composer.')
+      await mark.click()
+      await expect(page.locator('.m-session')).not.toHaveAttribute('data-composer', 'line')
+      await expect(page.getByRole('button', { name: 'Show less of the composer' })).toHaveAttribute('aria-expanded', 'true')
+      const whole = await page.getByLabel('Message this session').evaluate((node) => ({
+        height: node.getBoundingClientRect().height,
+        shown: node.scrollHeight - node.clientHeight
+      }))
+      expect(whole.height, 'the press shows more lines of the draft than one').toBeGreaterThan(oneLine)
+      expect(whole.shown, 'the field holds no line that it does not show').toBeLessThanOrEqual(1)
+      await expect(mark, 'the mark goes once the field shows the whole draft').toHaveCount(0)
+    })
+  }
+
+  test('gives way to the keys where the program’s field has the focus, with a keyboard up, and back', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const session = page.locator('.m-session')
+    const keys = page.getByRole('group', { name: 'Terminal keys' })
+    const composer = page.getByLabel('Message this session')
+    await composer.focus()
+    await expect(composer).toBeFocused()
+    await keyboard(page, 336)
+    await expect(session).toHaveAttribute('data-typing', 'composer')
+    await expect(composer).toBeVisible()
+    await expect(keys).toBeHidden()
+    await page.getByLabel('Type to the program').focus()
+    await expect(session).toHaveAttribute('data-typing', 'program')
+    await expect(keys).toBeVisible()
+    await expect(composer).toBeHidden()
+    await keyboard(page, 0)
+    await expectKeyboardDown(page, 'the keyboard goes')
+    await expect(session).not.toHaveAttribute('data-typing', /./)
+    await expect(keys).toBeVisible()
+    await expect(composer).toBeVisible()
+  })
+})
+
+// The drag is driven by distance: a pull up never closes the tray, and a pull down of more than two fifths of its height
+// does, at any speed (the speed rule is tested on the pure function).
+test.describe('the tray under a finger', () => {
+  /** Opens the tray and draws it by `share` of its height from its grip, down positive; the pointer is let go after. */
+  async function draw(page: Page, share: number): Promise<void> {
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    const tray = page.locator('.ms-tray')
+    await expect(tray).toBeVisible()
+    const grip = await page.locator('.ms-tray-grab').boundingBox()
+    const height = (await tray.boundingBox())?.height ?? 0
+    expect(grip !== null && height > 0).toBe(true)
+    const x = (grip?.x ?? 0) + (grip?.width ?? 0) / 2
+    const y = (grip?.y ?? 0) + (grip?.height ?? 0) / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + height * share, { steps: 6 })
+    await page.mouse.up()
+  }
+
+  test('stays open and returns to its place after a pull up', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await draw(page, -0.3)
+    await expect(page.locator('.ms-tray')).toBeVisible()
+    await expect.poll(() => page.locator('.ms-tray').evaluate((node) => (node as HTMLElement).style.transform)).toBe('')
+    await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  test('closes after a pull down of more than two fifths of its height', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await draw(page, 0.6)
+    await expect(page.locator('.ms-tray')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  test('goes back to its place, and stays open, when the system takes the pointer from a drag down', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    const tray = page.locator('.ms-tray')
+    await expect(tray).toBeVisible()
+    const grip = await page.locator('.ms-tray-grab').boundingBox()
+    const height = (await tray.boundingBox())?.height ?? 0
+    expect(grip !== null && height > 0).toBe(true)
+    const x = (grip?.x ?? 0) + (grip?.width ?? 0) / 2
+    const y = (grip?.y ?? 0) + (grip?.height ?? 0) / 2
+    await page.evaluate(() => {
+      document.addEventListener(
+        'pointerdown',
+        (event) => {
+          const seen = window as unknown as { downId: number }
+          seen.downId = event.pointerId
+        },
+        { once: true, capture: true }
+      )
+    })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // Far enough that a release here would close the tray.
+    await page.mouse.move(x, y + height * 0.6, { steps: 6 })
+    await expect.poll(() => tray.evaluate((node) => (node as HTMLElement).style.transform)).not.toBe('')
+    await page.evaluate(() => {
+      const id = (window as unknown as { downId: number }).downId
+      document.querySelector('.ms-tray-grab')?.dispatchEvent(new PointerEvent('pointercancel', { pointerId: id, bubbles: true }))
+    })
+    await expect.poll(() => tray.evaluate((node) => (node as HTMLElement).style.transform)).toBe('')
+    await page.mouse.up()
+    await expect(tray).toBeVisible()
+    await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  test('puts Hide keyboard first, above the zoom and the moves, while a keyboard is up', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 260)
+    await page.getByRole('button', { name: 'More keys and options' }).click()
+    await expect(page.locator('.ms-tray')).toBeVisible()
+    await expect(page.locator('.ms-tray-body button').first()).toHaveAttribute('data-testid', 'tray-hide-keyboard')
+  })
+})
+
+// A label that is cut or that overlaps at the largest text is a fault of the screen that draws it: the keys keep their
+// labels inside them and apart, and the switch's caption goes at the largest text only, while its name stays.
+test.describe('the keys and the switch of the foot', () => {
+  for (const [name, ratio] of [
+    ['the default text', 1],
+    ['twice the default text', 2],
+    ['the largest text', LARGEST]
+  ] as const) {
+    test(`hold their labels at 320 by 568 at ${name}`, async ({ page }) => {
+      await withSystemTextScale(page, ratio)
+      await openTerminal(page, 320, 568)
+      const read = await page.evaluate(() => {
+        const keys = Array.from(document.querySelectorAll<HTMLElement>('.ms-keyrow .ms-keys .ms-key'))
+        const boxes = keys.map((key) => key.getBoundingClientRect())
+        const range = document.createRange()
+        const cut = keys
+          .filter((key) => {
+            range.selectNodeContents(key)
+            return range.getBoundingClientRect().width > key.clientWidth + 0.5
+          })
+          .map((key) => key.textContent ?? '')
+        const overlapping = boxes.filter((box, index) => index > 0 && box.left < (boxes[index - 1]?.right ?? 0) - 0.5).length
+        const caption = document.querySelector<HTMLElement>('.ms-take-label')
+        const cell = document.querySelector<HTMLElement>('.ms-take')?.getBoundingClientRect()
+        const words = caption?.getBoundingClientRect()
+        return {
+          keys: keys.length,
+          cut,
+          overlapping,
+          caption: caption === null ? null : getComputedStyle(caption).fontSize,
+          // The caption's words lie inside the cell, which is as wide as they need.
+          captionInside:
+            cell === undefined || words === undefined || words.width === 0
+              ? true
+              : words.left >= cell.left - 0.5 && words.right <= cell.right + 0.5,
+          cell: cell === undefined ? null : { width: cell.width, right: cell.right }
+        }
+      })
+      expect(read.keys, 'the row has its keys').toBeGreaterThan(0)
+      expect(read.cut, 'a label that is wider than its key').toEqual([])
+      expect(read.overlapping, 'keys that meet').toBe(0)
+      expect(read.caption, "the switch's caption: 12 px, and none at the largest text only").toBe(ratio === LARGEST ? '0px' : '12px')
+      // The cell has a least width (64 px, 52 px at the largest text) and takes the caption's words whole where they need more.
+      if (ratio === LARGEST) expect(read.cell?.width ?? 0, "the switch's cell").toBeCloseTo(52, 0)
+      else expect(read.cell?.width ?? 0, "the switch's cell").toBeGreaterThanOrEqual(64)
+      expect(read.captionInside, "the caption's words lie inside the switch's cell").toBe(true)
+      expect(read.cell?.right ?? 1000, 'the cell lies inside the window').toBeLessThanOrEqual(320)
+      await expect(page.getByRole('switch', { name: 'Take control' })).toBeVisible()
+    })
+  }
+})
+
+// The host's statement of how the view is drawn takes one line at the default text and two at the largest, and a longer
+// sentence is cut at the end of its last line: the words wrap inside the line whatever the line around them does, so
+// they never run past the window's edge. With a keyboard up the foot has the room of the keys and the field only, so
+// the statement keeps to one line at every size of text.
+test.describe("the host's statement", () => {
+  /** Reads how the statement's words stand: how they wrap, how many lines show and how far they run past their edge. */
+  async function readStatement(page: Page): Promise<{ whiteSpace: string; shown: number; beyond: number }> {
+    await expect(page.getByTestId('terminal-presentation')).toBeVisible()
+    return page.evaluate(() => {
+      const words = document.querySelector<HTMLElement>('.ms-thin-opener-words')
+      if (words === null) throw new Error('the statement holds no words')
+      const style = getComputedStyle(words)
+      return {
+        whiteSpace: style.whiteSpace,
+        shown: Math.round(words.clientHeight / Number.parseFloat(style.lineHeight)),
+        beyond: words.scrollWidth - words.clientWidth
+      }
+    })
+  }
+
+  for (const [name, ratio, lines] of [
+    ['the default text', 1, 1],
+    ['the largest text', LARGEST, 2]
+  ] as const) {
+    test(`takes ${String(lines)} line${lines === 1 ? '' : 's'} of wrapped words at 320 by 568 at ${name}`, async ({ page }) => {
+      await withSystemTextScale(page, ratio)
+      await openTerminal(page, 320, 568)
+      const read = await readStatement(page)
+      const said = JSON.stringify(read)
+      expect(read.whiteSpace, `the words wrap: ${said}`).toBe('normal')
+      expect(read.shown, `the lines of words that stand: ${said}`).toBe(lines)
+      expect(read.beyond, `the words run past their edge by: ${said}`).toBeLessThanOrEqual(1)
+    })
+  }
+
+  test('keeps to one line of wrapped words with a keyboard up at 320 by 568 at the largest text', async ({ page }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openTerminal(page, 320, 568)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 260)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    const read = await readStatement(page)
+    const said = JSON.stringify(read)
+    expect(read.whiteSpace, `the words wrap: ${said}`).toBe('normal')
+    expect(read.shown, `the lines of words that stand: ${said}`).toBe(1)
+    expect(read.beyond, `the words run past their edge by: ${said}`).toBeLessThanOrEqual(1)
+  })
+})
+
+// The status row is one line high whatever it says or a person composes: what is composed stands over the row, outside the
+// live line, and a long reason ends in an ellipsis where the tray holds it whole. The foot's top edge is read on every
+// frame, because two readings miss a foot that moves and comes back.
+test.describe('the status row', () => {
+  const PROGRAM_FIELD = 'textarea[data-program-keyboard]'
+
+  /** Runs one composition in the program's field as an input method does: it begins, shows `text`, and ends with it. */
+  async function compose(page: Page, text: string, whileShown: () => Promise<void>): Promise<void> {
+    await page.evaluate(
+      ({ selector, words }) => {
+        const field = document.querySelector(selector)
+        field?.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
+        field?.dispatchEvent(new CompositionEvent('compositionupdate', { bubbles: true, data: words }))
+      },
+      { selector: PROGRAM_FIELD, words: text }
+    )
+    await whileShown()
+    await page.evaluate(
+      ({ selector, words }) => {
+        document.querySelector(selector)?.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: words }))
+      },
+      { selector: PROGRAM_FIELD, words: text }
+    )
+  }
+
+  /** A paste that is longer than one input can carry, which the program's field refuses. */
+  async function pasteTooLong(page: Page): Promise<void> {
+    await page.evaluate((selector) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', 'x'.repeat(64 * 1024))
+      document.querySelector(selector)?.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }, PROGRAM_FIELD)
+  }
+
+  test('keeps the foot’s top edge and its own height on every frame through three compositions, outside the live line', async ({
+    page
+  }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 336)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    const line = page.locator('.ms-thin')
+    const reading = (node: Element) =>
+      JSON.stringify({ words: node.textContent, tier: node.getAttribute('data-tier'), parts: node.children.length })
+    const before = await line.evaluate(reading)
+    await page.evaluate(() => {
+      const watch = window as unknown as { rows: string[]; watching: boolean }
+      watch.rows = []
+      watch.watching = true
+      const read = () => {
+        const foot = document.querySelector('.m-session > .m-composer')
+        const row = document.querySelector('.ms-thin-row')
+        if (foot !== null && row !== null) {
+          watch.rows.push(`${String(Math.round(foot.getBoundingClientRect().top * 10) / 10)} ${String(Math.round(row.getBoundingClientRect().height * 10) / 10)}`)
+        }
+        if (watch.watching) requestAnimationFrame(read)
+      }
+      requestAnimationFrame(read)
+    })
+    const words = [
+      'good morning to everybody who is reading this long line',
+      'x'.repeat(240),
+      'a composition of many words that runs well past the edge of a small phone and wraps if it is let to'
+    ]
+    for (const text of words) {
+      await compose(page, text, async () => {
+        const composing = page.getByTestId('terminal-composing')
+        await expect(composing).toHaveText(text)
+        await expect(composing).toBeVisible()
+        await expect(page.locator('.ms-thin [data-testid="terminal-composing"]'), 'it is not in the live line').toHaveCount(0)
+        const oneLine = await composing.evaluate(
+          (node) => node.getBoundingClientRect().height < Number.parseFloat(getComputedStyle(node).fontSize) * 2
+        )
+        expect(oneLine, 'what is composed stands on one line').toBe(true)
+        await nextFrames(page, 2)
+      })
+      await expect(page.getByTestId('terminal-composing')).toHaveCount(0)
+      await nextFrames(page, 2)
+    }
+    const rows = await page.evaluate(() => {
+      const watch = window as unknown as { rows: string[]; watching: boolean }
+      watch.watching = false
+      return watch.rows
+    })
+    expect(rows.length, 'frames read').toBeGreaterThan(6)
+    expect(Array.from(new Set(rows)), 'the foot’s top edge and the row’s height on each frame').toHaveLength(1)
+    expect(await line.evaluate(reading), 'the live line is as it was before the compositions').toBe(before)
+  })
+
+  test('reaches every required control at 320 by 568 at the largest text with a keyboard up, through a long composition and a long refusal', async ({
+    page
+  }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openTerminal(page, 320, 568)
+    await takeControl(page)
+    await page.getByLabel('Type to the program').focus()
+    await keyboard(page, 260)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    await pasteTooLong(page)
+    const refusal = page.locator('.ms-thin[data-tier="unsent"] [data-testid="terminal-status"]')
+    await expect(refusal).toHaveText('That paste did not reach the program: it is longer than one input can carry.')
+    const controls = [
+      page.getByRole('switch', { name: 'Take control' }),
+      page.getByRole('button', { name: 'Escape' }),
+      page.getByRole('button', { name: 'More keys and options' })
+    ]
+    await compose(page, 'a composition of many words that runs well past the edge of a small phone and wraps if it is let to', async () => {
+      await expect(page.getByTestId('terminal-composing')).toBeVisible()
+      // At 320 by 568 with the largest text and a keyboard of 260 the room above the keyboard is about 195 px, against
+      // floors of about 279 px before the air was trimmed (measured at that size for the program's field): the branch
+      // is the one the measured sum names. The key row and the status line lie whole above the keyboard with no
+      // scroll in either; the body keeps its floor where the sum fits and is given less where it cannot.
+      await expectGivingWay(page, await roomSums(page), 'a long composition and a long refusal at 320 by 568 at the largest text')
+      for (const control of controls) {
+        const seen = await bringAboveKeyboard(control, 260)
+        expect(seen.lacking, 'the part of the control that no finger reaches').toBeLessThanOrEqual(1)
+        expect(seen.found, 'a hit test at the control finds it').toBe(true)
+      }
+      // The reason stands whole in the tray while it stands: the composition that ends after this is an input
+      // that reaches the program, and an input that goes ends the words of one that did not.
+      await page.getByRole('button', { name: 'More keys and options' }).click()
+      await expect(page.getByTestId('terminal-unsent')).toHaveText(
+        'That paste did not reach the program: it is longer than one input can carry.'
+      )
+    })
+  })
+})
+
+// A press that begins on a control of the foot ends on that control at the same place: the foot's top edge is read on
+// every frame, because two readings miss a foot that moves and comes back.
+test.describe('the foot under a thumb', () => {
+  test('keeps its top edge on every frame while control is taken, with its place for the program’s field', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await page.evaluate(() => {
+      const watch = window as unknown as { tops: number[]; watching: boolean }
+      watch.tops = []
+      watch.watching = true
+      const read = () => {
+        const foot = document.querySelector('.m-session > .m-composer')
+        if (foot !== null) watch.tops.push(Math.round(foot.getBoundingClientRect().top * 10) / 10)
+        if (watch.watching) requestAnimationFrame(read)
+      }
+      requestAnimationFrame(read)
+    })
+    await expect(page.locator('.ms-program')).toHaveCount(1)
+    expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is there before control').toBeLessThanOrEqual(1.5)
+    await takeControl(page)
+    await expect(page.getByLabel('Type to the program')).toHaveCount(1)
+    // Two frames after the program's field is there, so that a foot that moved late would show.
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              done()
+            })
+          })
+        })
+    )
+    const tops = await page.evaluate(() => {
+      const watch = window as unknown as { tops: number[]; watching: boolean }
+      watch.watching = false
+      return watch.tops
+    })
+    expect(tops.length, 'frames read').toBeGreaterThan(2)
+    expect(Array.from(new Set(tops)), 'the foot’s top edge on each frame').toHaveLength(1)
+    expect((await page.locator('.ms-program').boundingBox())?.height ?? 0, 'the place is as high with the field').toBeLessThanOrEqual(1.5)
+  })
+
+  test('keeps the control under a held pointer where it is while a focus change asks for the other row', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const composer = page.getByLabel('Message this session')
+    await composer.focus()
+    await expect(composer).toBeFocused()
+    await keyboard(page, 336)
+    const session = page.locator('.m-session')
+    await expect(session).toHaveAttribute('data-typing', 'composer')
+    const opener = page.getByTestId('composer-form')
+    await expect(opener).toBeVisible()
+    const box = await opener.boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+    // The foot's top edge and what stands under the pointer, on every frame (at most 600 are kept).
+    await page.evaluate(
+      ({ px, py }) => {
+        const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+        watch.frames = []
+        watch.watching = true
+        const read = () => {
+          const foot = document.querySelector('.m-session > .m-composer')
+          const under = document.elementFromPoint(px, py)
+          if (foot !== null) {
+            watch.frames.push({
+              top: Math.round(foot.getBoundingClientRect().top * 10) / 10,
+              held: under?.closest('[data-testid="composer-form"]') != null
+            })
+          }
+          if (watch.watching && watch.frames.length < 600) requestAnimationFrame(read)
+        }
+        requestAnimationFrame(read)
+      },
+      { px: x, py: y }
+    )
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // The program's field takes the focus while the pointer is down, which asks for the keys in place of the field.
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await expect(program).toBeFocused()
+    await nextFrames(page, 3)
+    await expect(session, 'which row stands while the pointer is down').toHaveAttribute('data-typing', 'composer')
+    const frames = await page.evaluate(() => {
+      const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+      watch.watching = false
+      return watch.frames
+    })
+    expect(frames.length, 'frames read').toBeGreaterThan(3)
+    expect(Array.from(new Set(frames.map((frame) => frame.top))), 'the foot’s top edge on each frame').toHaveLength(1)
+    expect(
+      frames.every((frame) => frame.held),
+      'the control stands under the pointer on each frame'
+    ).toBe(true)
+    // The pointer is let go away from the control, so the press does nothing of its own; the swap comes after.
+    await page.mouse.move(x, Math.max(y - 300, 1))
+    await page.mouse.up()
+    await expect(session, 'the row that the focus asked for, after the release').toHaveAttribute('data-typing', 'program')
+    await expect(page.getByRole('group', { name: 'Terminal keys' })).toBeVisible()
+  })
+
+  /**
+   * Starts the page's watch of the foot's top edge and of whether the point `px`, `py` is over the control that
+   * opens the composer's whole form, on every frame (at most 600 are kept).
+   */
+  function watchFoot(page: Page, point: { px: number; py: number }): Promise<void> {
+    return page.evaluate(({ px, py }) => {
+      const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+      watch.frames = []
+      watch.watching = true
+      const read = () => {
+        const foot = document.querySelector('.m-session > .m-composer')
+        const under = document.elementFromPoint(px, py)
+        if (foot !== null) {
+          watch.frames.push({
+            top: Math.round(foot.getBoundingClientRect().top * 10) / 10,
+            held: under?.closest('[data-testid="composer-form"]') != null
+          })
+        }
+        if (watch.watching && watch.frames.length < 600) requestAnimationFrame(read)
+      }
+      requestAnimationFrame(read)
+    }, point)
+  }
+
+  /** Ends the watch that `watchFoot` began and returns what it read on each frame. */
+  function readFoot(page: Page): Promise<{ top: number; held: boolean }[]> {
+    return page.evaluate(() => {
+      const watch = window as unknown as { frames: { top: number; held: boolean }[]; watching: boolean }
+      watch.watching = false
+      return watch.frames
+    })
+  }
+
+  /**
+   * Puts a pointer down on the control that opens the composer's whole form, with the composer's keyboard up and
+   * control taken, and gives the focus to the program's field while the pointer is down, which asks for the other
+   * row. The control counts its own activations in `window.opened`.
+   */
+  async function pressOpener(page: Page) {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const composer = page.getByLabel('Message this session')
+    await composer.focus()
+    await expect(composer).toBeFocused()
+    await keyboard(page, 336)
+    const session = page.locator('.m-session')
+    await expect(session).toHaveAttribute('data-typing', 'composer')
+    const opener = page.getByTestId('composer-form')
+    await expect(opener).toBeVisible()
+    const box = await opener.boundingBox()
+    expect(box).not.toBeNull()
+    const x = (box?.x ?? 0) + (box?.width ?? 0) / 2
+    const y = (box?.y ?? 0) + (box?.height ?? 0) / 2
+    await opener.evaluate((element) => {
+      const seen = window as unknown as { opened: number }
+      seen.opened = 0
+      element.addEventListener('click', () => {
+        seen.opened += 1
+      })
+    })
+    await watchFoot(page, { px: x, py: y })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await expect(program).toBeFocused()
+    await nextFrames(page, 3)
+    await expect(session, 'which row stands while the pointer is down').toHaveAttribute('data-typing', 'composer')
+    return { session, opener }
+  }
+
+  /** The foot's top edge and the control under the pointer were the same on every frame that `watchFoot` read. */
+  async function expectHeld(page: Page): Promise<void> {
+    const frames = await readFoot(page)
+    expect(frames.length, 'frames read').toBeGreaterThan(3)
+    expect(Array.from(new Set(frames.map((frame) => frame.top))), 'the foot’s top edge on each frame').toHaveLength(1)
+    expect(
+      frames.every((frame) => frame.held),
+      'the control stands under the pointer on each frame'
+    ).toBe(true)
+  }
+
+  /** The control was activated once by the release on it, and stays as that one activation left it. */
+  async function expectOpenedOnce(page: Page, opener: ReturnType<Page['getByTestId']>): Promise<void> {
+    await expect(opener, 'the action of the control').toHaveAttribute('aria-expanded', 'true')
+    await nextFrames(page, 10)
+    await expect(opener, 'one activation, not two').toHaveAttribute('aria-expanded', 'true')
+    expect(await page.evaluate(() => (window as unknown as { opened: number }).opened), 'activations').toBe(1)
+  }
+
+  test('keeps the control under a pointer that is released on it, and its action happens once', async ({ page }) => {
+    const { opener } = await pressOpener(page)
+    await expectHeld(page)
+    await page.mouse.up()
+    await expectOpenedOnce(page, opener)
+  })
+
+  test('keeps the control under a pointer while another finger is released, and its action happens once at its own release', async ({
+    page
+  }) => {
+    const { session, opener } = await pressOpener(page)
+    // A second finger comes down and lifts somewhere else while the first stays down.
+    await page.evaluate(() => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        document.body.dispatchEvent(new PointerEvent(type, { pointerId: 2, pointerType: 'touch', isPrimary: false, bubbles: true }))
+      }
+    })
+    await nextFrames(page, 3)
+    await expect(session, 'the other finger frees no row').toHaveAttribute('data-typing', 'composer')
+    await expectHeld(page)
+    await page.mouse.up()
+    await expectOpenedOnce(page, opener)
+  })
+})

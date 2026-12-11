@@ -72,22 +72,30 @@ const CASES = SURFACES.flatMap((surface) => SIZES.map((size) => ({ ...size, surf
 
 for (const size of CASES) {
   const { surface } = size
+  // The narrowest phone at the largest text is the session's low-room state: there the row of agent starts is
+  // the first part of the foot to go, before any control of the composer, and the close control stays in the bar.
+  const lowRoom = size.text !== TEXTS[0]
   test.describe(`the controls inside a session, ${labelOf(surface, size)}`, () => {
-    test('with two agents offered and a ready prompt, both controls are reached and no line passes the edge', async ({
+    test('with two agents offered and a ready prompt, both controls are reached at rest and the row is gone in the low-room state, and no line passes the edge', async ({
       page
     }) => {
       await openInControl(page, surface, size, 2)
       const row = page.getByRole('group', { name: 'Start an agent' })
-      await expect(row).toBeVisible()
-      await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
-      for (const name of ['Start Claude Code', 'Start Codex CLI']) {
-        await expectReached(row.getByRole('button', { name }), TARGET[surface])
+      if (lowRoom) {
+        await expect(row, 'the row is not drawn in the low-room state').toHaveCount(0)
+      } else {
+        await expect(row).toBeVisible()
+        await expect(row.getByRole('button')).toHaveText(['Start Claude Code', 'Start Codex CLI'])
+        for (const name of ['Start Claude Code', 'Start Codex CLI']) {
+          await expectReached(row.getByRole('button', { name }), TARGET[surface])
+        }
+        expect(await overrunning(page, '.launch-chips'), 'lines past the screen’s edge in the row').toEqual([])
       }
-      expect(await overrunning(page, '.launch-chips'), 'lines past the screen’s edge in the row').toEqual([])
-      expect(await overrunning(page, '.ms-pane-bar'), 'lines past the screen’s edge in the bar').toEqual([])
+      expect(await overrunning(page, '.m-sessionbar'), 'lines past the screen’s edge in the bar').toEqual([])
     })
 
     test('a press launches once and the row goes', async ({ page }) => {
+      test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
       const row = page.getByRole('group', { name: 'Start an agent' })
       await expect(row).toBeVisible()
@@ -171,6 +179,7 @@ for (const size of CASES) {
     })
 
     test('a launch pressed from the keyboard leaves the focus on the terminal’s own keyboard', async ({ page }) => {
+      test.skip(lowRoom, 'the row is not drawn in the low-room state')
       await openInControl(page, surface, size, 2)
       const chip = page.getByRole('group', { name: 'Start an agent' }).getByRole('button', { name: 'Start Claude Code' })
       await chip.focus()
@@ -180,3 +189,22 @@ for (const size of CASES) {
     })
   })
 }
+
+test('a session whose host serves no conversation has its close control in its bar, with no switch row', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/harness.html?surface=ios&tab=attention')
+  // A session in which no conversation is served: it has no switch row.
+  const working = await page.evaluate(() => {
+    const added = window.krTestHost?.addWorkingSession() ?? ''
+    document.dispatchEvent(new Event('visibilitychange'))
+    return added
+  })
+  expect(working).not.toBe('')
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  await page.locator(`.pl-row[data-session="${working}"]`).click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(page.getByRole('tablist', { name: 'Session view' })).toHaveCount(0)
+  await expectReached(page.locator('.m-sessionbar').getByRole('button', { name: 'Session actions' }), TARGET.ios)
+})
