@@ -6988,10 +6988,9 @@ mod native_bridges {
         use kr_protocol::admission::LiveRelease;
 
         let site = Site::new();
-        let home = tempfile::tempdir().expect("a temporary directory");
-        let host = tester_seeded(&site, home.path()).await;
-        let digest = seeded_digest(&host).await;
-        let _: wire::PluginInstallResult = ok(install_from(&host, "official", &digest, true).await);
+        let host = host(&site);
+        let digest = synchronised(&host).await;
+        let _: wire::PluginInstallResult = ok(install(&host, &digest, true).await);
         let later = || tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         let whole = host
             .module
